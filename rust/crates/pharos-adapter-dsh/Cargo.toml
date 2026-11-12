@@ -17,6 +17,7 @@ pharos-protocol.workspace = true
 reqwest = { workspace = true, default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { workspace = true }
 serde_json.workspace = true
+tungstenite = { workspace = true }
 uuid.workspace = true
 
 [dev-dependencies]

@@ -43,7 +43,9 @@ impl DshHttpTransport {
         self.port
     }
 
-    fn ensure_cookie(&mut self) -> Result<String, AdapterError> {
+    /// Obtain (once) the `/connect` cookie. Shared with the `$events` mux so
+    /// both sockets belong to the same Peer generation.
+    pub(crate) fn ensure_cookie(&mut self) -> Result<String, AdapterError> {
         if let Some(cookie) = &self.cookie {
             return Ok(cookie.clone());
         }

@@ -66,6 +66,9 @@ http-body-util = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "io-util", "net", "signal"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect"] }
+# Blocking WebSocket client for the dsh Gateway mux (same 0.26 family already
+# locked through tokio-tungstenite); only the plain handshake feature is needed.
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["fs", "trace"] }
 tracing = "0.1"

@@ -1,4 +1,4 @@
-STATUS: A-DONE
+STATUS: WS-DONE
 
 # Round-4 implementation notes — Pharos web dsh-style HITL
 
@@ -10,6 +10,40 @@ STATUS: A-DONE
 
 Branch: `rust/web-session-dshstyle` (no push, no history rewrite).
 Checkout: `/workspace/pharos/2026-11-12_r4`
+
+## Round-6 addendum — real dsh `$events` mux (WS-DONE)
+
+- `pharos-adapter-dsh/src/mux.rs` — real blocking WebSocket client for the dsh
+  Gateway mux (`ws://127.0.0.1:{port}/api/remote.mux`), opened with the **same**
+  `/connect` cookie → same Peer generation as the HTTP transport. Sends the
+  captured open frame `{type:"open",streamId:<uuid>,endpoint:"$events",
+  payload:{args:{}}}`, binds the first `$events` item
+  `{type:"ready",clientId,host}` (never invented), keeps the socket for the
+  Host lifetime (Ping→Pong via tungstenite), and runs in a background thread so
+  the blocking HTTP transport stays unchanged.
+- `DshSessionAdapter` now prefers live `waterfall` frames
+  (`user-questions/request`, `approval/request`): the frame keeps the Host's
+  `eventId`/`agentId`/`request` and is augmented with the bound generation
+  `clientId` before it reaches the existing HITL mapper. The journal
+  `session/page` poll stays as a cold path with `seen_native` dedupe.
+- Mux `error`/`end`/socket-drop clears `event_client_id`, records
+  `event_mux_error()`, and keeps cards retryable with an explicit reply error.
+  A mux `cancel` (with `eventId`) withdraws the interaction: the not-yet-shown
+  frame is dropped, `take_withdrawn_native()` reports the id so the web layer
+  hides the card (`ApprovalWithdrawn` / `question.expired`), and any late
+  answer is refused explicitly — no decision is invented.
+- Answers still go over the already-correct HTTP
+  `POST /api/$events/result` body `{clientId,eventId,outcome}` on the same
+  Peer/cookie.
+- Tests: `mux.rs` classifies the captured frames (open/ready/waterfall/cancel/
+  error/end); `adapter.rs` runs a loopback mock Gateway (tungstenite) + mock
+  Host HTTP that require the `/connect` cookie, assert the ready `clientId` is
+  bound, and assert the captured `$events/result` args carry that `clientId` +
+  the waterfall `eventId`; the no-ready case fails explicitly and posts nothing.
+- Honest remaining limit: no automatic mux **reconnect** — a generation
+  error/end requires a fresh Host/`/connect` generation (binding is cleared).
+- Not run here: live E2E (supervisor runs it on the Mac mini); no heavy
+  `cargo test`/crates.io on this offline box (gates run on the mini).
 
 ## What changed
 

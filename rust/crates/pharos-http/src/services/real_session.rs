@@ -203,9 +203,12 @@ impl RealSessionService {
         let Some(lock) = self.live.as_ref() else {
             return Ok(0);
         };
-        let natives = {
+        let (natives, withdrawn) = {
             let service = lock.lock().map_err(|_| Self::lock_error())?;
-            service.take_native_questions().map_err(map_session_error)?
+            (
+                service.take_native_questions().map_err(map_session_error)?,
+                service.take_withdrawn_native().map_err(map_session_error)?,
+            )
         };
         let mut announced = 0;
         for native in natives {
@@ -242,7 +245,52 @@ impl RealSessionService {
             self.events.publish(event);
             announced += 1;
         }
+        // A Host can withdraw an interaction it already asked for (dsh forwards
+        // `$events` `cancel` when the turn moves on) without any human decision:
+        // hide the card and drop the answerable native frame. Never synthesize a
+        // resolution. The provider's own id is matched against the raw native
+        // correlation (`native_id` or the `eventId` in the payload).
+        for native_id in withdrawn {
+            self.withdraw_native_interaction(&native_id)?;
+        }
         Ok(announced)
+    }
+
+    /// Remove withdrawn native interactions from the answerable set and tell the
+    /// UI to hide them. Never synthesizes a resolution.
+    fn withdraw_native_interaction(&self, native_id: &str) -> Result<(), PharosApiError> {
+        let removed: Vec<(String, PendingNative)> = {
+            let mut pending = self.native_pending.lock().map_err(|_| Self::lock_error())?;
+            let keys: Vec<String> = pending
+                .iter()
+                .filter(|(_, entry)| {
+                    entry.native.native_id.as_str() == Some(native_id)
+                        || entry
+                            .native
+                            .payload
+                            .get("eventId")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(native_id)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|id| pending.remove(&id).map(|entry| (id, entry)))
+                .collect()
+        };
+        for (id, entry) in removed {
+            let event = match entry.family {
+                PendingFamily::Approval { .. } => {
+                    ClientEvent::ApprovalWithdrawn { approval_id: id }
+                }
+                PendingFamily::Question { .. } => ClientEvent::QuestionExpired {
+                    request_id: id,
+                    reason: "the Host cancelled the request".to_owned(),
+                },
+            };
+            self.events.publish(event);
+        }
+        Ok(())
     }
 
     /// Background poller for deferred provider interactions. Returns `None`

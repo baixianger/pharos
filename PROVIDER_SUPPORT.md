@@ -99,7 +99,7 @@ supervisor runs E2E on the Mac mini.
 | Provider / transport | Questions | Approvals | Unit-tested | Live-verified |
 |---|---|---|---|---|
 | Codex app-server (JSON-RPC stdio) | yes: single/free/secret/batch | yes: accept/decline (`on-request` default) | yes | no (mini) |
-| dsh web Host (`$events/result`) | yes: single/multi/free/form | yes: allowed-once/reject/cancel | yes | no (mini; needs the `$events` `clientId`) |
+| dsh web Host (`$events/result` + real `$events` mux) | yes: single/multi/free/form | yes: allowed-once/reject/cancel | yes | no (mini; the mux now binds the ready-frame `clientId`) |
 | Cursor ACP (`agent acp`) | yes: single/multi, option ids, skip/cancel | yes: permission option ids + create_plan | yes (mapper + transport seam) | no (mini) |
 | Cursor argv (`agent --print`) | no (transport has no channel) | no | yes (evidence) | n/a |
 | Claude Code (CLI control protocol) | yes: single/multi/free, comma-joined | yes: allow/deny `PermissionResult` | yes (wire shape + adapter seam) | no (mini; no `claude` CLI installed) |
@@ -127,7 +127,7 @@ have separate stores, endpoints and event families and may be pending at once.
 - Tests: `pharos-hitl::provider_questions::codex_*`, `..._secret_*`,
   `codex_hitl` glue.
 
-### DeepSeek Harness (dsh) — `pharos-adapter-dsh` (HTTP RPC to `dsh web`) — **yes, unit-tested**
+### DeepSeek Harness (dsh) — `pharos-adapter-dsh` (HTTP RPC + real `$events` mux WebSocket) — **yes, unit-tested**
 - Inbound shapes understood (real captures, 2026-11-12): raw forwarded
   `$events` item (`{type:"item",value:{type:"waterfall",event,eventId,agentId,
   request}}`), journal record (`{type:"event",event:{...}}`), bare waterfall
@@ -144,11 +144,21 @@ have separate stores, endpoints and event families and may be pending at once.
 - dsh cannot express allow-always over the protocol: capability flag is `false`,
   so the card hides that button and `allowedAlways` is never sent.
 - Correlation sources: the authoritative `clientId` is the `$events` stream
-  opening `ready` frame (`{type:"ready",clientId,host}`); the current HTTP-only
-  transport cannot open that WebSocket, so it accepts a bound clientId
-  (`observe_event_frame` / `bind_event_client_id`) and otherwise fails
-  explicitly (card stays retryable). Journal records sometimes carry
-  `clientId`/`context.clientId` and are merged when present — never invented.
+  opening `ready` frame (`{type:"ready",clientId,host}`). The adapter opens
+  `ws://127.0.0.1:{port}/api/remote.mux` with the **same** `/connect` cookie
+  (same Peer generation), sends the captured open frame
+  (`{type:"open",streamId:<uuid>,endpoint:"$events",payload:{args:{}}}`, one
+  socket for the Host lifetime, Ping→Pong handled by tungstenite), binds the
+  ready-frame id, and prefers live (blocking, background-thread) `waterfall`
+  frames (`user-questions/request`, `approval/request`) which it augments with
+  that bound `clientId` + the real `eventId`/`agentId`. It never invents an id:
+  if the mux/ready frame is unavailable the reply fails explicitly (card stays
+  retryable); journal records carrying `clientId`/`context.clientId` remain the
+  cold-path fallback.
+- A mux `{type:"error"}` / `{type:"end"}` / socket drop clears the bound
+  generation and surfaces the reason. A withdrawn interaction (mux `cancel`
+  carrying `eventId`) removes the pending card (`ApprovalWithdrawn` /
+  `question.expired`) and is never answered with an invented decision.
 
 ### Cursor — two transports, **not one provider-level "no"**
 - **ACP** (`agent acp`, JSON-RPC stdio): `cursor/ask_question` (blocking,
@@ -208,16 +218,18 @@ have separate stores, endpoints and event families and may be pending at once.
    on both durable record families; an approval/question reply carries
    `nativeId`/method/thread/turn/item, ACP `optionId`, or dsh
    `eventId`/`clientId`/`callId`. A migrated v1 record is `Provider::Legacy`
-   and `answerable: false` (never re-emitted). Remaining honest gap: the
-   HTTP-only dsh transport cannot open the `$events` WebSocket that supplies the
-   authoritative `clientId`; when neither the journal record nor a bound
-   `ready` frame provides it, the adapter returns an explicit error and the card
-   stays retryable (the exact captured frame shapes and the `$events/result`
-   body are unit-tested).
+   and `answerable: false` (never re-emitted). The dsh `$events` mux is now a
+   real blocking WebSocket client (`pharos-adapter-dsh/src/mux.rs`), so the
+   ready-frame `clientId` is bound live; when the generation is unavailable the
+   adapter returns an explicit error and the card stays retryable (the exact
+   captured frame shapes and the `$events/result` body are unit-tested against a
+   loopback Gateway mock). Remaining honest limit: **reconnect** — an error/end
+   clears the binding and the socket is not re-opened automatically.
 3. **Amendments** are preserved in the request `params` and sent back unmodified
    for providers that accept the mapped accept/deny reply, but there is no typed
    `Amendment` in the decision yet.
-4. **Live verification**: dsh answers depend on the Host exposing `clientId`;
+4. **Live verification**: dsh answers now use the real `$events` mux binding
+   (unit-tested against a loopback Gateway mock; live gate still on the mini);
    Codex web approval frames now default to `approvalPolicy = on-request`
    (unit-tested); Cursor ACP / Claude / agy adapters are wired into the web
    binary (unit-tested at the mapper/transport seam; live gate still on mini).
@@ -247,6 +259,15 @@ have separate stores, endpoints and event families and may be pending at once.
 - `pharos-http/src/router.rs` — resolved snapshot exposes answers but never a
   secret; replay idempotence.
 - `pharos-adapter-dsh/src/history.rs` — journal → question/approval frames.
+- `pharos-adapter-dsh/src/mux.rs` — real Gateway mux client: captured open
+  frame, ready/waterfall/cancel/error/end classification, foreign-stream/emit
+  ignored.
+- `pharos-adapter-dsh/src/adapter.rs` — loopback mock Host: the mux requires
+  the same `/connect` cookie, the ready `clientId` is bound, the answer's HTTP
+  `$events/result` args carry that id + the waterfall `eventId`, and a missing
+  ready frame fails explicitly without inventing an id or posting.
+- `pharos-http/src/services/real_session.rs` — withdrawn native ids hide the
+  pending card without a synthesized decision.
 - `pharos-adapter-agy/src/agy.rs` — permission frame surfaced; elicitation gated.
 - `pharos-adapter-cursor/src/cursor.rs` — argv transport has no channel.
 - `pharos-http/src/services/real_session.rs` — drain/normalize + real-channel

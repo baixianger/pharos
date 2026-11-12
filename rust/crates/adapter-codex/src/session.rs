@@ -130,6 +130,16 @@ pub trait SessionAdapter: Send {
         Vec::new()
     }
 
+    /// Provider-native interactions the Host **withdrew** since the last poll
+    /// (e.g. a dsh `$events` `cancel`), as the provider's own correlation ids.
+    ///
+    /// The web layer hides the corresponding pending card; a withdrawal is never
+    /// mapped onto an answer or a decision. Default: the provider cannot
+    /// withdraw an interaction once it asked.
+    fn take_withdrawn_native(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Deliver a normalized-and-mapped reply on the provider's real channel.
     ///
     /// Default: explicit unsupported error — an adapter must never pretend it

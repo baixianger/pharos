@@ -58,6 +58,12 @@ pub trait SessionService: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Provider-native interaction ids the Host withdrew since the last poll.
+    /// Default: none.
+    fn take_withdrawn_native(&self) -> Result<Vec<String>, SessionError> {
+        Ok(Vec::new())
+    }
+
     /// Deliver a normalized answer on the provider's real channel. Default:
     /// explicit unsupported error (never a fabricated success).
     fn respond_native_question(
@@ -346,6 +352,14 @@ impl SessionService for AdapterSessionService {
             .lock()
             .map_err(|_| SessionError::new("adapter lock"))?;
         Ok(adapter.take_native_questions())
+    }
+
+    fn take_withdrawn_native(&self) -> Result<Vec<String>, SessionError> {
+        let mut adapter = self
+            .adapter
+            .lock()
+            .map_err(|_| SessionError::new("adapter lock"))?;
+        Ok(adapter.take_withdrawn_native())
     }
 
     fn respond_native_question(

@@ -2,6 +2,7 @@
 
 use crate::history::{TurnRecord, parse_turns};
 use crate::host::{DshHost, DshHostConfig};
+use crate::mux::{DshEventMux, MuxEvent};
 use crate::transport::DshHttpTransport;
 use pharos_api::{AdapterManifest, NativeQuestionRequest};
 use pharos_codex_adapter::{
@@ -31,7 +32,8 @@ pub fn msg_test_root() -> PathBuf {
 }
 
 pub struct DshSessionAdapter {
-    host: DshHost,
+    /// Managed Host process; `None` only in tests that speak to mock servers.
+    host: Option<DshHost>,
     transport: DshHttpTransport,
     /// Pharos session id → vendor dsh session id
     sessions: HashMap<String, String>,
@@ -43,25 +45,49 @@ pub struct DshSessionAdapter {
     /// dsh Web Gateway `$events` stream `clientId`, when a transport could
     /// observe the opening `ready` frame. Never invented.
     event_client_id: Option<String>,
+    /// Live Gateway mux WebSocket carrying the `$events` stream.
+    event_mux: Option<DshEventMux>,
+    /// Explicit reason the mux is unavailable or its generation ended; the
+    /// cards stay retryable and replies keep failing explicitly.
+    event_mux_error: Option<String>,
+    /// Live waterfall frames observed on the mux, awaiting the web poller.
+    pending_native: Vec<NativeQuestionRequest>,
+    /// `eventId`s the Host withdrew (`$events` cancel); never answered.
+    withdrawn_native: HashSet<String>,
+    /// Withdrawn ids not yet reported to the web layer (so its card can be
+    /// hidden). Draining this never re-enables answering.
+    withdrawn_native_queue: Vec<String>,
 }
 
 impl DshSessionAdapter {
     /// Start an isolated `dsh web` Host under `dsh_home` with workspace `workspace`.
+    ///
+    /// After `/connect` succeeds the adapter opens the Gateway mux WebSocket
+    /// with the *same* cookie and binds the `$events` ready-frame `clientId` for
+    /// the Host lifetime. A mux failure is recorded (and surfaced on every
+    /// answer attempt) instead of failing the whole Host or inventing an id.
     pub fn connect_isolated(dsh_home: &Path, workspace: &Path) -> Result<Self, AdapterError> {
         let host = DshHost::start(DshHostConfig {
             dsh_home: dsh_home.to_path_buf(),
             workspace: workspace.to_path_buf(),
             ..DshHostConfig::default()
         })?;
-        let transport = DshHttpTransport::new(host.port(), host.token())?;
+        let port = host.port();
+        let mut transport = DshHttpTransport::new(port, host.token())?;
+        let (event_mux, event_mux_error) = open_event_mux(&mut transport, port);
         Ok(Self {
-            host,
+            host: Some(host),
             transport,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             workspace_path: Some(workspace.display().to_string()),
             seen_native: HashSet::new(),
             event_client_id: None,
+            event_mux,
+            event_mux_error,
+            pending_native: Vec::new(),
+            withdrawn_native: HashSet::new(),
+            withdrawn_native_queue: Vec::new(),
         })
     }
 
@@ -70,7 +96,7 @@ impl DshSessionAdapter {
     pub fn observe_event_frame(&mut self, frame: &Value) -> bool {
         match crate::history::ready_client_id(frame) {
             Some(client_id) => {
-                self.event_client_id = Some(client_id);
+                self.bind_event_client_id(client_id);
                 true
             }
             None => false,
@@ -81,6 +107,113 @@ impl DshSessionAdapter {
     /// WebSocket `$events` ready frame). Never call with an invented id.
     pub fn bind_event_client_id(&mut self, client_id: impl Into<String>) {
         self.event_client_id = Some(client_id.into());
+        self.event_mux_error = None;
+    }
+
+    /// Explicit reason the live `$events` mux is unavailable or ended, if any.
+    /// Cards stay retryable while this is set.
+    pub fn event_mux_error(&self) -> Option<&str> {
+        self.event_mux_error.as_deref()
+    }
+
+    /// Test-only constructor: speak to loopback mock Host servers instead of
+    /// spawning `dsh web`. The mux uses the cookie the mock `/connect` returns,
+    /// exactly like the product path.
+    #[cfg(test)]
+    fn connect_mock(http_port: u16, token: &str, mux_port: u16) -> Result<Self, AdapterError> {
+        let mut transport = DshHttpTransport::new(http_port, token)?;
+        let (event_mux, event_mux_error) = open_event_mux(&mut transport, mux_port);
+        Ok(Self {
+            host: None,
+            transport,
+            sessions: HashMap::new(),
+            active_turns: HashMap::new(),
+            workspace_path: None,
+            seen_native: HashSet::new(),
+            event_client_id: None,
+            event_mux,
+            event_mux_error,
+            pending_native: Vec::new(),
+            withdrawn_native: HashSet::new(),
+            withdrawn_native_queue: Vec::new(),
+        })
+    }
+
+    /// Drain the mux without blocking: bind a ready generation, queue live
+    /// waterfall frames, withdraw cancelled interactions, and clear the binding
+    /// on error/end/close.
+    fn drain_event_mux(&mut self) {
+        let Some(mux) = self.event_mux.as_ref() else {
+            return;
+        };
+        let events = mux.try_events();
+        let mut socket_gone = false;
+        for event in events {
+            match event {
+                MuxEvent::Ready { client_id } => self.bind_event_client_id(client_id),
+                MuxEvent::Waterfall { value } => {
+                    if let Some(frame) = self.native_frame_from_waterfall(value) {
+                        let key = format!("{}|{}", frame.session_id, frame.native_id);
+                        if self.seen_native.insert(key) {
+                            self.pending_native.push(frame);
+                        }
+                    }
+                }
+                MuxEvent::Cancel { event_id } => self.withdraw_native(&event_id),
+                MuxEvent::StreamError { message } => {
+                    self.event_client_id = None;
+                    self.event_mux_error = Some(format!("dsh $events mux error: {message}"));
+                }
+                MuxEvent::StreamEnd => {
+                    self.event_client_id = None;
+                    self.event_mux_error = Some(
+                        "dsh $events stream ended; a new Host event-stream generation is required"
+                            .into(),
+                    );
+                }
+                MuxEvent::Closed { message } => {
+                    self.event_client_id = None;
+                    self.event_mux_error = Some(format!("dsh $events mux closed: {message}"));
+                    socket_gone = true;
+                }
+            }
+        }
+        if socket_gone {
+            // Dropping the mux closes the socket / joins the reader thread.
+            self.event_mux = None;
+        }
+    }
+
+    /// Turn one forwarded mux waterfall into the native frame the web layer
+    /// maps, attaching the bound generation `clientId` (never invented).
+    fn native_frame_from_waterfall(&self, value: Value) -> Option<NativeQuestionRequest> {
+        let session_id = value
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let mut value = value;
+        if let Some(client_id) = &self.event_client_id
+            && let Value::Object(map) = &mut value
+        {
+            map.insert("clientId".into(), Value::String(client_id.clone()));
+        }
+        let item = json!({ "type": "item", "value": value });
+        crate::history::native_question_frames(&[item], &session_id)
+            .into_iter()
+            .next()
+    }
+
+    /// Withdraw one interaction: drop it if not surfaced yet and refuse to
+    /// answer it later. No decision is synthesized.
+    fn withdraw_native(&mut self, event_id: &str) {
+        if self.withdrawn_native.insert(event_id.to_owned()) {
+            self.withdrawn_native_queue.push(event_id.to_owned());
+        }
+        self.pending_native.retain(|frame| {
+            frame.payload.get("eventId").and_then(Value::as_str) != Some(event_id)
+                && frame.native_id.as_str() != Some(event_id)
+        });
     }
 
     fn vendor_session(&self, session_id: &str) -> Result<String, AdapterError> {
@@ -169,7 +302,7 @@ impl SessionAdapter for DshSessionAdapter {
         &mut self,
         request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError> {
-        if !self.host.is_running() {
+        if !self.host.as_mut().is_some_and(DshHost::is_running) {
             return Err(AdapterError::new("DSH Host is not running"));
         }
         let workspace = if request.workspace_path.is_empty() {
@@ -271,6 +404,9 @@ impl SessionAdapter for DshSessionAdapter {
         let vendor = self.vendor_session(session_id)?;
         let deadline = Instant::now() + timeout;
         loop {
+            // Keep the generation binding and pending HITL frames fresh while a
+            // turn is being awaited.
+            self.drain_event_mux();
             if let Some(turn) = self.find_turn(&vendor, turn_id)?
                 && turn.status.is_terminal()
             {
@@ -298,14 +434,17 @@ impl SessionAdapter for DshSessionAdapter {
     }
 
     fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
-        // Newest journal page per live session is enough: questions/approvals
-        // are recent by construction and the web poller runs continuously.
+        // Live `$events` waterfall frames are authoritative for HITL: they carry
+        // the real eventId/agentId and the ready-frame clientId is attached.
+        self.drain_event_mux();
+        let mut frames = std::mem::take(&mut self.pending_native);
+        // Cold path: the journal occasionally carries the same interaction
+        // records; `seen_native` keeps it from duplicating a live frame.
         let sessions: Vec<(String, String)> = self
             .sessions
             .iter()
             .map(|(pharos_id, vendor)| (pharos_id.clone(), vendor.clone()))
             .collect();
-        let mut frames = Vec::new();
         for (pharos_id, vendor) in sessions {
             let Ok(page) = self.transport.session_page(&vendor, None) else {
                 continue;
@@ -336,29 +475,69 @@ impl SessionAdapter for DshSessionAdapter {
             .cloned()
             .or_else(|| Some(request.native_id.clone()))
             .filter(|id| !id.is_null());
+        if let Some(event_id) = event_id.as_ref().and_then(Value::as_str)
+            && self.withdrawn_native.contains(event_id)
+        {
+            return Err(AdapterError::new(format!(
+                "dsh question reply unavailable: the Host withdrew {event_id} on the `$events` \
+                 stream (`cancel`); refusing to invent a decision"
+            )));
+        }
         let client_id = request
             .payload
             .get("clientId")
             .cloned()
             .or_else(|| self.event_client_id.clone().map(Value::String));
         let (Some(event_id), Some(client_id)) = (event_id, client_id) else {
-            return Err(AdapterError::new(
+            let mux_detail = self
+                .event_mux_error
+                .as_deref()
+                .map(|error| format!("; {error}"))
+                .unwrap_or_default();
+            return Err(AdapterError::new(format!(
                 "dsh question reply unavailable: the Host did not expose eventId/clientId \
                  correlation for this request (the authoritative clientId is the `$events` \
-                 ready frame); refusing to fake delivery",
-            ));
+                 ready frame); refusing to fake delivery{mux_detail}"
+            )));
         };
         let body = dsh_event_result_body(&event_id, &client_id, &reply)?;
         self.transport.rpc("$events/result", body)?;
         Ok(())
     }
 
+    fn take_withdrawn_native(&mut self) -> Vec<String> {
+        self.drain_event_mux();
+        std::mem::take(&mut self.withdrawn_native_queue)
+    }
+
     fn close(&mut self) {
         self.sessions.clear();
         self.active_turns.clear();
         self.seen_native.clear();
+        self.pending_native.clear();
+        self.withdrawn_native.clear();
+        self.withdrawn_native_queue.clear();
         self.event_client_id = None;
-        self.host.stop();
+        // Dropping the mux closes the socket and joins the reader thread.
+        self.event_mux = None;
+        if let Some(mut host) = self.host.take() {
+            host.stop();
+        }
+    }
+}
+
+/// Open the Gateway mux with the `/connect` cookie (same Peer generation) and
+/// record an explicit reason when it is unavailable.
+pub(crate) fn open_event_mux(
+    transport: &mut DshHttpTransport,
+    port: u16,
+) -> (Option<DshEventMux>, Option<String>) {
+    match transport.ensure_cookie() {
+        Ok(cookie) => match DshEventMux::connect(port, &cookie) {
+            Ok(mux) => (Some(mux), None),
+            Err(error) => (None, Some(format!("dsh $events mux unavailable: {error}"))),
+        },
+        Err(error) => (None, Some(format!("dsh $events mux unavailable: {error}"))),
     }
 }
 
@@ -549,5 +728,223 @@ mod tests {
             assert_eq!(result.state, DeliveryState::Failed);
             assert_eq!(result.assistant_text, None);
         }
+    }
+
+    use crate::REMOTE_STREAM_MUX_PATH;
+    use crate::test_support::{
+        AGENT_ID, MockMuxScript, PEER_COOKIE, READY_CLIENT_ID, WATERFALL_EVENT_ID, mock_http_host,
+        mock_mux_host, recv_within,
+    };
+
+    /// Poll the adapter the way the web poller does until a live `$events`
+    /// waterfall frame is surfaced.
+    fn wait_for_native_frames(adapter: &mut DshSessionAdapter) -> Vec<NativeQuestionRequest> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let frames = adapter.take_native_questions();
+            if !frames.is_empty() {
+                return frames;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for a live $events waterfall frame"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn adapter_binds_the_ready_client_id_and_posts_it_with_the_waterfall_event_id() {
+        let (http_port, http_rx, _http_handle) = mock_http_host();
+        let (mux_port, mux_rx, _mux_handle) = mock_mux_host(MockMuxScript {
+            ready: true,
+            waterfall: true,
+            require_cookie: true,
+            ..MockMuxScript::default()
+        });
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port)
+            .expect("adapter over mock Host");
+
+        // The mux upgrade carried the same /connect cookie, and its open frame
+        // is the exact captured `$events` shape.
+        let handshake = recv_within(&mux_rx, "mux handshake");
+        assert_eq!(handshake["path"], REMOTE_STREAM_MUX_PATH);
+        assert_eq!(handshake["cookie"], PEER_COOKIE);
+        let opened = recv_within(&mux_rx, "mux open frame");
+        let open = &opened["open"];
+        assert_eq!(open["type"], "open");
+        assert_eq!(open["endpoint"], "$events");
+        assert_eq!(open["payload"]["args"], json!({}));
+        let stream_id = open["streamId"].as_str().expect("streamId");
+        assert!(
+            uuid::Uuid::parse_str(stream_id).is_ok(),
+            "streamId is a uuid"
+        );
+
+        // The ready frame binds the generation id and the waterfall frame keeps
+        // its real eventId/agentId; the bound clientId is attached, not invented.
+        let frames = wait_for_native_frames(&mut adapter);
+        assert_eq!(frames.len(), 1);
+        let frame = &frames[0];
+        assert_eq!(frame.session_id, AGENT_ID);
+        assert_eq!(frame.payload["eventId"], WATERFALL_EVENT_ID);
+        assert_eq!(frame.payload["clientId"], READY_CLIENT_ID);
+        assert_eq!(frame.payload["questions"][0]["id"], "config_format");
+
+        // The answer still goes over HTTP `$events/result`, carrying that same
+        // generation clientId + the waterfall eventId.
+        adapter
+            .respond_native_question(
+                frame,
+                json!({"result": {"answers": [
+                    {"id": "config_format", "selected": ["json (Recommended)"]}
+                ]}}),
+            )
+            .expect("answer posted on the real $events/result channel");
+        let captured = recv_within(&http_rx, "$events/result HTTP capture");
+        assert!(
+            captured.starts_with("/api/$events/result "),
+            "unexpected HTTP capture: {captured}"
+        );
+        let body: Value = serde_json::from_str(captured.split_once(' ').expect("path + body").1)
+            .expect("$events/result body json");
+        assert_eq!(body["method"], "$events/result");
+        let args = &body["payload"]["args"];
+        assert_eq!(args["clientId"], READY_CLIENT_ID);
+        assert_eq!(args["eventId"], WATERFALL_EVENT_ID);
+        assert_eq!(args["outcome"]["kind"], "result");
+        assert_eq!(
+            args["outcome"]["value"]["answers"][0]["id"],
+            "config_format"
+        );
+    }
+
+    #[test]
+    fn adapter_without_a_ready_frame_refuses_explicitly_and_never_invents_a_client_id() {
+        let (http_port, http_rx, _http_handle) = mock_http_host();
+        let (mux_port, mux_rx, _mux_handle) = mock_mux_host(MockMuxScript {
+            ready: false,
+            waterfall: true,
+            require_cookie: true,
+            ..MockMuxScript::default()
+        });
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port)
+            .expect("adapter over mock Host");
+        let _handshake = recv_within(&mux_rx, "mux handshake");
+        let _opened = recv_within(&mux_rx, "mux open frame");
+
+        let frames = wait_for_native_frames(&mut adapter);
+        assert_eq!(frames.len(), 1);
+        let frame = &frames[0];
+        assert!(
+            frame.payload.get("clientId").is_none(),
+            "without a ready frame there is no authoritative clientId"
+        );
+        let error = adapter
+            .respond_native_question(frame, json!({"result": {"answers": []}}))
+            .expect_err("a reply without the ready-frame clientId must fail");
+        assert!(error.message.contains("clientId"), "{}", error.message);
+        assert!(
+            error.message.contains("refusing to fake delivery"),
+            "{}",
+            error.message
+        );
+        assert!(
+            http_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "no $events/result may be posted without a real clientId"
+        );
+    }
+
+    #[test]
+    fn mux_stream_error_clears_the_generation_and_is_surfaced_explicitly() {
+        let (http_port, _http_rx, _http_handle) = mock_http_host();
+        let (mux_port, mux_rx, _mux_handle) = mock_mux_host(MockMuxScript {
+            ready: true,
+            waterfall: true,
+            stream_error: true,
+            cancel_event_id: None,
+            require_cookie: true,
+        });
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port)
+            .expect("adapter over mock Host");
+        let _handshake = recv_within(&mux_rx, "mux handshake");
+        let _opened = recv_within(&mux_rx, "mux open frame");
+        let frames = wait_for_native_frames(&mut adapter);
+        assert_eq!(
+            frames.len(),
+            1,
+            "the waterfall observed before the error stays answerable"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let _ = adapter.take_native_questions();
+            if let Some(error) = adapter.event_mux_error() {
+                assert!(error.contains("event stream lost"), "{error}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "mux error was not surfaced");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn mux_cancel_withdraws_the_pending_interaction_without_a_decision() {
+        let (http_port, http_rx, _http_handle) = mock_http_host();
+        let (mux_port, mux_rx, _mux_handle) = mock_mux_host(MockMuxScript {
+            ready: true,
+            waterfall: true,
+            cancel_event_id: Some(WATERFALL_EVENT_ID),
+            require_cookie: true,
+            ..MockMuxScript::default()
+        });
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port)
+            .expect("adapter over mock Host");
+        let _handshake = recv_within(&mux_rx, "mux handshake");
+        let _opened = recv_within(&mux_rx, "mux open frame");
+
+        // The Host asked, then withdrew: the id is reported for card withdrawal
+        // (if the poller happened to surface the frame first the web layer hides
+        // it; the frame is never answerable after the cancel).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut surfaced = Vec::new();
+        let withdrawn = loop {
+            surfaced.extend(adapter.take_native_questions());
+            let withdrawn = adapter.take_withdrawn_native();
+            if !withdrawn.is_empty() {
+                break withdrawn;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the mux cancel was not reported for withdrawal"
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(withdrawn, vec![WATERFALL_EVENT_ID.to_owned()]);
+        assert!(surfaced.len() <= 1);
+        for frame in &surfaced {
+            assert_eq!(frame.payload["eventId"], WATERFALL_EVENT_ID);
+        }
+
+        // A late answer is refused explicitly; no result is posted and no
+        // decision is invented.
+        let frame = NativeQuestionRequest {
+            native_id: json!(WATERFALL_EVENT_ID),
+            method: "user-questions/request".into(),
+            payload: json!({
+                "eventId": WATERFALL_EVENT_ID,
+                "clientId": READY_CLIENT_ID,
+                "questions": [],
+            }),
+            session_id: AGENT_ID.into(),
+        };
+        let error = adapter
+            .respond_native_question(&frame, json!({"result": {"answers": []}}))
+            .expect_err("a withdrawn interaction must not be answered");
+        assert!(error.message.contains("withdrew"), "{}", error.message);
+        assert!(
+            http_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "no $events/result may be posted for a withdrawn interaction"
+        );
     }
 }
