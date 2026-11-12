@@ -51,13 +51,12 @@ impl OffRuntimeClient {
 
 impl Drop for OffRuntimeClient {
     fn drop(&mut self) {
-        if let Some(client) = self.0.take() {
-            if let Ok(handle) = std::thread::Builder::new()
+        if let Some(client) = self.0.take()
+            && let Ok(handle) = std::thread::Builder::new()
                 .name("dsh-http-drop".into())
                 .spawn(move || drop(client))
-            {
-                let _ = handle.join();
-            }
+        {
+            let _ = handle.join();
         }
     }
 }
