@@ -727,10 +727,10 @@
       if (reset || changed("streamingText")) renderer.setLiveText(state.streamingText);
       if (reset || changed("reasoningText")) renderer.setReasoning(state.reasoningText, reset);
       if (reset || changed("tools")) renderer.setTools(state.tools, reset);
-      if (reset || changed("approval") || changed("answeredApprovals") || changed("hitlCapabilities") || changed("detail")) {
+      if (reset || changed("approval") || changed("answeredApprovals") || changed("question") || changed("answeredQuestions") || changed("hitlCapabilities") || changed("detail")) {
         const agent = state.detail?.agent;
         const capabilities = (state.hitlCapabilities ?? []).find(item => item && (item.provider === agent || item.provider === state.detail?.agentType));
-        renderer.setApproval(state.approval, state.answeredApprovals ?? [], capabilities ?? null);
+        renderer.setApproval(state.approval, state.answeredApprovals ?? [], capabilities ?? null, state.question ?? null, state.answeredQuestions ?? []);
       }
       if (reset || changed("goal") || changed("todos")) renderer.setProgress(state.goal, state.todos ?? [], reset);
       if (reset || changed("activity")) renderer.setRunning(state.activity === "working");

@@ -16,6 +16,7 @@ mod decision;
 mod error;
 mod pending;
 mod provider_questions;
+mod question_store;
 mod webhook;
 
 pub use approval_store::{
@@ -33,13 +34,21 @@ pub use error::HitlError;
 pub use pending::{
     HITL_TIMEOUT_SECS, HitlBridge, HitlDecision, HitlPending, HitlState, InstantClock, SystemClock,
 };
+pub use question_store::{
+    PendingQuestionStore, QUESTION_RESOLVED_RETENTION_SECS, QUESTION_STORE_VERSION,
+    QuestionPruneReport, QuestionRecordOutcome, QuestionRegistry, QuestionResolveOutcome,
+    QuestionStoreError, StoredQuestion, StoredQuestionState,
+    migrate_legacy_questionnaire_approvals, migrate_legacy_questionnaire_files,
+    question_request_from_legacy, validate_question_response,
+};
 pub use webhook::{
     NotifyResult, WebhookConfig, default_webhook_env_path, load_webhook_config, notify_hitl_request,
 };
 
 pub use pharos_api::{
-    NativeQuestionRequest, QuestionAnswerDisposition, QuestionInputKind, SECRET_ANSWER_PLACEHOLDER,
-    redact_questionnaire_answers,
+    NativeQuestionRequest, NativeRef, Provider, Question, QuestionAnswerDisposition,
+    QuestionInputKind, QuestionIntent, QuestionRequest, QuestionResponse,
+    SECRET_ANSWER_PLACEHOLDER, Transport, redact_question_answers, redact_questionnaire_answers,
 };
 pub use provider_questions::{
     MappedQuestion, QuestionProvider, cursor_argv_lacks_native_questions, is_simple_form,

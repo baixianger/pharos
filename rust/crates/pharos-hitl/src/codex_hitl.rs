@@ -11,7 +11,10 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest, QuestionAnswerDisposition};
+use pharos_api::{
+    ApprovalDecision, ApprovalKind, ApprovalRequest, NativeRef, Provider,
+    QuestionAnswerDisposition, QuestionRequest, Transport,
+};
 use pharos_codex_adapter::resolve::resolve_codex_executable;
 use serde_json::{Value, json};
 
@@ -20,14 +23,46 @@ use crate::error::HitlError;
 use crate::pending::HitlDecision;
 use crate::provider_questions::{QuestionProvider, map_inbound, map_outbound};
 
+/// One deferred Codex server request. Approvals and questions are separate
+/// domains (REPORT §4.1); the client keeps whichever family the frame was.
+#[derive(Debug, Clone)]
+pub enum PendingCodexRequest {
+    Approval(ApprovalRequest),
+    Question(QuestionRequest),
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingCodexApproval {
     /// JSON-RPC request id from Codex (answer with same id).
     pub rpc_id: Value,
     pub method: String,
-    pub approval: ApprovalRequest,
+    pub request: PendingCodexRequest,
     pub command: Option<String>,
     pub cwd: Option<String>,
+}
+
+impl PendingCodexApproval {
+    pub fn approval(&self) -> Option<&ApprovalRequest> {
+        match &self.request {
+            PendingCodexRequest::Approval(approval) => Some(approval),
+            PendingCodexRequest::Question(_) => None,
+        }
+    }
+
+    pub fn question(&self) -> Option<&QuestionRequest> {
+        match &self.request {
+            PendingCodexRequest::Question(question) => Some(question),
+            PendingCodexRequest::Approval(_) => None,
+        }
+    }
+
+    /// Stable id used by callers that only need a key (approval id or request id).
+    pub fn id(&self) -> &str {
+        match &self.request {
+            PendingCodexRequest::Approval(approval) => &approval.approval_id,
+            PendingCodexRequest::Question(question) => &question.request_id,
+        }
+    }
 }
 
 pub struct CodexHitlClient {
@@ -228,16 +263,15 @@ impl CodexHitlClient {
         decision: HitlDecision,
         answers: &[QuestionnaireAnswer],
     ) -> Result<(), HitlError> {
-        if let ApprovalKind::StructuredQuestionnaire { questions, .. } = &pending.approval.kind {
-            let questions = questions.clone();
+        if let PendingCodexRequest::Question(question) = &pending.request {
             let disposition = match decision {
                 HitlDecision::AllowedOnce => QuestionAnswerDisposition::Answered,
                 HitlDecision::Denied => QuestionAnswerDisposition::Cancelled,
             };
             let payload = map_outbound(
                 QuestionProvider::Codex,
-                Some(&pending.rpc_id),
-                &questions,
+                &question.native,
+                &question.questions,
                 answers,
                 disposition,
             );
@@ -401,7 +435,7 @@ impl CodexHitlClient {
                 self.pending_approvals.push_back(PendingCodexApproval {
                     rpc_id: rpc_id.clone(),
                     method: method.clone(),
-                    approval: mapped.request,
+                    request: PendingCodexRequest::Question(mapped.request),
                     command: None,
                     cwd: None,
                 });
@@ -437,9 +471,14 @@ impl CodexHitlClient {
             if let Some(c) = &cwd {
                 tool_params.insert("cwd".into(), Value::String(c.clone()));
             }
+            let mut native =
+                NativeRef::new(Provider::Codex, Transport::JsonRpcStdio, method.clone());
+            native.native_id = Some(rpc_id.clone());
+            native.thread_id = self.thread_id.clone();
             let approval = ApprovalRequest {
                 approval_id: approval_id.clone(),
                 session_id,
+                native,
                 kind: ApprovalKind::ToolPermission {
                     tool_name: tool_name.into(),
                     params: Value::Object(tool_params),
@@ -454,7 +493,7 @@ impl CodexHitlClient {
             self.pending_approvals.push_back(PendingCodexApproval {
                 rpc_id,
                 method,
-                approval,
+                request: PendingCodexRequest::Approval(approval),
                 command,
                 cwd,
             });

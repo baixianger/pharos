@@ -12,10 +12,23 @@ full live gates for Codex/dsh/Antigravity/Claude run on the Mac mini.
 
 ## Normalized contract (`pharos-api`)
 
-- **Questions** (separate from approvals): `ApprovalKind::StructuredQuestionnaire`
-  is the current transport shape; `QuestionOption` carries `options` (labels),
-  `option_details` (provider option **ids** + descriptions, e.g. Cursor ACP
-  `selectedOptionIds`), `is_multi_select`, `allows_free_text`, `is_secret`.
+- **Questions are a separate domain from approvals** (REPORT §4.1): dedicated
+  `QuestionRequest` / `Question` / `QuestionResponse` types in `pharos-api`,
+  their own durable store (`pending-questions.json`), events
+  (`question.requested` / `question.resolved` / `question.pending` /
+  `question.expired`) and resolve endpoint. `ApprovalKind::StructuredQuestionnaire`
+  is kept only to deserialize pre-split v1 records and is migrated on load into
+  the question store (migrated records have no native frame and are
+  `answerable: false`).
+- Each request carries a `NativeRef` with the exact provider correlation:
+  JSON-RPC `nativeId`/method/thread/turn/item (Codex), ACP `optionId` (Cursor
+  agy), dsh `eventId` + `clientId` + `callId`, SDK/Session ids. Nothing is
+  invented; a migrated record is `Provider::Legacy`.
+- `QuestionOption` remains the legacy/option metadata container: `options`
+  (labels), `option_details` (provider option **ids** + descriptions, e.g.
+  Cursor ACP `selectedOptionIds`), `is_multi_select`, `allows_free_text`,
+  `is_secret`; new `Question` carries `prompt`, `header`, `detail`, `options`,
+  `multi_select`, `allow_free_text`, `secret`, `required`.
   `QuestionInputKind` = `SingleChoice` / `MultiSelect` / `FreeText` / `Secret`;
   `questions.len() > 1` is a simple form (pager 1/n).
 - **Answer outcomes**: `QuestionAnswerDisposition` = `Answered` / `Skipped` /
@@ -33,21 +46,30 @@ full live gates for Codex/dsh/Antigravity/Claude run on the Mac mini.
   reply; persistence, web snapshots, idempotent replay, UI answered-state and
   logs only ever see `SECRET_ANSWER_PLACEHOLDER` (`redact_questionnaire_answers`).
 
-Answer path (no faked delivery):
+Two independent answer paths (no faked delivery):
 
 ```
 POST /api/v1/sessions/{id}/approval
   -> ApprovalService::resolve_with (validate, persist redacted)
   -> SessionService::resolve_approval_decision
-  -> RealSessionService: deferred NativeQuestionRequest + QuestionProvider
-  -> map_outbound / map_approval_outbound
+  -> map_approval_outbound
   -> SessionAdapter::respond_native_question -> REAL vendor channel
-  (dispatch failure reverts the durable decision; the card stays retryable)
+
+POST /api/v1/sessions/{id}/questions/{requestId}/resolve
+  -> QuestionService::resolve (validate, persist redacted, first-wins, 409/410)
+  -> SessionService::resolve_question_answer
+  -> map_outbound (QuestionRequest.native)
+  -> SessionAdapter::respond_native_question -> REAL vendor channel
+  (dispatch failure reverts the durable answer; the card stays retryable)
 ```
 
-Pending questions reach the UI as `GET /api/v1/approvals?state=pending` plus WS
-`ClientEvent::ApprovalRequired`; a per-adapter poller drains native frames.
-Answered state: `GET /api/v1/approvals?state=resolved` (secrets omitted).
+Pending interactions reach the UI via `GET /api/v1/sessions/{id}/interactions`
+(`{approvals, questions}`), the additive `GET /api/v1/questions?state=pending`,
+and WS `ClientEvent::ApprovalRequired` / `question.requested`. Both queues can
+be pending at once (separate store namespaces); each card is anchored
+independently. Answered state: `?state=resolved` on each family (secrets
+omitted). Question expiry uses the provider's `timeout_ms` when present; the
+45 minute HITL window is only a backstop.
 
 ## Capability matrix (flags)
 
@@ -133,16 +155,20 @@ questions keep `is_secret`).
 
 ## Remaining gaps (honest, not shipped as if done)
 
-1. **Separate question domain type/events/endpoints.** Questions still ride the
-   shared pending-interaction store and `ApprovalKind::StructuredQuestionnaire`
-   transport shape (events: `ApprovalRequired`/`ApprovalResolved`, endpoint
-   `/sessions/{id}/approval`). The report recommends a separate `Question*`
-   type, `question.requested/resolved` events and resolve endpoint with
-   provider-owned timeouts. The disposition vocabulary and skip/cancel semantics
-   are already carried; the physical split is the next contract step.
-2. **NativeRef** is not embedded on `ApprovalRequest`; correlation lives in the
-   adapter's `NativeQuestionRequest` (`native_id`/method/session) in-process. It
-   is not yet durable across a restart.
+1. ~~Separate question domain type/events/endpoints.~~ **Done (round 5).**
+   Questions have their own `QuestionRequest`/`Question`/`QuestionResponse`
+   types, `question.*` events, `POST .../questions/{requestId}/resolve` and
+   `GET .../interactions`; `ApprovalKind::StructuredQuestionnaire` is v1-only and
+   migrated on load into `pending-questions.json`. Approvals keep
+   `approval.*` events and `POST .../approval` unchanged.
+2. **NativeRef** is embedded on every `ApprovalRequest` and `QuestionRequest` and
+   on both durable record families; an approval/question reply carries
+   `nativeId`/method/thread/turn/item, ACP `optionId`, or dsh
+   `eventId`/`clientId`/`callId`. A migrated v1 record is `Provider::Legacy`
+   and `answerable: false` (never re-emitted). Remaining honest gap: dsh journal
+   records do not always expose `clientId` (the authoritative source is the
+   `$events` ready frame, which the current HTTP-only adapter cannot open); in
+   that case the adapter returns an explicit error and the card stays retryable.
 3. **Amendments** are preserved in the request `params` and sent back unmodified
    for providers that accept the mapped accept/deny reply, but there is no typed
    `Amendment` in the decision yet.
@@ -155,11 +181,18 @@ questions keep `is_secret`).
 
 ## Test map
 
-- `pharos-hitl/src/provider_questions.rs` — 13 mapper tests across five kinds,
-  Codex (no decision / no multi), dsh (form, skip/cancel), Cursor ACP (option
-  ids, skip/cancel, permission, create_plan), Cursor argv unsupported, Claude
-  (question-text keys, comma-joined multi), Agy gating, secret redaction,
-  capability flags, auto-detect cross-claim.
+- `pharos-hitl/src/provider_questions.rs` — mapper tests for the dedicated
+  question family: Codex (no decision / no multi), dsh (form, skip/cancel, real
+  forwarded `$events` envelope + ready-frame `clientId` correlation), Cursor ACP
+  (option ids, skip/cancel, permission, create_plan), Cursor argv unsupported,
+  Claude real `control_request` → `PermissionResult`, Agy gating, secret
+  redaction, capability flags, auto-detect cross-claim.
+- `pharos-hitl/src/question_store.rs` — reopen with `NativeRef`, first-wins,
+  revert-on-dispatch-failure, provider `timeout_ms` expiry, 45m backstop,
+  secret redaction on disk, v1 `StructuredQuestionnaire` migration.
+- `pharos-http/src/router.rs` — both families pending at once, question resolve
+  is not an approval decision, replay `409 alreadyResolved`, dispatch failure
+  revert; `src/services/question.rs` — first-wins in-memory snapshot.
 - `pharos-hitl/src/approval_store.rs` — secret answers redacted before
   persistence (memory + disk), resolved listing.
 - `pharos-hitl/src/decision.rs` — superset decisions serialize + offered gating.

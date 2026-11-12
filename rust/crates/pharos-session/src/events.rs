@@ -114,6 +114,7 @@ mod tests {
         let approval = ApprovalRequest {
             approval_id: approval_id.to_owned(),
             session_id: session_id.to_owned(),
+            native: Default::default(),
             kind: ApprovalKind::ToolPermission {
                 tool_name: "commandExecution".into(),
                 params: serde_json::json!({

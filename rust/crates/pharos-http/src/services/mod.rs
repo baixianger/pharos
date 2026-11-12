@@ -14,6 +14,7 @@ mod event_bus;
 pub mod fake;
 mod member_settings;
 mod persist;
+mod question;
 mod real;
 mod real_session;
 mod real_thread;
@@ -42,6 +43,10 @@ pub use member_settings::{
     MemberSettingsView, StoredAvatar,
 };
 pub use persist::{StoreError, decode_base64, encode_base64};
+pub use question::{
+    FileQuestionService, InMemoryQuestionService, QuestionListResponse, QuestionService,
+    QuestionView, ResolveQuestionRequest, ResolveQuestionResponse, SessionInteractionsResponse,
+};
 pub use real::{RealOptions, RealServiceError, SessionAdapterChoice, build_real_app_state};
 pub use real_session::RealSessionService;
 pub use real_thread::RealThreadService;

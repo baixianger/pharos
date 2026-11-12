@@ -92,6 +92,59 @@
     syncApproval();
     publish();
   }
+  // Questions are a separate family from approvals (separate endpoint, outcome
+  // vocabulary and durable store). They never go through ApprovalDecision.
+  function normalizeQuestion(question) {
+    return { ...question, questions: Array.isArray(question.questions) ? question.questions : [] };
+  }
+  function upsertQuestion(question) {
+    const normalized = normalizeQuestion(question);
+    const index = state.pendingQuestions.findIndex(item => item.requestId === normalized.requestId);
+    if (index === -1) state.pendingQuestions.push(normalized);
+    else state.pendingQuestions[index] = normalized;
+  }
+  function removeQuestion(requestId) {
+    state.pendingQuestions = state.pendingQuestions.filter(item => item.requestId !== requestId);
+  }
+  function pickQuestion() {
+    if (!state.selection) return null;
+    const pending = state.pendingQuestions.filter(item => item.sessionId === state.selection && item.answerable !== false);
+    pending.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    return pending[0] ?? null;
+  }
+  function syncQuestion() { state.question = pickQuestion(); }
+  async function loadQuestions() {
+    const snapshot = await request('/api/v1/questions?state=pending');
+    state.pendingQuestions = (Array.isArray(snapshot?.questions) ? snapshot.questions : []).map(normalizeQuestion);
+    if (Array.isArray(snapshot?.capabilities)) state.hitlCapabilities = snapshot.capabilities;
+    syncQuestion();
+    publish();
+  }
+  // Hydration for reload/reconnect: both queues in one call, each card anchored
+  // independently (an approval and a question may be pending at once).
+  async function loadInteractions() {
+    if (!state?.selection) {
+      state.pendingApprovals = [];
+      state.pendingQuestions = [];
+      syncApproval();
+      syncQuestion();
+      return;
+    }
+    try {
+      const snapshot = await request(`/api/v1/sessions/${enc(state.selection)}/interactions`);
+      state.pendingApprovals = (Array.isArray(snapshot?.approvals) ? snapshot.approvals : []).map(normalizeApproval);
+      state.pendingQuestions = (Array.isArray(snapshot?.questions) ? snapshot.questions : []).map(normalizeQuestion);
+      if (Array.isArray(snapshot?.capabilities)) state.hitlCapabilities = snapshot.capabilities;
+      syncApproval();
+      syncQuestion();
+    } catch {
+      // Older servers may not expose the combined hydration route: fall back to
+      // the two additive snapshots rather than hiding a pending interaction.
+      await loadApprovals().catch(() => {});
+      await loadQuestions().catch(() => {});
+    }
+    publish();
+  }
   // Answered history is additive: the server snapshot is authoritative on
   // reload, and a local redacted summary gives instant feedback on submit.
   // Secret values are never copied into this structure.
@@ -135,6 +188,16 @@
     } catch {
       // Answered history is additive. A failed fetch must not hide the pending
       // approval, so keep whatever redacted summaries we already showed.
+    }
+  }
+  async function loadAnsweredQuestions() {
+    if (!state?.selection) { state.answeredQuestions = []; return; }
+    try {
+      const snapshot = await request(`/api/v1/questions?state=resolved&sessionId=${enc(state.selection)}`);
+      state.answeredQuestions = (Array.isArray(snapshot?.questions) ? snapshot.questions : []).map(item => ({ ...item }));
+    } catch {
+      // Answered history is additive: a failed fetch must not hide the pending
+      // question, so keep whatever read-only summaries we already showed.
     }
   }
   // Member settings view -> the roster shape the workspace renders.
@@ -261,7 +324,8 @@
       projectHosts: selected?.trackedDevices || [], projectInventoryLoaded: !!selected?.relatedSessionIds,
       projectSessions: sessions.filter(s => selected?.relatedSessionIds?.includes(s.sessionId)) });
     syncApproval();
-    if (state.selection !== previousSelection) await loadAnswered();
+    syncQuestion();
+    if (state.selection !== previousSelection) { await loadInteractions(); await loadAnswered(); await loadAnsweredQuestions(); }
     syncAnswered();
     syncApproval();
     publish();
@@ -318,6 +382,62 @@
     await request(`/api/v1/${suffix}/${enc(payload.id)}/${endpoint}`, body);
     state.submissionResults = { [payload.id]: { requestID: payload.requestID, accepted: true } };
     await refresh();
+  }
+  // Build the question-family answers [{questionId, selected, text?}] from the
+  // {questionId: [values]} shape the card submits. Secret values stay in this
+  // request body only and are never copied into an answered summary.
+  function questionAnswers(question, payload) {
+    const values = payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
+    const result = [];
+    for (const item of Array.isArray(question?.questions) ? question.questions : []) {
+      const raw = Array.isArray(values[item.id]) ? values[item.id] : [];
+      if (!raw.length) continue;
+      const options = Array.isArray(item.options) ? item.options.map(option => option?.label ?? option?.id ?? option) : [];
+      const selected = [];
+      let text = '';
+      for (const value of raw) {
+        if (typeof value !== 'string' || !value) continue;
+        if (item.secret || !options.includes(value)) text = value;
+        else selected.push(value);
+      }
+      const answer = { questionId: item.id, selected };
+      if (text) answer.text = text;
+      result.push(answer);
+    }
+    return result;
+  }
+  async function resolveQuestion(payload) {
+    const question = (state.pendingQuestions ?? []).find(item => item.requestId === payload.requestId) ?? state.question;
+    if (!question?.requestId) return;
+    const outcomes = { allowed_once: 'accepted', allowed_session: 'accepted', allowed_always: 'accepted', skipped: 'skipped', cancelled: 'cancelled', rejected: 'cancelled' };
+    const outcome = outcomes[payload.choice] ?? 'accepted';
+    const answers = questionAnswers(question, payload);
+    const body = { outcome, answers, notes: payload.notes ?? null };
+    if (typeof crypto?.randomUUID === 'function') body.clientRequestId = crypto.randomUUID();
+    state.error = null;
+    // Optimistically remove the card; a failed dispatch restores it below.
+    removeQuestion(question.requestId);
+    syncQuestion();
+    publish();
+    try {
+      await request(`/api/v1/sessions/${enc(question.sessionId)}/questions/${enc(question.requestId)}/resolve`, body);
+      await loadAnsweredQuestions();
+      syncQuestion();
+      publish();
+      await refresh();
+    } catch (error) {
+      // 409 alreadyResolved means another tab answered first: the card is done.
+      if (error?.status === 409) {
+        await loadAnsweredQuestions().catch(() => {});
+        syncQuestion();
+        publish();
+        return;
+      }
+      // The delivery failed: keep the question answerable and retry.
+      upsertQuestion(question);
+      syncQuestion();
+      throw error;
+    }
   }
   async function resolveApproval(payload) {
     const decisions = { allowed_once: 'allowedOnce', allowed_session: 'allowedSession', allowed_always: 'allowedAlways', rejected: 'rejected', cancelled: 'cancelled', skipped: 'skipped' };
@@ -412,6 +532,7 @@
       else if (action === 'dismissError') { state.error = null; publish(); }
       else if (action === 'send') await sendMessage(payload);
       else if (action === 'resolveApproval') await resolveApproval(payload);
+      else if (action === 'resolveQuestion') await resolveQuestion(payload);
       else if (action === 'sessionConfig' || action === 'model' || action === 'mode') await updateConfiguration(action, payload);
       else if (action === 'bindThreadSession') await bindThreadSession(payload);
       else if (action === 'avatar' || action === 'resetAvatar') await updateIdentity(action, payload);
@@ -426,8 +547,9 @@
   }
   async function refreshLive() {
     try {
-      await loadApprovals();
+      await loadInteractions();
       await loadAnswered();
+      await loadAnsweredQuestions();
       await refresh();
     } catch (error) {
       state.error = error.message || String(error);
@@ -460,11 +582,22 @@
           upsertApproval(event.approval);
           syncApproval();
           publish();
-        } else if (event.eventType === 'approvalWithdrawn' || event.eventType === 'approvalResolved') {
+        } else if (event.eventType === 'approvalWithdrawn' || event.eventType === 'approvalResolved' || event.eventType === 'approval.expired') {
           removeApproval(event.approvalId);
           syncApproval();
           publish();
           if (event.eventType === 'approvalResolved') loadAnswered().catch(() => {}).then(publish);
+        } else if (event.eventType === 'question.requested' && event.request) {
+          upsertQuestion(event.request);
+          syncQuestion();
+          publish();
+        } else if (event.eventType === 'question.resolved' || event.eventType === 'question.expired') {
+          removeQuestion(event.requestId);
+          syncQuestion();
+          publish();
+          if (event.eventType === 'question.resolved') loadAnsweredQuestions().catch(() => {}).then(publish);
+        } else if (event.eventType === 'question.pending') {
+          loadQuestions().catch(() => {}).then(publish);
         }
       } catch { state.error = 'Invalid live event received'; publish(); }
       refresh().catch(error => { state.error = error.message; publish(); });
@@ -478,9 +611,10 @@
   }
   function start() {
     if (bridge || !document.getElementById('grok-ui-mockup')) return;
-    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], canBindThreadSession: false, threadBindingInFlight: false, error: null, submissionResults: {} };
+    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], canBindThreadSession: false, threadBindingInFlight: false, error: null, submissionResults: {} };
     publish();
     loadApprovals().catch(error => { state.error = error.message || String(error); publish(); });
+    loadQuestions().catch(error => { state.error = error.message || String(error); publish(); });
     loadIdentity().catch(error => { state.error = error.message || String(error); publish(); });
     refresh().catch(error => { state.error = error.message; publish(); });
     connect();

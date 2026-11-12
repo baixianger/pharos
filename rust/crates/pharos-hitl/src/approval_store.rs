@@ -536,6 +536,18 @@ impl<C: WallClock> PendingApprovalStore<C> {
         Ok(items)
     }
 
+    /// Every record (any state). Used once at startup for the v1 questionnaire
+    /// migration; never exposed to the browser.
+    pub fn all_records(&self) -> Result<Vec<StoredApproval>, ApprovalStoreError> {
+        let mut registry = self.lock();
+        let report = registry.prune()?;
+        let items = registry.entries();
+        if report.changed {
+            self.persist(&registry)?;
+        }
+        Ok(items)
+    }
+
     pub fn resolve(
         &self,
         approval_id: &str,
@@ -703,6 +715,8 @@ mod tests {
         ApprovalRequest {
             approval_id: id.to_string(),
             session_id: "session-1".to_string(),
+            native: Default::default(),
+            native: Default::default(),
             kind: ApprovalKind::ToolPermission {
                 tool_name: "shell".to_string(),
                 params: json!({ "command": "printf ok" }),
@@ -1133,6 +1147,8 @@ mod tests {
             .record(&ApprovalRequest {
                 approval_id: "secret-approval".into(),
                 session_id: "session-1".into(),
+                native: Default::default(),
+                native: Default::default(),
                 kind: ApprovalKind::StructuredQuestionnaire {
                     intent: "ask_user".into(),
                     questions: vec![QuestionOption {

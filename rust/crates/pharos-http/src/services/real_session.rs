@@ -17,14 +17,15 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use pharos_api::{
     ApprovalRequest, CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus,
-    NativeQuestionRequest, PharosApiError, ProjectSummary, ResolveApprovalRequest,
-    SendSessionMessageRequest, SessionProgress, SessionSummary, SteerSessionRequest,
+    NativeQuestionRequest, PharosApiError, ProjectSummary, QuestionAnswerDisposition,
+    QuestionRequest, QuestionResponse, ResolveApprovalRequest, SendSessionMessageRequest,
+    SessionProgress, SessionSummary, SteerSessionRequest,
 };
 use pharos_codex_adapter::SessionAdapter;
 use pharos_goals::GoalsStore;
 use pharos_hitl::{
-    QuestionAnswerDisposition, QuestionProvider, QuestionnaireAnswer, StoredDecision,
-    map_approval_inbound, map_approval_outbound, map_inbound, map_outbound,
+    QuestionProvider, QuestionnaireAnswer, StoredDecision, map_approval_inbound,
+    map_approval_outbound, map_inbound, map_outbound,
 };
 use pharos_protocol::AdapterKind;
 use pharos_session::{
@@ -65,25 +66,46 @@ pub struct RealSessionService {
 struct PendingNative {
     native: NativeQuestionRequest,
     provider: QuestionProvider,
-    /// `true` for a user question, `false` for a permission/approval frame.
-    question: bool,
-    /// Question metadata (ids, option ids) for the provider reply codec.
-    questions: Vec<pharos_api::QuestionOption>,
+    family: PendingFamily,
+}
+
+/// The two independent interaction families (REPORT §4.1).
+enum PendingFamily {
+    Approval { request: ApprovalRequest },
+    Question { request: QuestionRequest },
+}
+
+impl PendingFamily {
+    fn id(&self) -> &str {
+        match self {
+            Self::Approval { request } => &request.approval_id,
+            Self::Question { request } => &request.request_id,
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Self::Approval { request } => format!("a:{}", request.approval_id),
+            Self::Question { request } => format!("q:{}", request.request_id),
+        }
+    }
 }
 
 /// Normalize one adapter-native frame into the shared web contract.
 fn map_native_frame(
     agent_type: &str,
     native: &NativeQuestionRequest,
-) -> Option<(ApprovalRequest, QuestionProvider, bool)> {
+) -> Option<(PendingFamily, QuestionProvider)> {
     let provider = QuestionProvider::from_adapter_label(agent_type)?;
     // dsh frames carry an event name + payload; the JSON-RPC/ACP providers use
-    // method + params. Reconstruct the exact shape the mapper expects.
+    // method + params. Reconstruct the exact shape the mapper expects, and keep
+    // the raw payload so dsh correlation (`eventId`/`clientId`) survives.
     let message = if matches!(provider, QuestionProvider::Dsh) {
         serde_json::json!({
             "id": native.native_id,
             "event": native.method,
             "payload": native.payload,
+            "clientId": native.payload.get("clientId").cloned(),
         })
     } else {
         serde_json::json!({
@@ -93,10 +115,15 @@ fn map_native_frame(
         })
     };
     if let Some(mapped) = map_inbound(provider, &message, &native.session_id) {
-        return Some((mapped.request, provider, true));
+        return Some((
+            PendingFamily::Question {
+                request: mapped.request,
+            },
+            provider,
+        ));
     }
     map_approval_inbound(provider, &message, &native.session_id)
-        .map(|request| (request, provider, false))
+        .map(|request| (PendingFamily::Approval { request }, provider))
 }
 
 impl RealSessionService {
@@ -182,37 +209,37 @@ impl RealSessionService {
         };
         let mut announced = 0;
         for native in natives {
-            let Some((request, provider, question)) = map_native_frame(&self.agent_type, &native)
-            else {
+            let Some((family, provider)) = map_native_frame(&self.agent_type, &native) else {
                 continue;
             };
-            let approval_id = request.approval_id.clone();
+            let key = family.key();
             {
                 let mut seen = self.native_seen.lock().map_err(|_| Self::lock_error())?;
-                if !seen.insert(approval_id.clone()) {
+                if !seen.insert(key) {
                     continue;
                 }
             }
-            let questions = match &request.kind {
-                pharos_api::ApprovalKind::StructuredQuestionnaire { questions, .. } => {
-                    questions.clone()
-                }
-                pharos_api::ApprovalKind::ToolPermission { .. } => Vec::new(),
+            let event = match &family {
+                PendingFamily::Approval { request } => ClientEvent::ApprovalRequired {
+                    approval: request.clone(),
+                },
+                PendingFamily::Question { request } => ClientEvent::QuestionRequested {
+                    request: request.clone(),
+                },
             };
+            let id = family.id().to_owned();
             self.native_pending
                 .lock()
                 .map_err(|_| Self::lock_error())?
                 .insert(
-                    approval_id,
+                    id,
                     PendingNative {
                         native,
                         provider,
-                        question,
-                        questions,
+                        family,
                     },
                 );
-            self.events
-                .publish(ClientEvent::ApprovalRequired { approval: request });
+            self.events.publish(event);
             announced += 1;
         }
         Ok(announced)
@@ -446,7 +473,7 @@ impl SessionService for RealSessionService {
         if self.live.is_none() {
             return Err(no_adapter_error());
         }
-        // A deferred provider interaction: map the human answer back into the
+        // A deferred provider interaction: map the human decision back into the
         // provider's native reply and write it on the real channel. No faked
         // delivery: a failed write fails this call (the router then reverts the
         // durable decision so the approval stays retryable).
@@ -456,36 +483,33 @@ impl SessionService for RealSessionService {
             .map_err(|_| Self::lock_error())?
             .remove(approval_id);
         if let Some(pending) = pending {
-            let reply = if pending.question {
-                let disposition = match decision {
-                    StoredDecision::AllowedOnce
-                    | StoredDecision::AllowedSession
-                    | StoredDecision::AllowedAlways => QuestionAnswerDisposition::Answered,
-                    StoredDecision::Skipped => QuestionAnswerDisposition::Skipped,
-                    StoredDecision::Rejected | StoredDecision::Cancelled => {
-                        QuestionAnswerDisposition::Cancelled
-                    }
-                };
-                map_outbound(
-                    pending.provider,
-                    Some(&pending.native.native_id),
-                    &pending.questions,
-                    answers.unwrap_or(&[]),
-                    disposition,
-                )
-            } else {
-                map_approval_outbound(
-                    pending.provider,
-                    Some(&pending.native.native_id),
-                    matches!(
-                        decision,
-                        StoredDecision::AllowedOnce
-                            | StoredDecision::AllowedSession
-                            | StoredDecision::AllowedAlways
+            let PendingFamily::Approval { request } = &pending.family else {
+                // Questions have their own endpoint and their own vocabulary.
+                self.native_pending
+                    .lock()
+                    .map_err(|_| Self::lock_error())?
+                    .insert(approval_id.to_string(), pending);
+                return Err(PharosApiError::InvalidRequest {
+                    message: format!(
+                        "{approval_id} is a question; use POST .../questions/{{requestId}}/resolve"
                     ),
-                    matches!(decision, StoredDecision::Cancelled),
-                )
+                });
             };
+            let reply = map_approval_outbound(
+                pending.provider,
+                request
+                    .native
+                    .native_id
+                    .as_ref()
+                    .or(Some(&pending.native.native_id)),
+                matches!(
+                    decision,
+                    StoredDecision::AllowedOnce
+                        | StoredDecision::AllowedSession
+                        | StoredDecision::AllowedAlways
+                ),
+                matches!(decision, StoredDecision::Cancelled),
+            );
             let sent = {
                 let lock = self.live.as_ref().expect("checked above");
                 let service = lock.lock().map_err(|_| Self::lock_error())?;
@@ -499,6 +523,7 @@ impl SessionService for RealSessionService {
                     .insert(approval_id.to_string(), pending);
                 return Err(map_session_error(error));
             }
+            let _ = answers;
             if let Some(api_decision) = decision.to_api() {
                 self.events.publish(ClientEvent::ApprovalResolved {
                     approval_id: approval_id.to_string(),
@@ -526,6 +551,70 @@ impl SessionService for RealSessionService {
                 ),
             )),
         }
+    }
+
+    async fn resolve_question_answer(
+        &self,
+        _session_id: &str,
+        request_id: &str,
+        response: &QuestionResponse,
+    ) -> Result<(), PharosApiError> {
+        if self.live.is_none() {
+            return Err(no_adapter_error());
+        }
+        let pending = self
+            .native_pending
+            .lock()
+            .map_err(|_| Self::lock_error())?
+            .remove(request_id);
+        let Some(pending) = pending else {
+            // The durable record may survive a restart, but the provider request
+            // is gone: never re-emit it. The record is marked unanswerable by the
+            // question service; this call fails explicitly.
+            return Err(PharosApiError::Conflict {
+                message: format!(
+                    "question {request_id} has no live provider request; retry is impossible"
+                ),
+            });
+        };
+        let PendingFamily::Question { request } = &pending.family else {
+            self.native_pending
+                .lock()
+                .map_err(|_| Self::lock_error())?
+                .insert(request_id.to_string(), pending);
+            return Err(PharosApiError::InvalidRequest {
+                message: format!("{request_id} is an approval; use POST .../approval"),
+            });
+        };
+        let reply = map_outbound(
+            pending.provider,
+            &request.native,
+            &request.questions,
+            &response.answers,
+            response.outcome,
+        );
+        let sent = {
+            let lock = self.live.as_ref().expect("checked above");
+            let service = lock.lock().map_err(|_| Self::lock_error())?;
+            service.respond_native_question(&pending.native, reply)
+        };
+        if let Err(error) = sent {
+            // Keep it pending so a retry can still deliver.
+            self.native_pending
+                .lock()
+                .map_err(|_| Self::lock_error())?
+                .insert(request_id.to_string(), pending);
+            return Err(map_session_error(error));
+        }
+        self.events.publish(ClientEvent::QuestionResolved {
+            request_id: request_id.to_string(),
+            outcome: response.outcome,
+            // The browser echo never carries a secret: the store only recorded a
+            // redacted copy and this event is built from the caller's response.
+            answers: Vec::new(),
+            notes: response.notes.clone(),
+        });
+        Ok(())
     }
 }
 
@@ -859,31 +948,33 @@ mod tests {
         let announced = service.drain_native_questions().expect("drain");
         assert_eq!(announced, 1);
         // start_session may publish SessionUpdated first; drain until the
-        // question itself lands on the bus.
-        let approval = loop {
+        // question itself lands on the bus as `question.requested`.
+        let question = loop {
             let event = subscriber.recv().await.expect("event");
             match event {
-                ClientEvent::ApprovalRequired { approval } => break approval,
+                ClientEvent::QuestionRequested { request } => break request,
                 ClientEvent::SessionUpdated { .. } => continue,
-                other => panic!("expected ApprovalRequired, got {other:?}"),
+                other => panic!("expected QuestionRequested, got {other:?}"),
             }
         };
-        assert_eq!(approval.approval_id, "rpc-9");
-        assert!(matches!(
-            approval.kind,
-            pharos_api::ApprovalKind::StructuredQuestionnaire { .. }
-        ));
+        assert_eq!(question.request_id, "rpc-9");
+        assert_eq!(question.questions[0].prompt, "Which env?");
+        assert_eq!(question.native.method, "item/tool/requestUserInput");
 
         service
-            .resolve_approval_decision(
+            .resolve_question_answer(
                 "live-session-1",
                 "rpc-9",
-                StoredDecision::AllowedOnce,
-                Some(&[QuestionnaireAnswer {
-                    question_id: "env".into(),
-                    selected: vec!["prod".into()],
-                    text: None,
-                }]),
+                &QuestionResponse {
+                    request_id: "rpc-9".into(),
+                    outcome: QuestionAnswerDisposition::Answered,
+                    answers: vec![QuestionnaireAnswer {
+                        question_id: "env".into(),
+                        selected: vec!["prod".into()],
+                        text: None,
+                    }],
+                    notes: None,
+                },
             )
             .await
             .expect("answer delivered");
@@ -896,11 +987,19 @@ mod tests {
                 "prod"
             );
         }
-        // Idempotent answers have no pending frame left: the second attempt
-        // falls back to the (unsupported) adapter decision path instead of
-        // re-sending a duplicate native reply.
+        // A replayed answer has no pending frame left: it fails explicitly
+        // instead of re-sending a duplicate native reply.
         let second = service
-            .resolve_approval_decision("live-session-1", "rpc-9", StoredDecision::Rejected, None)
+            .resolve_question_answer(
+                "live-session-1",
+                "rpc-9",
+                &QuestionResponse {
+                    request_id: "rpc-9".into(),
+                    outcome: QuestionAnswerDisposition::Cancelled,
+                    answers: Vec::new(),
+                    notes: None,
+                },
+            )
             .await;
         assert!(second.is_err());
         assert_eq!(replies.lock().unwrap().len(), 1);

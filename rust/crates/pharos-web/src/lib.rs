@@ -25,9 +25,9 @@ use std::sync::Arc;
 
 use axum::{Router, response::Redirect, routing::get};
 use pharos_http::services::{
-    AttachmentService, FileAttachmentService, FileMemberSettingsService, FileThreadBindingService,
-    MemberSettingsService, RealOptions, SessionAdapterChoice, THREAD_BINDINGS_FILE,
-    ThreadBindingService, build_real_app_state,
+    AttachmentService, FileAttachmentService, FileMemberSettingsService, FileQuestionService,
+    FileThreadBindingService, MemberSettingsService, RealOptions, SessionAdapterChoice,
+    THREAD_BINDINGS_FILE, ThreadBindingService, build_real_app_state,
 };
 use pharos_http::{
     AppState, ApprovalService, EventBus, FakeSessionService, FakeThreadService,
@@ -39,6 +39,8 @@ use tracing::{info, warn};
 
 /// Durable pending-approval store file name inside the Host data dir.
 pub const PENDING_APPROVALS_FILE: &str = "pending-approvals.json";
+/// Durable pending-question store file name (separate namespace, REPORT §4.1).
+pub const PENDING_QUESTIONS_FILE: &str = "pending-questions.json";
 
 pub mod auth;
 
@@ -181,6 +183,44 @@ fn open_approval_store(data_dir: &Path) -> Result<FileApprovalService, String> {
     Ok(approvals)
 }
 
+/// Open the durable pending-question store inside `data_dir` and migrate any
+/// pre-split v1 questionnaire approvals into it (REPORT §4.10 #3).
+fn open_question_store(data_dir: &Path) -> Result<FileQuestionService, String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|err| format!("create data dir {}: {err}", data_dir.display()))?;
+    let store_path = data_dir.join(PENDING_QUESTIONS_FILE);
+    let questions = FileQuestionService::open(&store_path).map_err(|err| {
+        format!(
+            "open pending question store {}: {err}",
+            store_path.display()
+        )
+    })?;
+    // One-shot migration from the pre-split `StructuredQuestionnaire` approval
+    // records. Idempotent; never invents a native frame (migrated records are
+    // marked unanswerable).
+    match pharos_hitl::migrate_legacy_questionnaire_files(
+        data_dir.join(PENDING_APPROVALS_FILE),
+        &store_path,
+    ) {
+        Ok(migrated) if migrated > 0 => info!(
+            migrated,
+            "migrated v1 StructuredQuestionnaire approvals into the question store"
+        ),
+        Ok(_) => {}
+        Err(err) => {
+            return Err(format!(
+                "migrate v1 questionnaire approvals under {}: {err}",
+                data_dir.display()
+            ));
+        }
+    }
+    info!(
+        store = %store_path.display(),
+        "pending questions persisted to disk"
+    );
+    Ok(questions)
+}
+
 /// Construct `AppState` with an explicit approval service + fake S1/S2 services.
 pub fn app_state_with_approvals(approvals: Arc<dyn ApprovalService>) -> AppState {
     let events = EventBus::new(64);
@@ -244,6 +284,7 @@ fn open_web_stores(
 /// routes persist is durable across restarts, exactly like the real mode.
 pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
     let approvals = open_approval_store(data_dir)?;
+    let questions = open_question_store(data_dir)?;
     let (bindings, members, attachments) = open_web_stores(data_dir)?;
     let events = EventBus::new(64);
     let threads = Arc::new(FakeThreadService::new(events.clone()));
@@ -253,6 +294,7 @@ pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
         sessions,
         events,
         Arc::new(approvals),
+        Arc::new(questions),
         bindings,
         members,
         attachments,
@@ -266,6 +308,7 @@ pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
 /// of the real S1/S2 services, not out of approval persistence).
 pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<AppState, String> {
     let approvals = open_approval_store(data_dir)?;
+    let questions = open_question_store(data_dir)?;
     let state = build_real_app_state(RealOptions::new(data_dir).with_session_adapter(adapter))
         .map_err(|error| {
             format!(
@@ -281,6 +324,7 @@ pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<
         state.sessions,
         state.events,
         Arc::new(approvals),
+        Arc::new(questions),
         state.bindings,
         state.members,
         state.attachments,
@@ -545,6 +589,7 @@ mod tests {
         pharos_api::ApprovalRequest {
             approval_id: id.to_string(),
             session_id: "session-1".to_string(),
+            native: Default::default(),
             kind: pharos_api::ApprovalKind::ToolPermission {
                 tool_name: "shell".to_string(),
                 params: serde_json::json!({ "command": "true" }),

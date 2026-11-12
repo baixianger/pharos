@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use crate::services::{
     ApprovalService, AttachmentService, EventBus, InMemoryApprovalService,
-    InMemoryAttachmentService, InMemoryMemberSettingsService, InMemoryThreadBindingService,
-    MemberSettingsService, SessionService, ThreadBindingService, ThreadService,
+    InMemoryAttachmentService, InMemoryMemberSettingsService, InMemoryQuestionService,
+    InMemoryThreadBindingService, MemberSettingsService, QuestionService, SessionService,
+    ThreadBindingService, ThreadService,
 };
 
 /// Application state mounted on every API route.
@@ -16,6 +17,9 @@ pub struct AppState {
     pub events: EventBus,
     /// Durable pending approvals snapshot (in-memory unless wired to a file).
     pub approvals: Arc<dyn ApprovalService>,
+    /// Durable pending questions snapshot (separate store namespace from
+    /// approvals so both families can be pending at once).
+    pub questions: Arc<dyn QuestionService>,
     /// Durable Thread ↔ session bindings (in-memory unless wired to a file).
     pub bindings: Arc<dyn ThreadBindingService>,
     /// Durable per-member settings / avatars (in-memory unless file-backed).
@@ -52,6 +56,7 @@ impl AppState {
             sessions,
             events,
             approvals,
+            Arc::new(InMemoryQuestionService::new()),
             Arc::new(InMemoryThreadBindingService::new()),
             Arc::new(InMemoryMemberSettingsService::new()),
             Arc::new(InMemoryAttachmentService::new()),
@@ -65,6 +70,7 @@ impl AppState {
         sessions: Arc<dyn SessionService>,
         events: EventBus,
         approvals: Arc<dyn ApprovalService>,
+        questions: Arc<dyn QuestionService>,
         bindings: Arc<dyn ThreadBindingService>,
         members: Arc<dyn MemberSettingsService>,
         attachments: Arc<dyn AttachmentService>,
@@ -74,6 +80,7 @@ impl AppState {
             sessions,
             events,
             approvals,
+            questions,
             bindings,
             members,
             attachments,
@@ -89,6 +96,7 @@ impl AppState {
     pub fn spawn_approval_tap(&self) -> tokio::task::JoinHandle<()> {
         let mut subscriber = self.events.subscribe();
         let approvals = Arc::clone(&self.approvals);
+        let questions = Arc::clone(&self.questions);
         tokio::spawn(async move {
             loop {
                 match subscriber.recv().await {
@@ -98,6 +106,13 @@ impl AppState {
                                 ?error,
                                 event = ?event,
                                 "approval tap failed to persist approval event"
+                            );
+                        }
+                        if let Err(error) = questions.apply_event(&event).await {
+                            tracing::warn!(
+                                ?error,
+                                event = ?event,
+                                "question tap failed to persist question event"
                             );
                         }
                     }

@@ -24,9 +24,9 @@ use std::sync::Arc;
 
 use crate::services::{
     AttachmentService, EventBus, FileAttachmentService, FileMemberSettingsService,
-    FileThreadBindingService, InMemoryApprovalService, MemberSettingsService, RealSessionService,
-    RealThreadService, SessionService, StoreError, THREAD_BINDINGS_FILE, ThreadBindingService,
-    ThreadService,
+    FileThreadBindingService, InMemoryApprovalService, InMemoryQuestionService,
+    MemberSettingsService, RealSessionService, RealThreadService, SessionService, StoreError,
+    THREAD_BINDINGS_FILE, ThreadBindingService, ThreadService,
 };
 use crate::state::AppState;
 
@@ -184,6 +184,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         // `pharos-web`'s real_app_state replaces this with the durable file
         // approval store; the HTTP crate itself stays data-dir agnostic here.
         Arc::new(InMemoryApprovalService::new()),
+        Arc::new(InMemoryQuestionService::new()),
         bindings,
         members,
         attachments,

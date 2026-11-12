@@ -42,6 +42,19 @@ pub mod routes {
     pub fn session_approval(id: &str) -> String {
         format!("{API_V1_PREFIX}/sessions/{id}/approval")
     }
+    /// Resolve one agent question (questions are a separate family from
+    /// approvals — REPORT §4.1/§4.6).
+    pub fn session_question_resolve(id: &str, request_id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/questions/{request_id}/resolve")
+    }
+    /// Page-load/reconnect hydration for both pending families.
+    pub fn session_interactions(id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/interactions")
+    }
+    /// Pending question snapshot (additive to `GET /api/v1/approvals`).
+    pub fn questions() -> String {
+        format!("{API_V1_PREFIX}/questions")
+    }
     pub fn session_progress(id: &str) -> String {
         format!("{API_V1_PREFIX}/sessions/{id}/progress")
     }
@@ -267,11 +280,150 @@ pub enum ApprovalKind {
     },
 }
 
+// ---------------------------------------------------------------------------
+// Native correlation (REPORT §4.2): every request carries the exact handle the
+// adapter needs to answer on the provider's real channel.
+// ---------------------------------------------------------------------------
+
+/// Wire family that must receive the native reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Provider {
+    Codex,
+    ClaudeCode,
+    Antigravity,
+    GeminiCli,
+    Dsh,
+    McpElicitation,
+    CursorAcp,
+    /// The argv `agent --print` transport: no request/reply channel.
+    CursorCli,
+    OpenCode,
+    /// A record migrated from a pre-split v1 store: no native frame exists, so
+    /// it is never dispatchable (`answerable: false`).
+    Legacy,
+}
+
+/// How the native reply travels. Recorded so the delivery layer never guesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Transport {
+    /// Codex app-server JSON-RPC stdio.
+    JsonRpcStdio,
+    /// Generic ACP stdio (Cursor `agent acp`, agy).
+    AcpStdio,
+    /// dsh in-process/Cordis waterfall answered over `$events/result`.
+    EventWaterfall,
+    /// dsh SDK runtime <-> host JSON-RPC.
+    JsonRpcSdk,
+    /// OpenCode HTTP/SSE.
+    HttpSse,
+    /// Claude Agent SDK `canUseTool` / CLI control-response callback.
+    ToolCallback,
+    /// CLI argv (no reply channel).
+    Argv,
+    /// Migrated v1 record with no native channel.
+    Legacy,
+}
+
+/// Exact native correlation for one deferred provider request.
+///
+/// `native_id` is the JSON-RPC id when the provider answers on the same id;
+/// `event_id`+`client_id` is the dsh Web Gateway waterfall correlation;
+/// `option_id` is the ACP permission option; `request_id`-style ids are carried
+/// in `native_id`. Everything optional is `skip_serializing_if` so the wire
+/// stays small and no field is invented.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeRef {
+    pub provider: Provider,
+    pub transport: Transport,
+    /// Exact native method / event / tool / route name.
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// dsh Web Gateway waterfall `eventId`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+    /// dsh Web Gateway `clientId` from the `$events` ready frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// ACP permission option id (Cursor/agy `session/request_permission`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    /// Opaque provider continuation token (MCP `requestState`, dsh timed
+    /// question `callId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+impl Default for NativeRef {
+    /// Placeholder for in-process fixtures / v1 store records with no captured
+    /// native frame. Never used to dispatch: the delivery layer checks
+    /// [`Provider::Legacy`] and fails closed.
+    fn default() -> Self {
+        Self::legacy("unknown")
+    }
+}
+
+impl NativeRef {
+    pub fn new(provider: Provider, transport: Transport, method: impl Into<String>) -> Self {
+        Self {
+            provider,
+            transport,
+            method: method.into(),
+            native_id: None,
+            session_id: None,
+            thread_id: None,
+            turn_id: None,
+            item_id: None,
+            call_id: None,
+            event_id: None,
+            client_id: None,
+            option_id: None,
+            state: None,
+        }
+    }
+
+    /// A record migrated from the pre-split v1 store: honestly unanswerable.
+    pub fn legacy(method: impl Into<String>) -> Self {
+        Self::new(Provider::Legacy, Transport::Legacy, method)
+    }
+
+    /// Stable string form of the best available correlation id.
+    pub fn correlation_string(&self) -> Option<String> {
+        self.native_id
+            .as_ref()
+            .map(|id| match id {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .or_else(|| self.event_id.clone())
+            .or_else(|| self.call_id.clone())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionOption {
     pub id: String,
     pub question: String,
+    /// Short chip/header label (Claude ≤12 chars, dsh `header`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// Markdown/plan body or explanation (dsh `detail`, Cursor plan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     pub options: Vec<String>,
     /// Option identity for providers whose answers reference option **ids**
     /// (Cursor ACP `selectedOptionIds`) rather than labels. `options` keeps the
@@ -346,6 +498,224 @@ impl QuestionOption {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Questions — a separate domain from approvals (REPORT §4.1/§4.3)
+// ---------------------------------------------------------------------------
+
+/// What kind of interaction the question batch is, so the UI can pick the
+/// right affordance without inventing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum QuestionIntent {
+    #[default]
+    Generic,
+    /// dsh plan-review; Cursor `cursor/create_plan`; Pharos plan mode.
+    PlanReview,
+    /// Gemini yesno / dsh approval-like confirm.
+    Confirm,
+    /// dsh `intent:"approval"`: fixed approve/reject/always actions.
+    ApprovalLike,
+}
+
+impl QuestionIntent {
+    /// Parse the free-form `intent` string carried by legacy/provider payloads.
+    pub fn parse(raw: &str) -> Self {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.contains("plan") {
+            Self::PlanReview
+        } else if lower.contains("confirm") || lower == "yesno" {
+            Self::Confirm
+        } else if lower.contains("approval") {
+            Self::ApprovalLike
+        } else {
+            Self::Generic
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Generic => "generic",
+            Self::PlanReview => "plan-review",
+            Self::Confirm => "confirm",
+            Self::ApprovalLike => "approval-like",
+        }
+    }
+}
+
+/// One question in a [`QuestionRequest`].
+///
+/// This is the dedicated question family shape. [`QuestionOption`] remains the
+/// v1/legacy record shape (readable, migrated on load) and the shared option
+/// metadata container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    /// Stable id echoed in the answer (`id = prompt` when the provider has no id;
+    /// Claude answers keyed by question text — the adapter owns that mapping).
+    pub id: String,
+    /// Full question text.
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// Markdown/plan body or explanation, never an option label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Selectable options, in display order. Empty for free-text questions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<QuestionOptionDetail>,
+    #[serde(default)]
+    pub multi_select: bool,
+    /// The UI may offer a free-text/Other input in addition to options.
+    #[serde(default)]
+    pub allow_free_text: bool,
+    /// Masked input. Only providers that truly expose a secret field set this.
+    #[serde(default)]
+    pub secret: bool,
+    /// A required question in an accepted batch must be present and non-empty.
+    #[serde(default = "default_true")]
+    pub required: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Question {
+    pub fn new(id: impl Into<String>, prompt: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            prompt: prompt.into(),
+            header: None,
+            detail: None,
+            options: Vec::new(),
+            multi_select: false,
+            allow_free_text: false,
+            secret: false,
+            required: true,
+        }
+    }
+
+    /// True when a masked secret value must never be persisted or echoed.
+    pub fn is_secret(&self) -> bool {
+        self.secret
+    }
+
+    /// Renderable kind (mirrors [`QuestionOption::input_kind`]).
+    pub fn input_kind(&self) -> QuestionInputKind {
+        if self.secret {
+            QuestionInputKind::Secret
+        } else if !self.options.is_empty() && self.multi_select {
+            QuestionInputKind::MultiSelect
+        } else if !self.options.is_empty() {
+            QuestionInputKind::SingleChoice
+        } else {
+            QuestionInputKind::FreeText
+        }
+    }
+}
+
+impl From<&QuestionOption> for Question {
+    fn from(option: &QuestionOption) -> Self {
+        let options = option.option_details.clone().unwrap_or_else(|| {
+            option
+                .options
+                .iter()
+                .map(|label| QuestionOptionDetail {
+                    id: label.clone(),
+                    label: label.clone(),
+                    description: None,
+                })
+                .collect()
+        });
+        Self {
+            id: option.id.clone(),
+            prompt: option.question.clone(),
+            header: option.header.clone(),
+            detail: option.detail.clone(),
+            options,
+            multi_select: option.is_multi_select,
+            allow_free_text: option.allows_free_text(),
+            secret: option.is_secret(),
+            required: true,
+        }
+    }
+}
+
+/// Normalized provider question batch. Every request carries a [`NativeRef`]
+/// so the reply can be delivered on the real channel or retried after a restart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionRequest {
+    pub request_id: String,
+    pub session_id: String,
+    pub native: NativeRef,
+    #[serde(default)]
+    pub intent: QuestionIntent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub questions: Vec<Question>,
+    /// Codex `isBlocking`; non-blocking questions may be answered later.
+    #[serde(default)]
+    pub is_blocking: bool,
+    /// Provider-declared foreground wait; absent = wait indefinitely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extensions: serde_json::Map<String, Value>,
+}
+
+impl QuestionRequest {
+    /// True when the request carries a native handle that can actually be
+    /// answered (a migrated v1 record cannot).
+    pub fn is_answerable(&self) -> bool {
+        self.native.provider != Provider::Legacy
+    }
+}
+
+/// What the UI submits for a question batch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionResponse {
+    pub request_id: String,
+    pub outcome: QuestionAnswerDisposition,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<QuestionnaireAnswer>,
+    /// Free-form overall reply ("The user responded: …").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+/// Redact secret answers of the dedicated question family. Mirrors
+/// [`redact_questionnaire_answers`] but reads the new [`Question`] metadata.
+pub fn redact_question_answers(
+    questions: &[Question],
+    answers: &[QuestionnaireAnswer],
+) -> Vec<QuestionnaireAnswer> {
+    answers
+        .iter()
+        .map(|answer| {
+            let secret = questions
+                .iter()
+                .find(|question| question.id == answer.question_id)
+                .map(Question::is_secret)
+                .unwrap_or(false);
+            if secret {
+                QuestionnaireAnswer {
+                    question_id: answer.question_id.clone(),
+                    selected: Vec::new(),
+                    text: answer
+                        .text
+                        .as_ref()
+                        .map(|_| SECRET_ANSWER_PLACEHOLDER.to_owned()),
+                }
+            } else {
+                answer.clone()
+            }
+        })
+        .collect()
+}
+
 /// One human answer to one question of a [`ApprovalKind::StructuredQuestionnaire`].
 ///
 /// The `text` value is the only place a free-text (possibly secret) answer can
@@ -371,8 +741,10 @@ pub struct QuestionnaireAnswer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum QuestionAnswerDisposition {
-    /// At least one answer was provided.
+    /// At least one answer was provided. `accepted` is accepted as an alias on
+    /// the resolve endpoint (REPORT §4.6 body example).
     #[default]
+    #[serde(alias = "accepted")]
     Answered,
     /// The human skipped the question(s) without denying them.
     Skipped,
@@ -447,6 +819,10 @@ pub struct NativeQuestionRequest {
 pub struct ApprovalRequest {
     pub approval_id: String,
     pub session_id: String,
+    /// Exact native correlation (method + JSON-RPC id / ACP option / dsh
+    /// eventId+clientId). Migrated v1 records use [`NativeRef::legacy`].
+    #[serde(default)]
+    pub native: NativeRef,
     pub kind: ApprovalKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_choices: Option<Vec<String>>,
@@ -599,6 +975,33 @@ pub enum ClientEvent {
     },
     #[serde(rename_all = "camelCase")]
     ApprovalWithdrawn { approval_id: String },
+    /// The provider/session went away before a decision: hide the card, never
+    /// invent a decision (REPORT §4.6).
+    #[serde(rename = "approval.expired", rename_all = "camelCase")]
+    ApprovalExpired { approval_id: String, reason: String },
+    /// Full normalized question batch (REPORT §4.6 dotted names).
+    #[serde(rename = "question.requested", rename_all = "camelCase")]
+    QuestionRequested { request: QuestionRequest },
+    #[serde(rename = "question.resolved", rename_all = "camelCase")]
+    QuestionResolved {
+        request_id: String,
+        outcome: QuestionAnswerDisposition,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<QuestionnaireAnswer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    /// A dsh timed question released the model; the card stays answerable.
+    #[serde(rename = "question.pending", rename_all = "camelCase")]
+    QuestionPending {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answerable_until_ms: Option<i64>,
+    },
+    #[serde(rename = "question.expired", rename_all = "camelCase")]
+    QuestionExpired { request_id: String, reason: String },
     #[serde(rename_all = "camelCase")]
     ThreadMessageReceived { thread_message: ThreadMessage },
     #[serde(rename_all = "camelCase")]
@@ -713,6 +1116,77 @@ mod tests {
                 .is_some()
         );
         assert_eq!(doc["info"]["version"], "0.1.0");
+    }
+
+    #[test]
+    fn question_events_use_dotted_serde_names() {
+        let request = QuestionRequest {
+            request_id: "q1".into(),
+            session_id: "s1".into(),
+            native: NativeRef::new(
+                Provider::Dsh,
+                Transport::EventWaterfall,
+                "user-questions/request",
+            ),
+            intent: QuestionIntent::Generic,
+            title: None,
+            questions: vec![Question::new("style", "Which style?")],
+            is_blocking: true,
+            timeout_ms: None,
+            created_at_ms: 1,
+            extensions: Default::default(),
+        };
+        let v = serde_json::to_value(ClientEvent::QuestionRequested {
+            request: request.clone(),
+        })
+        .unwrap();
+        assert_eq!(v["eventType"], "question.requested");
+        assert_eq!(v["request"]["questions"][0]["prompt"], "Which style?");
+        assert_eq!(v["request"]["native"]["provider"], "dsh");
+        assert_eq!(v["request"]["native"]["transport"], "event-waterfall");
+
+        let expired = serde_json::to_value(ClientEvent::QuestionExpired {
+            request_id: "q1".into(),
+            reason: "provider-gone".into(),
+        })
+        .unwrap();
+        assert_eq!(expired["eventType"], "question.expired");
+        let approval_expired = serde_json::to_value(ClientEvent::ApprovalExpired {
+            approval_id: "a1".into(),
+            reason: "timeout".into(),
+        })
+        .unwrap();
+        assert_eq!(approval_expired["eventType"], "approval.expired");
+    }
+
+    #[test]
+    fn question_outcome_accepts_accepted_alias() {
+        let outcome: QuestionAnswerDisposition = serde_json::from_str("\"accepted\"").unwrap();
+        assert_eq!(outcome, QuestionAnswerDisposition::Answered);
+        let answered: QuestionAnswerDisposition = serde_json::from_str("\"answered\"").unwrap();
+        assert_eq!(answered, QuestionAnswerDisposition::Answered);
+    }
+
+    #[test]
+    fn legacy_question_redaction_never_keeps_the_secret() {
+        let questions = vec![Question {
+            secret: true,
+            ..Question::new("api_key", "Token")
+        }];
+        let redacted = redact_question_answers(
+            &questions,
+            &[QuestionnaireAnswer {
+                question_id: "api_key".into(),
+                selected: vec![],
+                text: Some("dummy-secret".into()),
+            }],
+        );
+        assert_eq!(redacted[0].text.as_deref(), Some(SECRET_ANSWER_PLACEHOLDER));
+        assert!(
+            !serde_json::to_string(&redacted)
+                .unwrap()
+                .contains("dummy-secret")
+        );
     }
 
     #[test]

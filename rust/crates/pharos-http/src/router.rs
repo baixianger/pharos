@@ -10,6 +10,7 @@ use pharos_api::{
 
 use crate::approvals::{APPROVALS_ROUTE, list_approvals};
 use crate::error::{ApiError, ApiResult};
+use crate::questions::{QUESTIONS_ROUTE, list_questions, resolve_question, session_interactions};
 use crate::services::{
     CreateSessionRequest, CreateThreadRequest, ExtendedResolveApprovalResponse,
     ResolveApprovalDecisionRequest,
@@ -25,6 +26,15 @@ pub fn api_router(state: AppState) -> Router {
         .route(routes::OPENAPI, get(openapi))
         .route(routes::EVENTS_WS, get(events_ws_handler))
         .route(APPROVALS_ROUTE, get(list_approvals))
+        .route(QUESTIONS_ROUTE, get(list_questions))
+        .route(
+            "/api/v1/sessions/{id}/questions/{requestId}/resolve",
+            post(resolve_question),
+        )
+        .route(
+            "/api/v1/sessions/{id}/interactions",
+            get(session_interactions),
+        )
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
         .route("/api/v1/sessions/{id}", get(get_session))
         .route("/api/v1/sessions/{id}/history", get(session_history))
@@ -223,6 +233,43 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
                 "operationId": "sessionInventory",
                 "responses": {
                     "200": {"description": "Session inventory snapshot"}
+                }
+            }),
+        ),
+        (
+            "/api/v1/questions",
+            "get",
+            serde_json::json!({
+                "operationId": "listPendingQuestions",
+                "description": "Durable pending questions (separate family from approvals)",
+                "parameters": [
+                    {"name": "state", "in": "query", "required": false, "schema": {"type": "string", "enum": ["pending", "resolved"]}},
+                    {"name": "sessionId", "in": "query", "required": false, "schema": {"type": "string"}}
+                ],
+                "responses": {"200": {"description": "QuestionListResponse"}}
+            }),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/questions/{requestId}/resolve",
+            "post",
+            serde_json::json!({
+                "operationId": "resolveQuestion",
+                "responses": {
+                    "200": {"description": "ResolveQuestionResponse"},
+                    "400": {"description": "invalidRequest"},
+                    "409": {"description": "conflict (already resolved / expired / not answerable)"}
+                }
+            }),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/interactions",
+            "get",
+            serde_json::json!({
+                "operationId": "sessionInteractions",
+                "description": "Hydration for page load / reconnect: {approvals, questions}",
+                "responses": {
+                    "200": {"description": "SessionInteractionsResponse"},
+                    "404": {"description": "sessionNotFound"}
                 }
             }),
         ),
@@ -505,7 +552,10 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use http_body_util::BodyExt;
-    use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest, ClientEvent};
+    use pharos_api::{
+        ApprovalDecision, ApprovalKind, ApprovalRequest, ClientEvent, NativeRef, Provider,
+        Question, QuestionAnswerDisposition, QuestionRequest, Transport,
+    };
     use serde_json::json;
     use tempfile::TempDir;
     use tower::ServiceExt;
@@ -531,6 +581,7 @@ mod tests {
         ApprovalRequest {
             approval_id: approval_id.into(),
             session_id: session_id.into(),
+            native: Default::default(),
             kind: ApprovalKind::ToolPermission {
                 tool_name: "shell".into(),
                 params: json!({ "command": "printf PHAROS_HITL_OK" }),
@@ -643,6 +694,12 @@ mod tests {
             ("/health", "get"),
             ("/api/v1/events", "get"),
             ("/api/v1/approvals", "get"),
+            ("/api/v1/questions", "get"),
+            (
+                "/api/v1/sessions/{sessionId}/questions/{requestId}/resolve",
+                "post",
+            ),
+            ("/api/v1/sessions/{sessionId}/interactions", "get"),
             ("/api/v1/sessions", "get"),
             ("/api/v1/sessions", "post"),
             ("/api/v1/sessions/{sessionId}", "get"),
@@ -780,6 +837,7 @@ mod tests {
             .record(ApprovalRequest {
                 approval_id: "q1".into(),
                 session_id: "session-1".into(),
+                native: Default::default(),
                 kind: ApprovalKind::StructuredQuestionnaire {
                     intent: "form".into(),
                     questions: vec![
@@ -1123,5 +1181,115 @@ mod tests {
                 .starts_with("fake-session-")
         );
         assert_eq!(json["workspacePath"], "/tmp/pharos-fake-ws");
+    }
+    fn question_request(request_id: &str, session_id: &str) -> QuestionRequest {
+        QuestionRequest {
+            request_id: request_id.into(),
+            session_id: session_id.into(),
+            native: NativeRef::new(
+                Provider::Dsh,
+                Transport::EventWaterfall,
+                "user-questions/request",
+            ),
+            intent: pharos_api::QuestionIntent::Generic,
+            title: None,
+            questions: vec![Question {
+                options: vec![pharos_api::QuestionOptionDetail {
+                    id: "prod".into(),
+                    label: "prod".into(),
+                    description: None,
+                }],
+                ..Question::new("env", "Which env?")
+            }],
+            is_blocking: true,
+            timeout_ms: None,
+            created_at_ms: 1,
+            extensions: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn both_families_can_be_pending_and_question_resolve_is_separate() {
+        let dir = TempDir::new().expect("tempdir");
+        let state = fake_state(file_service(&dir));
+        state
+            .approvals
+            .record(approval("a1", "fake-session-1"))
+            .await
+            .expect("record approval");
+        state
+            .questions
+            .record(question_request("q1", "fake-session-1"))
+            .await
+            .expect("record question");
+        let app = api_router(state.clone());
+
+        let (status, json) = get(&app, "/api/v1/sessions/fake-session-1/interactions").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["approvals"].as_array().expect("approvals").len(), 1);
+        assert_eq!(json["questions"].as_array().expect("questions").len(), 1);
+        assert_eq!(json["questions"][0]["requestId"], "q1");
+        assert_eq!(json["questions"][0]["answerable"], true);
+
+        // A question answer never goes through the approval decision enum. The
+        // fake session service has no provider channel, so the dispatch fails
+        // and the answer is reverted; the approval family stays untouched.
+        let (status, json) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/questions/q1/resolve",
+            json!({
+                "outcome": "accepted",
+                "answers": [{"questionId": "env", "selected": ["prod"]}],
+                "clientRequestId": "00000000-0000-4000-8000-000000000001"
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "got {json}");
+        let (_, json) = get(&app, "/api/v1/approvals?state=pending").await;
+        assert_eq!(json["approvals"].as_array().expect("approvals").len(), 1);
+
+        // First-wins: an already-recorded answer is an explicit 409 replay.
+        state
+            .questions
+            .resolve("q1", QuestionAnswerDisposition::Skipped, None, None)
+            .await
+            .expect("resolve directly");
+        let (status, json) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/questions/q1/resolve",
+            json!({"outcome": "cancelled"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(json["error"]["code"], "alreadyResolved");
+    }
+
+    #[tokio::test]
+    async fn question_dispatch_failure_reverts_and_stays_answerable() {
+        let dir = TempDir::new().expect("tempdir");
+        let state = fake_state(file_service(&dir));
+        state
+            .questions
+            .record(question_request("q1", "fake-session-1"))
+            .await
+            .expect("record question");
+        let app = api_router(state);
+        // The fake session service has no provider question channel: the
+        // dispatch is an explicit unsupported error.
+        let (status, json) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/questions/q1/resolve",
+            json!({"outcome": "accepted", "answers": [{"questionId": "env", "selected": ["prod"]}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(json["error"]["code"], "unsupportedOperation");
+
+        // Failed dispatch must not consume the question; a retry can still run.
+        let (_, json) = get(&app, "/api/v1/questions?state=pending").await;
+        let questions = json["questions"].as_array().expect("questions");
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0]["state"], "pending");
+        assert_eq!(questions[0]["answerable"], true);
     }
 }

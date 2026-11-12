@@ -587,6 +587,7 @@ mod tests {
         ApprovalRequest {
             approval_id: id.into(),
             session_id: session.into(),
+            native: Default::default(),
             kind: ApprovalKind::ToolPermission {
                 tool_name: "shell".into(),
                 params: json!({ "command": "printf ok" }),

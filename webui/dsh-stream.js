@@ -285,13 +285,23 @@
 
   function optionDescription(question, option) {
     const label = optionLabel(option);
-    const detail = (question?.optionDetails ?? []).find(entry => entry && (entry.label === label || entry.id === label));
-    return (detail?.description ?? (option && typeof option === "object" ? option.description : "") ?? "").trim();
+    if (option && typeof option === "object" && option.description) return String(option.description).trim();
+    const details = Array.isArray(question?.options) ? question.options : (question?.optionDetails ?? []);
+    const detail = details.find(entry => entry && (entry.label === label || entry.id === label));
+    return (detail?.description ?? "").trim();
   }
 
   function dispatchAnswers(approval, choice, answers) {
     window.pharosTransport.dispatch("resolveApproval", {
       choice, approvalId: approval.approvalId, sessionId: approval.sessionId, answers
+    });
+  }
+
+  // Questions are a separate card family and hit their own endpoint/outcome
+  // vocabulary; an answer never becomes an ApprovalDecision.
+  function dispatchQuestionAnswers(request, choice, answers) {
+    window.pharosTransport.dispatch("resolveQuestion", {
+      choice, requestId: request.requestId, sessionId: request.sessionId, answers
     });
   }
 
@@ -321,7 +331,7 @@
     input.autocomplete = "new-password";
     input.spellcheck = false;
     input.setAttribute("autocapitalize", "off");
-    input.setAttribute("aria-label", question.question || "Secret answer");
+    input.setAttribute("aria-label", question.prompt || question.question || "Secret answer");
     input.setAttribute("placeholder", "Enter a secret value");
     input.addEventListener("input", () => onChange(input.value));
     input.addEventListener("keydown", event => {
@@ -385,14 +395,33 @@
     return form;
   }
 
-  function questionHeading(approval, index, total) {
-    return total > 1
-      ? "Question " + (index + 1) + " of " + total
-      : (approval.kind?.intent || "Input requested");
+  function questionHeading(request, index, total) {
+    if (total > 1) return "Question " + (index + 1) + " of " + total;
+    return request.title || request.intent || "Input requested";
   }
 
-  function renderQuestionCard(approval, capabilities) {
-    const questions = Array.isArray(approval.kind?.questions) ? approval.kind.questions : [];
+  function questionPrompt(question) {
+    return question?.prompt ?? question?.question ?? "Question";
+  }
+
+  function questionOptions(question) {
+    return Array.isArray(question?.options) ? question.options : [];
+  }
+
+  function questionIsMulti(question) {
+    return !!(question?.multiSelect ?? question?.isMultiSelect);
+  }
+
+  function questionIsSecret(question) {
+    return !!(question?.secret ?? question?.isSecret);
+  }
+
+  function questionAllowsFreeText(question) {
+    return !!(question?.allowFreeText ?? question?.allowsFreeText ?? questionOptions(question).length === 0);
+  }
+
+  function renderQuestionCard(request, capabilities) {
+    const questions = Array.isArray(request?.questions) ? request.questions : [];
     const drafts = questions.map(question => ({ id: question.id, selected: [], custom: "", skipped: false }));
     let index = 0;
     const card = node("div", "dsh-question-card");
@@ -404,15 +433,15 @@
       return item.selected.length > 0 || item.custom.trim() !== "";
     }
 
-    // Build the wire answers in the {questionId: [values]} shape that
-    // transport.js converts to the contract's {questionId, selected, text?}.
+    // The wire shape is {questionId: [values]}; transport.js converts it to the
+    // question family's [{questionId, selected, text?}] answer list.
     function collectAnswers() {
       const out = {};
       questions.forEach((question, i) => {
         const item = drafts[i];
         const text = item.skipped ? "" : item.custom.trim();
         if (item.skipped) out[question.id] = [];
-        else if (text) out[question.id] = question.isMultiSelect ? [...item.selected, text] : [text];
+        else if (text) out[question.id] = questionIsMulti(question) ? [...item.selected, text] : [text];
         else out[question.id] = [...item.selected];
       });
       return out;
@@ -422,7 +451,7 @@
     // below this point may serialize it back into the page.
     function clearSecrets() {
       questions.forEach((question, i) => {
-        if (question.isSecret) {
+        if (questionIsSecret(question)) {
           drafts[i].custom = "";
           drafts[i].selected = [];
         }
@@ -433,7 +462,7 @@
       if (!guard.lock(submitter)) return;
       const answers = collectAnswers();
       clearSecrets();
-      dispatchAnswers(approval, choice, answers);
+      dispatchQuestionAnswers(request, choice, answers);
     }
 
     function skipAll(submitter) {
@@ -444,11 +473,11 @@
     }
 
     function render() {
-      const question = questions[index] ?? { id: "q", question: approval.kind?.intent ?? "Question", options: [], isMultiSelect: false };
+      const question = questions[index] ?? { id: "q", prompt: request.title || request.intent || "Question", options: [] };
       const draft = drafts[index] ?? { id: question.id, selected: [], custom: "", skipped: false };
-      const options = Array.isArray(question.options) ? question.options : [];
+      const options = questionOptions(question);
       const hasOptions = options.length > 0;
-      const allowsFree = !!(question.allowsFreeText || !hasOptions);
+      const allowsFree = questionAllowsFreeText(question);
       // Only providers that truly expose a secret question may get a masked
       // input; otherwise degrade to plain free text.
       const secretAllowed = !capabilities || capabilities.questions?.secret !== false;
@@ -457,9 +486,16 @@
 
       const header = node("div", "dsh-question-header");
       const heading = node("div", "dsh-question-heading");
-      const eyebrow = node("div", "dsh-question-eyebrow", questionHeading(approval, index, questions.length));
-      const title = node("h2", "dsh-question-title", question.question || "Question");
-      heading.append(eyebrow, title);
+      const eyebrow = node("div", "dsh-question-eyebrow", questionHeading(request, index, questions.length));
+      const title = node("h2", "dsh-question-title", questionPrompt(question));
+      if (question.header) title.title = String(question.header);
+      if (question.detail) {
+        const detail = node("div", "dsh-question-detail");
+        formatted(detail, String(question.detail));
+        heading.append(eyebrow, title, detail);
+      } else {
+        heading.append(eyebrow, title);
+      }
       header.append(heading);
       if (questions.length > 1) header.append(node("div", "dsh-question-pager", (index + 1) + " / " + questions.length));
       card.append(header);
@@ -467,8 +503,8 @@
       const body = node("div", "dsh-question-body");
       if (hasOptions) {
         const list = node("div", "dsh-question-options");
-        list.setAttribute("role", question.isMultiSelect ? "group" : "radiogroup");
-        list.setAttribute("aria-label", question.question || "Options");
+        list.setAttribute("role", questionIsMulti(question) ? "group" : "radiogroup");
+        list.setAttribute("aria-label", questionPrompt(question));
         options.forEach((option, optionIndex) => {
           const labelText = optionLabel(option);
           const desc = optionDescription(question, option);
@@ -476,17 +512,17 @@
           const row = node("div", "dsh-question-option-row" + (selected ? " is-selected" : ""));
           const btn = node("button", "dsh-question-option", null);
           btn.type = "button";
-          btn.setAttribute("role", question.isMultiSelect ? "checkbox" : "radio");
+          btn.setAttribute("role", questionIsMulti(question) ? "checkbox" : "radio");
           btn.setAttribute("aria-checked", selected ? "true" : "false");
-          const mark = node("span", question.isMultiSelect ? "dsh-question-check" : "dsh-question-number");
-          mark.textContent = question.isMultiSelect ? (selected ? "✓" : "") : String(optionIndex + 1);
+          const mark = node("span", questionIsMulti(question) ? "dsh-question-check" : "dsh-question-number");
+          mark.textContent = questionIsMulti(question) ? (selected ? "✓" : "") : String(optionIndex + 1);
           mark.classList.toggle("is-on", selected);
           const copy = node("span", "dsh-question-option-copy");
           copy.append(node("span", "dsh-question-option-label", labelText));
           if (desc) copy.append(node("span", "dsh-question-option-desc", desc));
           btn.append(mark, copy);
           btn.addEventListener("click", () => {
-            if (question.isMultiSelect) {
+            if (questionIsMulti(question)) {
               const set = new Set(draft.selected);
               if (set.has(labelText)) set.delete(labelText); else set.add(labelText);
               draft.selected = [...set];
@@ -500,7 +536,7 @@
           btn.addEventListener("keydown", event => {
             if (event.key !== "Enter" || event.shiftKey) return;
             event.preventDefault();
-            if (question.isMultiSelect) {
+            if (questionIsMulti(question)) {
               btn.click();
             } else {
               draft.selected = [labelText];
@@ -516,12 +552,12 @@
       }
       if (allowsFree) {
         const wrap = node("div", hasOptions ? "dsh-question-custom-row" : "dsh-question-custom-block");
-        const secret = !!question.isSecret && secretAllowed;
+        const secret = questionIsSecret(question) && secretAllowed;
         const field = secret ? renderSecretField(question, value => { draft.custom = value; draft.skipped = false; }) : node("textarea", "dsh-question-field");
         if (!secret) {
           field.rows = hasOptions ? 1 : 2;
           field.placeholder = hasOptions ? "Or type your own answer" : "Type an answer";
-          field.setAttribute("aria-label", question.question || "Answer");
+          field.setAttribute("aria-label", questionPrompt(question));
           field.value = draft.custom;
           field.addEventListener("input", () => {
             draft.custom = field.value;
@@ -533,7 +569,7 @@
             if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
             event.preventDefault();
             draft.custom = field.value;
-            if (!question.isMultiSelect && field.value.trim()) draft.selected = [];
+            if (!questionIsMulti(question) && field.value.trim()) draft.selected = [];
             if (last) submitAll(field);
             else { index += 1; render(); }
           });
@@ -561,7 +597,6 @@
         draft.selected = [];
         draft.custom = "";
         draft.skipped = true;
-        // A skipped secret is cleared like any other secret draft.
         if (last) skipAll(skip);
         else { index += 1; render(); }
       });
@@ -590,7 +625,7 @@
   }
 
   function answeredValue(question, answer) {
-    if (question?.isSecret || answer?.secretProvided) return "•••• provided";
+    if (question?.secret || question?.isSecret || answer?.secretProvided) return "•••• provided";
     const values = [];
     if (Array.isArray(answer?.selected)) {
       for (const value of answer.selected) if (typeof value === "string" && value) values.push(value);
@@ -613,6 +648,7 @@
     card.append(header);
     const list = node("div", "dsh-answered-list");
     if (item.kind?.type === "structuredQuestionnaire") {
+      // v1 record read-only view (migrated; never answerable).
       const questions = Array.isArray(item.kind.questions) ? item.kind.questions : [];
       const answers = Array.isArray(item.answers) ? item.answers : [];
       if (!answers.length) list.append(node("div", "dsh-answered-empty", "No answer was recorded."));
@@ -633,16 +669,52 @@
     return card;
   }
 
+  function renderAnsweredQuestionCard(item) {
+    const card = node("div", "dsh-question-card dsh-answered-card");
+    card.setAttribute("aria-label", "Answered");
+    const header = node("div", "dsh-answered-header");
+    const glyph = node("span", "dsh-answered-glyph", "✓");
+    glyph.setAttribute("aria-hidden", "true");
+    const title = node("span", "dsh-answered-title", item.title || item.intent || "Input provided");
+    const outcome = item.outcome === "cancelled" ? "Cancelled"
+      : item.outcome === "skipped" ? "Skipped"
+      : item.outcome === "timedOut" ? "Timed out"
+      : "Answered";
+    header.append(glyph, title, node("span", "dsh-answered-outcome", outcome));
+    card.append(header);
+    const list = node("div", "dsh-answered-list");
+    const questions = Array.isArray(item.questions) ? item.questions : [];
+    const answers = Array.isArray(item.answers) ? item.answers : [];
+    if (!answers.length) list.append(node("div", "dsh-answered-empty", "No answer was recorded."));
+    for (const question of questions) {
+      const answer = answers.find(entry => entry.questionId === question.id) ?? null;
+      const row = node("div", "dsh-answered-row");
+      row.append(node("span", "dsh-answered-question", questionPrompt(question)));
+      row.append(node("span", "dsh-answered-value", answeredValue(question, answer)));
+      list.append(row);
+    }
+    card.append(list);
+    return card;
+  }
+
   let currentApproval = null;
   let currentAnswered = [];
+  let currentQuestion = null;
+  let currentAnsweredQuestions = [];
   let currentCapabilities = null;
 
-  function setApproval(approval, answered, capabilities) {
+  // Both interaction families render into the same inline slot, each card
+  // anchored independently: a permission approval and a question can be pending
+  // at the same time without hiding one another.
+  function setApproval(approval, answered, capabilities, question, answeredQuestions) {
     currentApproval = approval ?? null;
     currentAnswered = Array.isArray(answered) ? answered.slice(-4) : [];
+    currentQuestion = question ?? null;
+    currentAnsweredQuestions = Array.isArray(answeredQuestions) ? answeredQuestions.slice(-4) : [];
     currentCapabilities = capabilities ?? null;
     update(() => {
       const cards = [];
+      if (currentQuestion) cards.push(renderQuestionCard(currentQuestion, currentCapabilities));
       if (currentApproval) {
         const questionnaire = currentApproval.kind?.type === "structuredQuestionnaire";
         cards.push(questionnaire
@@ -652,6 +724,10 @@
       for (const item of currentAnswered) {
         if (!item?.approvalId || item.approvalId === currentApproval?.approvalId) continue;
         cards.push(renderAnsweredCard(item));
+      }
+      for (const item of currentAnsweredQuestions) {
+        if (!item?.requestId || item.requestId === currentQuestion?.requestId) continue;
+        cards.push(renderAnsweredQuestionCard(item));
       }
       approvalSlot.replaceChildren(...cards);
       approvalSlot.hidden = cards.length === 0;

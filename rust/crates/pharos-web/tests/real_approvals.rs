@@ -34,6 +34,7 @@ fn approval(approval_id: &str) -> ApprovalRequest {
     ApprovalRequest {
         approval_id: approval_id.to_string(),
         session_id: SESSION_ID.to_string(),
+        native: Default::default(),
         kind: ApprovalKind::ToolPermission {
             tool_name: "shell".to_string(),
             params: json!({ "command": "printf PHAROS_INTEGRATE_DSH3_OK" }),

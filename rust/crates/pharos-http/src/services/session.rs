@@ -300,6 +300,22 @@ pub trait SessionService: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Deliver a human answer to a live provider question on the real channel.
+    ///
+    /// Default: explicit unsupported error — a service without a provider
+    /// question channel must never pretend an answer was delivered.
+    async fn resolve_question_answer(
+        &self,
+        _session_id: &str,
+        _request_id: &str,
+        _response: &pharos_api::QuestionResponse,
+    ) -> Result<(), PharosApiError> {
+        Err(unsupported_operation(
+            "question",
+            "the configured session service has no live provider question channel",
+        ))
+    }
+
     /// Resolve an approval with the extended decision model (`cancelled`,
     /// questionnaire answers).
     ///

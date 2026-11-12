@@ -1,15 +1,23 @@
-//! Map each backend's native "agent asks the user" protocol onto Pharos's
-//! shared [`ApprovalKind::StructuredQuestionnaire`] contract, and map
-//! [`QuestionnaireAnswer`]s back onto that provider's reply shape.
+//! Map each backend's native "agent asks the user" protocol onto the dedicated
+//! [`QuestionRequest`] contract (questions are not approvals — REPORT §4.1),
+//! and map [`QuestionnaireAnswer`]s back onto that provider's reply shape.
 //!
 //! Adapters stay thin: they hand a recorded JSON-RPC / ACP / `$events`
 //! frame to [`map_inbound`] and write [`map_outbound`] as the reply. No
 //! delivery is invented here — the caller is responsible for actually
 //! sending the outbound payload on the provider's real channel.
+//!
+//! The native frame may arrive in one of the shapes actually captured from the
+//! providers: a raw forwarded dsh WS item (`{type:"item",value:{type:"waterfall",
+//! event,eventId,request}}`), a dsh journal record (`{type:"event",event:{...}}`),
+//! a bare `{type:"waterfall",...}` value, or a JSON-RPC request
+//! (`{id,method,params}`). [`normalize_frame`] unwraps all of them into one
+//! internal shape so correlation extraction happens in exactly one place.
 
 use pharos_api::{
-    ApprovalKind, ApprovalRequest, QuestionAnswerDisposition, QuestionInputKind, QuestionOption,
-    QuestionOptionDetail,
+    ApprovalKind, ApprovalRequest, NativeRef, Provider, Question, QuestionAnswerDisposition,
+    QuestionInputKind, QuestionIntent, QuestionOption, QuestionOptionDetail, QuestionRequest,
+    Transport,
 };
 use serde_json::{Value, json};
 
@@ -68,34 +76,242 @@ impl QuestionProvider {
 }
 
 /// Classification helper mirroring the UI contract: every question in a
-/// request is one of the five renderable kinds (form == len(questions) > 1).
-pub fn question_kinds(request: &ApprovalRequest) -> Vec<QuestionInputKind> {
-    match &request.kind {
-        ApprovalKind::StructuredQuestionnaire { questions, .. } => {
-            questions.iter().map(QuestionOption::input_kind).collect()
-        }
-        ApprovalKind::ToolPermission { .. } => Vec::new(),
-    }
+/// request is one of the renderable kinds (form == len(questions) > 1).
+pub fn question_kinds(request: &QuestionRequest) -> Vec<QuestionInputKind> {
+    request.questions.iter().map(Question::input_kind).collect()
 }
 
 /// True when the request is a simple multi-question form (pager 1/n).
-pub fn is_simple_form(request: &ApprovalRequest) -> bool {
-    matches!(
-        &request.kind,
-        ApprovalKind::StructuredQuestionnaire { questions, .. } if questions.len() > 1
-    )
+pub fn is_simple_form(request: &QuestionRequest) -> bool {
+    request.questions.len() > 1
 }
 
 /// Result of mapping a native inbound frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MappedQuestion {
     pub provider: QuestionProvider,
-    pub request: ApprovalRequest,
-    /// JSON-RPC / ACP request id, when the provider expects the answer
-    /// to reuse it.
-    pub native_id: Option<Value>,
+    pub request: QuestionRequest,
     /// Native method name (for logging and outbound dispatch).
     pub native_method: String,
+}
+
+impl MappedQuestion {
+    /// JSON-RPC / ACP request id the provider expects the answer on.
+    pub fn native_id(&self) -> Option<&Value> {
+        self.request.native.native_id.as_ref()
+    }
+}
+
+/// Normalize every real frame shape the adapters have captured into one
+/// internal `{id, method|event, params|payload, clientId}` shape.
+///
+/// Recognized shapes (all evidenced in the real dsh captures or the provider
+/// schemas):
+/// - raw forwarded WS item: `{type:"item", value:{type:"waterfall", event,
+///   eventId, agentId, request, clientId?}}`
+/// - dsh journal record: `{type:"event", event:{type, eventId?, data, ...}}`
+/// - bare waterfall value: `{type:"waterfall", event, eventId, request, ...}`
+/// - JSON-RPC request: `{jsonrpc, id, method, params}`
+pub fn normalize_frame(message: &Value) -> Value {
+    // Journal record wrapping the actual event.
+    if message.get("type").and_then(Value::as_str) == Some("event")
+        && let Some(event) = message.get("event").filter(|value| value.is_object())
+    {
+        return normalize_waterfall(event, message);
+    }
+    // Raw forwarded event stream item (dsh `$events` / remote.mux).
+    if message.get("type").and_then(Value::as_str) == Some("item")
+        && let Some(value) = message.get("value").filter(|value| value.is_object())
+        && value.get("type").and_then(Value::as_str) == Some("waterfall")
+    {
+        return normalize_waterfall(value, message);
+    }
+    // Bare waterfall value.
+    if message.get("type").and_then(Value::as_str) == Some("waterfall") {
+        return normalize_waterfall(message, message);
+    }
+    // Claude Code CLI/SDK control request:
+    // {type:"control_request", request_id, request:{subtype:"can_use_tool",
+    //  tool_name:"AskUserQuestion", input:{questions}}} — the real wire behind
+    // canUseTool (REPORT §3.2).
+    if message.get("type").and_then(Value::as_str) == Some("control_request")
+        && let Some(request) = message.get("request").filter(|value| value.is_object())
+    {
+        let subtype = request
+            .get("subtype")
+            .and_then(Value::as_str)
+            .unwrap_or("control_request");
+        let tool_name = request.get("tool_name").and_then(Value::as_str);
+        let method = match tool_name {
+            Some(tool) => format!("can_use_tool:{tool}"),
+            None => subtype.to_owned(),
+        };
+        return json!({
+            "id": message.get("request_id").cloned().unwrap_or(Value::Null),
+            "method": method,
+            "name": tool_name,
+            "subtype": subtype,
+            "payload": request.clone(),
+        });
+    }
+    message.clone()
+}
+
+fn normalize_waterfall(value: &Value, envelope: &Value) -> Value {
+    let event = value
+        .get("event")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("type").and_then(Value::as_str))
+        .unwrap_or("");
+    let event_id = value
+        .get("eventId")
+        .or_else(|| value.get("id"))
+        .cloned()
+        .or_else(|| envelope.get("eventId").cloned());
+    let mut payload = value
+        .get("request")
+        .or_else(|| value.get("data"))
+        .or_else(|| value.get("payload"))
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    let call_id = value
+        .get("callId")
+        .or_else(|| payload.get("callId"))
+        .cloned();
+    let client_id = find_client_id(value)
+        .or_else(|| find_client_id(envelope))
+        .or_else(|| find_client_id(&payload));
+    let agent_id = value.get("agentId").cloned();
+    if let Value::Object(map) = &mut payload {
+        if let Some(event_id) = event_id.clone() {
+            map.insert("eventId".into(), event_id);
+        }
+        if let Some(call_id) = call_id {
+            map.insert("callId".into(), call_id);
+        }
+        if let Some(client_id) = client_id {
+            map.insert("clientId".into(), client_id);
+        }
+        if let Some(agent_id) = agent_id {
+            map.insert("agentId".into(), agent_id);
+        }
+    }
+    json!({
+        "id": event_id,
+        "event": event,
+        "payload": payload,
+    })
+}
+
+/// Find the dsh event-stream `clientId` wherever it is actually carried.
+///
+/// The authoritative source is the `$events` stream `ready` frame
+/// (`{type:"ready", clientId, host}`); adapters that only see journal records
+/// can also see it at record/envelope/context level. Never fabricate it.
+pub fn find_client_id(value: &Value) -> Option<Value> {
+    let candidates = [
+        value.get("clientId"),
+        value.get("remoteClientId"),
+        value.get("answerClientId"),
+        value.pointer("/context/clientId"),
+        value.pointer("/value/clientId"),
+        value.pointer("/value/context/clientId"),
+        value.pointer("/event/clientId"),
+        value.pointer("/payload/clientId"),
+        value.pointer("/request/clientId"),
+    ];
+    candidates.into_iter().flatten().find_map(|value| {
+        value
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| Value::String(value.to_owned()))
+    })
+}
+
+fn find_event_id(value: &Value) -> Option<Value> {
+    [
+        value.get("eventId"),
+        value.pointer("/event/eventId"),
+        value.pointer("/value/eventId"),
+        value.pointer("/payload/eventId"),
+        value.get("id"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.is_null())
+    .cloned()
+}
+
+fn find_call_id(value: &Value) -> Option<Value> {
+    [
+        value.pointer("/payload/callId"),
+        value.pointer("/request/callId"),
+        value.get("callId"),
+        value.pointer("/event/callId"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.is_null())
+    .cloned()
+}
+
+fn provider_native(provider: QuestionProvider) -> (Provider, Transport) {
+    match provider {
+        QuestionProvider::Codex => (Provider::Codex, Transport::JsonRpcStdio),
+        QuestionProvider::Dsh => (Provider::Dsh, Transport::EventWaterfall),
+        QuestionProvider::AgyAcp => (Provider::Antigravity, Transport::AcpStdio),
+        QuestionProvider::CursorAcp => (Provider::CursorAcp, Transport::AcpStdio),
+        QuestionProvider::Cursor => (Provider::CursorCli, Transport::Argv),
+        QuestionProvider::ClaudeCode => (Provider::ClaudeCode, Transport::ToolCallback),
+    }
+}
+
+/// Build the exact native correlation for an inbound frame from the paths the
+/// provider actually uses (REPORT §4.10 item 5 / §4.7.3).
+pub fn native_ref_for(provider: QuestionProvider, message: &Value, method: &str) -> NativeRef {
+    let (native_provider, transport) = provider_native(provider);
+    let mut native = NativeRef::new(native_provider, transport, method);
+    let params = params_of(message);
+    native.native_id = native_id_of(message);
+    native.session_id = params
+        .get("sessionId")
+        .or_else(|| message.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    native.thread_id = params
+        .get("threadId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    native.turn_id = params
+        .get("turnId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    native.item_id = params
+        .get("itemId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    native.call_id = find_call_id(message)
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .or_else(|| {
+            params
+                .get("callId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    native.event_id = find_event_id(message).and_then(|value| match value {
+        Value::String(s) => Some(s),
+        other => Some(other.to_string()),
+    });
+    native.client_id = find_client_id(message).and_then(|value| match value {
+        Value::String(s) => Some(s),
+        other => Some(other.to_string()),
+    });
+    native.option_id = params
+        .pointer("/outcome/optionId")
+        .or_else(|| params.get("optionId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    native
 }
 
 /// Detect the provider from a raw frame and map it, if it is a user-input
@@ -107,16 +323,26 @@ pub fn map_inbound(
     message: &Value,
     session_id: &str,
 ) -> Option<MappedQuestion> {
+    let normalized = normalize_frame(message);
     match provider {
-        QuestionProvider::Codex => map_codex(message, session_id),
-        QuestionProvider::Dsh => map_dsh(message, session_id),
+        QuestionProvider::Codex => map_codex(&normalized, session_id),
+        QuestionProvider::Dsh => map_dsh(&normalized, session_id),
         // Antigravity's ACP question frame is not verified: it is gated off so
         // no live outbound path is invented (permission approvals remain).
         QuestionProvider::AgyAcp => None,
-        QuestionProvider::ClaudeCode => map_claude(message, session_id),
-        QuestionProvider::CursorAcp => map_cursor_acp(message, session_id),
+        QuestionProvider::ClaudeCode => map_claude(&normalized, session_id),
+        QuestionProvider::CursorAcp => map_cursor_acp(&normalized, session_id),
         QuestionProvider::Cursor => None,
     }
+}
+
+/// Explicit alias used by the web session layer: questions are their own family.
+pub fn map_question_inbound(
+    provider: QuestionProvider,
+    message: &Value,
+    session_id: &str,
+) -> Option<MappedQuestion> {
+    map_inbound(provider, message, session_id)
 }
 
 /// Map a native provider *permission* frame onto the tool-permission contract.
@@ -189,6 +415,7 @@ pub fn map_approval_inbound(
     Some(ApprovalRequest {
         approval_id: approval_id(message, "approval"),
         session_id: session_id.to_owned(),
+        native: native_ref_for(provider, message, method),
         kind: ApprovalKind::ToolPermission {
             tool_name,
             params: params.clone(),
@@ -268,16 +495,18 @@ pub fn map_inbound_auto(message: &Value, session_id: &str) -> Option<MappedQuest
     None
 }
 
-/// Build the provider-native reply body for a set of questionnaire answers.
+/// Build the provider-native reply body for a set of answers.
 /// The caller wraps this in its JSON-RPC / `$events/result` / ACP response
-/// and sends it on the real channel.
+/// and sends it on the real channel. Questions are their own family: this never
+/// produces an approval `decision` envelope.
 pub fn map_outbound(
     provider: QuestionProvider,
-    native_id: Option<&Value>,
-    questions: &[QuestionOption],
+    native: &NativeRef,
+    questions: &[Question],
     answers: &[QuestionnaireAnswer],
     disposition: QuestionAnswerDisposition,
 ) -> Value {
+    let native_id = native.native_id.as_ref();
     match provider {
         QuestionProvider::Codex => outbound_codex(native_id, answers, disposition),
         QuestionProvider::Dsh => outbound_dsh(native_id, answers, disposition),
@@ -396,9 +625,21 @@ fn parse_question(item: &Value, index: usize) -> QuestionOption {
         .or_else(|| item.get("secret"))
         .or_else(|| item.get("password"))
         .and_then(Value::as_bool);
+    let header = item
+        .get("header")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let detail = item
+        .get("detail")
+        .or_else(|| item.get("plan"))
+        .or_else(|| item.get("description"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     QuestionOption {
         id,
         question,
+        header,
+        detail,
         options,
         is_multi_select: is_multi,
         allows_free_text: allows,
@@ -461,25 +702,55 @@ fn wrap(
     if questions.is_empty() {
         return None;
     }
+    let native = native_ref_for(provider, message, method);
+    let request_id = native
+        .correlation_string()
+        .unwrap_or_else(|| format!("{}:{}", intent, native_ordinal(message)));
+    let params = params_of(message);
+    let is_blocking = params
+        .get("isBlocking")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            // dsh timed questions: `wait.timed` releases the model before the
+            // human answers, so the request is non-blocking by construction.
+            !params
+                .pointer("/wait/timed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        });
+    let timeout_ms = params
+        .get("timeoutMs")
+        .or_else(|| params.get("autoResolutionMs"))
+        .or_else(|| params.pointer("/wait/timeoutMs"))
+        .and_then(Value::as_u64);
     Some(MappedQuestion {
         provider,
-        native_id: native_id_of(message),
         native_method: method.to_owned(),
-        request: ApprovalRequest {
-            approval_id: approval_id(message, &format!("{intent}-question")),
+        request: QuestionRequest {
+            request_id,
             session_id: session_id.to_owned(),
-            kind: ApprovalKind::StructuredQuestionnaire {
-                intent: intent.to_owned(),
-                questions,
-            },
-            // Questions are not approvals: skip/cancel are first-class outcomes.
-            available_choices: Some(vec![
-                "allowedOnce".into(),
-                "skipped".into(),
-                "cancelled".into(),
-            ]),
+            native,
+            intent: QuestionIntent::parse(intent),
+            title: params
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            questions: questions.iter().map(Question::from).collect(),
+            is_blocking,
+            timeout_ms,
+            created_at_ms: time::OffsetDateTime::now_utc().unix_timestamp() * 1000,
+            extensions: Default::default(),
         },
     })
+}
+
+fn native_ordinal(message: &Value) -> String {
+    native_id_of(message)
+        .map(|id| match id {
+            Value::String(s) => s,
+            other => other.to_string(),
+        })
+        .unwrap_or_else(|| "0".into())
 }
 
 /// Codex app-server: `item/requestUserInput` (and `*requestUserInput*`).
@@ -576,6 +847,8 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
         return vec![QuestionOption {
             id: "response".into(),
             question: fallback_message.to_owned(),
+            header: None,
+            detail: None,
             options: Vec::new(),
             option_details: None,
             is_multi_select: false,
@@ -639,6 +912,8 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                 } else {
                     question
                 },
+                header: None,
+                detail: None,
                 options: labels,
                 option_details: if details.is_empty() {
                     None
@@ -667,20 +942,30 @@ fn details_len_is_zero(prop: &Value) -> bool {
 fn map_claude(message: &Value, session_id: &str) -> Option<MappedQuestion> {
     let method = method_of(message);
     let params = params_of(message);
+    let input = params.get("input").unwrap_or(params);
     let looks = look_like(
         method,
-        &["askuserquestion", "ask_user_question", "tool_use"],
+        &[
+            "askuserquestion",
+            "ask_user_question",
+            "tool_use",
+            "can_use_tool",
+        ],
     ) || params.get("questions").is_some()
+        || input.get("questions").is_some();
+    let looks = looks
         && (message.get("name").and_then(Value::as_str) == Some("AskUserQuestion")
             || params.get("name").and_then(Value::as_str) == Some("AskUserQuestion")
+            || params.get("tool_name").and_then(Value::as_str) == Some("AskUserQuestion")
             || look_like(method, &["askuser", "claude"]));
     if !looks && message.get("name").and_then(Value::as_str) != Some("AskUserQuestion") {
         // MCP form-mode elicitation surfaced through Claude Code. Form mode
         // must not request secrets (MCP uses URL mode for those).
-        if look_like(method, &["elicitation/create"]) {
+        if look_like(method, &["elicitation/create", "elicitation"]) {
             let questions = questions_from_json_schema(
                 params
                     .get("requestedSchema")
+                    .or_else(|| params.get("requested_schema"))
                     .or_else(|| params.get("schema"))
                     .unwrap_or(&Value::Null),
                 params.get("message").and_then(Value::as_str).unwrap_or(""),
@@ -706,6 +991,7 @@ fn map_claude(message: &Value, session_id: &str) -> Option<MappedQuestion> {
     }
     let raw = params
         .get("questions")
+        .or_else(|| input.get("questions"))
         .or_else(|| message.get("questions"))
         .cloned()
         .unwrap_or(Value::Null);
@@ -820,6 +1106,8 @@ fn parse_cursor_questions(raw: &Value, params: &Value) -> Vec<QuestionOption> {
             QuestionOption {
                 id,
                 question,
+                header: None,
+                detail: None,
                 options: labels,
                 option_details: if details.is_empty() {
                     None
@@ -835,11 +1123,11 @@ fn parse_cursor_questions(raw: &Value, params: &Value) -> Vec<QuestionOption> {
 }
 
 /// Resolve the provider option id for a selected label (Cursor answers by id).
-fn option_id_for(question: Option<&QuestionOption>, label: &str) -> String {
+fn option_id_for(question: Option<&Question>, label: &str) -> String {
     question
-        .and_then(|question| question.option_details.as_ref())
-        .and_then(|details| {
-            details
+        .and_then(|question| {
+            question
+                .options
                 .iter()
                 .find(|detail| detail.label == label || detail.id == label)
         })
@@ -945,7 +1233,7 @@ fn outbound_dsh(
 /// Cursor ACP `cursor/ask_question` result: answers reference option ids.
 fn outbound_cursor(
     native_id: Option<&Value>,
-    questions: &[QuestionOption],
+    questions: &[Question],
     answers: &[QuestionnaireAnswer],
     disposition: QuestionAnswerDisposition,
 ) -> Value {
@@ -978,14 +1266,33 @@ fn outbound_cursor(
     with_id(native_id, outcome)
 }
 
-/// Claude `AskUserQuestion` tool output: answers keyed by **question text**,
-/// multi-select as one comma-joined string. Claude has no secret flag.
+/// Claude `AskUserQuestion` reply: a real `PermissionResult` inside the
+/// `canUseTool` / CLI `control_response` envelope (REPORT §3.2 and §4.10 P0 #2).
+///
+/// - answers are keyed by **question text** (Claude has no question ids);
+/// - multi-select is the canonical comma-joined string;
+/// - free text/Other goes in the same string;
+/// - denying a question batch is a `deny` result, never an approval `decision`.
 fn outbound_claude(
     native_id: Option<&Value>,
-    questions: &[QuestionOption],
+    questions: &[Question],
     answers: &[QuestionnaireAnswer],
     disposition: QuestionAnswerDisposition,
 ) -> Value {
+    let original_questions: Vec<Value> = questions
+        .iter()
+        .map(|question| {
+            json!({
+                "question": question.prompt,
+                "header": question.header.clone().unwrap_or_default(),
+                "options": question.options.iter().map(|option| json!({
+                    "label": option.label,
+                    "description": option.description.clone().unwrap_or_default(),
+                })).collect::<Vec<_>>(),
+                "multiSelect": question.multi_select,
+            })
+        })
+        .collect();
     let body = match disposition {
         QuestionAnswerDisposition::Answered => {
             let mut map = serde_json::Map::new();
@@ -993,16 +1300,27 @@ fn outbound_claude(
                 let key = questions
                     .iter()
                     .find(|question| question.id == answer.question_id)
-                    .map(|question| question.question.clone())
+                    .map(|question| question.prompt.clone())
                     .unwrap_or_else(|| answer.question_id.clone());
                 map.insert(key, Value::String(answer_values(answer).join(", ")));
             }
-            json!({ "answers": map })
+            json!({
+                "behavior": "allow",
+                "updatedInput": {
+                    "questions": original_questions,
+                    "answers": map,
+                },
+            })
         }
-        QuestionAnswerDisposition::Skipped => json!({ "answers": {} }),
-        QuestionAnswerDisposition::Cancelled | QuestionAnswerDisposition::TimedOut => {
-            json!({ "error": "rejected" })
-        }
+        QuestionAnswerDisposition::Skipped => json!({
+            "behavior": "allow",
+            "updatedInput": { "questions": original_questions, "answers": {} },
+        }),
+        QuestionAnswerDisposition::Cancelled | QuestionAnswerDisposition::TimedOut => json!({
+            "behavior": "deny",
+            "message": "the user dismissed the question",
+            "interrupt": false,
+        }),
     };
     with_id(native_id, body)
 }
@@ -1011,7 +1329,7 @@ fn outbound_claude(
 mod tests {
     use pharos_api::{
         QuestionAnswerDisposition, SECRET_ANSWER_PLACEHOLDER, hitl_capabilities_for,
-        redact_questionnaire_answers,
+        redact_question_answers,
     };
     use serde_json::json;
 
@@ -1025,55 +1343,64 @@ mod tests {
         }
     }
 
-    fn questionnaire(request: &ApprovalRequest) -> &[QuestionOption] {
-        let ApprovalKind::StructuredQuestionnaire { questions, .. } = &request.kind else {
-            panic!("expected questionnaire, got {:?}", request.kind);
-        };
-        questions
+    fn questions(request: &QuestionRequest) -> &[Question] {
+        &request.questions
     }
 
     #[test]
-    fn question_kinds_cover_all_five_renderable_kinds() {
-        let request = ApprovalRequest {
-            approval_id: "a1".into(),
+    fn question_kinds_cover_all_renderable_kinds() {
+        let request = QuestionRequest {
+            request_id: "q1".into(),
             session_id: "s1".into(),
-            kind: ApprovalKind::StructuredQuestionnaire {
-                intent: "form".into(),
-                questions: vec![
-                    QuestionOption {
-                        id: "one".into(),
-                        question: "Pick one".into(),
-                        options: vec!["a".into(), "b".into()],
-                        is_multi_select: false,
-                        ..Default::default()
-                    },
-                    QuestionOption {
-                        id: "many".into(),
-                        question: "Pick some".into(),
-                        options: vec!["x".into(), "y".into()],
-                        is_multi_select: true,
-                        ..Default::default()
-                    },
-                    QuestionOption {
-                        id: "free".into(),
-                        question: "Type".into(),
-                        options: vec![],
-                        is_multi_select: false,
-                        allows_free_text: Some(true),
-                        ..Default::default()
-                    },
-                    QuestionOption {
-                        id: "secret".into(),
-                        question: "Token".into(),
-                        options: vec![],
-                        is_multi_select: false,
-                        allows_free_text: Some(true),
-                        is_secret: Some(true),
-                        ..Default::default()
-                    },
-                ],
-            },
-            available_choices: Some(vec!["allowedOnce".into(), "rejected".into()]),
+            native: NativeRef::new(Provider::Codex, Transport::JsonRpcStdio, "x"),
+            intent: QuestionIntent::Generic,
+            title: None,
+            questions: vec![
+                Question {
+                    options: vec![
+                        QuestionOptionDetail {
+                            id: "a".into(),
+                            label: "a".into(),
+                            description: None,
+                        },
+                        QuestionOptionDetail {
+                            id: "b".into(),
+                            label: "b".into(),
+                            description: None,
+                        },
+                    ],
+                    ..Question::new("one", "Pick one")
+                },
+                Question {
+                    multi_select: true,
+                    options: vec![
+                        QuestionOptionDetail {
+                            id: "x".into(),
+                            label: "x".into(),
+                            description: None,
+                        },
+                        QuestionOptionDetail {
+                            id: "y".into(),
+                            label: "y".into(),
+                            description: None,
+                        },
+                    ],
+                    ..Question::new("many", "Pick some")
+                },
+                Question {
+                    allow_free_text: true,
+                    ..Question::new("free", "Type")
+                },
+                Question {
+                    secret: true,
+                    allow_free_text: true,
+                    ..Question::new("secret", "Token")
+                },
+            ],
+            is_blocking: true,
+            timeout_ms: None,
+            created_at_ms: 1,
+            extensions: Default::default(),
         };
         assert_eq!(
             question_kinds(&request),
@@ -1103,27 +1430,27 @@ mod tests {
                             {"label": "Thorough"}
                         ]
                     },
-                    {
-                        "id": "notes",
-                        "question": "Any other notes?",
-                        "isOther": true
-                    }
+                    {"id": "notes", "question": "Any other notes?", "isOther": true}
                 ]
             }
         });
         let mapped = map_inbound(QuestionProvider::Codex, &frame, "sess-1").expect("mapped");
         assert_eq!(mapped.native_method, "item/tool/requestUserInput");
-        assert_eq!(mapped.native_id, Some(json!("rpc-7")));
-        let questions = questionnaire(&mapped.request);
+        assert_eq!(mapped.native_id(), Some(&json!("rpc-7")));
+        assert_eq!(mapped.request.native.provider, Provider::Codex);
+        assert_eq!(mapped.request.native.transport, Transport::JsonRpcStdio);
+        let questions = questions(&mapped.request);
         assert_eq!(questions.len(), 2);
-        assert_eq!(questions[0].options, vec!["Concise", "Thorough"]);
+        assert_eq!(questions[0].options[0].label, "Concise");
+        assert_eq!(questions[0].header.as_deref(), Some("Preferred style"));
         // Codex has no multi-select field: never invent one.
-        assert!(!questions[0].is_multi_select);
-        assert!(!questions[1].is_multi_select);
+        assert!(!questions[0].multi_select);
+        assert!(!questions[1].multi_select);
+        assert!(questions[1].allow_free_text);
 
         let outbound = map_outbound(
             QuestionProvider::Codex,
-            mapped.native_id.as_ref(),
+            &mapped.request.native,
             questions,
             &[
                 q_answer("style", &["Concise"], None),
@@ -1150,10 +1477,12 @@ mod tests {
             "params": {"command": "rm -rf /"}
         });
         assert!(map_inbound(QuestionProvider::Codex, &approval, "s").is_none());
-        // …but map to a real approval card and {decision: accept|decline} reply.
+        // …but map to a real approval card with its native correlation.
         let permission =
             map_approval_inbound(QuestionProvider::Codex, &approval, "s").expect("permission");
         assert_eq!(permission.approval_id, "a1");
+        assert_eq!(permission.native.provider, Provider::Codex);
+        assert_eq!(permission.native.native_id, Some(json!("a1")));
         assert_eq!(
             map_approval_outbound(QuestionProvider::Codex, Some(&json!("a1")), true, false)["result"]
                 ["decision"],
@@ -1175,24 +1504,15 @@ mod tests {
                 "intent": "plan-review",
                 "callId": "call-22",
                 "questions": [
-                    {
-                        "id": "mode",
-                        "question": "Choose a mode",
-                        "options": ["Fast", "Careful"],
-                        "multiSelect": false
-                    },
-                    {
-                        "id": "extras",
-                        "question": "Select extras",
-                        "options": ["Logs", "Metrics", "Traces"],
-                        "multiSelect": true
-                    }
+                    {"id": "mode", "question": "Choose a mode", "options": ["Fast", "Careful"], "multiSelect": false},
+                    {"id": "extras", "question": "Select extras", "options": ["Logs", "Metrics", "Traces"], "multiSelect": true}
                 ]
             }
         });
         let mapped = map_inbound(QuestionProvider::Dsh, &frame, "dsh-sess").expect("mapped");
-        let questions = questionnaire(&mapped.request);
-        assert!(questions[1].is_multi_select);
+        assert_eq!(mapped.request.intent, QuestionIntent::PlanReview);
+        let questions = questions(&mapped.request);
+        assert!(questions[1].multi_select);
         assert_eq!(
             question_kinds(&mapped.request),
             vec![
@@ -1202,7 +1522,7 @@ mod tests {
         );
         let outbound = map_outbound(
             QuestionProvider::Dsh,
-            mapped.native_id.as_ref(),
+            &mapped.request.native,
             questions,
             &[
                 q_answer("mode", &["Fast"], None),
@@ -1216,16 +1536,11 @@ mod tests {
             outbound["result"]["answers"][1]["selected"],
             json!(["Logs", "Traces"])
         );
-        // dsh has no secret flag: a provider payload must not invent one.
-        assert!(
-            questions
-                .iter()
-                .all(|question| question.is_secret.is_none())
-        );
+        assert!(questions.iter().all(|question| !question.secret));
 
         let custom = map_outbound(
             QuestionProvider::Dsh,
-            None,
+            &mapped.request.native,
             questions,
             &[q_answer("extras", &["Logs"], Some("Breadcrumbs"))],
             QuestionAnswerDisposition::Answered,
@@ -1233,7 +1548,7 @@ mod tests {
         assert_eq!(custom["answers"][0]["custom"], "Breadcrumbs");
         let skipped = map_outbound(
             QuestionProvider::Dsh,
-            None,
+            &mapped.request.native,
             questions,
             &[],
             QuestionAnswerDisposition::Skipped,
@@ -1241,7 +1556,7 @@ mod tests {
         assert_eq!(skipped["answers"], json!([]));
         let dismissed = map_outbound(
             QuestionProvider::Dsh,
-            None,
+            &mapped.request.native,
             questions,
             &[],
             QuestionAnswerDisposition::Cancelled,
@@ -1251,15 +1566,14 @@ mod tests {
         // dsh approval frame + allowed-once-only vocabulary (no allow-always).
         let approval = json!({
             "event": "approval/request",
-            "payload": {
-                "toolName": "bash",
-                "reason": "install outside workspace",
-                "callId": "call-99"
-            }
+            "eventId": "ev-99",
+            "payload": {"toolName": "bash", "reason": "install outside workspace", "callId": "call-99"}
         });
         assert!(map_inbound(QuestionProvider::Dsh, &approval, "s").is_none());
         let mapped_approval =
             map_approval_inbound(QuestionProvider::Dsh, &approval, "s").expect("approval");
+        assert_eq!(mapped_approval.native.event_id.as_deref(), Some("ev-99"));
+        assert_eq!(mapped_approval.native.call_id.as_deref(), Some("call-99"));
         assert_eq!(
             mapped_approval.available_choices.as_deref(),
             Some(&["allowedOnce".to_string(), "rejected".to_string()][..])
@@ -1276,6 +1590,63 @@ mod tests {
             map_approval_outbound(QuestionProvider::Dsh, None, false, true)["outcome"],
             "cancelled"
         );
+    }
+
+    /// The exact real dsh capture shape: a raw forwarded `$events` item whose
+    /// waterfall carries `eventId`/`agentId`/`request`, plus the `clientId` from
+    /// the stream's opening `ready` frame, which the adapter can merge into the
+    /// journal record. No ids are invented.
+    #[test]
+    fn dsh_real_forwarded_envelope_extracts_correlation() {
+        let ready = json!({
+            "type": "item",
+            "streamId": "ebedfca6",
+            "value": {"type": "ready", "clientId": "client-abc", "host": {"home": "/home/box"}}
+        });
+        let client_id = find_client_id(&ready).expect("ready frame carries clientId");
+        assert_eq!(client_id, json!("client-abc"));
+
+        let forwarded = json!({
+            "type": "item",
+            "streamId": "ebedfca6-41a3-41cc-8e1f-545822d2befc",
+            "value": {
+                "type": "waterfall",
+                "event": "user-questions/request",
+                "eventId": "79e47121-02b6-4988-88a0-e61cc7a76379",
+                "agentId": "session-a00e0d8d",
+                "request": {
+                    "questions": [{"id": "api_key", "question": "What value?", "header": "TEST_API_KEY"}]
+                }
+            }
+        });
+        let mapped = map_inbound(QuestionProvider::Dsh, &forwarded, "dsh-sess").expect("mapped");
+        assert_eq!(
+            mapped.request.request_id,
+            "79e47121-02b6-4988-88a0-e61cc7a76379"
+        );
+        assert_eq!(
+            mapped.request.native.event_id.as_deref(),
+            Some("79e47121-02b6-4988-88a0-e61cc7a76379")
+        );
+        assert_eq!(mapped.request.native.provider, Provider::Dsh);
+        assert_eq!(mapped.request.native.transport, Transport::EventWaterfall);
+
+        // Journal-record shape with the adapter-merged clientId.
+        let journal = json!({
+            "type": "event",
+            "event": {
+                "type": "user-questions/request",
+                "eventId": "79e47121-02b6-4988-88a0-e61cc7a76379",
+                "data": {"callId": "call_a6d9", "questions": [{"id": "q", "question": "Q?"}]}
+            },
+            "clientId": client_id
+        });
+        let mapped = map_inbound(QuestionProvider::Dsh, &journal, "dsh-sess").expect("mapped");
+        assert_eq!(
+            mapped.request.native.client_id.as_deref(),
+            Some("client-abc")
+        );
+        assert_eq!(mapped.request.native.call_id.as_deref(), Some("call_a6d9"));
     }
 
     #[test]
@@ -1301,18 +1672,11 @@ mod tests {
                 QuestionInputKind::MultiSelect
             ]
         );
-        // dsh does not expose a secret flag; the free-text field is plain text.
-        assert!(
-            questionnaire(&mapped.request)
-                .iter()
-                .all(|q| !q.is_secret())
-        );
+        assert!(questions(&mapped.request).iter().all(|q| !q.secret()));
     }
 
     #[test]
     fn agy_question_elicitation_is_gated_not_shipped() {
-        // Antigravity's ACP question/elicitation frame has no captured live
-        // frame: it must not claim support (no inbound card, no outbound reply).
         let frame = json!({
             "jsonrpc": "2.0",
             "id": 3,
@@ -1325,14 +1689,17 @@ mod tests {
         assert!(map_inbound(QuestionProvider::AgyAcp, &frame, "agy-1").is_none());
         let outbound = map_outbound(
             QuestionProvider::AgyAcp,
-            Some(&json!(3)),
+            &NativeRef::new(
+                Provider::Antigravity,
+                Transport::AcpStdio,
+                "session/elicitation",
+            ),
             &[],
             &[],
             QuestionAnswerDisposition::Answered,
         );
         assert!(outbound.get("error").is_some());
 
-        // ACP permission is evidenced and stays a real approval card.
         let permission = json!({
             "id": 4,
             "method": "session/request_permission",
@@ -1342,50 +1709,59 @@ mod tests {
         let approval =
             map_approval_inbound(QuestionProvider::AgyAcp, &permission, "agy-1").expect("approval");
         assert!(matches!(approval.kind, ApprovalKind::ToolPermission { .. }));
+        assert_eq!(approval.native.native_id, Some(json!(4)));
         assert_eq!(
             map_approval_outbound(QuestionProvider::AgyAcp, Some(&json!(4)), true, false)["result"]
                 ["action"],
             "accept"
         );
-        // No capability flags claim agy questions.
         let caps = hitl_capabilities_for("agy").expect("caps");
         assert!(!caps.questions.single);
         assert!(caps.approvals.allow_once);
     }
 
     #[test]
-    fn claude_ask_user_question_answers_keyed_by_question_text() {
+    fn claude_control_request_maps_to_permission_result() {
+        // The real CLI/SDK wire (REPORT §3.2), not a hypothetical `name` frame.
         let frame = json!({
-            "id": "toolu_01",
-            "name": "AskUserQuestion",
-            "params": {
-                "questions": [
-                    {
-                        "question": "Which API?",
-                        "header": "API",
-                        "options": [{"label": "REST", "description": "HTTP"}, {"label": "gRPC"}],
-                        "multiSelect": false
-                    },
-                    {
-                        "question": "Which transports?",
-                        "header": "Transports",
-                        "options": [{"label": "http"}, {"label": "ws"}],
-                        "multiSelect": true
-                    }
-                ]
+            "type": "control_request",
+            "request_id": "req_01",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "AskUserQuestion",
+                "input": {
+                    "questions": [
+                        {
+                            "question": "Which API?",
+                            "header": "API",
+                            "options": [
+                                {"label": "REST", "description": "HTTP"},
+                                {"label": "gRPC"}
+                            ],
+                            "multiSelect": false
+                        },
+                        {
+                            "question": "Which transports?",
+                            "header": "Transports",
+                            "options": [{"label": "http"}, {"label": "ws"}],
+                            "multiSelect": true
+                        }
+                    ]
+                },
+                "tool_use_id": "toolu_01"
             }
         });
-        let mapped = map_inbound(QuestionProvider::ClaudeCode, &frame, "claude-s").expect("mapped");
-        let questions = questionnaire(&mapped.request);
-        assert!(questions[1].is_multi_select);
-        assert!(
-            questions
-                .iter()
-                .all(|question| question.is_secret.is_none())
-        );
+        let mapped = map_inbound(QuestionProvider::ClaudeCode, &frame, "claude-s")
+            .expect("control_request maps");
+        assert_eq!(mapped.request.request_id, "req_01");
+        assert_eq!(mapped.request.native.provider, Provider::ClaudeCode);
+        assert_eq!(mapped.request.native.native_id, Some(json!("req_01")));
+        let questions = questions(&mapped.request);
+        assert!(questions[1].multi_select);
+        assert!(questions.iter().all(|question| !question.secret));
         let outbound = map_outbound(
             QuestionProvider::ClaudeCode,
-            mapped.native_id.as_ref(),
+            &mapped.request.native,
             questions,
             &[
                 q_answer(questions[0].id.as_str(), &["REST"], None),
@@ -1393,13 +1769,25 @@ mod tests {
             ],
             QuestionAnswerDisposition::Answered,
         );
-        // Keyed by question text; multi-select is one comma-joined string.
-        assert_eq!(outbound["result"]["answers"]["Which API?"], "REST");
+        // A real PermissionResult, keyed by question text, comma-joined.
+        assert_eq!(outbound["result"]["behavior"], "allow");
         assert_eq!(
-            outbound["result"]["answers"]["Which transports?"],
+            outbound["result"]["updatedInput"]["answers"]["Which API?"],
+            "REST"
+        );
+        assert_eq!(
+            outbound["result"]["updatedInput"]["answers"]["Which transports?"],
             "http, ws"
         );
-        assert!(outbound["result"].get("answers").is_some());
+        let denied = map_outbound(
+            QuestionProvider::ClaudeCode,
+            &mapped.request.native,
+            questions,
+            &[],
+            QuestionAnswerDisposition::Cancelled,
+        );
+        assert_eq!(denied["result"]["behavior"], "deny");
+        assert!(denied["result"].get("decision").is_none());
     }
 
     #[test]
@@ -1421,14 +1809,14 @@ mod tests {
             }
         });
         let mapped = map_inbound(QuestionProvider::CursorAcp, &frame, "cursor-s").expect("mapped");
-        let questions = questionnaire(&mapped.request);
-        assert!(questions[0].is_multi_select);
-        let details = questions[0].option_details.as_ref().expect("option ids");
+        let questions = questions(&mapped.request);
+        assert!(questions[0].multi_select);
+        let details = &questions[0].options;
         assert_eq!(details[0].id, "opt-sqlite");
         assert_eq!(details[0].description.as_deref(), Some("local"));
         let outbound = map_outbound(
             QuestionProvider::CursorAcp,
-            Some(&json!(21)),
+            &mapped.request.native,
             questions,
             &[q_answer(&questions[0].id, &["SQLite", "Postgres"], None)],
             QuestionAnswerDisposition::Answered,
@@ -1440,7 +1828,7 @@ mod tests {
         );
         let skipped = map_outbound(
             QuestionProvider::CursorAcp,
-            Some(&json!(21)),
+            &mapped.request.native,
             questions,
             &[],
             QuestionAnswerDisposition::Skipped,
@@ -1448,7 +1836,7 @@ mod tests {
         assert_eq!(skipped["result"]["outcome"]["outcome"], "skipped");
         let cancelled = map_outbound(
             QuestionProvider::CursorAcp,
-            Some(&json!(21)),
+            &mapped.request.native,
             questions,
             &[],
             QuestionAnswerDisposition::Cancelled,
@@ -1511,12 +1899,12 @@ mod tests {
             }
         });
         let mapped = map_inbound(QuestionProvider::Codex, &frame, "s").expect("mapped");
-        let questions = questionnaire(&mapped.request);
+        let questions = questions(&mapped.request);
         assert_eq!(questions[0].input_kind(), QuestionInputKind::Secret);
 
         let outbound = map_outbound(
             QuestionProvider::Codex,
-            mapped.native_id.as_ref(),
+            &mapped.request.native,
             questions,
             &[q_answer("api_key", &[], Some("dummy-test-token"))],
             QuestionAnswerDisposition::Answered,
@@ -1526,11 +1914,11 @@ mod tests {
             "dummy-test-token"
         );
 
-        let redacted = redact_questionnaire_answers(
-            &mapped.request.kind,
+        let redacted = redact_question_answers(
+            questions,
             &[q_answer("api_key", &[], Some("dummy-test-token"))],
         );
-        assert_eq!(redacted[0].selected, Vec::<String>::new());
+        assert!(redacted[0].selected.is_empty());
         assert_eq!(redacted[0].text.as_deref(), Some(SECRET_ANSWER_PLACEHOLDER));
         assert!(
             !serde_json::to_string(&redacted)
@@ -1559,17 +1947,24 @@ mod tests {
         assert!(map_approval_inbound(QuestionProvider::Cursor, &frame, "c").is_none());
         let reply = map_outbound(
             QuestionProvider::Cursor,
-            None,
+            &NativeRef::new(Provider::CursorCli, Transport::Argv, "argv"),
             &[],
             &[],
             QuestionAnswerDisposition::Answered,
         );
         assert!(reply.get("error").is_some());
         // ACP is a different transport and IS supported.
-        assert!(map_inbound(QuestionProvider::CursorAcp, &json!({
-            "id": 1, "method": "cursor/ask_question",
-            "params": {"questions": [{"question": "Q", "options": [{"id": "a", "label": "A"}]}]}
-        }), "c").is_some());
+        assert!(
+            map_inbound(
+                QuestionProvider::CursorAcp,
+                &json!({
+                    "id": 1, "method": "cursor/ask_question",
+                    "params": {"questions": [{"question": "Q", "options": [{"id": "a", "label": "A"}]}]}
+                }),
+                "c"
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -1594,9 +1989,9 @@ mod tests {
         );
 
         let claude = json!({
-            "id": "toolu_1",
-            "name": "AskUserQuestion",
-            "params": {"questions": [{"id": "q", "question": "Which?", "options": ["A"]}]}
+            "type": "control_request",
+            "request_id": "req_1",
+            "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Which?", "options": [{"label": "A"}]}]}}
         });
         assert_eq!(
             map_inbound_auto(&claude, "s").expect("claude").provider,

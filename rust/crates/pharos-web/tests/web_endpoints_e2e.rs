@@ -32,8 +32,8 @@ use pharos_http::services::SessionAdapterChoice;
 use pharos_http::services::fake::ids as fake_ids;
 use pharos_http::services::{
     FakeThreadService, InMemoryApprovalService, InMemoryAttachmentService,
-    InMemoryMemberSettingsService, InMemoryThreadBindingService, SessionConfigView, SessionService,
-    UploadedAttachment,
+    InMemoryMemberSettingsService, InMemoryQuestionService, InMemoryThreadBindingService,
+    SessionConfigView, SessionService, UploadedAttachment,
 };
 use pharos_web::{
     AuthToken, persistent_app_state, real_app_state, resolve_webui_dir, serve_ephemeral,
@@ -1038,6 +1038,7 @@ async fn unsupported_adapter_capabilities_answer_honest_502() {
         Arc::new(UnsupportedCapabilitySession),
         events,
         Arc::new(InMemoryApprovalService::new()),
+        Arc::new(InMemoryQuestionService::new()),
         Arc::new(InMemoryThreadBindingService::new()),
         Arc::new(InMemoryMemberSettingsService::new()),
         Arc::new(InMemoryAttachmentService::new()),

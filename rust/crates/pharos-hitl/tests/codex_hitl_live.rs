@@ -149,7 +149,9 @@ fn codex_approval_human_proxy_roundtrip() {
         .expect("expected Codex approval request for printf probe");
     eprintln!(
         "approval id={} method={} command={:?}",
-        pending.approval.approval_id, pending.method, pending.command
+        pending.approval().expect("approval frame").approval_id,
+        pending.method,
+        pending.command
     );
 
     let stamp = SystemTime::now()
@@ -160,19 +162,23 @@ fn codex_approval_human_proxy_roundtrip() {
     let done_path = requests.join(request_name.replace(".md", ".done.md"));
     let approve = format!(
         "pharos-hitl-self-resolve --session {session_id} --approval-id {} --decision allowedOnce --done {}",
-        pending.approval.approval_id,
+        pending.approval().expect("approval frame").approval_id,
         done_path.display()
     );
     let reject = format!(
         "pharos-hitl-self-resolve --session {session_id} --approval-id {} --decision denied --done {}",
-        pending.approval.approval_id,
+        pending.approval().expect("approval frame").approval_id,
         done_path.display()
     );
     let mut req = HitlRequest::new(
         request_name.clone(),
         "xiangs-macbook-air",
         session_id.clone(),
-        pending.approval.approval_id.clone(),
+        pending
+            .approval()
+            .expect("approval frame")
+            .approval_id
+            .clone(),
         session_id.clone(),
         "printf PHAROS_RUST_HITL_OK",
         approve,
@@ -191,7 +197,7 @@ fn codex_approval_human_proxy_roundtrip() {
 
     let mut bridge = HitlBridge::default();
     let injected = bridge.apply_webhook_notify(
-        &pending.approval.approval_id,
+        &pending.approval().expect("approval frame").approval_id,
         &session_id,
         &request_name,
         "xiangs-macbook-air",
@@ -222,7 +228,10 @@ fn codex_approval_human_proxy_roundtrip() {
     assert!(done_text.contains("pharos-proxy"));
 
     let resolved = bridge
-        .resolve(&pending.approval.approval_id, HitlDecision::AllowedOnce)
+        .resolve(
+            &pending.approval().expect("approval frame").approval_id,
+            HitlDecision::AllowedOnce,
+        )
         .expect("bridge resolve");
     assert_eq!(resolved, HitlState::AllowedOnce);
 
@@ -246,7 +255,7 @@ fn codex_approval_human_proxy_roundtrip() {
         &sidecar,
         format!(
             "session={session_id}\nturn={turn_id}\napproval={}\nstatus={final_status}\ndecision=allowedOnce\nrequest={}\n",
-            pending.approval.approval_id,
+            pending.approval().expect("approval frame").approval_id,
             request_file.display()
         ),
     )

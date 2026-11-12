@@ -25,7 +25,8 @@ use pharos_api::{
 use pharos_hitl::StoredDecision;
 use pharos_http::services::{
     FakeSessionService, FakeThreadService, FileApprovalService, FileAttachmentService,
-    FileMemberSettingsService, FileThreadBindingService, SessionService, THREAD_BINDINGS_FILE,
+    FileMemberSettingsService, FileThreadBindingService, InMemoryQuestionService, SessionService,
+    THREAD_BINDINGS_FILE,
 };
 use pharos_http::{AppState, EventBus, api_router};
 use serde_json::{Value, json};
@@ -52,6 +53,7 @@ fn file_state(dir: &Path) -> AppState {
         sessions,
         events,
         approvals,
+        Arc::new(InMemoryQuestionService::new()),
         bindings,
         members,
         attachments,
@@ -74,6 +76,7 @@ fn state_with_sessions(dir: &Path, sessions: Arc<dyn SessionService>) -> AppStat
         sessions,
         events,
         approvals,
+        Arc::new(InMemoryQuestionService::new()),
         bindings,
         members,
         attachments,
@@ -216,6 +219,7 @@ fn approval(approval_id: &str, kind: ApprovalKind, choices: &[&str]) -> Approval
     ApprovalRequest {
         approval_id: approval_id.to_string(),
         session_id: FAKE_SESSION.to_string(),
+        native: Default::default(),
         kind,
         available_choices: Some(choices.iter().map(|choice| choice.to_string()).collect()),
     }
