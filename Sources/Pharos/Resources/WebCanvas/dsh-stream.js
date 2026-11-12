@@ -332,7 +332,19 @@
     return input;
   }
 
-  function renderPermissionCard(approval) {
+  function capabilityChoices(capabilities) {
+    const approvals = capabilities?.approvals;
+    if (!approvals) return null;
+    const choices = [];
+    if (approvals.allowOnce) choices.push("allowed_once");
+    if (approvals.allowSession) choices.push("allowed_session");
+    if (approvals.allowAlways) choices.push("allowed_always");
+    if (approvals.reject || approvals.deny) choices.push("rejected");
+    if (approvals.cancel) choices.push("cancelled");
+    return choices;
+  }
+
+  function renderPermissionCard(approval, capabilities) {
     const { kind } = approval;
     const form = node("form", "dsh-approval-card");
     form.setAttribute("aria-label", "Permission required");
@@ -344,9 +356,12 @@
     if (kind.params && Object.keys(kind.params).length) body.append(node("pre", "approval-command", formatValue(kind.params)));
     if (!kind.explanation && (!kind.params || !Object.keys(kind.params).length)) body.append(node("pre", "approval-command", "Details unavailable"));
     const controls = node("div", "approval-actions");
-    const available = approval.availableChoices;
-    // Superset decision vocabulary; a button is shown only when this provider
-    // (or this request) advertises it in `availableChoices`.
+    // Per-request `availableChoices` is authoritative; provider capability
+    // flags are the fallback when an older producer omits it. A provider never
+    // receives a decision it cannot express.
+    const available = Array.isArray(approval.availableChoices)
+      ? approval.availableChoices
+      : capabilityChoices(capabilities);
     const choices = [
       ["rejected", "Reject"],
       ["allowed_once", "Allow once"],
@@ -376,7 +391,7 @@
       : (approval.kind?.intent || "Input requested");
   }
 
-  function renderQuestionCard(approval) {
+  function renderQuestionCard(approval, capabilities) {
     const questions = Array.isArray(approval.kind?.questions) ? approval.kind.questions : [];
     const drafts = questions.map(question => ({ id: question.id, selected: [], custom: "", skipped: false }));
     let index = 0;
@@ -434,6 +449,9 @@
       const options = Array.isArray(question.options) ? question.options : [];
       const hasOptions = options.length > 0;
       const allowsFree = !!(question.allowsFreeText || !hasOptions);
+      // Only providers that truly expose a secret question may get a masked
+      // input; otherwise degrade to plain free text.
+      const secretAllowed = !capabilities || capabilities.questions?.secret !== false;
       const last = index >= questions.length - 1;
       card.replaceChildren();
 
@@ -498,7 +516,7 @@
       }
       if (allowsFree) {
         const wrap = node("div", hasOptions ? "dsh-question-custom-row" : "dsh-question-custom-block");
-        const secret = !!question.isSecret;
+        const secret = !!question.isSecret && secretAllowed;
         const field = secret ? renderSecretField(question, value => { draft.custom = value; draft.skipped = false; }) : node("textarea", "dsh-question-field");
         if (!secret) {
           field.rows = hasOptions ? 1 : 2;
@@ -617,15 +635,19 @@
 
   let currentApproval = null;
   let currentAnswered = [];
+  let currentCapabilities = null;
 
-  function setApproval(approval, answered) {
+  function setApproval(approval, answered, capabilities) {
     currentApproval = approval ?? null;
     currentAnswered = Array.isArray(answered) ? answered.slice(-4) : [];
+    currentCapabilities = capabilities ?? null;
     update(() => {
       const cards = [];
       if (currentApproval) {
         const questionnaire = currentApproval.kind?.type === "structuredQuestionnaire";
-        cards.push(questionnaire ? renderQuestionCard(currentApproval) : renderPermissionCard(currentApproval));
+        cards.push(questionnaire
+          ? renderQuestionCard(currentApproval, currentCapabilities)
+          : renderPermissionCard(currentApproval, currentCapabilities));
       }
       for (const item of currentAnswered) {
         if (!item?.approvalId || item.approvalId === currentApproval?.approvalId) continue;
