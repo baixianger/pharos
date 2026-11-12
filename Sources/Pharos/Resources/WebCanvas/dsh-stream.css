@@ -154,14 +154,19 @@
 @keyframes dsh-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { :is(#session-stream, #dsh-composer-dock, .dsh-stream) .dsh-running::before { animation: none; } }
 
-:is(#session-stream, #dsh-composer-dock, .dsh-stream) .dsh-approval-card { border: 1px solid #f7ad31; border-radius: var(--dsh-radius-xl); background: var(--dsh-base); overflow: hidden; }
-:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-strip { padding: 10px 16px; background: var(--dsh-warn-fill); color: var(--dsh-warn); font-size: 13px; line-height: 18px; }
-:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-body { padding: 12px 16px 0; display: grid; gap: 6px; }
-:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-title { color: var(--dsh-ink); font-size: 15px; font-weight: 500; }
-:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-command { min-width: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/18px var(--dsh-code-font); color: var(--dsh-secondary); }
-:is(#session-stream, #dsh-composer-dock, .dsh-stream) fieldset.approval-command { border: 0.5px solid var(--dsh-divider); border-radius: 8px; }
+:is(#session-stream, #dsh-composer-dock, .dsh-stream) .dsh-approval-card {
+  overflow: hidden; width: 100%; max-width: var(--dsh-chat-content-width, 680px);
+  border: 1px solid #f7ad31; border-radius: var(--dsh-radius-xl);
+  background: var(--dsh-composer-surface, var(--dsh-base));
+  box-shadow: var(--dsh-shadow-lv2, 0 4px 12px rgba(0,0,0,0.02), 0 2px 8px rgba(0,0,0,0.04));
+}
+:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-strip { display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: var(--dsh-warn-fill); color: var(--dsh-warn); font-size: 13px; line-height: 18px; }
+:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-body { display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; max-height: var(--dsh-composer-text-max-height, 336px); overflow-y: auto; padding: 12px 16px 0; }
+:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-title { color: var(--dsh-ink); font-size: 15px; font-weight: 500; line-height: 24px; }
+:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-command { min-width: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; font: 13px/20px var(--dsh-code-font); color: var(--dsh-muted); }
+:is(#session-stream, #dsh-composer-dock, .dsh-stream) fieldset.approval-command { border: 0.5px solid var(--dsh-divider); border-radius: 8px; padding: 8px 10px; }
 :is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-option { display: flex; gap: 8px; align-items: center; }
-:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-actions { padding: 12px 16px; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+:is(#session-stream, #dsh-composer-dock, .dsh-stream) .approval-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 14px 16px; }
 :is(#session-stream, #dsh-composer-dock, .dsh-stream) button.dsh-button { background: var(--dsh-base); color: var(--dsh-secondary); border: 0.5px solid var(--dsh-divider); border-radius: 8px; padding: 3px 10px; font: 13px/22px -apple-system, sans-serif; cursor: pointer; }
 :is(#session-stream, #dsh-composer-dock, .dsh-stream) button.dsh-button.primary { background: var(--dsh-accent); border-color: transparent; color: var(--dsh-base); }
 :is(#session-stream, #dsh-composer-dock, .dsh-stream) .dsh-error { display: flex; justify-content: space-between; gap: 8px; align-items: center; color: var(--dsh-danger); font-size: 13px; }
@@ -171,32 +176,37 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  width: min(748px, calc(100% - 32px));
-  max-height: min(42vh, 340px);
-  margin: 0 auto 8px;
-  overflow: hidden;
+  align-items: stretch;
+  gap: var(--dsh-composer-stack-gap, 6px);
+  width: 100%;
+  max-height: none;
+  margin: 0;
+  overflow: visible;
   background: transparent;
 }
-
-#dsh-progress { display: grid; gap: 4px; margin-bottom: 6px; min-height: 0; overflow: auto; }
-#dsh-composer-dock:has(#live-approval-slot:not([hidden])) #dsh-progress { flex: none; max-height: min(116px, 14vh); }
-#dsh-composer-dock #live-approval-slot, #dsh-composer-dock .dsh-approval-card { display: flex; flex-direction: column; min-height: 0; }
-#dsh-composer-dock .approval-body { min-height: 0; overflow: auto; align-content: start; padding-bottom: 4px; }
-#dsh-composer-dock :is(.approval-strip, .approval-actions) { flex: none; }
-#dsh-composer-dock .dsh-progress-row {
-  background: var(--dsh-code);
-  border: 0.5px solid var(--dsh-border);
-  border-radius: var(--dsh-radius-md);
-  padding: 4px 10px;
+#dsh-composer-dock[hidden] { display: none !important; }
+#dsh-progress {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dsh-composer-stack-gap, 6px);
+  width: 100%;
+  min-height: 0;
+  overflow: visible;
+  margin: 0;
 }
-#dsh-composer-dock .dsh-progress-row > summary { color: var(--dsh-secondary); }
-#dsh-composer-dock .dsh-progress-row .disclosure-status { margin-inline-start: auto; padding-inline-start: 8px; }
-#dsh-composer-dock :is(.dsh-goal-text, .dsh-todo-list) { margin: 2px 0 4px 22px; font-size: 13px; }
-#dsh-composer-dock .dsh-goal-text { overflow-wrap: anywhere; white-space: pre-wrap; }
-#dsh-composer-dock .dsh-todo-list { list-style: none; padding: 0; }
-#dsh-composer-dock .dsh-todo-item { display: flex; align-items: baseline; gap: 8px; }
-#dsh-composer-dock .dsh-todo-status { color: var(--dsh-accent); }
-#dsh-composer-dock .dsh-todo-priority { color: var(--dsh-secondary); font-size: 11px; }
+#dsh-composer-dock #live-approval-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 8px calc(var(--dsh-composer-side-clearance, 16px) + 16px) 12px;
+  box-sizing: border-box;
+}
+#dsh-composer-dock #live-approval-slot[hidden] { display: none !important; }
+#dsh-composer-dock #live-approval-slot, #dsh-composer-dock .dsh-approval-card { min-height: 0; }
+#dsh-composer-dock .dsh-approval-card { display: flex; flex-direction: column; min-height: 0; }
+#dsh-composer-dock :is(.approval-strip, .approval-actions) { flex: none; }
 :is(#dsh-composer-dock, .dsh-stream) input.approval-free-text {
   width: 100%; border: 0.5px solid var(--dsh-divider); border-radius: var(--dsh-radius-sm);
   background: var(--dsh-base); padding: 4px 8px; margin-top: 6px; color: var(--dsh-ink);
@@ -209,6 +219,7 @@
    Scoped to .dsh-session-pane so threads, header, and sidebars stay as they are. */
 
 #grok-ui-mockup .gb-chat.dsh-session-pane {
+  container-type: inline-size;
   --dsh-base: #fff;
   --dsh-ink: #0f1115;
   --dsh-secondary: #61666b;
@@ -227,13 +238,26 @@
   --dsh-radius-md: 12px;
   --dsh-radius-lg: 16px;
   --dsh-radius-xl: 20px;
+  --dsh-radius-panel: 28px;
   --dsh-composer-surface: #fff;
   --dsh-composer-shadow: 0 0 0 0.5px rgba(0,0,0,0.1), 0 4px 16px rgba(0,0,0,0.03), 0 0 24px rgba(0,0,0,0.03);
+  --dsh-elevation-panel: 0 0 0 0.5px rgba(0,0,0,0.04), 0 3px 8px rgba(0,0,0,0.03), 0 0 16px rgba(0,0,0,0.02);
+  --dsh-shadow-lv2: 0 4px 12px rgba(0,0,0,0.02), 0 2px 8px rgba(0,0,0,0.04);
   --dsh-send-fill: #4176e6;
   --dsh-send-ink: #fff;
   --dsh-chip-bg: #f5f6f7;
   --dsh-composer-radius: 28px;
-  --dsh-code-font: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --dsh-menu-surface: rgba(252, 253, 254, 0.7);
+  --dsh-menu-blur: blur(40px) saturate(150%);
+  --dsh-chat-content-width: clamp(280px, 64cqi, 920px);
+  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
+  --dsh-composer-side-clearance: 16px;
+  --dsh-composer-dock-inset: 8px;
+  --dsh-composer-stack-gap: 6px;
+  --dsh-composer-text-max-height: 336px;
+  --dsh-dock-card-width: calc(100% - (2 * var(--dsh-composer-side-clearance)) - (4 * var(--dsh-composer-dock-inset)));
+  --dsh-dock-card-max-width: calc(var(--dsh-composer-card-max-width) - (4 * var(--dsh-composer-dock-inset)));
+  --dsh-code-font: ui-monospace, SFMono-Regular, Menlo, "SF Mono", "JetBrains Mono", monospace;
   background: var(--dsh-base);
   color: var(--dsh-ink);
   font: 400 14px/24px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
@@ -253,16 +277,18 @@
   --dsh-table-divider: #ffffff29;
   --dsh-accent: #7aaaff;
   --dsh-warn-fill: #27241f;
-  --dsh-composer-surface: #1c1c1e;
-  --dsh-composer-shadow: 0 0 0 0.5px rgba(255,255,255,0.12), 0 4px 16px rgba(0,0,0,0.35), 0 0 24px rgba(0,0,0,0.25);
+  --dsh-composer-surface: #2c2c2e;
+  --dsh-composer-shadow: 0 0 0 0.5px rgba(255,255,255,0.12), 0 4px 16px rgba(0,0,0,0.03), 0 0 24px rgba(0,0,0,0.03);
+  --dsh-elevation-panel: 0 0 0 0.5px rgba(255,255,255,0.06), 0 3px 8px rgba(0,0,0,0.03), 0 0 16px rgba(0,0,0,0.02);
   --dsh-send-fill: #7aaaff;
-  --dsh-send-ink: #151517;
+  --dsh-send-ink: #fff;
   --dsh-chip-bg: #2c2c2e;
+  --dsh-menu-surface: rgba(48, 49, 54, 0.64);
   --dsh-composer-radius: 28px;
 }
 
 #grok-ui-mockup .gb-chat.dsh-session-pane #session-stream #stream-container {
-  width: min(774px, calc(100% - 32px));
+  width: min(var(--dsh-chat-content-width), calc(100% - 32px));
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane #session-stream {
   flex: 1;
@@ -271,19 +297,264 @@
   scrollbar-width: thin;
   scrollbar-color: var(--dsh-divider) transparent;
 }
+#grok-ui-mockup .gb-chat.dsh-session-pane.is-hero #session-stream {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane.is-hero #dsh-empty { display: none !important; }
+
+/* Composer seat: docked at the floor, or flex-centered in the empty (hero) phase.
+   GoalBar + TodoPanel sit in the stack above the input card (6px gap, 32px inset). */
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-seat {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  z-index: 9;
+  overflow-anchor: none;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--dsh-base) 0%, transparent) 0px,
+    var(--dsh-base) 36px
+  );
+  padding-top: 36px;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane.is-hero .dsh-composer-seat {
+  flex: 1 1 auto;
+  justify-content: center;
+  padding-bottom: 32px;
+  padding-top: 0;
+  background: none;
+  z-index: 1;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--dsh-composer-stack-gap);
+  width: min(calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)), 100%);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: var(--dsh-composer-card-max-width);
+  margin: 0 auto;
+  padding: 0 var(--dsh-composer-side-clearance);
+  gap: 12px;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-hero[hidden] { display: none !important; }
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-hero-headline {
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 500;
+  color: var(--dsh-ink);
+  text-align: center;
+}
 
 #grok-ui-mockup .gb-chat.dsh-session-pane #dsh-composer-dock {
-  width: min(774px, calc(100% - 32px));
-  margin: 0 auto 8px;
+  width: 100%;
+  margin: 0;
   background: transparent;
   color: var(--dsh-ink);
+  overflow: visible;
+}
+
+/* GoalBar: 36px standalone card, radius-md 12px, menu surface + panel elevation.
+   Width is the composer card minus 4 dock insets (8px × 4). */
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-goal-bar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: var(--dsh-dock-card-width);
+  max-width: var(--dsh-dock-card-max-width);
+  height: 36px;
+  margin: 0 auto;
+  padding: 4px 5px 4px 12px;
+  border: 0;
+  border-radius: var(--dsh-radius-md);
+  background: var(--dsh-menu-surface);
+  backdrop-filter: var(--dsh-menu-blur);
+  -webkit-backdrop-filter: var(--dsh-menu-blur);
+  box-shadow: var(--dsh-elevation-panel);
+  isolation: isolate;
+  position: relative;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-goal-glyph {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--dsh-muted);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-goal-glyph svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-goal-label {
+  flex: none;
+  font-size: 13px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsh-ink);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-goal-objective {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsh-ink);
+  opacity: 0.86;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* TodoPanel: standalone card, radius-lg 16px, same inset width, menu surface. */
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-panel {
+  box-sizing: border-box;
+  flex: none;
+  overflow: hidden;
+  margin: 0 auto;
+  width: var(--dsh-dock-card-width);
+  max-width: var(--dsh-dock-card-max-width);
+  border: 0;
+  border-radius: var(--dsh-radius-lg);
+  background: var(--dsh-menu-surface);
+  backdrop-filter: var(--dsh-menu-blur);
+  -webkit-backdrop-filter: var(--dsh-menu-blur);
+  box-shadow: var(--dsh-elevation-panel);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 12px;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-lead,
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--dsh-muted);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-lead svg,
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-chevron svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-title {
+  flex: none;
+  font-size: 13px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsh-ink);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-progress {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--dsh-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-panel.is-collapsed .dsh-todo-list { display: none; }
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsh-secondary);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-glyph {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--dsh-muted);
+  background: transparent;
+  box-sizing: border-box;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-item[data-status="inProgress"] .dsh-todo-dot {
+  border-color: var(--dsh-accent);
+  background: var(--dsh-accent);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-item[data-status="completed"] .dsh-todo-dot {
+  border-color: var(--dsh-accent);
+  background: var(--dsh-accent);
+  box-shadow: inset 0 0 0 2px var(--dsh-menu-surface);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-content {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-item[data-status="completed"] .dsh-todo-content {
+  color: var(--dsh-muted);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-todo-priority {
+  flex: none;
+  color: var(--dsh-muted);
+  font-size: 11px;
+  line-height: 16px;
 }
 
 #grok-ui-mockup .gb-chat.dsh-session-pane #session-config-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 12px;
   padding: 0;
   min-width: 0;
 }
@@ -293,22 +564,30 @@
   align-items: center;
   gap: 6px;
   margin: 0;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--dsh-chip-bg);
+  padding: 0 4px 0 8px;
+  height: 28px;
+  border-radius: var(--dsh-radius-sm);
+  background: transparent;
   color: var(--dsh-secondary);
-  font-size: 12px;
-  line-height: 18px;
-  max-width: 100%;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  max-width: 220px;
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane .gb-session-config:hover {
+  background: rgba(38, 49, 72, 0.06);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane.is-dark .gb-session-config:hover {
+  background: rgba(255, 255, 255, 0.08);
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-session-config .gb-select {
   appearance: none;
   border: 0;
   background: transparent;
-  color: var(--dsh-ink);
-  font: 500 12px/18px inherit;
+  color: var(--dsh-secondary);
+  font: 500 13px/20px inherit;
   max-width: 160px;
-  padding: 0 2px;
+  padding: 0 16px 0 2px;
   cursor: pointer;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-session-config-notice {
@@ -318,50 +597,50 @@
 
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer-wrap {
   position: relative;
-  width: min(774px, calc(100% - 32px));
+  width: 100%;
   margin: 0 auto;
-  padding: 0 0 20px;
+  padding: 0 var(--dsh-composer-side-clearance) 4px;
   background: transparent;
+  box-sizing: border-box;
 }
-#grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer-wrap::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 100%;
-  height: 28px;
-  pointer-events: none;
-  background: linear-gradient(to bottom, transparent, var(--dsh-base));
+#grok-ui-mockup .gb-chat.dsh-session-pane.is-hero .gb-composer-wrap {
+  padding-bottom: 0;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-attachments {
-  padding: 0 4px 8px;
+  padding: 10px 12px 0;
   gap: 8px;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-attachment {
-  border: 0.5px solid var(--dsh-divider);
-  border-radius: 10px;
-  padding: 4px 10px;
-  background: var(--dsh-chip-bg);
+  border: 0.5px solid var(--dsh-border);
+  border-radius: var(--dsh-radius-sm);
+  padding: 0 6px;
+  height: 24px;
+  background: var(--dsh-base);
   color: var(--dsh-ink);
-  font-size: 12px;
+  font-size: 13px;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-attachment-error {
-  padding: 0 4px 8px;
+  padding: 0 14px 4px;
   color: var(--dsh-danger);
 }
 
+/* Input card: radius-panel 28px, soft elevation with l2 hairline, 12px gap,
+   top pad 8px. Toolbar: plus on the left, model chip immediately left of send. */
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer,
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer.is-expanded {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto 1fr auto auto;
   grid-template-areas:
-    "text text text"
-    "plus chips send";
+    "text text text text"
+    "plus . chips send";
   align-items: center;
-  gap: 6px 8px;
+  gap: 12px 12px;
+  width: 100%;
+  max-width: var(--dsh-composer-card-max-width);
+  margin: 0 auto;
   height: auto;
   min-height: 0;
-  padding: 8px 14px 10px;
+  padding: 8px 8px 6px 0;
   border-radius: var(--dsh-composer-radius);
   border: 0;
   background: var(--dsh-composer-surface);
@@ -371,27 +650,36 @@
   grid-area: text;
   width: 100%;
   height: auto;
-  min-height: 24px;
-  max-height: 220px;
-  padding: 4px 14px 8px;
+  min-height: 36px;
+  max-height: var(--dsh-composer-text-max-height);
+  padding: 4px 8px 0 14px;
   font: 400 14px/24px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   color: var(--dsh-ink);
   background: transparent;
   overflow-y: auto;
+  caret-color: var(--dsh-accent);
+}
+#grok-ui-mockup .gb-chat.dsh-session-pane.is-hero .gb-composer textarea {
+  min-height: 52px;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer textarea::placeholder {
   color: var(--dsh-caption);
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-plus {
   grid-area: plus;
+  margin-left: 8px;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-chips {
   grid-area: chips;
+  justify-self: end;
+  align-self: center;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-stop,
 #grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-send {
   grid-area: send;
   justify-self: end;
+  align-self: center;
+  transform: translateY(-2px);
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .gb-icon {
   width: 28px;
@@ -400,6 +688,7 @@
   color: var(--dsh-ink);
   background: var(--dsh-chip-bg);
   flex: none;
+  border: 0;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .gb-icon:hover {
   background: var(--dsh-chip-bg);
@@ -420,7 +709,7 @@
   filter: brightness(1.12);
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-send:disabled {
-  opacity: 0.35;
+  opacity: 0.4;
   filter: none;
   cursor: default;
 }
@@ -438,39 +727,40 @@
   top: auto;
   left: 14px;
   bottom: calc(100% - 8px);
-  background: var(--dsh-composer-surface);
-  border: 0.5px solid var(--dsh-divider);
+  background: var(--dsh-menu-surface);
+  backdrop-filter: var(--dsh-menu-blur);
+  border: 0;
   color: var(--dsh-ink);
-  box-shadow: var(--dsh-composer-shadow);
+  box-shadow: var(--dsh-elevation-panel);
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-menuitem {
   color: var(--dsh-ink);
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-menuitem:hover {
-  background: var(--dsh-chip-bg);
+  background: rgba(38, 49, 72, 0.06);
 }
 
 #grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-hint { display: none; }
 
-#grok-ui-mockup .gb-chat.dsh-session-pane:has(#dsh-composer-dock:not([hidden])) .dsh-jump-latest {
-  bottom: 280px;
-}
+/* Jump-to-latest sits 16px above the measured composer seat (including a tall
+   approval card), matching ChatView's --dsh-composer-height + 16px. */
 #grok-ui-mockup .gb-chat.dsh-session-pane .dsh-jump-latest {
   position: absolute;
   left: 50%;
-  bottom: 118px;
-  z-index: 4;
+  bottom: calc(var(--dsh-composer-seat-height, 152px) + 16px);
+  z-index: 8;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   transform: translateX(-50%);
   padding: 5px 12px 5px 8px;
-  border: 0.5px solid var(--dsh-divider);
-  border-radius: 999px;
-  background: var(--dsh-composer-surface);
+  border: 0;
+  border-radius: var(--dsh-radius-lg);
+  background: var(--dsh-menu-surface);
+  backdrop-filter: var(--dsh-menu-blur);
   color: var(--dsh-ink);
-  box-shadow: var(--dsh-composer-shadow);
-  font: 500 12px/18px inherit;
+  box-shadow: var(--dsh-elevation-panel);
+  font: 500 13px/20px inherit;
   cursor: pointer;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .dsh-jump-latest[hidden] { display: none; }

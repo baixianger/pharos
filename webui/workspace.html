@@ -82,10 +82,6 @@
         </div>
       </div>
       <div class="gb-transcript" id="empty-stream"><div class="gb-timestamp"></div></div>
-      <div id="dsh-composer-dock" aria-label="Session requests" hidden>
-        <div id="dsh-progress" hidden></div>
-        <div id="live-approval-slot" hidden></div>
-      </div>
       <div class="gb-transcript gb-project-stream" id="project-stream" aria-label="Project sessions" hidden></div>
       <div id="permission-confirm" class="gb-permission-confirm" role="dialog" aria-modal="true" aria-labelledby="permission-confirm-title" hidden>
         <div class="gb-permission-confirm-card">
@@ -94,19 +90,30 @@
           <div class="gb-permission-confirm-actions"><button type="button" class="gb-button" data-action="cancelPermission">Cancel</button><button type="button" class="gb-button" data-action="confirmPermission">Continue</button></div>
         </div>
       </div>
-      <div class="gb-composer-wrap">
-        <div class="gb-attachments" aria-label="Attachments" hidden></div>
-        <div class="gb-attachment-error" role="status" hidden></div>
-        <input type="file" id="session-files" multiple hidden>
-        <form class="gb-composer">
-          <textarea rows="1" aria-label="Message"></textarea>
-          <button type="button" class="gb-icon dsh-composer-plus" aria-label="Composer actions" aria-expanded="false" data-action="composer-menu"><svg><use href="#plus"/></svg></button>
-          <div id="session-config-controls" class="dsh-composer-chips" aria-label="Session configuration" hidden></div>
-          <button type="button" class="gb-icon dsh-composer-stop" aria-label="Stop generating" data-action="stop" hidden><svg><use href="#stop"/></svg></button>
-          <button type="submit" class="gb-icon gb-primary dsh-composer-send" aria-label="Send message"><svg><use href="#send"/></svg></button>
-        </form>
-        <div class="gb-composer-menu" hidden></div>
-        <p class="dsh-composer-hint" hidden>Enter to send · Shift+Enter for a new line</p>
+      <div class="dsh-composer-seat" id="dsh-composer-seat">
+        <div class="dsh-composer-hero" id="dsh-composer-hero" hidden>
+          <div class="dsh-hero-headline">New session</div>
+        </div>
+        <div class="dsh-composer-stack">
+          <div id="dsh-composer-dock" aria-label="Session requests" hidden>
+            <div id="dsh-progress" hidden></div>
+            <div id="live-approval-slot" hidden></div>
+          </div>
+          <div class="gb-composer-wrap">
+            <div class="gb-attachments" aria-label="Attachments" hidden></div>
+            <div class="gb-attachment-error" role="status" hidden></div>
+            <input type="file" id="session-files" multiple hidden>
+            <form class="gb-composer">
+              <textarea rows="1" aria-label="Message"></textarea>
+              <button type="button" class="gb-icon dsh-composer-plus" aria-label="Composer actions" aria-expanded="false" data-action="composer-menu"><svg><use href="#plus"/></svg></button>
+              <div id="session-config-controls" class="dsh-composer-chips" aria-label="Session configuration" hidden></div>
+              <button type="button" class="gb-icon dsh-composer-stop" aria-label="Stop generating" data-action="stop" hidden><svg><use href="#stop"/></svg></button>
+              <button type="submit" class="gb-icon gb-primary dsh-composer-send" aria-label="Send message"><svg><use href="#send"/></svg></button>
+            </form>
+            <div class="gb-composer-menu" hidden></div>
+            <p class="dsh-composer-hint" hidden>Enter to send · Shift+Enter for a new line</p>
+          </div>
+        </div>
       </div>
       <button type="button" class="dsh-jump-latest" id="dsh-jump-latest" hidden><svg><use href="#chevron-down"/></svg>Jump to latest</button>
     </section>

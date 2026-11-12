@@ -344,26 +344,61 @@
     });
   }
 
+  function svgIcon(path, viewBox="0 0 24 24") {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", viewBox);
+    svg.setAttribute("aria-hidden", "true");
+    const el = document.createElementNS(ns, "path");
+    el.setAttribute("d", path);
+    svg.append(el);
+    return svg;
+  }
+
   function setProgress(goal, todos, reset) {
     if (!progress) return;
-    const open = new Set(reset ? [] : [...progress.querySelectorAll("details[open]")].map(row => row.dataset.id));
+    const wasCollapsed = !reset && progress.querySelector(".dsh-todo-panel")?.classList.contains("is-collapsed");
     progress.replaceChildren();
     if (goal) {
-      const row = disclosure("dsh-progress-row", "goal", "think", "Goal", goal.objective, goal.status,
-        node("div", "dsh-goal-text", goal.objective));
-      row.open = open.has("goal");
-      progress.append(row);
+      const bar = node("div", "dsh-goal-bar");
+      bar.setAttribute("role", "status");
+      const glyph = node("span", "dsh-goal-glyph");
+      glyph.setAttribute("aria-hidden", "true");
+      glyph.append(svgIcon("M12 3v3M12 18v3M3 12h3M18 12h3M6.3 6.3l2.1 2.1M15.6 15.6l2.1 2.1M17.7 6.3l-2.1 2.1M8.4 15.6l-2.1 2.1M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"));
+      const label = node("span", "dsh-goal-label", "Goal");
+      const objective = node("span", "dsh-goal-objective", goal.objective ?? "");
+      if (goal.status) objective.title = goal.status;
+      bar.append(glyph, label, objective);
+      progress.append(bar);
     }
     if (todos.length) {
+      const panel = node("section", "dsh-todo-panel");
+      const body = node("div", "dsh-todo-body");
+      const completed = todos.filter(todo => todo.status === "completed").length;
+      const header = node("button", "dsh-todo-header");
+      header.type = "button";
+      header.setAttribute("aria-expanded", String(!wasCollapsed));
+      const lead = node("span", "dsh-todo-lead");
+      lead.setAttribute("aria-hidden", "true");
+      lead.append(svgIcon("M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"));
+      const chevron = node("span", "dsh-todo-chevron");
+      chevron.setAttribute("aria-hidden", "true");
+      chevron.append(svgIcon(wasCollapsed ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"));
+      header.append(lead, node("span", "dsh-todo-title", "Todo"),
+        node("span", "dsh-todo-progress", completed + "/" + todos.length), chevron);
       const list = node("ul", "dsh-todo-list");
-      const status = { completed: ["✓", "Completed"], inProgress: ["◉", "In progress"], pending: ["○", "Pending"] };
+      const statusLabel = { completed: "Completed", inProgress: "In progress", pending: "Pending" };
       for (const todo of todos) {
-        const [glyph, label] = status[todo.status] ?? ["–", "Unknown"];
         const item = node("li", "dsh-todo-item");
-        const mark = node("span", "dsh-todo-status", glyph);
-        mark.setAttribute("aria-label", label);
-        mark.title = label;
-        item.append(mark, node("span", "", todo.text));
+        item.dataset.status = todo.status || "pending";
+        const glyph = node("span", "dsh-todo-glyph");
+        const dot = node("span", "dsh-todo-dot");
+        const label = statusLabel[todo.status] ?? "Unknown";
+        glyph.setAttribute("role", "img");
+        glyph.setAttribute("aria-label", label);
+        glyph.append(dot);
+        const content = node("span", "dsh-todo-content", todo.text);
+        item.append(glyph, content);
         if (typeof todo.priority === "string" && todo.priority.length) {
           const priority = node("span", "dsh-todo-priority", todo.priority);
           priority.setAttribute("aria-label", "Priority: " + todo.priority);
@@ -371,10 +406,15 @@
         }
         list.append(item);
       }
-      const completed = todos.filter(todo => todo.status === "completed").length;
-      const row = disclosure("dsh-progress-row", "todo", "file", "Todo", "", completed + "/" + todos.length, list);
-      row.open = open.has("todo");
-      progress.append(row);
+      if (wasCollapsed) panel.classList.add("is-collapsed");
+      header.addEventListener("click", () => {
+        const collapsed = panel.classList.toggle("is-collapsed");
+        header.setAttribute("aria-expanded", String(!collapsed));
+        chevron.replaceChildren(svgIcon(collapsed ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"));
+      });
+      body.append(header, list);
+      panel.append(body);
+      progress.append(panel);
     }
     progress.hidden = !progress.childElementCount;
   }
@@ -384,6 +424,18 @@
     stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
     refreshJump(true);
   });
+
+  const composerSeat = byId("dsh-composer-seat");
+  const chatPane = stream?.closest(".gb-chat");
+  function publishSeatHeight() {
+    if (!composerSeat || !chatPane) return;
+    const height = composerSeat.offsetHeight || 152;
+    chatPane.style.setProperty("--dsh-composer-seat-height", height + "px");
+  }
+  if (composerSeat && typeof ResizeObserver === "function") {
+    new ResizeObserver(publishSeatHeight).observe(composerSeat);
+  }
+  publishSeatHeight();
 
   window.pharosAPI = {
     setTurns, setLiveText, setReasoning, setApproval, setTools, setProgress,

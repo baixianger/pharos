@@ -18,8 +18,31 @@
 }
 #grok-ui-mockup[data-theme=light] {
     color-scheme:light;
+    --gb-pane:#fff;
+    --gb-sidebar:#f5f5f5;
+    --gb-chrome:#fcfcfc;
+    --gb-elevated:#fff;
+    --gb-text:#1c1c1c;
+    --gb-muted:#1c1c1cad;
+    --gb-border:#1c1c1c1f;
+    --gb-hover:#1c1c1c14;
+    --gb-bubble:#1c1c1c0f;
 }
 #grok-ui-mockup[data-theme=dark] {
+    color-scheme:dark;
+    --gb-pane:#161616;
+    --gb-sidebar:#0e0e0e;
+    --gb-chrome:#121212;
+    --gb-elevated:#1f1f1f;
+    --gb-text:#f5f5f5;
+    --gb-muted:#f5f5f5a8;
+    --gb-border:#f5f5f51a;
+    --gb-hover:#f5f5f514;
+    --gb-bubble:#f5f5f50a;
+}
+html:has(#grok-ui-mockup[data-theme=dark]),
+body:has(#grok-ui-mockup[data-theme=dark]) {
+    background:#161616;
     color-scheme:dark;
 }
 #grok-ui-mockup * {

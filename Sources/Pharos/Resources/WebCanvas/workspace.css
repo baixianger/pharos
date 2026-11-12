@@ -6,6 +6,13 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 #grok-ui-mockup :is(.gb-sidebar, .gb-chat, .gb-details) { min-height: 0; }
 #grok-ui-mockup :is(.gb-transcript, .gb-bot-list, .gb-detail-content) { min-height: 0; overflow-y: auto; }
 #grok-ui-mockup .gb-composer-wrap { position: relative; }
+
+/* Threads and projects: the seat/stack wrappers must not change the composer flex layout. */
+#grok-ui-mockup .dsh-composer-seat,
+#grok-ui-mockup .dsh-composer-stack { display: contents; }
+#grok-ui-mockup .dsh-composer-hero[hidden] { display: none !important; }
+
+
 #grok-ui-mockup .gb-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px; }
 #grok-ui-mockup .gb-attachments[hidden] { display: none; }
 #grok-ui-mockup .gb-attachment { border: 1px solid var(--gb-border, #ddd); border-radius: 8px; padding: 4px 8px; background: transparent; color: inherit; cursor: pointer; }

@@ -533,7 +533,7 @@
     input.style.height = "";
     const expanded = input.scrollHeight > 34 || input.value.includes("\n");
     composer.classList.toggle("is-expanded", expanded);
-    const cap = sessionPane ? 220 : 120;
+    const cap = sessionPane ? 336 : 120;
     if (expanded) input.style.height = Math.min(input.scrollHeight, cap) + "px";
   }
 
@@ -639,8 +639,14 @@
     input.disabled = !state.selection || state.tab === "projects" || state.canSend === false;
     composer.querySelector("[data-action=composer-menu]").disabled = input.disabled;
     const sessionPane = state.tab === "sessions";
-    $(".gb-chat").classList.toggle("dsh-session-pane", sessionPane);
-    $(".gb-chat").classList.toggle("is-dark", sessionPane && state.theme === "dark");
+    const chat = $(".gb-chat");
+    chat.classList.toggle("dsh-session-pane", sessionPane);
+    chat.classList.toggle("is-dark", sessionPane && state.theme === "dark");
+    const hasTurns = !!(state.turns?.length || state.streamingText || state.reasoningText || state.tools?.length);
+    const isHero = sessionPane && !!state.selection && !hasTurns && !state.approval && !state.goal && !(state.todos && state.todos.length);
+    chat.classList.toggle("is-hero", isHero);
+    const hero = $("#dsh-composer-hero");
+    if (hero) hero.hidden = !isHero;
     const hint = $(".dsh-composer-hint");
     if (hint) hint.hidden = !sessionPane;
     const jump = $("#dsh-jump-latest");
@@ -650,7 +656,7 @@
     } else if (isSteering) {
       input.placeholder = "Steer " + state.title + "…";
     } else if (sessionPane) {
-      input.placeholder = "Ask anything…";
+      input.placeholder = state.tab === "sessions" ? "Describe what you want to build, / commands, @ files or sessions" : "Ask anything…";
     } else {
       input.placeholder = "Message " + state.title + "…";
     }
@@ -754,7 +760,7 @@
         break;
       case "steering":
         isSteering = !isSteering;
-        input.placeholder = isSteering ? "Steer " + state.title + "…" : (state.tab === "sessions" ? "Ask anything…" : "Message " + state.title + "…");
+        input.placeholder = isSteering ? "Steer " + state.title + "…" : (state.tab === "sessions" ? "Describe what you want to build, / commands, @ files or sessions" : "Message " + state.title + "…");
         input.focus();
         setMenu(false);
         break;
