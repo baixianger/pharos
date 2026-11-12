@@ -220,7 +220,8 @@ questions keep `is_secret`).
   is not an approval decision, replay `409 alreadyResolved`, dispatch failure
   revert; `src/services/question.rs` — first-wins in-memory snapshot.
 - `pharos-hitl/src/approval_store.rs` — secret answers redacted before
-  persistence (memory + disk), resolved listing.
+  persistence (memory + disk), resolved listing, `NativeRef` persisted on the
+  durable record and surviving a restart-style reopen.
 - `pharos-hitl/src/decision.rs` — superset decisions serialize + offered gating.
 - `pharos-http/src/router.rs` — resolved snapshot exposes answers but never a
   secret; replay idempotence.

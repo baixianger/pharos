@@ -43,6 +43,10 @@ pub struct AnsweredQuestionView {
 pub struct PendingApprovalView {
     pub approval_id: String,
     pub session_id: String,
+    /// Exact native correlation persisted on the durable record, so the UI (and
+    /// a restarted process) can address the reply without guessing.
+    #[serde(default)]
+    pub native: pharos_api::NativeRef,
     pub kind: ApprovalKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_choices: Option<Vec<String>>,
@@ -74,6 +78,7 @@ impl From<StoredApproval> for PendingApprovalView {
         Self {
             approval_id: record.approval_id,
             session_id: record.session_id,
+            native: record.native,
             kind: record.kind,
             available_choices: record.available_choices,
             state,

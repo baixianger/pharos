@@ -35,6 +35,38 @@ fn capabilities(
     (!capabilities.is_empty()).then_some(capabilities)
 }
 
+/// Hydration must not present a dead provider request as answerable. When the
+/// session service no longer holds the live interaction, the durable record is
+/// marked `answerable: false` and the read model reflects it; nothing is
+/// re-emitted to the provider.
+async fn mark_dead_questions(
+    state: &AppState,
+    mut questions: Vec<crate::services::QuestionView>,
+) -> Vec<crate::services::QuestionView> {
+    for question in &mut questions {
+        if question.answerable
+            && !state
+                .sessions
+                .has_live_interaction(&question.request_id)
+                .await
+        {
+            if let Err(error) = state
+                .questions
+                .mark_unanswerable(&question.request_id)
+                .await
+            {
+                tracing::warn!(
+                    request_id = %question.request_id,
+                    ?error,
+                    "failed to mark dead question unanswerable"
+                );
+            }
+            question.answerable = false;
+        }
+    }
+    questions
+}
+
 /// Serve the durable question snapshot.
 pub async fn list_questions(
     State(state): State<AppState>,
@@ -56,7 +88,8 @@ pub async fn list_questions(
     let questions = if want_resolved {
         state.questions.list_resolved(session_id).await?
     } else {
-        state.questions.list_pending(session_id).await?
+        let pending = state.questions.list_pending(session_id).await?;
+        mark_dead_questions(&state, pending).await
     };
     let capabilities = state.sessions.hitl_capabilities().await.unwrap_or_default();
     Ok(Json(QuestionListResponse {
@@ -73,7 +106,8 @@ pub async fn session_interactions(
     // Unknown sessions are an honest 404 rather than an invented empty page.
     let _ = state.sessions.get_session(&id).await?;
     let approvals = state.approvals.list_pending(Some(id.clone())).await?;
-    let questions = state.questions.list_pending(Some(id)).await?;
+    let questions =
+        mark_dead_questions(&state, state.questions.list_pending(Some(id)).await?).await;
     let capabilities = state.sessions.hitl_capabilities().await.unwrap_or_default();
     Ok(Json(SessionInteractionsResponse {
         approvals,

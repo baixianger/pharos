@@ -300,6 +300,14 @@ pub trait SessionService: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// True when the session service still holds the live provider request for
+    /// this interaction id. Default `true` (in-memory/fake fixtures own their
+    /// interactions); a live adapter overrides it so hydration can mark durable
+    /// records `answerable: false` after the provider is gone.
+    async fn has_live_interaction(&self, _interaction_id: &str) -> bool {
+        true
+    }
+
     /// Deliver a human answer to a live provider question on the real channel.
     ///
     /// Default: explicit unsupported error — a service without a provider

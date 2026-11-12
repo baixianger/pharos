@@ -553,6 +553,16 @@ impl SessionService for RealSessionService {
         }
     }
 
+    async fn has_live_interaction(&self, interaction_id: &str) -> bool {
+        if self.live.is_none() {
+            return false;
+        }
+        self.native_pending
+            .lock()
+            .map(|pending| pending.contains_key(interaction_id))
+            .unwrap_or(false)
+    }
+
     async fn resolve_question_answer(
         &self,
         _session_id: &str,

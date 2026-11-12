@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use pharos_api::{ApprovalKind, ApprovalRequest};
+use pharos_api::{ApprovalKind, ApprovalRequest, NativeRef};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -88,6 +88,10 @@ impl StoredApprovalState {
 pub struct StoredApproval {
     pub approval_id: String,
     pub session_id: String,
+    /// Exact native correlation, persisted so a reply can be addressed after a
+    /// process restart. Old records deserialize as [`NativeRef::legacy`].
+    #[serde(default)]
+    pub native: NativeRef,
     pub kind: ApprovalKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_choices: Option<Vec<String>>,
@@ -232,6 +236,7 @@ impl<C: WallClock> ApprovalRegistry<C> {
                 return Ok(RecordOutcome::IgnoredResolved);
             }
             existing.session_id = request.session_id.clone();
+            existing.native = request.native.clone();
             existing.kind = request.kind.clone();
             existing.available_choices = request.available_choices.clone();
             if existing.state == StoredApprovalState::Expired {
@@ -248,6 +253,7 @@ impl<C: WallClock> ApprovalRegistry<C> {
         let record = StoredApproval {
             approval_id: request.approval_id.clone(),
             session_id: request.session_id.clone(),
+            native: request.native.clone(),
             kind: request.kind.clone(),
             available_choices: request.available_choices.clone(),
             state: StoredApprovalState::Pending,
@@ -715,7 +721,11 @@ mod tests {
         ApprovalRequest {
             approval_id: id.to_string(),
             session_id: "session-1".to_string(),
-            native: Default::default(),
+            native: NativeRef::new(
+                pharos_api::Provider::Dsh,
+                pharos_api::Transport::EventWaterfall,
+                "approval/request",
+            ),
             native: Default::default(),
             kind: ApprovalKind::ToolPermission {
                 tool_name: "shell".to_string(),
@@ -766,6 +776,13 @@ mod tests {
         assert_eq!(pending[0].approval_id, "a1");
         assert_eq!(pending[0].state, StoredApprovalState::Pending);
         assert_eq!(pending[0].available_choices.as_ref().map(Vec::len), Some(2));
+        // NativeRef survives the restart: the reply can be re-addressed.
+        assert_eq!(pending[0].native.provider, pharos_api::Provider::Dsh);
+        assert_eq!(pending[0].native.method, "approval/request");
+        assert_eq!(
+            pending[0].native.transport,
+            pharos_api::Transport::EventWaterfall
+        );
     }
 
     #[test]

@@ -234,6 +234,12 @@ pub trait QuestionService: Send + Sync {
 
     async fn withdraw(&self, request_id: &str) -> Result<(), PharosApiError>;
 
+    /// Mark a still-pending question unanswerable because the provider channel
+    /// is gone (hydration after a restart). Never re-emits to the provider.
+    async fn mark_unanswerable(&self, _request_id: &str) -> Result<(), PharosApiError> {
+        Ok(())
+    }
+
     /// Persist question lifecycle events announced on the WS bus.
     async fn apply_event(&self, event: &ClientEvent) -> Result<(), PharosApiError> {
         match event {
@@ -369,6 +375,13 @@ impl<C: WallClock> QuestionService for InMemoryQuestionService<C> {
         self.lock().withdraw(request_id);
         Ok(())
     }
+
+    async fn mark_unanswerable(&self, request_id: &str) -> Result<(), PharosApiError> {
+        self.lock()
+            .mark_unanswerable(request_id)
+            .map_err(store_error)?;
+        Ok(())
+    }
 }
 
 /// File-backed service: pending questions survive restarts.
@@ -457,6 +470,13 @@ impl<C: WallClock> QuestionService for FileQuestionService<C> {
 
     async fn withdraw(&self, request_id: &str) -> Result<(), PharosApiError> {
         self.store.withdraw(request_id).map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn mark_unanswerable(&self, request_id: &str) -> Result<(), PharosApiError> {
+        self.store
+            .mark_unanswerable(request_id)
+            .map_err(store_error)?;
         Ok(())
     }
 }

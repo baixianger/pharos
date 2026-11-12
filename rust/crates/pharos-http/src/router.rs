@@ -581,7 +581,7 @@ mod tests {
         ApprovalRequest {
             approval_id: approval_id.into(),
             session_id: session_id.into(),
-            native: Default::default(),
+            native: NativeRef::new(Provider::Dsh, Transport::EventWaterfall, "approval/request"),
             kind: ApprovalKind::ToolPermission {
                 tool_name: "shell".into(),
                 params: json!({ "command": "printf PHAROS_HITL_OK" }),
@@ -1230,6 +1230,14 @@ mod tests {
         assert_eq!(json["questions"].as_array().expect("questions").len(), 1);
         assert_eq!(json["questions"][0]["requestId"], "q1");
         assert_eq!(json["questions"][0]["answerable"], true);
+        // Durable native correlation is exposed to the UI, not kept in-process.
+        assert_eq!(json["questions"][0]["native"]["provider"], "dsh");
+        assert_eq!(
+            json["questions"][0]["native"]["transport"],
+            "event-waterfall"
+        );
+        assert_eq!(json["approvals"][0]["native"]["method"], "approval/request");
+        assert_eq!(json["approvals"][0]["native"]["provider"], "dsh");
 
         // A question answer never goes through the approval decision enum. The
         // fake session service has no provider channel, so the dispatch fails
