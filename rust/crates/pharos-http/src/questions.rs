@@ -184,7 +184,13 @@ pub async fn resolve_question(
         };
         if let Err(error) = state
             .sessions
-            .resolve_question_answer(&id, &request_id, &native)
+            .resolve_question_with_native(
+                &id,
+                &request_id,
+                &question.native,
+                &question.questions,
+                &native,
+            )
             .await
         {
             if let Err(revert_error) = state.questions.revert(&request_id).await {

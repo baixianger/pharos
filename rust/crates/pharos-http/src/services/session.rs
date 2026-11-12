@@ -324,6 +324,38 @@ pub trait SessionService: Send + Sync {
         ))
     }
 
+    /// Retry an approval reply using the durable [`pharos_api::NativeRef`] when
+    /// the in-process pending map no longer has it (process restart while the
+    /// provider request is still live).
+    ///
+    /// Default: no native retry channel — delegate to the in-process path.
+    async fn resolve_approval_with_native(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        _native: &pharos_api::NativeRef,
+        decision: StoredDecision,
+        answers: Option<&[QuestionnaireAnswer]>,
+    ) -> Result<(), PharosApiError> {
+        self.resolve_approval_decision(session_id, approval_id, decision, answers)
+            .await
+    }
+
+    /// Retry a question reply using the durable `NativeRef` + stored questions.
+    ///
+    /// Default: delegate to the in-process path.
+    async fn resolve_question_with_native(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        _native: &pharos_api::NativeRef,
+        _questions: &[pharos_api::Question],
+        response: &pharos_api::QuestionResponse,
+    ) -> Result<(), PharosApiError> {
+        self.resolve_question_answer(session_id, request_id, response)
+            .await
+    }
+
     /// Resolve an approval with the extended decision model (`cancelled`,
     /// questionnaire answers).
     ///

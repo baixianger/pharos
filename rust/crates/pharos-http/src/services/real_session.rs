@@ -563,6 +563,123 @@ impl SessionService for RealSessionService {
             .unwrap_or(false)
     }
 
+    async fn resolve_approval_with_native(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        native: &pharos_api::NativeRef,
+        decision: StoredDecision,
+        answers: Option<&[QuestionnaireAnswer]>,
+    ) -> Result<(), PharosApiError> {
+        // The in-process pending frame is always authoritative when present.
+        if self
+            .native_pending
+            .lock()
+            .map_err(|_| Self::lock_error())?
+            .contains_key(approval_id)
+        {
+            return self
+                .resolve_approval_decision(session_id, approval_id, decision, answers)
+                .await;
+        }
+        if self.live.is_none() {
+            return Err(no_adapter_error());
+        }
+        if native.provider == pharos_api::Provider::Legacy {
+            return Err(PharosApiError::Conflict {
+                message: format!(
+                    "approval {approval_id} has no native correlation; a reply cannot be addressed"
+                ),
+            });
+        }
+        let provider = QuestionProvider::from_adapter_label(&self.agent_type).ok_or_else(|| {
+            PharosApiError::OperationFailed {
+                message: format!("the {} session adapter has no HITL mapper", self.agent_type),
+            }
+        })?;
+        let request = rebuild_native_request(session_id, native);
+        let reply = map_approval_outbound(
+            provider,
+            (!request.native_id.is_null()).then_some(&request.native_id),
+            matches!(
+                decision,
+                StoredDecision::AllowedOnce
+                    | StoredDecision::AllowedSession
+                    | StoredDecision::AllowedAlways
+            ),
+            matches!(decision, StoredDecision::Cancelled),
+        );
+        let sent = {
+            let lock = self.live.as_ref().expect("checked above");
+            let service = lock.lock().map_err(|_| Self::lock_error())?;
+            service.respond_native_question(&request, reply)
+        };
+        sent.map_err(map_session_error)?;
+        if let Some(api_decision) = decision.to_api() {
+            self.events.publish(ClientEvent::ApprovalResolved {
+                approval_id: approval_id.to_string(),
+                decision: api_decision,
+            });
+        }
+        Ok(())
+    }
+
+    async fn resolve_question_with_native(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        native: &pharos_api::NativeRef,
+        questions: &[pharos_api::Question],
+        response: &QuestionResponse,
+    ) -> Result<(), PharosApiError> {
+        if self
+            .native_pending
+            .lock()
+            .map_err(|_| Self::lock_error())?
+            .contains_key(request_id)
+        {
+            return self
+                .resolve_question_answer(session_id, request_id, response)
+                .await;
+        }
+        if self.live.is_none() {
+            return Err(no_adapter_error());
+        }
+        if native.provider == pharos_api::Provider::Legacy {
+            return Err(PharosApiError::Conflict {
+                message: format!(
+                    "question {request_id} has no native correlation; a reply cannot be addressed"
+                ),
+            });
+        }
+        let provider = QuestionProvider::from_adapter_label(&self.agent_type).ok_or_else(|| {
+            PharosApiError::OperationFailed {
+                message: format!("the {} session adapter has no HITL mapper", self.agent_type),
+            }
+        })?;
+        let request = rebuild_native_request(session_id, native);
+        let reply = map_outbound(
+            provider,
+            native,
+            questions,
+            &response.answers,
+            response.outcome,
+        );
+        let sent = {
+            let lock = self.live.as_ref().expect("checked above");
+            let service = lock.lock().map_err(|_| Self::lock_error())?;
+            service.respond_native_question(&request, reply)
+        };
+        sent.map_err(map_session_error)?;
+        self.events.publish(ClientEvent::QuestionResolved {
+            request_id: request_id.to_string(),
+            outcome: response.outcome,
+            answers: Vec::new(),
+            notes: response.notes.clone(),
+        });
+        Ok(())
+    }
+
     async fn resolve_question_answer(
         &self,
         _session_id: &str,
@@ -625,6 +742,30 @@ impl SessionService for RealSessionService {
             notes: response.notes.clone(),
         });
         Ok(())
+    }
+}
+
+/// Rebuild the adapter-facing native request from a durable [`NativeRef`].
+///
+/// The payload is the serialized ref (camelCase), so dsh can still read
+/// `eventId`/`clientId`/`callId` and Codex/ACP get the JSON-RPC/ACP id. No
+/// delivery is invented: this only runs when the provider request is believed
+/// live and the dispatch still goes through the real adapter channel.
+fn rebuild_native_request(
+    session_id: &str,
+    native: &pharos_api::NativeRef,
+) -> NativeQuestionRequest {
+    let native_id = native
+        .native_id
+        .clone()
+        .or_else(|| native.event_id.clone().map(serde_json::Value::String))
+        .or_else(|| native.call_id.clone().map(serde_json::Value::String))
+        .unwrap_or(serde_json::Value::Null);
+    NativeQuestionRequest {
+        native_id,
+        method: native.method.clone(),
+        payload: serde_json::to_value(native).unwrap_or(serde_json::Value::Null),
+        session_id: session_id.to_owned(),
     }
 }
 
@@ -1014,6 +1155,67 @@ mod tests {
             .await;
         assert!(second.is_err());
         assert_eq!(replies.lock().unwrap().len(), 1);
+    }
+
+    /// Restart-style retry: the durable `NativeRef` (not the in-process pending
+    /// map) is enough to address the provider's real reply channel.
+    #[tokio::test]
+    async fn durable_native_ref_retries_question_reply_after_pending_map_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(16);
+        let mut subscriber = events.subscribe();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let service = RealSessionService::with_live_adapter(
+            Box::new(QuestionAdapter {
+                replies: Arc::clone(&replies),
+            }),
+            goals(dir.path()),
+            events,
+            "codex",
+        );
+        service
+            .start_session("/tmp/pharos-retry", Some("safe"))
+            .expect("start");
+        service.drain_native_questions().expect("drain");
+        let question = loop {
+            match subscriber.recv().await.expect("event") {
+                ClientEvent::QuestionRequested { request } => break request,
+                ClientEvent::SessionUpdated { .. } => continue,
+                other => panic!("expected QuestionRequested, got {other:?}"),
+            }
+        };
+        // Simulate a process restart: no in-process pending frame remains.
+        service
+            .native_pending
+            .lock()
+            .unwrap()
+            .remove(&question.request_id);
+        service
+            .resolve_question_with_native(
+                "live-session-1",
+                &question.request_id,
+                &question.native,
+                &question.questions,
+                &QuestionResponse {
+                    request_id: question.request_id.clone(),
+                    outcome: QuestionAnswerDisposition::Answered,
+                    answers: vec![QuestionnaireAnswer {
+                        question_id: "env".into(),
+                        selected: vec!["prod".into()],
+                        text: None,
+                    }],
+                    notes: None,
+                },
+            )
+            .await
+            .expect("native retry delivered");
+        let recorded = replies.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0]["id"], "rpc-9");
+        assert_eq!(
+            recorded[0]["result"]["answers"]["env"]["answers"][0],
+            "prod"
+        );
     }
 
     #[tokio::test]

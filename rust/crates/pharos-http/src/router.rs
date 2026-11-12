@@ -458,9 +458,10 @@ async fn resolve_approval(
         // consume the approval silently (retry must be possible).
         if let Err(error) = state
             .sessions
-            .resolve_approval_decision(
+            .resolve_approval_with_native(
                 &id,
                 &approval_id,
+                &approval.native,
                 body.decision,
                 body.questionnaire_answers.as_deref(),
             )
