@@ -19,6 +19,9 @@
 #   PHAROS_LIVE_WEB_BIN           pharos-web binary (default rust/target/debug/pharos-web)
 #   PHAROS_LIVE_SCRATCH           evidence root (default ~/personal/pharos-msg-test/provider-live-regression)
 #   PHAROS_LIVE_TIMEOUT           seconds to wait for a dialog / final answer (default 240)
+#   PHAROS_LIVE_API_TIMEOUT       seconds for each HTTP API call (default 120; was 30,
+#                                 which aborted a live POST /sessions while a cargo
+#                                 workspace test was starving the machine)
 #   PHAROS_LIVE_DATE              YYYY-MM-DD recorded in the sidecar (default today; pass the
 #                                 Copenhagen date explicitly so evidence is unambiguous)
 #   PHAROS_LIVE_ALLOW_VERSION_BUMP=1  accept a detected CLI bump for this run (still reported,
@@ -270,11 +273,13 @@ KIND_ORDER = ["approval-request", "question-single", "question-multi", "question
 kinds = set()
 answered = []
 
-def api(method, path, body=None):
+API_TIMEOUT = int(__import__("os").environ.get("PHAROS_LIVE_API_TIMEOUT", "120"))
+
+def api(method, path, body=None, to=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + path, data=data, method=method,
                                  headers={"content-type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=to or API_TIMEOUT) as resp:
         raw = resp.read().decode()
     return json.loads(raw) if raw.strip() else {}
 
@@ -312,48 +317,59 @@ def resolve_approval(session_id, view):
     kinds.add("approval-request")
     answered.append("approval:" + view["approvalId"])
 
-session = api("POST", "/api/v1/sessions",
-              {"workspacePath": outdir + "/workspace", "mode": "safe"})
-session_id = session["sessionId"]
-api("POST", "/api/v1/sessions/%s/messages" % session_id,
-    {"text": prompt, "requestId": str(uuid.uuid4())})
-
-result = {"provider": provider, "date": date, "sessionId": session_id,
-          "prompt": prompt, "kinds": [], "answered": [], "final": None}
-deadline = time.time() + timeout
+result = {"provider": provider, "date": date, "sessionId": None,
+          "prompt": prompt, "kinds": [], "answered": [], "final": None,
+          "error": None, "sawInteraction": False}
+session_id = None
 saw_interaction = False
-while time.time() < deadline:
-    try:
-        interactions = api("GET", "/api/v1/sessions/%s/interactions" % session_id)
-    except urllib.error.HTTPError as error:
-        print("interactions read failed: %s" % error, file=sys.stderr)
-        time.sleep(2)
-        continue
-    progressed = False
-    for view in interactions.get("questions") or []:
-        if view.get("answerable", True):
+history = []
+try:
+    session = api("POST", "/api/v1/sessions",
+                  {"workspacePath": outdir + "/workspace", "mode": "safe"})
+    session_id = session["sessionId"]
+    result["sessionId"] = session_id
+    api("POST", "/api/v1/sessions/%s/messages" % session_id,
+        {"text": prompt, "requestId": str(uuid.uuid4())})
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            interactions = api("GET", "/api/v1/sessions/%s/interactions" % session_id)
+        except (urllib.error.HTTPError, TimeoutError, urllib.error.URLError) as error:
+            print("interactions read failed: %s" % error, file=sys.stderr)
+            time.sleep(2)
+            continue
+        progressed = False
+        for view in interactions.get("questions") or []:
+            if view.get("answerable", True):
+                saw_interaction = True
+                try:
+                    resolve_question(session_id, view)
+                    progressed = True
+                except (urllib.error.HTTPError, TimeoutError, urllib.error.URLError) as error:
+                    print("question resolve failed: %s" % error, file=sys.stderr)
+        for view in interactions.get("approvals") or []:
             saw_interaction = True
             try:
-                resolve_question(session_id, view)
+                resolve_approval(session_id, view)
                 progressed = True
-            except urllib.error.HTTPError as error:
-                print("question resolve failed: %s" % error, file=sys.stderr)
-    for view in interactions.get("approvals") or []:
-        saw_interaction = True
+            except (urllib.error.HTTPError, TimeoutError, urllib.error.URLError) as error:
+                print("approval resolve failed: %s" % error, file=sys.stderr)
         try:
-            resolve_approval(session_id, view)
-            progressed = True
-        except urllib.error.HTTPError as error:
-            print("approval resolve failed: %s" % error, file=sys.stderr)
-    try:
-        history = api("GET", "/api/v1/sessions/%s/history" % session_id)
-    except urllib.error.HTTPError:
-        history = []
-    if "PHAROS_LIVE_OK" in json.dumps(history):
-        result["final"] = "answered-and-completed"
-        break
-    # Give the provider a moment to ask the next dialog or finish the answer.
-    time.sleep(1 if progressed else 2)
+            history = api("GET", "/api/v1/sessions/%s/history" % session_id)
+        except (urllib.error.HTTPError, TimeoutError, urllib.error.URLError):
+            history = []
+        if "PHAROS_LIVE_OK" in json.dumps(history):
+            result["final"] = "answered-and-completed"
+            break
+        # Give the provider a moment to ask the next dialog or finish the answer.
+        time.sleep(1 if progressed else 2)
+    else:
+        result["final"] = "timeout"
+except Exception as error:
+    result["final"] = "error"
+    result["error"] = "%s: %s" % (type(error).__name__, error)
+    print("driver error: %s" % result["error"], file=sys.stderr)
 
 if not result["final"]:
     result["final"] = "timeout"

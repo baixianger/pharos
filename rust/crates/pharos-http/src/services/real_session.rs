@@ -46,7 +46,12 @@ pub const NO_ADAPTER_MESSAGE: &str =
 /// goals store only (unconfigured).
 pub struct RealSessionService {
     /// `Some` only when a live vendor adapter was configured at startup.
-    live: Option<Mutex<AdapterSessionService>>,
+    ///
+    /// `AdapterSessionService` is already internally synchronized. An outer
+    /// `Mutex` around the whole service would be held for the duration of
+    /// `send_message` (up to the 180s turn wait) and would block the native
+    /// question poller from draining mid-turn HITL frames.
+    live: Option<Arc<AdapterSessionService>>,
     /// Goals store used for progress reads when there is no live service.
     goals: Option<Mutex<GoalsStore>>,
     agent_type: String,
@@ -158,7 +163,7 @@ impl RealSessionService {
             AdapterSessionService::new(adapter, goals, sink, machine_id(), agent_type.clone());
         let supported_agents = vec![agent_type.clone()];
         Self {
-            live: Some(Mutex::new(service)),
+            live: Some(Arc::new(service)),
             goals: None,
             agent_type,
             unavailable_agents: known_agent_names(&supported_agents),
@@ -181,10 +186,9 @@ impl RealSessionService {
         workspace_path: &str,
         mode: Option<&str>,
     ) -> Result<SessionSummary, PharosApiError> {
-        let Some(lock) = self.live.as_ref() else {
+        let Some(service) = self.live.as_ref() else {
             return Err(no_adapter_error());
         };
-        let service = lock.lock().map_err(|_| Self::lock_error())?;
         service
             .start_session(workspace_path, mode)
             .map_err(map_session_error)
@@ -196,20 +200,53 @@ impl RealSessionService {
         }
     }
 
+    fn worker_panic(error: tokio::task::JoinError) -> PharosApiError {
+        PharosApiError::OperationFailed {
+            message: format!("session worker panicked: {error}"),
+        }
+    }
+
+    /// Run live adapter I/O off the tokio worker.
+    ///
+    /// Live E2E (2026-11-12): `send_message` waited out the full turn on a
+    /// `#[tokio::main]` worker. That starved the I/O reactor — `/health`
+    /// accepted TCP but never responded — and the native-question poller
+    /// (blocked on the old outer mutex) could not drain mid-turn HITL frames.
+    async fn on_live<T, F>(&self, op: F) -> Result<T, PharosApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&AdapterSessionService) -> Result<T, PharosApiError> + Send + 'static,
+    {
+        let Some(service) = self.live.clone() else {
+            return Err(no_adapter_error());
+        };
+        tokio::task::spawn_blocking(move || op(&service))
+            .await
+            .unwrap_or_else(|error| Err(Self::worker_panic(error)))
+    }
+
+    async fn respond_native(
+        &self,
+        native: NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<(), PharosApiError> {
+        self.on_live(move |service| {
+            service
+                .respond_native_question(&native, reply)
+                .map_err(map_session_error)
+        })
+        .await
+    }
+
     /// Drain provider-native question/permission frames and announce each new
     /// one as `ApprovalRequired` on the WS bus. The approval tap persists them,
     /// so the web UI sees pending questions and can answer them.
     pub fn drain_native_questions(&self) -> Result<usize, PharosApiError> {
-        let Some(lock) = self.live.as_ref() else {
+        let Some(service) = self.live.as_ref() else {
             return Ok(0);
         };
-        let (natives, withdrawn) = {
-            let service = lock.lock().map_err(|_| Self::lock_error())?;
-            (
-                service.take_native_questions().map_err(map_session_error)?,
-                service.take_withdrawn_native().map_err(map_session_error)?,
-            )
-        };
+        let natives = service.take_native_questions().map_err(map_session_error)?;
+        let withdrawn = service.take_withdrawn_native().map_err(map_session_error)?;
         let mut announced = 0;
         for native in natives {
             let Some((family, provider)) = map_native_frame(&self.agent_type, &native) else {
@@ -303,8 +340,19 @@ impl RealSessionService {
         let service = Arc::clone(self);
         Some(handle.spawn(async move {
             loop {
-                if let Err(error) = service.drain_native_questions() {
-                    tracing::warn!(?error, "provider question poll failed");
+                let polled = tokio::task::spawn_blocking({
+                    let service = Arc::clone(&service);
+                    move || service.drain_native_questions()
+                })
+                .await;
+                match polled {
+                    Ok(Err(error)) => {
+                        tracing::warn!(?error, "provider question poll failed")
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "provider question poll worker panicked")
+                    }
+                    Ok(Ok(_)) => {}
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(350)).await;
             }
@@ -315,31 +363,34 @@ impl RealSessionService {
 #[async_trait]
 impl SessionService for RealSessionService {
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError> {
-        let Some(lock) = self.live.as_ref() else {
+        let Some(service) = self.live.clone() else {
             return Ok(Vec::new());
         };
-        let service = lock.lock().map_err(|_| Self::lock_error())?;
-        service.list_sessions().map_err(map_session_error)
+        tokio::task::spawn_blocking(move || service.list_sessions().map_err(map_session_error))
+            .await
+            .unwrap_or_else(|error| Err(Self::worker_panic(error)))
     }
 
     async fn get_session(&self, session_id: &str) -> Result<SessionSummary, PharosApiError> {
-        let Some(lock) = self.live.as_ref() else {
+        if self.live.is_none() {
             return Err(PharosApiError::SessionNotFound {
                 id: session_id.to_string(),
             });
-        };
-        let service = lock.lock().map_err(|_| Self::lock_error())?;
-        service.get_session(session_id).map_err(map_session_error)
+        }
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| service.get_session(&session_id).map_err(map_session_error))
+            .await
     }
 
     async fn list_history(&self, session_id: &str) -> Result<Vec<CanonicalTurn>, PharosApiError> {
-        let Some(lock) = self.live.as_ref() else {
+        if self.live.is_none() {
             return Err(PharosApiError::SessionNotFound {
                 id: session_id.to_string(),
             });
-        };
-        let service = lock.lock().map_err(|_| Self::lock_error())?;
-        service.list_history(session_id).map_err(map_session_error)
+        }
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| service.list_history(&session_id).map_err(map_session_error))
+            .await
     }
 
     async fn send_message(
@@ -347,13 +398,13 @@ impl SessionService for RealSessionService {
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, PharosApiError> {
-        let Some(lock) = self.live.as_ref() else {
-            return Err(no_adapter_error());
-        };
-        let service = lock.lock().map_err(|_| Self::lock_error())?;
-        service
-            .send_message(session_id, request)
-            .map_err(map_session_error)
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| {
+            service
+                .send_message(&session_id, request)
+                .map_err(map_session_error)
+        })
+        .await
     }
 
     async fn steer(
@@ -361,13 +412,13 @@ impl SessionService for RealSessionService {
         session_id: &str,
         request: SteerSessionRequest,
     ) -> Result<(), PharosApiError> {
-        let Some(lock) = self.live.as_ref() else {
-            return Err(no_adapter_error());
-        };
-        let service = lock.lock().map_err(|_| Self::lock_error())?;
-        service
-            .steer(session_id, request)
-            .map_err(map_session_error)
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| {
+            service
+                .steer(&session_id, request)
+                .map_err(map_session_error)
+        })
+        .await
     }
 
     async fn hitl_capabilities(
@@ -383,19 +434,21 @@ impl SessionService for RealSessionService {
         session_id: &str,
         request: ResolveApprovalRequest,
     ) -> Result<(), PharosApiError> {
-        let Some(lock) = self.live.as_ref() else {
-            return Err(no_adapter_error());
-        };
-        let service = lock.lock().map_err(|_| Self::lock_error())?;
-        service
-            .resolve_approval(session_id, request)
-            .map_err(map_session_error)
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| {
+            service
+                .resolve_approval(&session_id, request)
+                .map_err(map_session_error)
+        })
+        .await
     }
 
     async fn progress(&self, session_id: &str) -> Result<SessionProgress, PharosApiError> {
-        if let Some(lock) = self.live.as_ref() {
-            let service = lock.lock().map_err(|_| Self::lock_error())?;
-            return service.progress(session_id).map_err(map_session_error);
+        if self.live.is_some() {
+            let session_id = session_id.to_owned();
+            return self
+                .on_live(move |service| service.progress(&session_id).map_err(map_session_error))
+                .await;
         }
         let Some(goals) = self.goals.as_ref() else {
             return Ok(SessionProgress {
@@ -432,7 +485,14 @@ impl SessionService for RealSessionService {
         &self,
         request: CreateSessionRequest,
     ) -> Result<SessionSummary, PharosApiError> {
-        self.start_session(&request.workspace_path, request.mode.as_deref())
+        let path = request.workspace_path;
+        let mode = request.mode;
+        self.on_live(move |service| {
+            service
+                .start_session(&path, mode.as_deref())
+                .map_err(map_session_error)
+        })
+        .await
     }
 
     async fn session_config(&self, session_id: &str) -> Result<SessionConfigView, PharosApiError> {
@@ -558,18 +618,13 @@ impl SessionService for RealSessionService {
                 ),
                 matches!(decision, StoredDecision::Cancelled),
             );
-            let sent = {
-                let lock = self.live.as_ref().expect("checked above");
-                let service = lock.lock().map_err(|_| Self::lock_error())?;
-                service.respond_native_question(&pending.native, reply)
-            };
-            if let Err(error) = sent {
+            if let Err(error) = self.respond_native(pending.native.clone(), reply).await {
                 // Keep it pending so a retry can still deliver.
                 self.native_pending
                     .lock()
                     .map_err(|_| Self::lock_error())?
                     .insert(approval_id.to_string(), pending);
-                return Err(map_session_error(error));
+                return Err(error);
             }
             if let Some(api_decision) = decision.to_api() {
                 self.events.publish(ClientEvent::ApprovalResolved {
@@ -656,12 +711,7 @@ impl SessionService for RealSessionService {
             ),
             matches!(decision, StoredDecision::Cancelled),
         );
-        let sent = {
-            let lock = self.live.as_ref().expect("checked above");
-            let service = lock.lock().map_err(|_| Self::lock_error())?;
-            service.respond_native_question(&request, reply)
-        };
-        sent.map_err(map_session_error)?;
+        self.respond_native(request, reply).await?;
         if let Some(api_decision) = decision.to_api() {
             self.events.publish(ClientEvent::ApprovalResolved {
                 approval_id: approval_id.to_string(),
@@ -712,12 +762,7 @@ impl SessionService for RealSessionService {
             &response.answers,
             response.outcome,
         );
-        let sent = {
-            let lock = self.live.as_ref().expect("checked above");
-            let service = lock.lock().map_err(|_| Self::lock_error())?;
-            service.respond_native_question(&request, reply)
-        };
-        sent.map_err(map_session_error)?;
+        self.respond_native(request, reply).await?;
         self.events.publish(ClientEvent::QuestionResolved {
             request_id: request_id.to_string(),
             outcome: response.outcome,
@@ -767,18 +812,13 @@ impl SessionService for RealSessionService {
             &response.answers,
             response.outcome,
         );
-        let sent = {
-            let lock = self.live.as_ref().expect("checked above");
-            let service = lock.lock().map_err(|_| Self::lock_error())?;
-            service.respond_native_question(&pending.native, reply)
-        };
-        if let Err(error) = sent {
+        if let Err(error) = self.respond_native(pending.native.clone(), reply).await {
             // Keep it pending so a retry can still deliver.
             self.native_pending
                 .lock()
                 .map_err(|_| Self::lock_error())?
                 .insert(request_id.to_string(), pending);
-            return Err(map_session_error(error));
+            return Err(error);
         }
         self.events.publish(ClientEvent::QuestionResolved {
             request_id: request_id.to_string(),
@@ -1565,5 +1605,121 @@ mod tests {
             }
             other => panic!("expected OperationFailed, got {other:?}"),
         }
+    }
+
+    /// Regression for the 2026-11-12 live E2E: `send_message` waited out
+    /// the full turn on a `#[tokio::main]` worker and starved the I/O
+    /// reactor (`/health` accepted TCP but never responded). On a
+    /// current-thread runtime a blocked send would prevent this timer
+    /// from firing until the turn finished.
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_send_message_does_not_starve_the_runtime() {
+        struct SlowAdapter;
+
+        impl SessionAdapter for SlowAdapter {
+            fn kind(&self) -> AdapterKind {
+                AdapterKind::Codex
+            }
+
+            fn manifest(&self) -> AdapterManifest {
+                AdapterManifest {
+                    id: "pharos.slow".into(),
+                    kind: AdapterKind::Codex,
+                    capabilities: Vec::new(),
+                }
+            }
+
+            fn start_session(
+                &mut self,
+                _request: StartSessionRequest,
+            ) -> Result<StartedSession, AdapterError> {
+                Ok(StartedSession {
+                    session_id: "slow-session-1".into(),
+                    vendor_thread_id: "slow-vendor-1".into(),
+                })
+            }
+
+            fn send_prompt(
+                &mut self,
+                session_id: &str,
+                _prompt: &str,
+                _mode: PromptMode,
+            ) -> Result<StartedTurn, AdapterError> {
+                Ok(StartedTurn {
+                    session_id: session_id.to_owned(),
+                    turn_id: "slow-turn-1".into(),
+                })
+            }
+
+            fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+                Ok(InterruptOutcome {
+                    session_id: session_id.to_owned(),
+                    turn_id: Some("slow-turn-1".into()),
+                    turn_status: Some(AdapterTurnStatus::Interrupted),
+                })
+            }
+
+            fn wait_turn(
+                &mut self,
+                _session_id: &str,
+                turn_id: &str,
+                _timeout: Duration,
+            ) -> Result<TurnOutcome, AdapterError> {
+                std::thread::sleep(Duration::from_secs(2));
+                Ok(TurnOutcome {
+                    turn_id: turn_id.to_owned(),
+                    status: AdapterTurnStatus::Completed,
+                    raw_status: "completed".into(),
+                    assistant_text: "SLOW_OK".into(),
+                    vendor_error: None,
+                })
+            }
+
+            fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+                Ok(Vec::new())
+            }
+
+            fn close(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = RealSessionService::with_live_adapter(
+            Box::new(SlowAdapter),
+            goals(dir.path()),
+            EventBus::new(16),
+            "codex",
+        );
+        service
+            .start_session("/tmp/pharos-ws", None)
+            .expect("start");
+
+        let send = service.send_message(
+            "slow-session-1",
+            SendSessionMessageRequest {
+                text: "hello".into(),
+                request_id: None,
+            },
+        );
+        tokio::pin!(send);
+        let health = tokio::time::timeout(Duration::from_millis(400), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            "ok"
+        });
+        tokio::select! {
+            biased;
+            result = health => {
+                assert_eq!(
+                    result.expect("runtime starved by blocking send_message"),
+                    "ok"
+                );
+            }
+            _ = &mut send => {
+                panic!(
+                    "slow send_message finished before the health probe; increase wait_turn sleep"
+                );
+            }
+        }
+        let turn = send.await.expect("slow turn");
+        assert_eq!(turn.assistant_text, vec!["SLOW_OK".to_string()]);
     }
 }
