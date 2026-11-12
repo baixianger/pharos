@@ -18,7 +18,9 @@ mod mux;
 mod test_support;
 mod transport;
 
-pub use adapter::{DshSessionAdapter, RUNTIME_DRIVER_CAPABILITIES, msg_test_root};
+pub use adapter::{
+    DshSessionAdapter, RUNTIME_DRIVER_CAPABILITIES, dsh_event_result_body, msg_test_root,
+};
 pub use history::{TurnRecord, parse_turns};
 pub use host::{DshHost, DshHostConfig, prepare_isolated_home};
 pub use mux::{DshEventMux, MuxEvent, REMOTE_EVENT_STREAM_ENDPOINT, REMOTE_STREAM_MUX_PATH};

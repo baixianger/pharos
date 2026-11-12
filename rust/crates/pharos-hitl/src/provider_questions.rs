@@ -348,11 +348,23 @@ pub fn map_question_inbound(
 /// Map a native provider *permission* frame onto the tool-permission contract.
 /// Question frames are handled by [`map_inbound`]; this is what lets the inline
 /// approval card show the real provider approval (not a fabricated one).
+///
+/// Real dsh permission frames arrive in the same envelopes as questions (a
+/// forwarded WS `item`/bare `waterfall` carrying `request`, or a journal
+/// `event`), so they are normalized exactly like questions before correlation
+/// and payload extraction. Claude's `control_request` is left alone here: its
+/// `can_use_tool` frame is the question path, not a tool-permission frame.
 pub fn map_approval_inbound(
     provider: QuestionProvider,
     message: &Value,
     session_id: &str,
 ) -> Option<ApprovalRequest> {
+    let normalized = normalize_frame(message);
+    let message = if message.get("type").and_then(Value::as_str) == Some("control_request") {
+        message
+    } else {
+        &normalized
+    };
     let method = method_of(message);
     let params = params_of(message);
     let tool_name = params

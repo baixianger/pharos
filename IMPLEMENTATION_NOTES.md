@@ -1,4 +1,4 @@
-STATUS: WS-DONE
+STATUS: WS-DONE (t255u generated CAPABILITIES.md + t256u goldens/live suite implemented; live cells pending supervisor E2E)
 
 # Round-4 implementation notes — Pharos web dsh-style HITL
 
@@ -10,6 +10,59 @@ STATUS: WS-DONE
 
 Branch: `rust/web-session-dshstyle` (no push, no history rewrite).
 Checkout: `/workspace/pharos/2026-11-12_r4`
+
+## Round-7 addendum — generated capabilities, golden fixtures, live regression (WS-DONE)
+
+- `docs/providers/CAPABILITIES.md` is **generated** from
+  `pharos_api::hitl_capabilities_for` / `ProviderHitlCapabilities` (the UI's own
+  flags), the golden-fixture manifests and `docs/providers/live-evidence.json`.
+  `rust/crates/pharos-hitl/tests/capabilities_doc.rs` runs in the normal
+  `cargo test --workspace` gates and fails on drift; bless intentional changes
+  with `PHAROS_BLESS_CAPABILITIES=1 cargo test -p pharos-hitl --test capabilities_doc`.
+  The doc carries the union flag tables, a per-provider
+  `unit`/`golden`/`live` verification matrix, the live-evidence columns
+  (date Europe/Copenhagen, CLI version, evidence path), the golden fixture
+  location, the live-suite instructions and the version-bump policy.
+  `PROVIDER_SUPPORT.md` now points at it instead of keeping a second
+  hand-maintained matrix.
+- Real captured native frames live under
+  `rust/crates/pharos-hitl/tests/fixtures/providers/<provider>/<cli-version>/`
+  with `manifest.json` + `SOURCE.md` provenance. Seeded from the **real dsh
+  0.2.2-rc.1 captures** only: the authentic 3-question batch frame (`api_key`
+  free text — explicitly NOT relabelled secret — `config_format` single choice,
+  `features` multi-select), `approval/request` + `approval/asked` +
+  `approval/decided`, `todo/write`, `goal/change` and `goal/activation-changed`.
+  Codex / Cursor ACP / Claude / Agy / MCP / Cursor argv have no real captured
+  frame in this workspace, so they carry `PENDING.md` only: the replay test skips
+  them and never promotes a hand-written schema example to a golden.
+- `rust/crates/pharos-hitl/tests/provider_fixtures.rs` (normal gates) replays each golden through
+  `map_question_inbound`/`map_approval_inbound` and
+  `map_outbound`/`map_approval_outbound`, asserting the normalized contract and
+  the exact native envelopes: dsh `{answers:[{id,selected,custom?}]}` /
+  `{cancelled:true}` wrapped as `$events/result`
+  `{clientId,eventId,outcome}` (via the real adapter helper), approval
+  `allowed-once|rejected|cancelled` (no allow-always), no invented `decision` /
+  `multiSelect` fields. Todo/goal frames are parse-locked until a mapper exists.
+- Fixed while replaying the real frames: `map_approval_inbound` now normalizes
+  the same forwarded dsh envelopes as questions, so a real waterfall
+  `approval/request` keeps `toolName`/`reason`/`callId` instead of falling back
+  to the method name; Claude `control_request` is deliberately left to the
+  question path.
+- Opt-in live regression: `scripts/provider-live-regression.sh`
+  (`PHAROS_LIVE_REGRESSION=1`) starts `pharos-web` per installed provider,
+  induces each supported dialog through the real API, answers it, verifies the
+  `PHAROS_LIVE_OK` round-trip, records CLI version/date/evidence under
+  `~/personal/pharos-msg-test/provider-live-regression/<date>/<provider>/`,
+  updates the sidecar through the bless path and fails on a CLI version change
+  (unless `PHAROS_LIVE_ALLOW_VERSION_BUMP=1`). Codex reuses the existing
+  `codex_hitl_live` gate (`PHAROS_RUST_SESSION_HITL_LIVE=1`) rather than forking
+  a conflicting one. **Not run in this turn** — supervisor runs E2E on the Mac
+  mini; live cells remain honestly `no`.
+- Verification on this box: `cargo fmt --all`, `cargo test -p pharos-hitl`
+  (47 lib + 4 capabilities + 7 replay + 3 live-suite skip tests green),
+  `cargo test -p pharos-http` (green), `cargo clippy -p pharos-hitl
+  -p pharos-adapter-dsh --all-targets -- -D warnings` (clean). No heavy
+  workspace build; full gates on the Mac mini.
 
 ## Round-6 addendum — real dsh `$events` mux (WS-DONE)
 

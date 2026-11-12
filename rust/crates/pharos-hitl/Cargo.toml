@@ -19,6 +19,7 @@ ureq = { version = "2.12", default-features = true, features = ["json"] }
 uuid = { workspace = true }
 
 [dev-dependencies]
+pharos-adapter-dsh = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
 uuid = { workspace = true }
