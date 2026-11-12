@@ -217,7 +217,7 @@ fn migrate_v1_questionnaires(data_dir: &Path) -> Result<(), String> {
         Ok(_) => {}
         Err(err) => {
             return Err(format!(
-                "migrate v1 questionnaire approvals under {}: {err}",
+                "open/migrate pending approval store under {}: {err}",
                 data_dir.display()
             ));
         }
