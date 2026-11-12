@@ -166,10 +166,10 @@ impl DshSessionAdapter {
                             self.pending_native.push(frame);
                         }
                     }
-                    if let Some(delta) = progress_delta(&value) {
-                        if let Some(session_id) = self.progress_session_id(&value) {
-                            self.merge_progress(&session_id, delta);
-                        }
+                    if let Some(delta) = progress_delta(&value)
+                        && let Some(session_id) = self.progress_session_id(&value)
+                    {
+                        self.merge_progress(&session_id, delta);
                     }
                 }
                 MuxEvent::Cancel { event_id } => self.withdraw_native(&event_id),
