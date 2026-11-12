@@ -354,17 +354,103 @@
     return choices;
   }
 
+  // The approval card renders only what real dsh shows: a modest tool label,
+  // the localized one-line reason, and the command/target when one can be
+  // extracted. Raw `kind.params` (agentId, callId, displayReason map, …) is
+  // never rendered.
+  function uiLanguage() {
+    const declared = typeof document !== "undefined" ? document?.documentElement?.lang : "";
+    const navigatorTag = typeof navigator !== "undefined" ? navigator?.language : "";
+    const tag = (typeof declared === "string" && declared.trim()) ? declared.trim() : navigatorTag;
+    return (typeof tag === "string" && tag.trim()) ? tag.trim() : "en";
+  }
+
+  function collapseLine(value) {
+    return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  }
+
+  // A localized reason is a map like `{ en: "…", zh: "…" }`. Match the exact
+  // UI tag, then its primary subtag (en-US → en), then English, then the first
+  // string value. Plain strings are used as-is; other values are ignored.
+  function localizedLine(value) {
+    if (typeof value === "string") return collapseLine(value);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+    const entries = Object.entries(value).filter(([, text]) => typeof text === "string" && text.trim());
+    if (!entries.length) return "";
+    const language = uiLanguage().toLowerCase();
+    const find = key => entries.find(([entry]) => entry.toLowerCase() === key);
+    const exact = find(language);
+    if (exact) return collapseLine(exact[1]);
+    const primary = find(language.split("-")[0]);
+    if (primary) return collapseLine(primary[1]);
+    const english = find("en");
+    if (english) return collapseLine(english[1]);
+    return collapseLine(entries[0][1]);
+  }
+
+  function firstTrimmed(values) {
+    for (const value of values) {
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return "";
+  }
+
+  function firstCollapsed(values) {
+    for (const value of values) {
+      const text = collapseLine(value);
+      if (text) return text;
+    }
+    return "";
+  }
+
+  // Pure extraction: { toolName, reason, command }. `command` is null when no
+  // command/target string exists; it is never invented from the reason text.
+  function approvalPresentation(approval) {
+    const kind = approval?.kind && typeof approval.kind === "object" ? approval.kind : {};
+    const params = kind.params && typeof kind.params === "object" ? kind.params : {};
+    const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+      ? params.arguments : {};
+    const reason = localizedLine(params.displayReason) || localizedLine(kind.displayReason)
+      || firstCollapsed([params.reason, kind.reason, kind.explanation]);
+    const command = firstTrimmed([
+      params.command, params.cmd, params.shell_command,
+      kind.command, kind.cmd,
+      args.command, args.cmd,
+      params.target, params.path, params.file, params.url,
+      kind.target, kind.path
+    ]) || null;
+    return {
+      toolName: firstCollapsed([kind.toolName, kind.intent]) || null,
+      reason,
+      command
+    };
+  }
+
+  // Long commands stay one ellipsized line by default; <details> reveals the
+  // full text (keyboard/assistive-tech accessible without extra JS state).
+  function approvalCommandLine(command) {
+    const details = node("details", "approval-command-details");
+    const summary = node("summary", "approval-command-summary");
+    const line = node("span", "approval-command", command);
+    line.title = command;
+    summary.append(line,
+      node("span", "approval-command-toggle approval-command-show", "Show more"),
+      node("span", "approval-command-toggle approval-command-hide", "Show less"));
+    details.append(summary, node("pre", "approval-command-full", command));
+    return details;
+  }
+
   function renderPermissionCard(approval, capabilities) {
-    const { kind } = approval;
+    const presentation = approvalPresentation(approval);
     const form = node("form", "dsh-approval-card");
     form.setAttribute("aria-label", "Permission required");
     const guard = submittedGuard(form);
     const body = node("div", "approval-body");
     form.append(node("div", "approval-strip", "Waiting for approval"), body);
-    body.append(node("div", "approval-title", kind.toolName ?? kind.intent ?? "Permission required"));
-    if (kind.explanation) body.append(node("pre", "approval-command", kind.explanation));
-    if (kind.params && Object.keys(kind.params).length) body.append(node("pre", "approval-command", formatValue(kind.params)));
-    if (!kind.explanation && (!kind.params || !Object.keys(kind.params).length)) body.append(node("pre", "approval-command", "Details unavailable"));
+    body.append(node("div", "approval-tool-name", presentation.toolName ?? "Permission required"));
+    if (presentation.reason) body.append(node("div", "approval-title", presentation.reason));
+    if (presentation.command) body.append(approvalCommandLine(presentation.command));
+    if (!presentation.reason && !presentation.command) body.append(node("div", "approval-details-missing", "Details unavailable"));
     const controls = node("div", "approval-actions");
     // Per-request `availableChoices` is authoritative; provider capability
     // flags are the fallback when an older producer omits it. A provider never
@@ -951,6 +1037,7 @@
 
   window.pharosAPI = {
     setTurns, setLiveText, setReasoning, setApproval, setTools, setProgress, setQueue,
+    approvalPresentation,
     setTheme(isDark) {
       stream.classList.toggle("theme-light", !isDark);
       composerDock?.classList.toggle("theme-light", !isDark);
