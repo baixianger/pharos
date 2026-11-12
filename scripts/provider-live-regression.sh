@@ -265,7 +265,7 @@ drive_provider_via_pharos() {
 
   local status=0
   python3 - "$base" "$outdir" "$provider" "$prompt" "$TIMEOUT" "$DATE" <<'PY' || status=$?
-import json, sys, time, urllib.error, urllib.request, uuid
+import json, sys, time, threading, urllib.error, urllib.request, uuid
 
 base, outdir, provider, prompt, timeout, date = sys.argv[1:7]
 timeout = int(timeout)
@@ -328,8 +328,24 @@ try:
                   {"workspacePath": outdir + "/workspace", "mode": "safe"})
     session_id = session["sessionId"]
     result["sessionId"] = session_id
-    api("POST", "/api/v1/sessions/%s/messages" % session_id,
-        {"text": prompt, "requestId": str(uuid.uuid4())})
+    # POST /messages waits for the full turn (up to the server's 180s wait).
+    # A provider question arrives mid-turn, so we must poll and answer in
+    # another thread; otherwise the driver deadlocks until the turn times out
+    # and the Host withdraws the card (live E2E, 2026-11-12).
+    send_state = {"done": False, "error": None, "turn": None}
+    def do_send():
+        try:
+            send_state["turn"] = api(
+                "POST",
+                "/api/v1/sessions/%s/messages" % session_id,
+                {"text": prompt, "requestId": str(uuid.uuid4())},
+            )
+        except Exception as error:
+            send_state["error"] = "%s: %s" % (type(error).__name__, error)
+        finally:
+            send_state["done"] = True
+    sender = threading.Thread(target=do_send, name="pharos-live-send", daemon=True)
+    sender.start()
 
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -366,6 +382,11 @@ try:
         time.sleep(1 if progressed else 2)
     else:
         result["final"] = "timeout"
+    sender.join(timeout=5)
+    if send_state.get("error") and result["final"] != "answered-and-completed":
+        result["error"] = send_state["error"]
+        if result["final"] == "timeout":
+            result["final"] = "error"
 except Exception as error:
     result["final"] = "error"
     result["error"] = "%s: %s" % (type(error).__name__, error)
