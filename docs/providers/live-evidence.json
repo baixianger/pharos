@@ -48,11 +48,13 @@
       "captureDate": null,
       "captureEvidence": null,
       "knownCliVersion": "2026.11.10-731fb78",
-      "liveCliVersion": null,
-      "liveDate": null,
-      "liveEvidence": null,
-      "liveKinds": [],
-      "liveVerified": false
+      "liveCliVersion": "2026.11.11-b912975",
+      "liveDate": "2026-11-12",
+      "liveEvidence": "/Users/baixianger/personal/pharos-msg-test/provider-live-regression/2026-11-12/cursor-acp/evidence.json",
+      "liveKinds": [
+        "approval-request"
+      ],
+      "liveVerified": true
     },
     "dsh": {
       "captureDate": "2026-11-12",

@@ -72,7 +72,7 @@ gated off until a real agy frame is captured.
 | **Codex app-server** | live | live | — | unit | unit | — | — |
 | **DeepSeek Harness (dsh)** | live | live | live | live | — | live | live |
 | **Claude Code** | unit | unit | unit | unit | — | — | — |
-| **Cursor ACP** | unit | unit | unit | — | — | — | — |
+| **Cursor ACP** | live | unit | unit | — | — | — | — |
 | **Cursor argv** | — | — | — | — | — | — | — |
 | **Antigravity (agy)** | unit | — | — | — | — | — | — |
 | **MCP elicitation** | — | unit | unit | unit | — | — | — |
@@ -88,7 +88,7 @@ E2E run fills a provider, live-verified is honestly `no`.
 | **Codex app-server** | `json-rpc-stdio` | 0.167.0 | none — see fixtures PENDING | yes | 2026-11-12 | 0.167.0 | `/Users/baixianger/personal/pharos-msg-test/provider-live-regression/2026-11-12/codex/evidence.json` | Question/approval frames are schema-documented; no real captured frame yet (see fixtures PENDING). |
 | **DeepSeek Harness (dsh)** | `event-waterfall` | 0.2.2-rc.1 | 2026-11-12 — `rust/crates/pharos-hitl/tests/fixtures/providers/dsh/0.2.2-rc.1` | yes | 2026-11-12 | 0.2.2-rc.1 | `/Users/baixianger/personal/pharos-msg-test/provider-live-regression/2026-11-12/dsh/evidence.json` | Real captured frames replayed in normal gates; approvals only allow-once/reject/cancel. |
 | **Claude Code** | `tool-callback` | — | none — see fixtures PENDING | no (pending E2E) | — | — | — | Published CLI/SDK wire only; no `claude` CLI installed, so no live frame. |
-| **Cursor ACP** | `acp-stdio` | 2026.11.10-731fb78 | none — see fixtures PENDING | no (pending E2E) | — | — | — | Separate transport from Cursor argv; option ids preserved, documented envelope, capture pending. |
+| **Cursor ACP** | `acp-stdio` | 2026.11.10-731fb78 | none — see fixtures PENDING | yes | 2026-11-12 | 2026.11.11-b912975 | `/Users/baixianger/personal/pharos-msg-test/provider-live-regression/2026-11-12/cursor-acp/evidence.json` | Separate transport from Cursor argv; option ids preserved, documented envelope, capture pending. |
 | **Cursor argv** | `argv` | 2026.11.10-731fb78 | none — see fixtures PENDING | no (pending E2E) | — | — | — | `agent --print` has no request/reply channel: every HITL flag is false by evidence. |
 | **Antigravity (agy)** | `acp-stdio` | 1.5.3 | none — see fixtures PENDING | no (pending E2E) | — | — | — | Permission approvals only; question elicitation stays gated off until a real frame is captured. |
 | **MCP elicitation** | `json-schema-form` | — | none — see fixtures PENDING | no (pending E2E) | — | — | — | Form/url mapper only; form mode never carries secrets. |
