@@ -413,7 +413,7 @@
     const outcome = outcomes[payload.choice] ?? 'accepted';
     const answers = questionAnswers(question, payload);
     const body = { outcome, answers, notes: payload.notes ?? null };
-    if (typeof crypto?.randomUUID === 'function') body.clientRequestId = crypto.randomUUID();
+    if (typeof window.crypto?.randomUUID === 'function') body.clientRequestId = window.crypto.randomUUID();
     state.error = null;
     // Optimistically remove the card; a failed dispatch restores it below.
     removeQuestion(question.requestId);
