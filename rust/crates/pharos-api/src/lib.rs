@@ -267,7 +267,7 @@ pub enum ApprovalKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionOption {
     pub id: String,
@@ -297,20 +297,6 @@ pub struct QuestionOptionDetail {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-}
-
-impl Default for QuestionOption {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            question: String::new(),
-            options: Vec::new(),
-            option_details: None,
-            is_multi_select: false,
-            allows_free_text: None,
-            is_secret: None,
-        }
-    }
 }
 
 /// The input affordance a single [`QuestionOption`] needs. This is a derived
@@ -382,10 +368,11 @@ pub struct QuestionnaireAnswer {
 /// What the human did with a question batch. Questions are not approvals: a
 /// skipped or timed-out question is not a denied permission, and each provider
 /// has its own wire vocabulary for these outcomes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum QuestionAnswerDisposition {
     /// At least one answer was provided.
+    #[default]
     Answered,
     /// The human skipped the question(s) without denying them.
     Skipped,
@@ -393,12 +380,6 @@ pub enum QuestionAnswerDisposition {
     Cancelled,
     /// The provider's own timeout elapsed (never auto-answered here).
     TimedOut,
-}
-
-impl Default for QuestionAnswerDisposition {
-    fn default() -> Self {
-        Self::Answered
-    }
 }
 
 /// Placeholder used in place of a secret free-text answer whenever the value is

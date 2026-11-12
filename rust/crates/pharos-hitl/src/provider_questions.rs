@@ -8,8 +8,8 @@
 //! sending the outbound payload on the provider's real channel.
 
 use pharos_api::{
-    ApprovalDecision, ApprovalKind, ApprovalRequest, QuestionAnswerDisposition, QuestionInputKind,
-    QuestionOption, QuestionOptionDetail,
+    ApprovalKind, ApprovalRequest, QuestionAnswerDisposition, QuestionInputKind, QuestionOption,
+    QuestionOptionDetail,
 };
 use serde_json::{Value, json};
 
@@ -235,17 +235,14 @@ pub fn map_approval_outbound(
             json!({ "action": "decline" })
         }),
         // Cursor ACP permission outcome: selected option id / cancelled.
-        QuestionProvider::CursorAcp => with_id(
-            native_id,
-            if cancelled {
-                json!({ "outcome": "cancelled" })
-            } else {
-                json!({
-                    "outcome": "selected",
-                    "optionId": if accepted { "allow-once" } else { "reject-once" },
-                })
-            },
-        ),
+        QuestionProvider::CursorAcp => with_id(if cancelled {
+            json!({ "outcome": "cancelled" })
+        } else {
+            json!({
+                "outcome": "selected",
+                "optionId": if accepted { "allow-once" } else { "reject-once" },
+            })
+        }),
         // Claude Code tool permission callback.
         QuestionProvider::ClaudeCode => json!({
             "behavior": if accepted { "allow" } else { "deny" },
@@ -331,9 +328,9 @@ fn native_id_of(message: &Value) -> Option<Value> {
 
 fn approval_id(message: &Value, fallback: &str) -> String {
     native_id_of(message)
-        .and_then(|id| match id {
-            Value::String(s) => Some(s),
-            other => Some(other.to_string()),
+        .map(|id| match id {
+            Value::String(s) => s,
+            other => other.to_string(),
         })
         .unwrap_or_else(|| fallback.to_string())
 }
@@ -390,7 +387,7 @@ fn parse_question(item: &Value, index: usize) -> QuestionOption {
         .or_else(|| item.get("allowFreeText"))
         .or_else(|| item.get("freeText"))
         .and_then(Value::as_bool)
-        .or_else(|| {
+        .or({
             // Optionless questions are free-text by nature.
             if options.is_empty() { Some(true) } else { None }
         });
@@ -406,6 +403,7 @@ fn parse_question(item: &Value, index: usize) -> QuestionOption {
         is_multi_select: is_multi,
         allows_free_text: allows,
         is_secret: secret,
+        ..Default::default()
     }
 }
 
@@ -1012,8 +1010,8 @@ fn outbound_claude(
 #[cfg(test)]
 mod tests {
     use pharos_api::{
-        ApprovalDecision, QuestionAnswerDisposition, SECRET_ANSWER_PLACEHOLDER,
-        hitl_capabilities_for, redact_questionnaire_answers,
+        QuestionAnswerDisposition, SECRET_ANSWER_PLACEHOLDER, hitl_capabilities_for,
+        redact_questionnaire_answers,
     };
     use serde_json::json;
 

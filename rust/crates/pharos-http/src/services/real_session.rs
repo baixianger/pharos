@@ -16,10 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use pharos_api::{
-    ApprovalDecision, ApprovalRequest, CanonicalTurn, ClientEvent, HostInventorySnapshot,
-    HostInventoryStatus, NativeQuestionRequest, PharosApiError, ProjectSummary,
-    ResolveApprovalRequest, SendSessionMessageRequest, SessionProgress, SessionSummary,
-    SteerSessionRequest,
+    ApprovalRequest, CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus,
+    NativeQuestionRequest, PharosApiError, ProjectSummary, ResolveApprovalRequest,
+    SendSessionMessageRequest, SessionProgress, SessionSummary, SteerSessionRequest,
 };
 use pharos_codex_adapter::SessionAdapter;
 use pharos_goals::GoalsStore;
@@ -459,9 +458,9 @@ impl SessionService for RealSessionService {
         if let Some(pending) = pending {
             let reply = if pending.question {
                 let disposition = match decision {
-                    StoredDecision::AllowedOnce | StoredDecision::AllowedAlways => {
-                        QuestionAnswerDisposition::Answered
-                    }
+                    StoredDecision::AllowedOnce
+                    | StoredDecision::AllowedSession
+                    | StoredDecision::AllowedAlways => QuestionAnswerDisposition::Answered,
                     StoredDecision::Skipped => QuestionAnswerDisposition::Skipped,
                     StoredDecision::Rejected | StoredDecision::Cancelled => {
                         QuestionAnswerDisposition::Cancelled
@@ -859,18 +858,21 @@ mod tests {
 
         let announced = service.drain_native_questions().expect("drain");
         assert_eq!(announced, 1);
-        // The pending question reaches the WS bus (persisted by the approval tap).
-        let event = subscriber.recv().await.expect("approvalRequired event");
-        match event {
-            ClientEvent::ApprovalRequired { approval } => {
-                assert_eq!(approval.approval_id, "rpc-9");
-                assert!(matches!(
-                    approval.kind,
-                    pharos_api::ApprovalKind::StructuredQuestionnaire { .. }
-                ));
+        // start_session may publish SessionUpdated first; drain until the
+        // question itself lands on the bus.
+        let approval = loop {
+            let event = subscriber.recv().await.expect("event");
+            match event {
+                ClientEvent::ApprovalRequired { approval } => break approval,
+                ClientEvent::SessionUpdated { .. } => continue,
+                other => panic!("expected ApprovalRequired, got {other:?}"),
             }
-            other => panic!("expected ApprovalRequired, got {other:?}"),
-        }
+        };
+        assert_eq!(approval.approval_id, "rpc-9");
+        assert!(matches!(
+            approval.kind,
+            pharos_api::ApprovalKind::StructuredQuestionnaire { .. }
+        ));
 
         service
             .resolve_approval_decision(
@@ -885,17 +887,18 @@ mod tests {
             )
             .await
             .expect("answer delivered");
-        let recorded = replies.lock().unwrap();
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0]["id"], "rpc-9");
-        assert_eq!(
-            recorded[0]["result"]["answers"]["env"]["answers"][0],
-            "prod"
-        );
+        {
+            let recorded = replies.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0]["id"], "rpc-9");
+            assert_eq!(
+                recorded[0]["result"]["answers"]["env"]["answers"][0],
+                "prod"
+            );
+        }
         // Idempotent answers have no pending frame left: the second attempt
         // falls back to the (unsupported) adapter decision path instead of
         // re-sending a duplicate native reply.
-        drop(recorded);
         let second = service
             .resolve_approval_decision("live-session-1", "rpc-9", StoredDecision::Rejected, None)
             .await;

@@ -38,11 +38,11 @@ pub use webhook::{
 };
 
 pub use pharos_api::{
-    NativeQuestionRequest, QuestionInputKind, SECRET_ANSWER_PLACEHOLDER,
+    NativeQuestionRequest, QuestionAnswerDisposition, QuestionInputKind, SECRET_ANSWER_PLACEHOLDER,
     redact_questionnaire_answers,
 };
 pub use provider_questions::{
-    MappedQuestion, QuestionProvider, cursor_lacks_native_elicitation, is_simple_form,
+    MappedQuestion, QuestionProvider, cursor_argv_lacks_native_questions, is_simple_form,
     map_approval_inbound, map_approval_outbound, map_inbound, map_inbound_auto, map_outbound,
     question_kinds,
 };

@@ -647,7 +647,8 @@ async fn snapshot_and_resolve_error_contract() {
         json["approvals"].as_array().expect("resolved list").len(),
         0
     );
-    assert_eq!(json["contractsVersion"], "0.1.0");
+    // Success lists carry approvals (+ optional capabilities), not the
+    // error-envelope contractsVersion field.
 
     // Other snapshot states are still an error, not a fabricated empty success.
     let (status, json) = get(&app, "/api/v1/approvals?state=expired").await;

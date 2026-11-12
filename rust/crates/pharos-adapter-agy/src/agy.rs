@@ -439,6 +439,7 @@ pub fn msg_test_root() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use super::native_frame_from_message;
     use crate::session::TurnStatus;
 
     #[test]
