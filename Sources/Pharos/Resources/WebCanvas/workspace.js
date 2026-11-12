@@ -14,6 +14,7 @@
   const drafts = new Map();
   const draftRevisions = new Map();
   const pendingSubmissions = new Map();
+  const sessionQueues = new Map();
   const attachmentDrafts = new Map();
   const fileInput = $("#session-files");
   const attachmentList = $(".gb-attachments");
@@ -518,6 +519,54 @@
     container.hidden = !container.childElementCount;
   }
 
+
+  function queuedFor(id) {
+    if (!id) return [];
+    if (!sessionQueues.has(id)) sessionQueues.set(id, []);
+    return sessionQueues.get(id);
+  }
+
+  function renderSessionQueue() {
+    const id = state?.tab === "sessions" ? state.selection : null;
+    const items = id ? queuedFor(id).map(item => ({ id: item.id, text: item.text })) : [];
+    window.pharosAPI?.setQueue?.(items, { running: state?.activity === "working" });
+  }
+
+  function dispatchSessionSend(id, text, files, steering) {
+    const requestID = crypto.randomUUID();
+    pendingSubmissions.set(id, { requestID, text, files: files ?? [], revision: draftRevisions.get("sessions:" + id) ?? 0 });
+    command("send", { id, tab: "sessions", text, steer: !!steering, requestID, files: files ?? [] });
+  }
+
+  function flushQueue(id) {
+    if (!id || !state || state.tab !== "sessions") return;
+    if (state.activity === "working" || state.approval || pendingSubmissions.has(id)) return;
+    const items = queuedFor(id);
+    if (!items.length) return;
+    const item = items.shift();
+    renderSessionQueue();
+    dispatchSessionSend(id, item.text, item.files ?? [], false);
+  }
+
+  function onQueueAction(detail) {
+    const id = state?.selection;
+    if (state?.tab !== "sessions" || !id || !detail) return;
+    const items = queuedFor(id);
+    const index = items.findIndex(item => item.id === detail.id);
+    if (index === -1) return;
+    if (detail.action === "remove") items.splice(index, 1);
+    else if (detail.action === "edit") {
+      const text = String(detail.text ?? "").trim();
+      if (!text) return;
+      items[index] = { ...items[index], text };
+    } else if (detail.action === "steer") {
+      if (state.activity !== "working") return;
+      const item = items.splice(index, 1)[0];
+      dispatchSessionSend(id, item.text, item.files ?? [], true);
+    }
+    renderSessionQueue();
+  }
+
   function resizeComposer() {
     const send = composer.querySelector("button[type=submit]");
     const sessionPane = state?.tab === "sessions";
@@ -528,10 +577,12 @@
       stop.hidden = !canStop;
       stop.disabled = !canStop;
     }
-    send.hidden = canStop;
-    send.disabled = canStop || input.disabled || (!input.value.trim() && !(attachmentDrafts.get(state.selection)?.length));
+    send.hidden = false;
+    send.disabled = input.disabled || (!input.value.trim() && !(attachmentDrafts.get(state.selection)?.length));
     input.style.height = "";
-    const expanded = input.scrollHeight > 34 || input.value.includes("\n");
+    const hero = sessionPane && document.querySelector(".gb-chat")?.classList.contains("is-hero");
+    const floor = sessionPane ? (hero ? 52 : 36) : 34;
+    const expanded = input.scrollHeight > floor + 1 || input.value.includes("\n");
     composer.classList.toggle("is-expanded", expanded);
     const cap = sessionPane ? 336 : 120;
     if (expanded) input.style.height = Math.min(input.scrollHeight, cap) + "px";
@@ -632,7 +683,7 @@
     $("#session-stream").hidden = state.tab !== "sessions";
     $("#project-stream").hidden = state.tab !== "projects" || !state.selection;
     $("#dsh-composer-dock").hidden = state.tab !== "sessions"
-      || !(state.approval || state.goal || state.todos?.length);
+      || !(state.goal || state.todos?.length);
     $("#empty-stream").hidden = state.tab === "sessions" || ((state.tab === "threads" || state.tab === "projects") && !!state.selection);
     $("#empty-stream .gb-timestamp").textContent = state.tab === "projects" && state.detail
       ? state.detail.workspace : "Choose a conversation";
@@ -643,7 +694,7 @@
     chat.classList.toggle("dsh-session-pane", sessionPane);
     chat.classList.toggle("is-dark", sessionPane && state.theme === "dark");
     const hasTurns = !!(state.turns?.length || state.streamingText || state.reasoningText || state.tools?.length);
-    const isHero = sessionPane && !!state.selection && !hasTurns && !state.approval && !state.goal && !(state.todos && state.todos.length);
+    const isHero = sessionPane && !!state.selection && !hasTurns;
     chat.classList.toggle("is-hero", isHero);
     const hero = $("#dsh-composer-hero");
     if (hero) hero.hidden = !isHero;
@@ -651,6 +702,7 @@
     if (hint) hint.hidden = !sessionPane;
     const jump = $("#dsh-jump-latest");
     if (jump && !sessionPane) jump.hidden = true;
+    if (!sessionPane) window.pharosAPI?.setQueue?.([]);
     if (input.disabled) {
       input.placeholder = state.selection && state.tab !== "projects" ? "Loading conversation…" : "No conversation selected";
     } else if (isSteering) {
@@ -680,6 +732,10 @@
       if (reset || changed("activity")) renderer.setRunning(state.activity === "working");
       if (reset || changed("commandResult")) renderer.setCommandResult(state.commandResult);
       if (reset || changed("error")) renderer.setError(state.error);
+      if (reset || changed("activity") || changed("approval")) renderSessionQueue();
+      const becameIdle = previous?.activity === "working" && state.activity !== "working";
+      const approvalCleared = previous?.approval && !state.approval && state.activity !== "working";
+      if (becameIdle || approvalCleared) queueMicrotask(() => flushQueue(state.selection));
     }
     applyIdentity();
     if (!app.classList.contains("gb-no-details") && (reset || changed("detail") || changed("turns") || changed("tools") || changed("messages") || changed("members") || changed("attachments") || changed("capabilities") || changed("canBindThreadSession") || changed("threadBindingInFlight") || changed("threadBindingCandidates"))) renderDetails();
@@ -836,9 +892,11 @@
     if ((!text && !files.length) || input.disabled || !id) return;
     if (files.length && (steering || text.startsWith("/"))) { showAttachmentError("Attachments cannot be used with commands or steering."); return; }
     const preserve = tab === "sessions";
-    if (tab === "sessions" && pendingSubmissions.has(id)) return;
-    const requestID = preserve ? crypto.randomUUID() : undefined;
-    if (preserve) pendingSubmissions.set(id, { requestID, text: input.value, files, revision: draftRevisions.get("sessions:" + id) ?? 0 });
+    const queueInstead = preserve && state.activity === "working" && !steering;
+    if (queueInstead && text.startsWith("/")) { showAttachmentError("Commands cannot be queued."); return; }
+    if (!queueInstead && tab === "sessions" && pendingSubmissions.has(id)) return;
+    const requestID = preserve && !queueInstead ? crypto.randomUUID() : undefined;
+    if (preserve && !queueInstead) pendingSubmissions.set(id, { requestID, text: input.value, files, revision: draftRevisions.get("sessions:" + id) ?? 0 });
     let encodedFiles = [];
     try {
       if (files.length) encodedFiles = await Promise.all(files.map(file => new Promise((resolve, reject) => {
@@ -858,6 +916,16 @@
       })));
     } catch (_) { pendingSubmissions.delete(id); if (state.selection === id && state.tab === tab) showAttachmentError("Unable to read attachment."); return; }
     if (state.selection !== id || state.tab !== tab) { pendingSubmissions.delete(id); return; }
+    if (queueInstead) {
+      queuedFor(id).push({ id: crypto.randomUUID(), text, files: encodedFiles });
+      input.value = "";
+      drafts.set("sessions:" + id, "");
+      if (files.length) attachmentDrafts.set(id, []);
+      renderAttachments();
+      resizeComposer();
+      renderSessionQueue();
+      return;
+    }
     command("send", { id, tab, text, steer: steering, requestID, files: encodedFiles });
     if (!preserve) input.value = "";
     resizeComposer();
@@ -898,6 +966,8 @@
       lastStopEscape = canStop ? now : 0;
     }
   });
+
+  window.addEventListener("pharos-queue", event => onQueueAction(event.detail));
 
   window.pharosWorkspace = Object.freeze({ update });
   window.pharosTransport.start();

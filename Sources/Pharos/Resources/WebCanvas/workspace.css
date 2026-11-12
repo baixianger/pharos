@@ -9,8 +9,11 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 
 /* Threads and projects: the seat/stack wrappers must not change the composer flex layout. */
 #grok-ui-mockup .dsh-composer-seat,
+#grok-ui-mockup .dsh-composer-fallback,
 #grok-ui-mockup .dsh-composer-stack { display: contents; }
-#grok-ui-mockup .dsh-composer-hero[hidden] { display: none !important; }
+#grok-ui-mockup .dsh-composer-hero[hidden],
+#grok-ui-mockup .dsh-approval-takeover[hidden],
+#grok-ui-mockup .dsh-queue-dock[hidden] { display: none !important; }
 
 
 #grok-ui-mockup .gb-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px; }

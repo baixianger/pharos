@@ -91,14 +91,15 @@
         </div>
       </div>
       <div class="dsh-composer-seat" id="dsh-composer-seat">
+        <div class="dsh-composer-fallback" id="dsh-composer-fallback">
         <div class="dsh-composer-hero" id="dsh-composer-hero" hidden>
           <div class="dsh-hero-headline">New session</div>
         </div>
         <div class="dsh-composer-stack">
           <div id="dsh-composer-dock" aria-label="Session requests" hidden>
             <div id="dsh-progress" hidden></div>
-            <div id="live-approval-slot" hidden></div>
           </div>
+          <div id="dsh-queue-dock" class="dsh-queue-dock" hidden></div>
           <div class="gb-composer-wrap">
             <div class="gb-attachments" aria-label="Attachments" hidden></div>
             <div class="gb-attachment-error" role="status" hidden></div>
@@ -113,6 +114,10 @@
             <div class="gb-composer-menu" hidden></div>
             <p class="dsh-composer-hint" hidden>Enter to send · Shift+Enter for a new line</p>
           </div>
+        </div>
+        </div>
+        <div id="dsh-approval-takeover" class="dsh-approval-takeover" hidden>
+          <div id="live-approval-slot" hidden></div>
         </div>
       </div>
       <button type="button" class="dsh-jump-latest" id="dsh-jump-latest" hidden><svg><use href="#chevron-down"/></svg>Jump to latest</button>

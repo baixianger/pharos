@@ -10,6 +10,9 @@
   const running = byId("dsh-running");
   const empty = byId("dsh-empty");
   const approvalSlot = byId("live-approval-slot");
+  const approvalTakeover = byId("dsh-approval-takeover");
+  const composerFallback = byId("dsh-composer-fallback");
+  const queueDock = byId("dsh-queue-dock");
   const composerDock = byId("dsh-composer-dock");
   const progress = byId("dsh-progress");
   const markdown = window.markdownit({ html: false });
@@ -276,10 +279,16 @@
     });
   }
 
+  function setTakeover(active) {
+    if (approvalTakeover) approvalTakeover.hidden = !active;
+    composerFallback?.classList.toggle("is-hidden-by-takeover", !!active);
+  }
+
   function setApproval(approval) {
     update(() => {
       approvalSlot.replaceChildren();
       approvalSlot.hidden = !approval;
+      setTakeover(!!approval);
       if (!approval) return;
       const form = node("form", "dsh-approval-card");
       const { kind } = approval;
@@ -419,6 +428,128 @@
     progress.hidden = !progress.childElementCount;
   }
 
+
+  function queueIcon(kind) {
+    const paths = {
+      queue: "M4 6h16M4 12h16M4 18h10",
+      chevronUp: "m5 14 7-7 7 7",
+      chevronDown: "m5 10 7 7 7-7",
+      edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z",
+      close: "M6 6l12 12M18 6 6 18",
+      check: "M5 13l4 4L19 7",
+      trash: "M4 7h16M9 7V5h6v2m-8 0v12h10V7",
+      send: "M5 12h14M13 6l6 6-6 6",
+    };
+    return svgIcon(paths[kind] || paths.queue, "0 0 24 24");
+  }
+
+  let queueCollapsed = true;
+  let queueEditing = null;
+
+  function emitQueue(action, id, text) {
+    window.dispatchEvent(new CustomEvent("pharos-queue", { detail: { action, id, text } }));
+  }
+
+  function setQueue(items, opts = {}) {
+    update(() => {
+      if (!queueDock) return;
+      const rows = Array.isArray(items) ? items : [];
+      const running = !!opts.running;
+      const count = rows.length;
+      queueDock.hidden = count === 0;
+      queueDock.replaceChildren();
+      if (count === 0) {
+        queueCollapsed = true;
+        queueEditing = null;
+        return;
+      }
+      if (opts.reset) queueCollapsed = true;
+      if (queueEditing && !rows.some(row => row.id === queueEditing.id)) queueEditing = null;
+      const interaction = queueEditing !== null;
+      const expanded = !queueCollapsed || interaction || count === 1;
+      const listVisible = count === 1 || expanded;
+      const panel = node("div", "dsh-queue-panel");
+      if (count > 1) {
+        const header = node("button", "dsh-queue-header");
+        header.type = "button";
+        header.disabled = interaction;
+        header.setAttribute("aria-expanded", String(expanded));
+        const lead = node("span", "dsh-queue-lead");
+        lead.append(queueIcon("queue"));
+        const title = node("span", "dsh-queue-count", count + " queued messages");
+        const chevron = node("span", "dsh-queue-chevron");
+        chevron.append(queueIcon(expanded ? "chevronDown" : "chevronUp"));
+        header.append(lead, title, chevron);
+        header.addEventListener("click", () => {
+          queueCollapsed = !queueCollapsed;
+          setQueue(rows, { running });
+        });
+        panel.append(header);
+      }
+      const list = node("ul", "dsh-queue-list");
+      list.hidden = !listVisible;
+      if (listVisible) {
+        for (const row of rows) {
+          const item = node("li", "dsh-queue-row");
+          item.dataset.queueId = row.id;
+          if (count === 1) {
+            const lead = node("span", "dsh-queue-lead");
+            lead.append(queueIcon("queue"));
+            item.append(lead);
+          }
+          const editing = queueEditing && queueEditing.id === row.id;
+          if (editing) {
+            const input = node("input", "dsh-queue-editor");
+            input.type = "text";
+            input.value = queueEditing.text;
+            input.setAttribute("aria-label", "Edit queued message");
+            input.addEventListener("input", () => { queueEditing = { id: row.id, text: input.value }; });
+            input.addEventListener("keydown", event => {
+              if (event.key === "Enter") { event.preventDefault(); emitQueue("edit", row.id, input.value); queueEditing = null; }
+              if (event.key === "Escape") { queueEditing = null; setQueue(rows, { running }); }
+            });
+            item.append(input);
+            const actions = node("div", "dsh-queue-actions");
+            const save = node("button", "dsh-queue-action");
+            save.type = "button"; save.title = "Save queued message"; save.setAttribute("aria-label", "Save queued message");
+            save.append(queueIcon("check"));
+            save.addEventListener("click", () => { emitQueue("edit", row.id, input.value); queueEditing = null; });
+            const cancel = node("button", "dsh-queue-action");
+            cancel.type = "button"; cancel.title = "Cancel editing"; cancel.setAttribute("aria-label", "Cancel editing");
+            cancel.append(queueIcon("close"));
+            cancel.addEventListener("click", () => { queueEditing = null; setQueue(rows, { running }); });
+            actions.append(save, cancel);
+            item.append(actions);
+          } else {
+            item.append(node("span", "dsh-queue-preview", row.text ?? ""));
+            const actions = node("div", "dsh-queue-actions");
+            const edit = node("button", "dsh-queue-action");
+            edit.type = "button"; edit.title = "Edit queued message"; edit.setAttribute("aria-label", "Edit queued message");
+            edit.append(queueIcon("edit"));
+            edit.addEventListener("click", () => { queueEditing = { id: row.id, text: row.text ?? "" }; setQueue(rows, { running }); });
+            const remove = node("button", "dsh-queue-action");
+            remove.type = "button"; remove.title = "Remove queued message"; remove.setAttribute("aria-label", "Remove queued message");
+            remove.append(queueIcon("trash"));
+            remove.addEventListener("click", () => emitQueue("remove", row.id));
+            const steer = node("button", "dsh-queue-action");
+            steer.type = "button";
+            steer.title = running ? "Steer queued message" : "Steering is available only while the agent is running";
+            steer.setAttribute("aria-label", "Steer queued message");
+            steer.disabled = !running;
+            steer.append(queueIcon("send"));
+            steer.addEventListener("click", () => { if (running) emitQueue("steer", row.id); });
+            actions.append(edit, remove, steer);
+            item.append(actions);
+          }
+          list.append(item);
+        }
+      }
+      panel.append(list);
+      queueDock.append(panel);
+      if (queueEditing) queueDock.querySelector(".dsh-queue-editor")?.focus();
+    });
+  }
+
   stream.addEventListener("scroll", () => refreshJump(atBottom()), { passive: true });
   byId("dsh-jump-latest")?.addEventListener("click", () => {
     stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
@@ -438,7 +569,7 @@
   publishSeatHeight();
 
   window.pharosAPI = {
-    setTurns, setLiveText, setReasoning, setApproval, setTools, setProgress,
+    setTurns, setLiveText, setReasoning, setApproval, setTools, setProgress, setQueue,
     setTheme(isDark) {
       stream.classList.toggle("theme-light", !isDark);
       composerDock?.classList.toggle("theme-light", !isDark);
