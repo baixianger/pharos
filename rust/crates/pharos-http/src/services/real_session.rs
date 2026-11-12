@@ -11,17 +11,22 @@
 //! Goal/Todo progress reads come from the durable `pharos-goals` store under
 //! the server data dir. Session events are forwarded to the WS [`EventBus`].
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use pharos_api::{
-    CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus, PharosApiError,
-    ProjectSummary, ResolveApprovalRequest, SendSessionMessageRequest, SessionProgress,
-    SessionSummary, SteerSessionRequest,
+    ApprovalDecision, ApprovalRequest, CanonicalTurn, ClientEvent, HostInventorySnapshot,
+    HostInventoryStatus, NativeQuestionRequest, PharosApiError, ProjectSummary,
+    ResolveApprovalRequest, SendSessionMessageRequest, SessionProgress, SessionSummary,
+    SteerSessionRequest,
 };
 use pharos_codex_adapter::SessionAdapter;
 use pharos_goals::GoalsStore;
-use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
+use pharos_hitl::{
+    QuestionAnswerDisposition, QuestionProvider, QuestionnaireAnswer, StoredDecision,
+    map_approval_inbound, map_approval_outbound, map_inbound, map_outbound,
+};
 use pharos_protocol::AdapterKind;
 use pharos_session::{
     AdapterSessionService, EventSink, SessionError, SessionService as CoreSessionService,
@@ -47,6 +52,52 @@ pub struct RealSessionService {
     agent_type: String,
     supported_agents: Vec<String>,
     unavailable_agents: Vec<String>,
+    /// WS bus used to announce provider questions/permission prompts plus the
+    /// resolved events (the durable approval tap subscribes to it).
+    events: EventBus,
+    /// Native frames awaiting a human answer, keyed by the canonical approval
+    /// id so the answer route can deliver on the provider's real channel.
+    native_pending: Mutex<HashMap<String, PendingNative>>,
+    /// Approval ids already announced, so the poller never duplicates cards.
+    native_seen: Mutex<HashSet<String>>,
+}
+
+/// One deferred provider interaction tracked for answer delivery.
+struct PendingNative {
+    native: NativeQuestionRequest,
+    provider: QuestionProvider,
+    /// `true` for a user question, `false` for a permission/approval frame.
+    question: bool,
+    /// Question metadata (ids, option ids) for the provider reply codec.
+    questions: Vec<pharos_api::QuestionOption>,
+}
+
+/// Normalize one adapter-native frame into the shared web contract.
+fn map_native_frame(
+    agent_type: &str,
+    native: &NativeQuestionRequest,
+) -> Option<(ApprovalRequest, QuestionProvider, bool)> {
+    let provider = QuestionProvider::from_adapter_label(agent_type)?;
+    // dsh frames carry an event name + payload; the JSON-RPC/ACP providers use
+    // method + params. Reconstruct the exact shape the mapper expects.
+    let message = if matches!(provider, QuestionProvider::Dsh) {
+        serde_json::json!({
+            "id": native.native_id,
+            "event": native.method,
+            "payload": native.payload,
+        })
+    } else {
+        serde_json::json!({
+            "id": native.native_id,
+            "method": native.method,
+            "params": native.payload,
+        })
+    };
+    if let Some(mapped) = map_inbound(provider, &message, &native.session_id) {
+        return Some((mapped.request, provider, true));
+    }
+    map_approval_inbound(provider, &message, &native.session_id)
+        .map(|request| (request, provider, false))
 }
 
 impl RealSessionService {
@@ -60,6 +111,9 @@ impl RealSessionService {
             agent_type: "none".into(),
             unavailable_agents: known_agent_names(&supported),
             supported_agents: supported,
+            events: EventBus::new(16),
+            native_pending: Mutex::new(HashMap::new()),
+            native_seen: Mutex::new(HashSet::new()),
         }
     }
 
@@ -71,7 +125,9 @@ impl RealSessionService {
         agent_type: impl Into<String>,
     ) -> Self {
         let agent_type = agent_type.into();
-        let sink: Arc<dyn EventSink> = Arc::new(EventBusSink { bus: events });
+        let sink: Arc<dyn EventSink> = Arc::new(EventBusSink {
+            bus: events.clone(),
+        });
         let service =
             AdapterSessionService::new(adapter, goals, sink, machine_id(), agent_type.clone());
         let supported_agents = vec![agent_type.clone()];
@@ -81,6 +137,9 @@ impl RealSessionService {
             agent_type,
             unavailable_agents: known_agent_names(&supported_agents),
             supported_agents,
+            events,
+            native_pending: Mutex::new(HashMap::new()),
+            native_seen: Mutex::new(HashSet::new()),
         }
     }
 
@@ -109,6 +168,73 @@ impl RealSessionService {
         PharosApiError::OperationFailed {
             message: "session service lock poisoned".into(),
         }
+    }
+
+    /// Drain provider-native question/permission frames and announce each new
+    /// one as `ApprovalRequired` on the WS bus. The approval tap persists them,
+    /// so the web UI sees pending questions and can answer them.
+    pub fn drain_native_questions(&self) -> Result<usize, PharosApiError> {
+        let Some(lock) = self.live.as_ref() else {
+            return Ok(0);
+        };
+        let natives = {
+            let service = lock.lock().map_err(|_| Self::lock_error())?;
+            service.take_native_questions().map_err(map_session_error)?
+        };
+        let mut announced = 0;
+        for native in natives {
+            let Some((request, provider, question)) = map_native_frame(&self.agent_type, &native)
+            else {
+                continue;
+            };
+            let approval_id = request.approval_id.clone();
+            {
+                let mut seen = self.native_seen.lock().map_err(|_| Self::lock_error())?;
+                if !seen.insert(approval_id.clone()) {
+                    continue;
+                }
+            }
+            let questions = match &request.kind {
+                pharos_api::ApprovalKind::StructuredQuestionnaire { questions, .. } => {
+                    questions.clone()
+                }
+                pharos_api::ApprovalKind::ToolPermission { .. } => Vec::new(),
+            };
+            self.native_pending
+                .lock()
+                .map_err(|_| Self::lock_error())?
+                .insert(
+                    approval_id,
+                    PendingNative {
+                        native,
+                        provider,
+                        question,
+                        questions,
+                    },
+                );
+            self.events
+                .publish(ClientEvent::ApprovalRequired { approval: request });
+            announced += 1;
+        }
+        Ok(announced)
+    }
+
+    /// Background poller for deferred provider interactions. Returns `None`
+    /// when no live adapter is configured.
+    pub fn spawn_native_question_poller(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
+        self.live.as_ref()?;
+        // `build_real_app_state` is also called from plain `#[test]` functions;
+        // only start the poller when a Tokio runtime is actually available.
+        let handle = tokio::runtime::Handle::try_current().ok()?;
+        let service = Arc::clone(self);
+        Some(handle.spawn(async move {
+            loop {
+                if let Err(error) = service.drain_native_questions() {
+                    tracing::warn!(?error, "provider question poll failed");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            }
+        }))
     }
 }
 
@@ -168,6 +294,14 @@ impl SessionService for RealSessionService {
         service
             .steer(session_id, request)
             .map_err(map_session_error)
+    }
+
+    async fn hitl_capabilities(
+        &self,
+    ) -> Result<Vec<pharos_api::ProviderHitlCapabilities>, PharosApiError> {
+        Ok(pharos_api::hitl_capabilities_for(&self.agent_type)
+            .into_iter()
+            .collect())
     }
 
     async fn resolve_approval(
@@ -308,10 +442,71 @@ impl SessionService for RealSessionService {
         session_id: &str,
         approval_id: &str,
         decision: StoredDecision,
-        _answers: Option<&[QuestionnaireAnswer]>,
+        answers: Option<&[QuestionnaireAnswer]>,
     ) -> Result<(), PharosApiError> {
         if self.live.is_none() {
             return Err(no_adapter_error());
+        }
+        // A deferred provider interaction: map the human answer back into the
+        // provider's native reply and write it on the real channel. No faked
+        // delivery: a failed write fails this call (the router then reverts the
+        // durable decision so the approval stays retryable).
+        let pending = self
+            .native_pending
+            .lock()
+            .map_err(|_| Self::lock_error())?
+            .remove(approval_id);
+        if let Some(pending) = pending {
+            let reply = if pending.question {
+                let disposition = match decision {
+                    StoredDecision::AllowedOnce | StoredDecision::AllowedAlways => {
+                        QuestionAnswerDisposition::Answered
+                    }
+                    StoredDecision::Skipped => QuestionAnswerDisposition::Skipped,
+                    StoredDecision::Rejected | StoredDecision::Cancelled => {
+                        QuestionAnswerDisposition::Cancelled
+                    }
+                };
+                map_outbound(
+                    pending.provider,
+                    Some(&pending.native.native_id),
+                    &pending.questions,
+                    answers.unwrap_or(&[]),
+                    disposition,
+                )
+            } else {
+                map_approval_outbound(
+                    pending.provider,
+                    Some(&pending.native.native_id),
+                    matches!(
+                        decision,
+                        StoredDecision::AllowedOnce
+                            | StoredDecision::AllowedSession
+                            | StoredDecision::AllowedAlways
+                    ),
+                    matches!(decision, StoredDecision::Cancelled),
+                )
+            };
+            let sent = {
+                let lock = self.live.as_ref().expect("checked above");
+                let service = lock.lock().map_err(|_| Self::lock_error())?;
+                service.respond_native_question(&pending.native, reply)
+            };
+            if let Err(error) = sent {
+                // Keep it pending so a retry can still deliver.
+                self.native_pending
+                    .lock()
+                    .map_err(|_| Self::lock_error())?
+                    .insert(approval_id.to_string(), pending);
+                return Err(map_session_error(error));
+            }
+            if let Some(api_decision) = decision.to_api() {
+                self.events.publish(ClientEvent::ApprovalResolved {
+                    approval_id: approval_id.to_string(),
+                    decision: api_decision,
+                });
+            }
+            return Ok(());
         }
         match decision.to_api() {
             Some(decision) => {
@@ -546,6 +741,166 @@ mod tests {
             }
         }
         assert!(saw_turn_completed, "turnCompleted must reach the WS bus");
+    }
+
+    /// Adapter that surfaces one Codex question frame mid-session and records
+    /// the mapped reply, so the answer path can be asserted end-to-end without
+    /// a live vendor process.
+    struct QuestionAdapter {
+        replies: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    impl SessionAdapter for QuestionAdapter {
+        fn kind(&self) -> AdapterKind {
+            AdapterKind::Codex
+        }
+
+        fn manifest(&self) -> AdapterManifest {
+            AdapterManifest {
+                id: "pharos.fake-question".into(),
+                kind: AdapterKind::Codex,
+                capabilities: vec!["session.list".into()],
+            }
+        }
+
+        fn start_session(
+            &mut self,
+            _request: StartSessionRequest,
+        ) -> Result<StartedSession, AdapterError> {
+            Ok(StartedSession {
+                session_id: "live-session-1".into(),
+                vendor_thread_id: "vendor-thread-1".into(),
+            })
+        }
+
+        fn send_prompt(
+            &mut self,
+            session_id: &str,
+            _prompt: &str,
+            _mode: PromptMode,
+        ) -> Result<StartedTurn, AdapterError> {
+            Ok(StartedTurn {
+                session_id: session_id.to_owned(),
+                turn_id: "turn-1".into(),
+            })
+        }
+
+        fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+            Ok(InterruptOutcome {
+                session_id: session_id.to_owned(),
+                turn_id: None,
+                turn_status: None,
+            })
+        }
+
+        fn wait_turn(
+            &mut self,
+            _session_id: &str,
+            turn_id: &str,
+            _timeout: Duration,
+        ) -> Result<TurnOutcome, AdapterError> {
+            Ok(TurnOutcome {
+                turn_id: turn_id.to_owned(),
+                status: AdapterTurnStatus::Completed,
+                raw_status: "completed".into(),
+                assistant_text: "done".into(),
+                vendor_error: None,
+            })
+        }
+
+        fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+            Ok(Vec::new())
+        }
+
+        fn take_native_questions(&mut self) -> Vec<pharos_api::NativeQuestionRequest> {
+            vec![pharos_api::NativeQuestionRequest {
+                native_id: serde_json::json!("rpc-9"),
+                method: "item/tool/requestUserInput".into(),
+                payload: serde_json::json!({
+                    "questions": [{
+                        "id": "env",
+                        "question": "Which env?",
+                        "options": ["prod", "staging"]
+                    }]
+                }),
+                session_id: "live-session-1".into(),
+            }]
+        }
+
+        fn respond_native_question(
+            &mut self,
+            _request: &pharos_api::NativeQuestionRequest,
+            reply: serde_json::Value,
+        ) -> Result<(), AdapterError> {
+            self.replies.lock().unwrap().push(reply);
+            Ok(())
+        }
+
+        fn close(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn provider_question_is_announced_and_answered_on_the_real_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(16);
+        let mut subscriber = events.subscribe();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let service = RealSessionService::with_live_adapter(
+            Box::new(QuestionAdapter {
+                replies: Arc::clone(&replies),
+            }),
+            goals(dir.path()),
+            events,
+            "codex",
+        );
+        service
+            .start_session("/tmp/pharos-q", Some("safe"))
+            .expect("start");
+
+        let announced = service.drain_native_questions().expect("drain");
+        assert_eq!(announced, 1);
+        // The pending question reaches the WS bus (persisted by the approval tap).
+        let event = subscriber.recv().await.expect("approvalRequired event");
+        match event {
+            ClientEvent::ApprovalRequired { approval } => {
+                assert_eq!(approval.approval_id, "rpc-9");
+                assert!(matches!(
+                    approval.kind,
+                    pharos_api::ApprovalKind::StructuredQuestionnaire { .. }
+                ));
+            }
+            other => panic!("expected ApprovalRequired, got {other:?}"),
+        }
+
+        service
+            .resolve_approval_decision(
+                "live-session-1",
+                "rpc-9",
+                StoredDecision::AllowedOnce,
+                Some(&[QuestionnaireAnswer {
+                    question_id: "env".into(),
+                    selected: vec!["prod".into()],
+                    text: None,
+                }]),
+            )
+            .await
+            .expect("answer delivered");
+        let recorded = replies.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0]["id"], "rpc-9");
+        assert_eq!(
+            recorded[0]["result"]["answers"]["env"]["answers"][0],
+            "prod"
+        );
+        // Idempotent answers have no pending frame left: the second attempt
+        // falls back to the (unsupported) adapter decision path instead of
+        // re-sending a duplicate native reply.
+        drop(recorded);
+        let second = service
+            .resolve_approval_decision("live-session-1", "rpc-9", StoredDecision::Rejected, None)
+            .await;
+        assert!(second.is_err());
+        assert_eq!(replies.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

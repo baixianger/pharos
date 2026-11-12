@@ -22,9 +22,9 @@ mod session;
 mod thread;
 
 pub use approval::{
-    ApprovalService, ExtendedResolveApprovalResponse, FileApprovalService, InMemoryApprovalService,
-    PendingApprovalListResponse, PendingApprovalView, ResolveApprovalDecisionRequest,
-    ResolveApprovalResponse,
+    AnsweredQuestionView, ApprovalService, ExtendedResolveApprovalResponse, FileApprovalService,
+    InMemoryApprovalService, PendingApprovalListResponse, PendingApprovalView,
+    ResolveApprovalDecisionRequest, ResolveApprovalResponse,
 };
 pub use attachments::{
     ALLOWED_CONTENT_TYPES, ATTACHMENTS_DIR, ATTACHMENTS_INDEX_FILE, AttachmentMetadata,

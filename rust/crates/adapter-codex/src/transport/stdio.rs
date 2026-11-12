@@ -17,6 +17,10 @@ pub struct StdioAppServer {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     notifications: VecDeque<Value>,
+    /// Server→client requests deferred for a human answer (question and
+    /// permission frames). Never auto-accepted: a fake accept would bypass the
+    /// HITL contract.
+    native_questions: Vec<(Value, String, Value)>,
     next_id: u64,
 }
 
@@ -61,6 +65,7 @@ impl StdioAppServer {
             stdin,
             stdout,
             notifications: VecDeque::new(),
+            native_questions: Vec::new(),
             next_id: 1,
         };
         server.request(
@@ -161,13 +166,32 @@ impl StdioAppServer {
             return Ok(());
         };
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
-        let result = if method.contains("approval") || method.contains("commandExecution") {
-            json!({"decision": "accept"})
-        } else {
-            json!({})
-        };
+        let lower = method.to_ascii_lowercase();
+        // Agent-initiated questions and permission prompts must reach a human;
+        // they are deferred to the session/web layer instead of auto-accepted.
+        if lower.contains("requestuserinput")
+            || lower.contains("request_user_input")
+            || lower.contains("elicitation")
+            || lower.contains("requestapproval")
+        {
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            self.native_questions.push((id, method.to_owned(), params));
+            return Ok(());
+        }
+        let result = json!({});
         let payload = serde_json::to_vec(&json!({"id": id, "result": result}))
             .map_err(|error| AdapterError::new(error.to_string()))?;
+        self.stdin
+            .write_all(&payload)
+            .and_then(|_| self.stdin.write_all(b"\n"))
+            .and_then(|_| self.stdin.flush())
+            .map_err(|error| AdapterError::new(error.to_string()))
+    }
+
+    /// Write a provider reply that was mapped from a normalized answer.
+    pub fn write_native_reply(&mut self, reply: &Value) -> Result<(), AdapterError> {
+        let payload =
+            serde_json::to_vec(reply).map_err(|error| AdapterError::new(error.to_string()))?;
         self.stdin
             .write_all(&payload)
             .and_then(|_| self.stdin.write_all(b"\n"))
@@ -214,6 +238,14 @@ impl AppServerTransport for StdioAppServer {
 
     fn take_notifications(&mut self) -> Vec<Value> {
         self.notifications.drain(..).collect()
+    }
+
+    fn take_native_question_frames(&mut self) -> Vec<(Value, String, Value)> {
+        std::mem::take(&mut self.native_questions)
+    }
+
+    fn write_native_reply(&mut self, reply: &Value) -> Result<(), AdapterError> {
+        StdioAppServer::write_native_reply(self, reply)
     }
 
     fn close(&mut self) {

@@ -88,8 +88,54 @@
   async function loadApprovals() {
     const snapshot = await request('/api/v1/approvals?state=pending');
     state.pendingApprovals = (Array.isArray(snapshot?.approvals) ? snapshot.approvals : []).map(normalizeApproval);
+    if (Array.isArray(snapshot?.capabilities)) state.hitlCapabilities = snapshot.capabilities;
     syncApproval();
     publish();
+  }
+  // Answered history is additive: the server snapshot is authoritative on
+  // reload, and a local redacted summary gives instant feedback on submit.
+  // Secret values are never copied into this structure.
+  function answeredSummary(approval, payload) {
+    const questions = Array.isArray(approval?.kind?.questions) ? approval.kind.questions : [];
+    const answers = [];
+    for (const question of questions) {
+      const values = payload?.answers?.[question.id];
+      if (!Array.isArray(values) || !values.length) continue;
+      if (question.isSecret) {
+        answers.push({ questionId: question.id, question: question.question, selected: [], secretProvided: true });
+        continue;
+      }
+      const options = Array.isArray(question.options) ? question.options : [];
+      const selected = values.filter(value => typeof value === 'string' && value && options.includes(value));
+      const text = values.find(value => typeof value === 'string' && value && !options.includes(value));
+      const entry = { questionId: question.id, question: question.question, selected };
+      if (text) entry.text = text;
+      answers.push(entry);
+    }
+    const decision = ['rejected', 'cancelled', 'skipped'].includes(payload?.choice) ? payload.choice : payload?.choice === 'allowed_session' ? 'allowedSession' : 'allowedOnce';
+    return { approvalId: approval.approvalId, sessionId: approval.sessionId, kind: approval.kind, decision, answers, state: 'resolved' };
+  }
+  function noteAnswered(approval, payload) {
+    if (!approval?.approvalId) return;
+    const summary = answeredSummary(approval, payload);
+    state.answeredApprovals = [...(state.answeredApprovals ?? []).filter(item => item.approvalId !== summary.approvalId), summary];
+  }
+  function dropAnswered(approvalId) {
+    state.answeredApprovals = (state.answeredApprovals ?? []).filter(item => item.approvalId !== approvalId);
+  }
+  function syncAnswered() {
+    // Keep only the selected session's recently answered interactions.
+    state.answeredApprovals = (state.answeredApprovals ?? []).filter(item => item.sessionId === state.selection);
+  }
+  async function loadAnswered() {
+    if (!state?.selection) { state.answeredApprovals = []; return; }
+    try {
+      const snapshot = await request(`/api/v1/approvals?state=resolved&sessionId=${enc(state.selection)}`);
+      state.answeredApprovals = (Array.isArray(snapshot?.approvals) ? snapshot.approvals : []).map(item => ({ ...item }));
+    } catch {
+      // Answered history is additive. A failed fetch must not hide the pending
+      // approval, so keep whatever redacted summaries we already showed.
+    }
   }
   // Member settings view -> the roster shape the workspace renders.
   function memberView(member) {
@@ -148,6 +194,7 @@
   }
   async function refresh() {
     const current = ++generation;
+    const previousSelection = state.selection;
     const tab = state.tab;
     const [sessions, threads, projects] = await Promise.all(['sessions', 'threads', 'projects'].map(x => request(`/api/v1/${x}`)));
     if (current !== generation) return;
@@ -214,6 +261,9 @@
       projectHosts: selected?.trackedDevices || [], projectInventoryLoaded: !!selected?.relatedSessionIds,
       projectSessions: sessions.filter(s => selected?.relatedSessionIds?.includes(s.sessionId)) });
     syncApproval();
+    if (state.selection !== previousSelection) await loadAnswered();
+    syncAnswered();
+    syncApproval();
     publish();
   }
   // The DSH approval card sends `answers` as {questionId: [selected values]} and
@@ -270,17 +320,35 @@
     await refresh();
   }
   async function resolveApproval(payload) {
-    const decisions = { allowed_once: 'allowedOnce', allowed_always: 'allowedAlways', rejected: 'rejected', cancelled: 'cancelled' };
+    const decisions = { allowed_once: 'allowedOnce', allowed_session: 'allowedSession', allowed_always: 'allowedAlways', rejected: 'rejected', cancelled: 'cancelled', skipped: 'skipped' };
     const decision = decisions[payload.choice];
     if (!decision) unavailable('Approval choice');
+    const approval = (state.pendingApprovals ?? []).find(item => item.approvalId === payload.approvalId) ?? state.approval;
     const answers = questionnaireAnswers(payload);
     const body = { approvalId: payload.approvalId, decision };
     if (answers.length) body.questionnaireAnswers = answers;
     state.error = null;
-    await request(`/api/v1/sessions/${enc(payload.sessionId)}/approval`, body);
+    // Optimistically replace the pending card with a redacted "answered" card.
+    // noteAnswered copies only non-secret values; the secret never leaves the
+    // request body.
+    if (approval) noteAnswered(approval, payload);
     removeApproval(payload.approvalId);
-    state.approval = null;
-    await refresh();
+    syncApproval();
+    publish();
+    try {
+      await request(`/api/v1/sessions/${enc(payload.sessionId)}/approval`, body);
+      await loadAnswered();
+      syncApproval();
+      publish();
+      await refresh();
+    } catch (error) {
+      // The delivery failed: keep the approval answerable and drop the
+      // optimistic answered card.
+      dropAnswered(payload.approvalId);
+      if (approval) upsertApproval(approval);
+      syncApproval();
+      throw error;
+    }
   }
   async function updateConfiguration(action, payload) {
     const field = action === 'sessionConfig' ? payload.configId : action;
@@ -359,6 +427,7 @@
   async function refreshLive() {
     try {
       await loadApprovals();
+      await loadAnswered();
       await refresh();
     } catch (error) {
       state.error = error.message || String(error);
@@ -395,6 +464,7 @@
           removeApproval(event.approvalId);
           syncApproval();
           publish();
+          if (event.eventType === 'approvalResolved') loadAnswered().catch(() => {}).then(publish);
         }
       } catch { state.error = 'Invalid live event received'; publish(); }
       refresh().catch(error => { state.error = error.message; publish(); });
@@ -408,7 +478,7 @@
   }
   function start() {
     if (bridge || !document.getElementById('grok-ui-mockup')) return;
-    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], canBindThreadSession: false, threadBindingInFlight: false, error: null, submissionResults: {} };
+    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], canBindThreadSession: false, threadBindingInFlight: false, error: null, submissionResults: {} };
     publish();
     loadApprovals().catch(error => { state.error = error.message || String(error); publish(); });
     loadIdentity().catch(error => { state.error = error.message || String(error); publish(); });

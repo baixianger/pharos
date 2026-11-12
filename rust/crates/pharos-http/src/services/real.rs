@@ -39,6 +39,8 @@ pub enum SessionAdapterChoice {
     None,
     /// Live Codex App Server sessions (`codex` CLI on PATH).
     Codex,
+    /// Live dsh web sessions (managed `dsh web` Host; `dsh` CLI on PATH).
+    Dsh,
 }
 
 impl SessionAdapterChoice {
@@ -46,16 +48,18 @@ impl SessionAdapterChoice {
         match self {
             Self::None => "none",
             Self::Codex => "codex",
+            Self::Dsh => "dsh",
         }
     }
 
-    /// Parse a CLI/env value (`none` | `codex`).
+    /// Parse a CLI/env value (`none` | `codex` | `dsh`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "" | "none" => Ok(Self::None),
             "codex" => Ok(Self::Codex),
+            "dsh" => Ok(Self::Dsh),
             other => Err(format!(
-                "unsupported session adapter {other:?} (expected none|codex)"
+                "unsupported session adapter {other:?} (expected none|codex|dsh)"
             )),
         }
     }
@@ -116,7 +120,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         Arc::new(RealThreadService::new(Arc::new(store), events.clone()));
 
     let goals = pharos_goals::open_goals_db(&mesh_dir)?;
-    let sessions: Arc<dyn SessionService> = match options.session_adapter {
+    let real_sessions: Arc<RealSessionService> = match options.session_adapter {
         SessionAdapterChoice::None => {
             Arc::new(RealSessionService::unconfigured(goals, events.clone()))
         }
@@ -130,7 +134,38 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
                 "codex",
             ))
         }
+        SessionAdapterChoice::Dsh => {
+            // Isolated managed `dsh web` Host. Vendor absence is a hard startup
+            // error, never a fake "connected" state.
+            let home = std::env::var_os("PHAROS_DSH_HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    let base = std::env::var_os("HOME")
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| std::path::PathBuf::from("."));
+                    base.join(".dsh")
+                });
+            let workspace = std::env::var_os("PHAROS_DSH_WORKSPACE")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+                });
+            let adapter =
+                pharos_adapter_dsh::DshSessionAdapter::connect_isolated(&home, &workspace)
+                    .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
+            Arc::new(RealSessionService::with_live_adapter(
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "dsh",
+            ))
+        }
     };
+    // Background poller: provider questions/permission prompts become
+    // `ApprovalRequired` events (persisted by the approval tap) and answers are
+    // routed back to the live adapter's real channel.
+    let _question_poller = real_sessions.spawn_native_question_poller();
+    let sessions: Arc<dyn SessionService> = real_sessions;
 
     // File-backed web-endpoint stores under the same Host data dir. Opening a
     // corrupt store is a hard error (never a silent reset).
@@ -169,6 +204,11 @@ mod tests {
             SessionAdapterChoice::parse(" Codex ").unwrap(),
             SessionAdapterChoice::Codex
         );
+        assert_eq!(
+            SessionAdapterChoice::parse("dsh").unwrap(),
+            SessionAdapterChoice::Dsh
+        );
+        assert_eq!(SessionAdapterChoice::Dsh.as_str(), "dsh");
         assert_eq!(
             SessionAdapterChoice::parse("").unwrap(),
             SessionAdapterChoice::None

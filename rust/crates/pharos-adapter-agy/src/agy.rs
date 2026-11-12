@@ -8,7 +8,7 @@ use crate::session::{
     TurnOutcome, TurnStatus,
 };
 use crate::transport::{AcpSpawnOptions, AcpTransport};
-use pharos_api::AdapterManifest;
+use pharos_api::{AdapterManifest, NativeQuestionRequest};
 use pharos_protocol::AdapterKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -301,12 +301,64 @@ impl SessionAdapter for AgySessionAdapter {
             .unwrap_or_default())
     }
 
+    fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+        let session_id = self.sessions.keys().next().cloned().unwrap_or_default();
+        self.transport
+            .take_notifications()
+            .iter()
+            .filter_map(|message| native_frame_from_message(message, &session_id))
+            .collect()
+    }
+
+    fn respond_native_question(
+        &mut self,
+        request: &NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<(), AdapterError> {
+        // The mapper embeds the JSON-RPC id for codex-style replies; ACP wants
+        // the provider's original id passed explicitly.
+        let result = match reply.get("result") {
+            Some(result) => result.clone(),
+            None => reply,
+        };
+        self.transport.respond(request.native_id.clone(), result)
+    }
+
     fn close(&mut self) {
         self.transport.close();
         self.sessions.clear();
         self.active_turns.clear();
         self.turn_history.clear();
     }
+}
+
+/// Build a normalized frame from one server→client ACP request.
+///
+/// Only `session/request_permission` is evidenced in this workspace. The
+/// Antigravity question/elicitation path is **gated off** until a real frame is
+/// captured — no card and no outbound reply is invented for it.
+pub fn native_frame_from_message(
+    message: &Value,
+    session_id: &str,
+) -> Option<NativeQuestionRequest> {
+    let method = message.get("method").and_then(Value::as_str)?;
+    let id = message.get("id").cloned()?;
+    let lower = method.to_ascii_lowercase();
+    if !lower.contains("request_permission") {
+        return None;
+    }
+    let payload = message.get("params").cloned().unwrap_or(Value::Null);
+    let session_id = payload
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or(session_id)
+        .to_owned();
+    Some(NativeQuestionRequest {
+        native_id: id,
+        method: method.to_owned(),
+        payload,
+        session_id,
+    })
 }
 
 impl DeliveryWorker for AgySessionAdapter {
@@ -402,5 +454,34 @@ mod tests {
             TurnStatus::from_stop_reason("end_turn"),
             TurnStatus::Completed
         );
+    }
+
+    #[test]
+    fn permission_request_becomes_a_native_frame() {
+        use serde_json::json;
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "session/request_permission",
+            "params": {"sessionId": "vendor-1", "toolName": "shell"}
+        });
+        let frame = native_frame_from_message(&message, "pharos-1").expect("frame");
+        assert_eq!(frame.native_id, json!(4));
+        assert_eq!(frame.method, "session/request_permission");
+        assert_eq!(frame.session_id, "vendor-1");
+        assert_eq!(frame.payload["toolName"], "shell");
+    }
+
+    #[test]
+    fn elicitation_is_gated_until_a_real_frame_is_captured() {
+        use serde_json::json;
+        let elicitation = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "session/elicitation",
+            "params": {"message": "Where?", "requestedSchema": {"properties": {}}}
+        });
+        // Unverified: never surfaced as a card or answered in production.
+        assert!(native_frame_from_message(&elicitation, "s").is_none());
+        let other = json!({"jsonrpc": "2.0", "id": 10, "method": "session/update", "params": {}});
+        assert!(native_frame_from_message(&other, "s").is_none());
     }
 }

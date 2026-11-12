@@ -16,6 +16,19 @@ pub trait AppServerTransport: Send {
 
     fn take_notifications(&mut self) -> Vec<Value>;
 
+    /// Raw server→client requests deferred for a human answer:
+    /// `(native_id, method, params)`.
+    fn take_native_question_frames(&mut self) -> Vec<(Value, String, Value)> {
+        Vec::new()
+    }
+
+    /// Write a fully-mapped reply for a deferred server request.
+    fn write_native_reply(&mut self, _reply: &Value) -> Result<(), AdapterError> {
+        Err(AdapterError::new(
+            "transport does not support deferred server requests",
+        ))
+    }
+
     fn close(&mut self);
 }
 
@@ -55,6 +68,22 @@ impl AppServerTransport for CodexTransport {
             Self::Stdio(inner) => inner.take_notifications(),
             Self::DaemonProxy(inner) => inner.take_notifications(),
             Self::Recorded(inner) => inner.take_notifications(),
+        }
+    }
+
+    fn take_native_question_frames(&mut self) -> Vec<(Value, String, Value)> {
+        match self {
+            Self::Stdio(inner) => inner.take_native_question_frames(),
+            Self::DaemonProxy(_) | Self::Recorded(_) => Vec::new(),
+        }
+    }
+
+    fn write_native_reply(&mut self, reply: &Value) -> Result<(), AdapterError> {
+        match self {
+            Self::Stdio(inner) => inner.write_native_reply(reply),
+            Self::DaemonProxy(_) | Self::Recorded(_) => Err(AdapterError::new(
+                "this Codex transport does not support deferred server requests",
+            )),
         }
     }
 

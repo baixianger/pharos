@@ -273,7 +273,192 @@ pub struct QuestionOption {
     pub id: String,
     pub question: String,
     pub options: Vec<String>,
+    /// Option identity for providers whose answers reference option **ids**
+    /// (Cursor ACP `selectedOptionIds`) rather than labels. `options` keeps the
+    /// display labels; this preserves the id↔label mapping instead of
+    /// flattening it away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_details: Option<Vec<QuestionOptionDetail>>,
     pub is_multi_select: bool,
+    /// When true, the UI offers a free-text field in addition to (or instead of) options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allows_free_text: Option<bool>,
+    /// When true, the free-text field is masked (password / secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_secret: Option<bool>,
+}
+
+/// Identity + presentation of one selectable option.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOptionDetail {
+    /// Provider-native option id (answers must reference this, not the label).
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Default for QuestionOption {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            question: String::new(),
+            options: Vec::new(),
+            option_details: None,
+            is_multi_select: false,
+            allows_free_text: None,
+            is_secret: None,
+        }
+    }
+}
+
+/// The input affordance a single [`QuestionOption`] needs. This is a derived
+/// classification of the same wire fields, not a new wire format: `Secret`
+/// wins over everything, multi-select wins over single choice, and a question
+/// without options is free text. A request with more than one question is a
+/// simple form and renders as a pager (question 1/n).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuestionInputKind {
+    /// `options` present, `is_multi_select == false`.
+    SingleChoice,
+    /// `options` present, `is_multi_select == true` (checkboxes).
+    MultiSelect,
+    /// No options: a free-text answer.
+    FreeText,
+    /// Free-text answer that must be masked (`is_secret == true`).
+    Secret,
+}
+
+impl QuestionOption {
+    /// True when the UI must offer a free-text field in addition to options.
+    pub fn allows_free_text(&self) -> bool {
+        self.allows_free_text.unwrap_or(self.options.is_empty())
+    }
+
+    /// True when the free-text value is a secret and must be masked/redacted.
+    pub fn is_secret(&self) -> bool {
+        self.is_secret.unwrap_or(false)
+    }
+
+    pub fn input_kind(&self) -> QuestionInputKind {
+        if self.is_secret() {
+            QuestionInputKind::Secret
+        } else if !self.options.is_empty() && self.is_multi_select {
+            QuestionInputKind::MultiSelect
+        } else if !self.options.is_empty() {
+            QuestionInputKind::SingleChoice
+        } else {
+            QuestionInputKind::FreeText
+        }
+    }
+
+    /// True when this question participates in a multi-question simple form.
+    pub fn is_valid(&self) -> bool {
+        !self.id.trim().is_empty() && !self.question.trim().is_empty()
+    }
+}
+
+/// One human answer to one question of a [`ApprovalKind::StructuredQuestionnaire`].
+///
+/// The `text` value is the only place a free-text (possibly secret) answer can
+/// appear on the wire. Callers MUST redact secret answers before persisting,
+/// logging or rendering them; [`crate::redact_questionnaire_answers`] does
+/// that from the approval's own question metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionnaireAnswer {
+    /// Question id from [`ApprovalKind::StructuredQuestionnaire::questions`].
+    pub question_id: String,
+    /// Selected option labels (empty when the human only typed free text).
+    #[serde(default)]
+    pub selected: Vec<String>,
+    /// Optional free-text answer ("custom"/"Other answer").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// What the human did with a question batch. Questions are not approvals: a
+/// skipped or timed-out question is not a denied permission, and each provider
+/// has its own wire vocabulary for these outcomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuestionAnswerDisposition {
+    /// At least one answer was provided.
+    Answered,
+    /// The human skipped the question(s) without denying them.
+    Skipped,
+    /// The human dismissed/cancelled the question batch.
+    Cancelled,
+    /// The provider's own timeout elapsed (never auto-answered here).
+    TimedOut,
+}
+
+impl Default for QuestionAnswerDisposition {
+    fn default() -> Self {
+        Self::Answered
+    }
+}
+
+/// Placeholder used in place of a secret free-text answer whenever the value is
+/// not being delivered to the provider (persistence, snapshots, UI, logs).
+pub const SECRET_ANSWER_PLACEHOLDER: &str = "•••• provided";
+
+/// Redact secret free-text answers of a structured questionnaire while keeping
+/// the question ids and selected option labels. Non-secret answers are cloned
+/// verbatim. Used by the durable store and every read surface so a secret can
+/// never be persisted or echoed back.
+pub fn redact_questionnaire_answers(
+    kind: &ApprovalKind,
+    answers: &[QuestionnaireAnswer],
+) -> Vec<QuestionnaireAnswer> {
+    let ApprovalKind::StructuredQuestionnaire { questions, .. } = kind else {
+        return answers.to_vec();
+    };
+    answers
+        .iter()
+        .map(|answer| {
+            let secret = questions
+                .iter()
+                .find(|question| question.id == answer.question_id)
+                .map(QuestionOption::is_secret)
+                .unwrap_or(false);
+            if secret {
+                QuestionnaireAnswer {
+                    question_id: answer.question_id.clone(),
+                    selected: Vec::new(),
+                    text: answer
+                        .text
+                        .as_ref()
+                        .map(|_| SECRET_ANSWER_PLACEHOLDER.to_owned()),
+                }
+            } else {
+                answer.clone()
+            }
+        })
+        .collect()
+}
+
+/// A native provider server request/event surfaced by a thin adapter.
+///
+/// Adapters do not map provider protocols themselves: they hand this frame to
+/// `pharos-hitl::provider_questions::map_inbound` and write the mapped reply
+/// back on the provider's real channel. Keeping it in the contract crate means
+/// adapters need no dependency on the HITL store.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeQuestionRequest {
+    /// Provider-native correlation id (JSON-RPC id, ACP request id, dsh event
+    /// id/call id). The reply must be correlated back on the real channel.
+    pub native_id: serde_json::Value,
+    /// Provider-native method/event name, e.g. `item/requestUserInput`,
+    /// `user-questions/request`, `session/elicitation`, `approval/request`.
+    pub method: String,
+    /// Provider-native params/payload body.
+    pub payload: serde_json::Value,
+    /// Pharos session id the request belongs to.
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -555,5 +740,158 @@ mod tests {
         let raw = serde_json::to_string(&body).unwrap();
         let back: ErrorBody = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, body);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Provider HITL capability flags (UI source of truth)
+// ---------------------------------------------------------------------------
+
+/// One provider's HITL capability flags. The UI shows a control only when the
+/// provider (or this request's `availableChoices`) can express it; adapters
+/// never invent a decision the vendor has no wire form for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHitlCapabilities {
+    pub provider: String,
+    pub approvals: ApprovalCapabilities,
+    pub questions: QuestionCapabilities,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalCapabilities {
+    pub allow_once: bool,
+    pub allow_session: bool,
+    pub allow_always: bool,
+    pub deny: bool,
+    pub cancel: bool,
+    /// Provider-proposed amendments (exec policy, network rules, permission
+    /// updates) that must be carried on the request/decision.
+    pub amendments: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionCapabilities {
+    pub single: bool,
+    pub multi: bool,
+    pub free_text: bool,
+    /// A free-text "Other" row in addition to options.
+    pub other: bool,
+    /// A masked secret answer. True only where the provider truly exposes it.
+    pub secret: bool,
+    pub form_bool: bool,
+    pub form_number: bool,
+    pub form_enum: bool,
+    pub form_array: bool,
+    pub batch: bool,
+    pub intent_plan_review: bool,
+    pub intent_confirm: bool,
+    pub timeout: bool,
+    pub skip: bool,
+    pub option_preview: bool,
+    pub option_description: bool,
+}
+
+fn caps(provider: &str, a: [bool; 6], q: [bool; 16]) -> ProviderHitlCapabilities {
+    ProviderHitlCapabilities {
+        provider: provider.to_owned(),
+        approvals: ApprovalCapabilities {
+            allow_once: a[0],
+            allow_session: a[1],
+            allow_always: a[2],
+            deny: a[3],
+            cancel: a[4],
+            amendments: a[5],
+        },
+        questions: QuestionCapabilities {
+            single: q[0],
+            multi: q[1],
+            free_text: q[2],
+            other: q[3],
+            secret: q[4],
+            form_bool: q[5],
+            form_number: q[6],
+            form_enum: q[7],
+            form_array: q[8],
+            batch: q[9],
+            intent_plan_review: q[10],
+            intent_confirm: q[11],
+            timeout: q[12],
+            skip: q[13],
+            option_preview: q[14],
+            option_description: q[15],
+        },
+    }
+}
+
+/// Unified per-provider capability flags (see `PROVIDER_SUPPORT.md`).
+/// `unverified` provider paths (Antigravity elicitation, Cursor ACP free text)
+/// are `false` here: nothing is claimed that has no captured frame.
+pub fn hitl_capabilities_for(provider: &str) -> Option<ProviderHitlCapabilities> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "codex" => Some(caps(
+            "codex",
+            [true, false, false, true, false, true],
+            // single, multi(no), freetext(isOther), other, secret, forms…,
+            // batch, plan-review(no), confirm(no), timeout, skip, preview, desc
+            [
+                true, false, true, true, true, false, false, false, false, true, false, false,
+                true, true, false, true,
+            ],
+        )),
+        "dsh" => Some(caps(
+            "dsh",
+            [true, false, false, true, true, false],
+            [
+                true, true, true, true, false, false, false, false, false, true, true, true, true,
+                true, false, true,
+            ],
+        )),
+        "claude" | "claude-code" | "claudecode" => Some(caps(
+            "claude",
+            [true, true, true, true, true, true],
+            [
+                true, true, true, true, false, false, false, false, false, true, false, false,
+                true, true, true, true,
+            ],
+        )),
+        "cursor-acp" | "cursor_acp" => Some(caps(
+            "cursor-acp",
+            [true, false, true, true, true, false],
+            [
+                true, true, false, false, false, false, false, false, false, true, false, false,
+                false, true, false, false,
+            ],
+        )),
+        // The argv `cursor-agent` adapter has no request/reply channel.
+        "cursor" => Some(caps(
+            "cursor",
+            [false, false, false, false, false, false],
+            [
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false,
+            ],
+        )),
+        // Antigravity: permission approvals evidenced; question/elicitation path
+        // is unverified and must not be advertised.
+        "agy" | "antigravity" => Some(caps(
+            "agy",
+            [true, false, false, true, true, false],
+            [
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false,
+            ],
+        )),
+        "mcp" => Some(caps(
+            "mcp",
+            [false, false, false, false, false, false],
+            [
+                true, true, true, true, false, true, true, true, true, false, false, false, false,
+                false, false, true,
+            ],
+        )),
+        _ => None,
     }
 }

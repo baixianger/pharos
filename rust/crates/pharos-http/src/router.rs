@@ -763,9 +763,82 @@ mod tests {
     async fn snapshot_rejects_unsupported_state() {
         let dir = TempDir::new().expect("tempdir");
         let app = api_router(fake_state(file_service(&dir)));
-        let (status, json) = get(&app, "/api/v1/approvals?state=resolved").await;
+        let (status, json) = get(&app, "/api/v1/approvals?state=expired").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(json["error"]["code"], "invalidRequest");
+    }
+
+    #[tokio::test]
+    async fn resolved_snapshot_shows_answers_but_never_a_secret() {
+        use pharos_api::QuestionOption;
+        use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
+
+        let dir = TempDir::new().expect("tempdir");
+        let state = fake_state(file_service(&dir));
+        state
+            .approvals
+            .record(ApprovalRequest {
+                approval_id: "q1".into(),
+                session_id: "session-1".into(),
+                kind: ApprovalKind::StructuredQuestionnaire {
+                    intent: "form".into(),
+                    questions: vec![
+                        QuestionOption {
+                            id: "format".into(),
+                            question: "Config format".into(),
+                            options: vec!["json".into(), "toml".into()],
+                            ..Default::default()
+                        },
+                        QuestionOption {
+                            id: "token".into(),
+                            question: "API token".into(),
+                            options: Vec::new(),
+                            allows_free_text: Some(true),
+                            is_secret: Some(true),
+                            ..Default::default()
+                        },
+                    ],
+                },
+                available_choices: Some(vec!["allowedOnce".into(), "rejected".into()]),
+            })
+            .await
+            .expect("record");
+        state
+            .approvals
+            .resolve_with(
+                "q1",
+                StoredDecision::AllowedOnce,
+                Some(vec![
+                    QuestionnaireAnswer {
+                        question_id: "format".into(),
+                        selected: vec!["json".into()],
+                        text: None,
+                    },
+                    QuestionnaireAnswer {
+                        question_id: "token".into(),
+                        selected: Vec::new(),
+                        text: Some("dummy-secret-value".into()),
+                    },
+                ]),
+            )
+            .await
+            .expect("resolve");
+        let app = api_router(state);
+
+        let (status, json) =
+            get(&app, "/api/v1/approvals?state=resolved&sessionId=session-1").await;
+        assert_eq!(status, StatusCode::OK);
+        let items = json["approvals"].as_array().expect("array");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["approvalId"], "q1");
+        assert_eq!(items[0]["decision"], "allowedOnce");
+        assert_eq!(items[0]["state"], "resolved");
+        let answers = items[0]["answers"].as_array().expect("answers");
+        assert_eq!(answers[0]["selected"][0], "json");
+        assert_eq!(answers[1]["secretProvided"], true);
+        // The secret value must never appear anywhere in the snapshot JSON.
+        assert!(!json.to_string().contains("dummy-secret-value"));
+        assert!(answers[1].get("text").is_none());
     }
 
     #[tokio::test]

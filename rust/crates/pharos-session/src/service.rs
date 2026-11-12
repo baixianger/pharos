@@ -5,11 +5,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use pharos_api::{
-    CanonicalTurn, ResolveApprovalRequest, SendSessionMessageRequest, SessionActivityStatus,
-    SessionProgress, SessionSummary, SteerSessionRequest, TurnStatus,
+    CanonicalTurn, NativeQuestionRequest, ResolveApprovalRequest, SendSessionMessageRequest,
+    SessionActivityStatus, SessionProgress, SessionSummary, SteerSessionRequest, TurnStatus,
 };
 use pharos_codex_adapter::{
-    PromptMode, SessionAdapter, StartSessionRequest, TurnStatus as AdapterTurnStatus,
+    AdapterError, PromptMode, SessionAdapter, StartSessionRequest, TurnStatus as AdapterTurnStatus,
 };
 use pharos_goals::GoalsStore;
 use time::OffsetDateTime;
@@ -51,6 +51,24 @@ pub trait SessionService: Send + Sync {
         session_id: &str,
         progress: &SessionProgress,
     ) -> Result<SessionProgress, SessionError>;
+
+    /// Provider-native interactions (questions / permission prompts) awaiting a
+    /// human answer. Default: none (the adapter has no such channel).
+    fn take_native_questions(&self) -> Result<Vec<NativeQuestionRequest>, SessionError> {
+        Ok(Vec::new())
+    }
+
+    /// Deliver a normalized answer on the provider's real channel. Default:
+    /// explicit unsupported error (never a fabricated success).
+    fn respond_native_question(
+        &self,
+        _request: &NativeQuestionRequest,
+        _reply: serde_json::Value,
+    ) -> Result<(), SessionError> {
+        Err(SessionError::new(
+            "the configured session adapter has no native channel for provider questions",
+        ))
+    }
 }
 
 struct SessionRecord {
@@ -87,6 +105,49 @@ impl AdapterSessionService {
             agent_type: agent_type.into(),
         }
     }
+
+    /// Wait for a turn in short slices, releasing the adapter lock between
+    /// slices. That lets the web layer drain deferred question frames and write
+    /// answers on the same provider connection while the turn is in flight.
+    fn wait_turn_yielding(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<pharos_codex_adapter::TurnOutcome, SessionError> {
+        const TOTAL: Duration = Duration::from_secs(180);
+        const SLICE: Duration = Duration::from_millis(250);
+        let mut waited = Duration::ZERO;
+        loop {
+            let result = {
+                let mut adapter = self
+                    .adapter
+                    .lock()
+                    .map_err(|_| SessionError::new("adapter lock"))?;
+                adapter.wait_turn(session_id, turn_id, SLICE)
+            };
+            match result {
+                Ok(outcome) => return Ok(outcome),
+                Err(error) if adapter_wait_timed_out(&error) => {
+                    waited += SLICE;
+                    if waited >= TOTAL {
+                        return Err(SessionError::Adapter(format!(
+                            "turn wait timed out after {TOTAL:?}: {error}"
+                        )));
+                    }
+                }
+                Err(error) => return Err(SessionError::Adapter(error.to_string())),
+            }
+        }
+    }
+}
+
+/// A short-timeout read is the adapters' only "not finished yet" signal; any
+/// other error must fail the turn instead of being retried.
+fn adapter_wait_timed_out(error: &AdapterError) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("timed out")
+        || message.contains("timeout")
+        || message.contains("did not complete")
 }
 
 impl SessionService for AdapterSessionService {
@@ -175,13 +236,18 @@ impl SessionService for AdapterSessionService {
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, SessionError> {
-        let mut adapter = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
-        let started = adapter
-            .send_prompt(session_id, &request.text, PromptMode::Queue)
-            .map_err(|e| SessionError::Adapter(e.to_string()))?;
+        // Do not hold the adapter lock across the whole turn: a provider can
+        // ask a question mid-turn, and the web layer must be able to poll that
+        // frame and deliver the human's answer while the turn is still open.
+        let started = {
+            let mut adapter = self
+                .adapter
+                .lock()
+                .map_err(|_| SessionError::new("adapter lock"))?;
+            adapter
+                .send_prompt(session_id, &request.text, PromptMode::Queue)
+                .map_err(|e| SessionError::Adapter(e.to_string()))?
+        };
         let now = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
@@ -206,9 +272,7 @@ impl SessionService for AdapterSessionService {
         };
         emit_turn_started(self.events.as_ref(), turn.clone());
 
-        let outcome = adapter
-            .wait_turn(session_id, &started.turn_id, Duration::from_secs(180))
-            .map_err(|e| SessionError::Adapter(e.to_string()))?;
+        let outcome = self.wait_turn_yielding(session_id, &started.turn_id)?;
         turn.status = map_turn_status(outcome.status);
         // Hard rule: interrupt/failed never reported as Completed.
         if matches!(
@@ -274,6 +338,28 @@ impl SessionService for AdapterSessionService {
         Err(SessionError::new(
             "resolve_approval via SessionAdapter not supported yet; use pharos-hitl CodexHitlClient",
         ))
+    }
+
+    fn take_native_questions(&self) -> Result<Vec<NativeQuestionRequest>, SessionError> {
+        let mut adapter = self
+            .adapter
+            .lock()
+            .map_err(|_| SessionError::new("adapter lock"))?;
+        Ok(adapter.take_native_questions())
+    }
+
+    fn respond_native_question(
+        &self,
+        request: &NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<(), SessionError> {
+        let mut adapter = self
+            .adapter
+            .lock()
+            .map_err(|_| SessionError::new("adapter lock"))?;
+        adapter
+            .respond_native_question(request, reply)
+            .map_err(|error| SessionError::Adapter(error.to_string()))
     }
 
     fn progress(&self, session_id: &str) -> Result<SessionProgress, SessionError> {

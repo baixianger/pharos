@@ -170,6 +170,12 @@ impl AcpTransport {
             .map_err(|error| AdapterError::new(format!("agy acp write: {error}")))
     }
 
+    /// Write the reply to a server→client request (question elicitation,
+    /// permission request) using the provider's original JSON-RPC id.
+    pub fn respond(&mut self, id: Value, result: Value) -> Result<(), AdapterError> {
+        self.write_json(&json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }
+
     pub fn notify(&mut self, method: &str, params: Value) -> Result<(), AdapterError> {
         self.write_json(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
     }

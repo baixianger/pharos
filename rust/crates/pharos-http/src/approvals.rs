@@ -16,7 +16,7 @@ use crate::state::AppState;
 /// Route mounted by [`crate::router::api_router`].
 pub const APPROVALS_ROUTE: &str = "/api/v1/approvals";
 
-/// Query string for the snapshot endpoint.
+/// Query string for the snapshot endpoint (`state=pending|resolved`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalsQuery {
@@ -26,23 +26,33 @@ pub struct ApprovalsQuery {
     pub session_id: Option<String>,
 }
 
-/// Serve the durable pending-approval snapshot.
+/// Serve the durable approval snapshot: `pending` (default) or `resolved`
+/// (the read-only answered state, with secret values omitted).
 pub async fn list_approvals(
     State(state): State<AppState>,
     Query(query): Query<ApprovalsQuery>,
 ) -> ApiResult<Json<PendingApprovalListResponse>> {
-    match query.state.as_deref() {
-        None | Some("pending") => {}
+    let want_resolved = match query.state.as_deref() {
+        None | Some("pending") => false,
+        Some("resolved") => true,
         Some(other) => {
             return Err(PharosApiError::InvalidRequest {
                 message: format!(
-                    "unsupported approvals state {other:?} (only \"pending\" is available)"
+                    "unsupported approvals state {other:?} (expected pending|resolved)"
                 ),
             }
             .into());
         }
-    }
+    };
     let session_id = query.session_id.filter(|value| !value.trim().is_empty());
-    let approvals = state.approvals.list_pending(session_id).await?;
-    Ok(Json(PendingApprovalListResponse { approvals }))
+    let approvals = if want_resolved {
+        state.approvals.list_resolved(session_id).await?
+    } else {
+        state.approvals.list_pending(session_id).await?
+    };
+    let capabilities = state.sessions.hitl_capabilities().await.unwrap_or_default();
+    Ok(Json(PendingApprovalListResponse {
+        approvals,
+        capabilities: (!capabilities.is_empty()).then_some(capabilities),
+    }))
 }

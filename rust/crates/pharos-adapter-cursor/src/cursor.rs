@@ -384,4 +384,29 @@ mod tests {
         assert_ne!(result.state, DeliveryState::Completed);
         assert_eq!(result.state, DeliveryState::Failed);
     }
+
+    #[test]
+    fn no_native_question_or_approval_channel() {
+        // Evidence: `cli.rs` builds an argv `agent --print … --mode ask` (or
+        // yolo) process. There is no JSON-RPC/ACP correlation id and no stdin
+        // request channel, so an agent-initiated question cannot be delivered
+        // or answered. The adapter therefore reports no frames and refuses to
+        // pretend a reply was written.
+        use pharos_api::NativeQuestionRequest;
+        let mut adapter = CursorSessionAdapter {
+            executable: PathBuf::from("/dev/null"),
+            sessions: HashMap::new(),
+        };
+        assert!(adapter.take_native_questions().is_empty());
+        let request = NativeQuestionRequest {
+            native_id: serde_json::json!(null),
+            method: "AskUserQuestion".into(),
+            payload: serde_json::json!({}),
+            session_id: "s".into(),
+        };
+        let error = adapter
+            .respond_native_question(&request, serde_json::json!({ "answers": {} }))
+            .expect_err("cursor has no reply channel");
+        assert!(error.message.contains("no native channel"), "{error}");
+    }
 }

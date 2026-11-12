@@ -28,6 +28,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::decision::{QuestionnaireAnswer, StoredDecision, validate_decision};
 use crate::pending::HITL_TIMEOUT_SECS;
+use pharos_api::redact_questionnaire_answers;
 
 /// On-disk envelope version. Bump on incompatible layout changes.
 pub const APPROVAL_STORE_VERSION: u32 = 1;
@@ -306,6 +307,20 @@ impl<C: WallClock> ApprovalRegistry<C> {
     }
 
     /// Pending records, optionally filtered by session, oldest first.
+    /// Resolved (answered) approvals, oldest first, optionally scoped to one
+    /// session. Used by the web snapshot so the UI can render an "answered"
+    /// state without ever seeing a secret value.
+    pub fn collect_resolved(&self, session_id: Option<&str>) -> Vec<StoredApproval> {
+        let mut approvals: Vec<StoredApproval> = self
+            .entries()
+            .into_iter()
+            .filter(|record| record.state == StoredApprovalState::Resolved)
+            .filter(|record| session_id.is_none_or(|session_id| record.session_id == session_id))
+            .collect();
+        approvals.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        approvals
+    }
+
     pub fn collect_pending(&self, session_id: Option<&str>) -> Vec<StoredApproval> {
         let mut items: Vec<StoredApproval> = self
             .approvals
@@ -370,6 +385,10 @@ impl<C: WallClock> ApprovalRegistry<C> {
             decision,
             answers.as_deref(),
         )?;
+        // Secret free-text answers may be delivered to the provider (the
+        // caller keeps the original), but the durable store must never persist
+        // them. Redact after validation and before mutation.
+        let answers = answers.map(|answers| redact_questionnaire_answers(&record.kind, &answers));
         let Some(record) = self.approvals.get_mut(approval_id) else {
             return Ok(ResolveOutcome::NotFound);
         };
@@ -501,6 +520,20 @@ impl<C: WallClock> PendingApprovalStore<C> {
             self.persist(&registry)?;
         }
         Ok(record)
+    }
+
+    /// Resolved approvals for the answered-state snapshot (prunes first).
+    pub fn list_resolved(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<Vec<StoredApproval>, ApprovalStoreError> {
+        let mut registry = self.lock();
+        let report = registry.prune()?;
+        let items = registry.collect_resolved(session_id);
+        if report.changed {
+            self.persist(&registry)?;
+        }
+        Ok(items)
     }
 
     pub fn resolve(
@@ -1032,6 +1065,7 @@ mod tests {
                 question: "Which env?".to_string(),
                 options: vec!["prod".to_string(), "staging".to_string()],
                 is_multi_select: false,
+                ..Default::default()
             }],
         };
         request.available_choices = Some(vec!["allowedOnce".to_string(), "rejected".to_string()]);
@@ -1078,6 +1112,66 @@ mod tests {
         assert_eq!(record.decision, Some(StoredDecision::AllowedOnce));
         assert_eq!(record.questionnaire_answers, Some(answers));
         drop(dir);
+    }
+
+    #[test]
+    fn secret_answer_is_redacted_before_it_is_persisted() {
+        use pharos_api::{
+            ApprovalKind, ApprovalRequest, QuestionOption, SECRET_ANSWER_PLACEHOLDER,
+        };
+
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("pending-approvals.json");
+        let clock = TestClock::new();
+        let store = PendingApprovalStore::open_with(
+            &path,
+            clock,
+            time::Duration::seconds(HITL_TIMEOUT_SECS as i64),
+        )
+        .expect("open");
+        store
+            .record(&ApprovalRequest {
+                approval_id: "secret-approval".into(),
+                session_id: "session-1".into(),
+                kind: ApprovalKind::StructuredQuestionnaire {
+                    intent: "ask_user".into(),
+                    questions: vec![QuestionOption {
+                        id: "api_key".into(),
+                        question: "API token".into(),
+                        options: Vec::new(),
+                        allows_free_text: Some(true),
+                        is_secret: Some(true),
+                        ..Default::default()
+                    }],
+                },
+                available_choices: Some(vec!["allowedOnce".into(), "rejected".into()]),
+            })
+            .expect("record");
+        store
+            .resolve_with(
+                "secret-approval",
+                StoredDecision::AllowedOnce,
+                Some(vec![QuestionnaireAnswer {
+                    question_id: "api_key".into(),
+                    selected: Vec::new(),
+                    text: Some("dummy-secret-value".into()),
+                }]),
+            )
+            .expect("resolve");
+
+        let record = store.get("secret-approval").expect("get").expect("record");
+        let answers = record.questionnaire_answers.expect("answers");
+        assert_eq!(answers[0].text.as_deref(), Some(SECRET_ANSWER_PLACEHOLDER));
+        assert_eq!(
+            store
+                .list_resolved(Some("session-1"))
+                .expect("resolved")
+                .len(),
+            1
+        );
+        // The on-disk store must not contain the secret either.
+        let raw = std::fs::read_to_string(&path).expect("read store");
+        assert!(!raw.contains("dummy-secret-value"));
     }
 
     #[test]

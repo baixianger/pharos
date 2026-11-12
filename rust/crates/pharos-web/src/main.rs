@@ -49,7 +49,7 @@ struct Args {
     #[arg(long, env = "PHAROS_WEB_TOKEN")]
     token: Option<String>,
 
-    /// Live vendor Session adapter: `none` or `codex` (default `none`).
+    /// Live vendor Session adapter: `none`, `codex`, or `dsh` (default `none`).
     #[arg(long, env = "PHAROS_WEB_SESSION_ADAPTER", default_value = "none")]
     session_adapter: String,
 }

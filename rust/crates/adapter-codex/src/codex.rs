@@ -411,6 +411,39 @@ impl SessionAdapter for CodexSessionAdapter {
         Ok(Self::parse_turns(&thread))
     }
 
+    fn take_native_questions(&mut self) -> Vec<pharos_api::NativeQuestionRequest> {
+        // The app-server transport records the request while it waits for its
+        // own JSON-RPC response; surface it with the adapter's session id.
+        let session_id = self.sessions.keys().next().cloned().unwrap_or_default();
+        self.transport
+            .take_native_question_frames()
+            .into_iter()
+            .map(
+                |(native_id, method, payload)| pharos_api::NativeQuestionRequest {
+                    native_id,
+                    method,
+                    payload,
+                    session_id: session_id.clone(),
+                },
+            )
+            .collect()
+    }
+
+    fn respond_native_question(
+        &mut self,
+        request: &pharos_api::NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<(), AdapterError> {
+        // The mapper normally embeds the JSON-RPC id; add it when a provider
+        // reply body is bare so the app-server can correlate the answer.
+        let payload = if reply.get("id").is_some() || request.native_id.is_null() {
+            reply
+        } else {
+            json!({ "id": request.native_id, "result": reply })
+        };
+        self.transport.write_native_reply(&payload)
+    }
+
     fn close(&mut self) {
         self.transport.close();
         self.sessions.clear();

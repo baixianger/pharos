@@ -727,7 +727,7 @@
       if (reset || changed("streamingText")) renderer.setLiveText(state.streamingText);
       if (reset || changed("reasoningText")) renderer.setReasoning(state.reasoningText, reset);
       if (reset || changed("tools")) renderer.setTools(state.tools, reset);
-      if (reset || changed("approval")) renderer.setApproval(state.approval);
+      if (reset || changed("approval") || changed("answeredApprovals")) renderer.setApproval(state.approval, state.answeredApprovals ?? []);
       if (reset || changed("goal") || changed("todos")) renderer.setProgress(state.goal, state.todos ?? [], reset);
       if (reset || changed("activity")) renderer.setRunning(state.activity === "working");
       if (reset || changed("commandResult")) renderer.setCommandResult(state.commandResult);

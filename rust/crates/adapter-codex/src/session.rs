@@ -5,7 +5,7 @@
 //! immediately; promote into `pharos-protocol` / `pharos-api` in Phase 0.x.
 
 use crate::error::AdapterError;
-use pharos_api::AdapterManifest;
+use pharos_api::{AdapterManifest, NativeQuestionRequest};
 use pharos_protocol::AdapterKind;
 use std::time::Duration;
 
@@ -119,6 +119,30 @@ pub trait SessionAdapter: Send {
     ) -> Result<TurnOutcome, AdapterError>;
 
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError>;
+
+    /// Provider-native server requests/events that need a human answer
+    /// (question frames, permission/approval frames) observed since the last
+    /// poll. Adapters surface the raw frame; the session/web layer normalizes
+    /// it with `pharos-hitl::provider_questions`.
+    ///
+    /// Default: the provider never asks (argv-only adapters such as Cursor).
+    fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+        Vec::new()
+    }
+
+    /// Deliver a normalized-and-mapped reply on the provider's real channel.
+    ///
+    /// Default: explicit unsupported error — an adapter must never pretend it
+    /// delivered an answer it has no channel for.
+    fn respond_native_question(
+        &mut self,
+        _request: &NativeQuestionRequest,
+        _reply: serde_json::Value,
+    ) -> Result<(), AdapterError> {
+        Err(AdapterError::new(
+            "this adapter has no native channel for deferred provider questions",
+        ))
+    }
 
     fn close(&mut self);
 }

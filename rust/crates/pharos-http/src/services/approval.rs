@@ -14,12 +14,30 @@ use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest, ClientEvent, P
 use pharos_hitl::{
     ApprovalRegistry, ApprovalStoreError, HITL_TIMEOUT_SECS, PendingApprovalStore,
     QuestionnaireAnswer, RecordOutcome, ResolveOutcome, StoredApproval, StoredDecision,
-    SystemWallClock, WallClock,
+    SystemWallClock, WallClock, redact_questionnaire_answers,
 };
 use serde::{Deserialize, Serialize};
 use time::Duration;
 
-/// Wire view of one pending approval (flat shape front-ends can render directly).
+/// One answered question in a read-only "answered" view.
+///
+/// A secret answer is represented by `secret_provided: true` and never by its
+/// text, so the value cannot leak through the snapshot, the UI, or logs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredQuestionView {
+    pub question_id: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// True when a secret answer was provided (value intentionally omitted).
+    #[serde(default)]
+    pub secret_provided: bool,
+}
+
+/// Wire view of one approval (flat shape front-ends can render directly).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingApprovalView {
@@ -28,17 +46,31 @@ pub struct PendingApprovalView {
     pub kind: ApprovalKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_choices: Option<Vec<String>>,
-    /// `pending` for every item served by the snapshot endpoint.
+    /// `pending` / `resolved` / `expired`.
     pub state: String,
     /// RFC3339 creation timestamp.
     pub created_at: String,
     /// RFC3339 timestamp after which the approval expires (45m HITL window).
     pub expires_at: String,
+    /// Effective decision for a resolved approval (`allowedOnce`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    /// Redacted answered questions for a resolved questionnaire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<AnsweredQuestionView>>,
 }
 
 impl From<StoredApproval> for PendingApprovalView {
     fn from(record: StoredApproval) -> Self {
         let state = record.state_str().to_string();
+        let decision = record
+            .decision
+            .map(|decision| decision.as_str().to_string());
+        let answers = record.questionnaire_answers.as_ref().map(|answers| {
+            // Re-redact on read: stores written by older builds may still hold
+            // a secret value, and every read surface must stay safe.
+            redact_answers(&record.kind, answers)
+        });
         Self {
             approval_id: record.approval_id,
             session_id: record.session_id,
@@ -47,8 +79,47 @@ impl From<StoredApproval> for PendingApprovalView {
             state,
             created_at: record.created_at,
             expires_at: record.expires_at,
+            decision,
+            answers,
         }
     }
+}
+
+fn redact_answers(
+    kind: &ApprovalKind,
+    answers: &[QuestionnaireAnswer],
+) -> Vec<AnsweredQuestionView> {
+    let redacted = redact_questionnaire_answers(kind, answers);
+    let ApprovalKind::StructuredQuestionnaire { questions, .. } = kind else {
+        return Vec::new();
+    };
+    questions
+        .iter()
+        .map(|question| {
+            let answer = redacted
+                .iter()
+                .find(|answer| answer.question_id == question.id);
+            if question.is_secret() {
+                AnsweredQuestionView {
+                    question_id: question.id.clone(),
+                    question: question.question.clone(),
+                    selected: Vec::new(),
+                    text: None,
+                    secret_provided: answer.is_some(),
+                }
+            } else {
+                AnsweredQuestionView {
+                    question_id: question.id.clone(),
+                    question: question.question.clone(),
+                    selected: answer
+                        .map(|answer| answer.selected.clone())
+                        .unwrap_or_default(),
+                    text: answer.and_then(|answer| answer.text.clone()),
+                    secret_provided: false,
+                }
+            }
+        })
+        .collect()
 }
 
 /// `GET /api/v1/approvals?state=pending` response body.
@@ -56,6 +127,10 @@ impl From<StoredApproval> for PendingApprovalView {
 #[serde(rename_all = "camelCase")]
 pub struct PendingApprovalListResponse {
     pub approvals: Vec<PendingApprovalView>,
+    /// Provider HITL capability flags for the configured session adapter
+    /// (additive; absent when the backend advertises none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<pharos_api::ProviderHitlCapabilities>>,
 }
 
 /// `POST /api/v1/sessions/{id}/approval` response body (additive to `{ok:true}`).
@@ -113,6 +188,19 @@ pub trait ApprovalService: Send + Sync {
         &self,
         session_id: Option<String>,
     ) -> Result<Vec<PendingApprovalView>, PharosApiError>;
+
+    /// Recently resolved approvals, oldest first, optionally scoped to one
+    /// session. Backs the UI's read-only "answered" cards.
+    ///
+    /// Default: no history is exposed (an implementation that does not store
+    /// resolved approvals must not invent them).
+    async fn list_resolved(
+        &self,
+        session_id: Option<String>,
+    ) -> Result<Vec<PendingApprovalView>, PharosApiError> {
+        let _ = session_id;
+        Ok(Vec::new())
+    }
 
     /// Look up one approval (any state; `None` when unknown/pruned).
     async fn get(&self, approval_id: &str) -> Result<Option<PendingApprovalView>, PharosApiError>;
@@ -321,6 +409,19 @@ impl<C: WallClock> ApprovalService for InMemoryApprovalService<C> {
             .collect())
     }
 
+    async fn list_resolved(
+        &self,
+        session_id: Option<String>,
+    ) -> Result<Vec<PendingApprovalView>, PharosApiError> {
+        let mut registry = self.lock();
+        registry.prune().map_err(store_error)?;
+        Ok(registry
+            .collect_resolved(session_id.as_deref())
+            .into_iter()
+            .map(PendingApprovalView::from)
+            .collect())
+    }
+
     async fn get(&self, approval_id: &str) -> Result<Option<PendingApprovalView>, PharosApiError> {
         Ok(self
             .lock()
@@ -410,6 +511,19 @@ impl<C: WallClock> ApprovalService for FileApprovalService<C> {
         Ok(self
             .store
             .list_pending(session_id.as_deref())
+            .map_err(store_error)?
+            .into_iter()
+            .map(PendingApprovalView::from)
+            .collect())
+    }
+
+    async fn list_resolved(
+        &self,
+        session_id: Option<String>,
+    ) -> Result<Vec<PendingApprovalView>, PharosApiError> {
+        Ok(self
+            .store
+            .list_resolved(session_id.as_deref())
             .map_err(store_error)?
             .into_iter()
             .map(PendingApprovalView::from)

@@ -18,39 +18,35 @@ use serde::{Deserialize, Serialize};
 
 use crate::approval_store::ApprovalStoreError;
 
-/// One human answer to one question of a structured questionnaire approval.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuestionnaireAnswer {
-    /// Question id from `ApprovalKind::StructuredQuestionnaire::questions`.
-    pub question_id: String,
-    /// Selected option values (empty when the human only typed free text).
-    #[serde(default)]
-    pub selected: Vec<String>,
-    /// Optional free-text answer ("Other answer").
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
+pub use pharos_api::QuestionnaireAnswer;
 
 /// Durable superset of [`ApprovalDecision`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StoredDecision {
     AllowedOnce,
+    /// Allow for the rest of the session/turn (provider-scoped); only offered
+    /// when the adapter announced `"allowedSession"`.
+    AllowedSession,
     AllowedAlways,
     Rejected,
     /// Cancel the in-flight turn. Only offered when the adapter announced
     /// `"cancelled"` in the approval's `availableChoices`.
     Cancelled,
+    /// The human skipped a question without denying an approval. Only offered
+    /// when the adapter announced `"skipped"` (question family).
+    Skipped,
 }
 
 impl StoredDecision {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AllowedOnce => "allowedOnce",
+            Self::AllowedSession => "allowedSession",
             Self::AllowedAlways => "allowedAlways",
             Self::Rejected => "rejected",
             Self::Cancelled => "cancelled",
+            Self::Skipped => "skipped",
         }
     }
 
@@ -61,7 +57,7 @@ impl StoredDecision {
             Self::AllowedOnce => Some(ApprovalDecision::AllowedOnce),
             Self::AllowedAlways => Some(ApprovalDecision::AllowedAlways),
             Self::Rejected => Some(ApprovalDecision::Rejected),
-            Self::Cancelled => None,
+            Self::AllowedSession | Self::Cancelled | Self::Skipped => None,
         }
     }
 
@@ -108,13 +104,16 @@ pub fn validate_decision(
     decision: StoredDecision,
     answers: Option<&[QuestionnaireAnswer]>,
 ) -> Result<(), ApprovalStoreError> {
-    if decision == StoredDecision::Cancelled
-        && let Some(choices) = available_choices
-        && !choices.iter().any(|choice| choice == "cancelled")
+    if matches!(
+        decision,
+        StoredDecision::AllowedSession | StoredDecision::Cancelled | StoredDecision::Skipped
+    ) && let Some(choices) = available_choices
+        && !choices.iter().any(|choice| choice == decision.as_str())
     {
-        return Err(ApprovalStoreError::Invalid(
-            "decision `cancelled` was not offered by the adapter".into(),
-        ));
+        return Err(ApprovalStoreError::Invalid(format!(
+            "decision `{}` was not offered by the adapter",
+            decision.as_str()
+        )));
     }
 
     let Some(answers) = answers.filter(|answers| !answers.is_empty()) else {
@@ -175,12 +174,14 @@ mod tests {
                     question: "Which env?".into(),
                     options: vec!["prod".into(), "staging".into()],
                     is_multi_select: false,
+                    ..Default::default()
                 },
                 QuestionOption {
                     id: "q2".into(),
                     question: "Notes".into(),
                     options: vec![],
                     is_multi_select: false,
+                    ..Default::default()
                 },
             ],
         }
@@ -205,8 +206,22 @@ mod tests {
             serde_json::to_value(StoredDecision::Cancelled).unwrap(),
             json!("cancelled")
         );
-        assert_eq!(StoredDecision::Cancelled.to_api(), None);
-        assert!(!StoredDecision::Cancelled.is_api_compatible());
+        assert_eq!(
+            serde_json::to_value(StoredDecision::AllowedSession).unwrap(),
+            json!("allowedSession")
+        );
+        assert_eq!(
+            serde_json::to_value(StoredDecision::Skipped).unwrap(),
+            json!("skipped")
+        );
+        for wire in [
+            StoredDecision::AllowedSession,
+            StoredDecision::Cancelled,
+            StoredDecision::Skipped,
+        ] {
+            assert_eq!(wire.to_api(), None);
+            assert!(!wire.is_api_compatible());
+        }
     }
 
     #[test]
@@ -218,9 +233,32 @@ mod tests {
         };
         let offered = vec!["allowedOnce".to_string(), "cancelled".to_string()];
         assert!(validate_decision(&kind, Some(&offered), StoredDecision::Cancelled, None).is_ok());
+        let session_offered = vec!["allowedSession".to_string()];
+        assert!(
+            validate_decision(
+                &kind,
+                Some(&session_offered),
+                StoredDecision::AllowedSession,
+                None
+            )
+            .is_ok()
+        );
+        let skipped_offered = vec!["skipped".to_string()];
+        assert!(
+            validate_decision(&kind, Some(&skipped_offered), StoredDecision::Skipped, None).is_ok()
+        );
         let not_offered = vec!["allowedOnce".to_string(), "rejected".to_string()];
         assert!(
             validate_decision(&kind, Some(&not_offered), StoredDecision::Cancelled, None).is_err()
+        );
+        assert!(
+            validate_decision(
+                &kind,
+                Some(&not_offered),
+                StoredDecision::AllowedSession,
+                None
+            )
+            .is_err()
         );
         // No announced choices: the server does not invent an offer.
         assert!(validate_decision(&kind, None, StoredDecision::Cancelled, None).is_ok());

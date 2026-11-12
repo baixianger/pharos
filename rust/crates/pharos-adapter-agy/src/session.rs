@@ -5,7 +5,7 @@
 //! bump promotes the trait into `pharos-protocol` / `pharos-api`.
 
 use crate::error::AdapterError;
-use pharos_api::AdapterManifest;
+use pharos_api::{AdapterManifest, NativeQuestionRequest};
 use pharos_protocol::AdapterKind;
 use std::time::Duration;
 
@@ -129,6 +129,24 @@ pub trait SessionAdapter: Send {
     ) -> Result<TurnOutcome, AdapterError>;
 
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError>;
+
+    /// Provider-native server requests awaiting a human answer (`session/
+    /// request_permission`, elicitation). Default: none.
+    fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+        Vec::new()
+    }
+
+    /// Reply on the ACP stdio channel using the provider's original id.
+    /// Default: explicit unsupported error.
+    fn respond_native_question(
+        &mut self,
+        _request: &NativeQuestionRequest,
+        _reply: serde_json::Value,
+    ) -> Result<(), AdapterError> {
+        Err(AdapterError::new(
+            "this ACP adapter has no deferred-question reply channel",
+        ))
+    }
 
     fn close(&mut self);
 }

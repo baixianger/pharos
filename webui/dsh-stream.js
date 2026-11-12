@@ -10,8 +10,6 @@
   const running = byId("dsh-running");
   const empty = byId("dsh-empty");
   const approvalSlot = byId("live-approval-slot");
-  const approvalTakeover = byId("dsh-approval-takeover");
-  const composerFallback = byId("dsh-composer-fallback");
   const queueDock = byId("dsh-queue-dock");
   const composerDock = byId("dsh-composer-dock");
   const progress = byId("dsh-progress");
@@ -279,77 +277,362 @@
     });
   }
 
-  function setTakeover(active) {
-    if (approvalTakeover) approvalTakeover.hidden = !active;
-    composerFallback?.classList.toggle("is-hidden-by-takeover", !!active);
+  function optionLabel(option) {
+    if (option == null) return "";
+    if (typeof option === "string") return option;
+    return option.label ?? option.value ?? option.id ?? String(option);
   }
 
-  function setApproval(approval) {
-    update(() => {
-      approvalSlot.replaceChildren();
-      approvalSlot.hidden = !approval;
-      setTakeover(!!approval);
-      if (!approval) return;
-      const form = node("form", "dsh-approval-card");
-      const { kind } = approval;
-      const questionnaire = kind.type === "structuredQuestionnaire";
-      const body = node("div", "approval-body");
-      const fields = [];
-      form.append(node("div", "approval-strip", questionnaire ? "Input requested" : "Permission required"), body);
-      body.append(node("div", "approval-title", kind.toolName ?? kind.intent ?? "Permission required"));
-      if (questionnaire) {
-        for (const question of kind.questions) {
-          const field = node("fieldset", "approval-command");
-          field.append(node("legend", "", question.question));
-          for (const option of question.options) {
-            const label = node("label", "approval-option");
-            const input = node("input", "");
-            input.type = question.isMultiSelect ? "checkbox" : "radio";
-            input.name = question.id;
-            input.value = option;
-            label.append(input, document.createTextNode(option));
-            field.append(label);
-          }
-          let custom;
-          if (question.allowsFreeText || !question.options.length) {
-            custom = node("input", "approval-free-text");
-            custom.type = question.isSecret ? "password" : "text";
-            custom.placeholder = question.options.length ? "Other answer" : "Type an answer";
-            custom.setAttribute("aria-label", question.question);
-            custom.autocomplete = "off";
-            field.append(custom);
-          }
-          fields.push({ question, field, custom });
-          body.append(field);
-        }
-      } else {
-        if (kind.explanation) body.append(node("pre", "approval-command", kind.explanation));
-        if (kind.params && Object.keys(kind.params).length) body.append(node("pre", "approval-command", formatValue(kind.params)));
-        if (!kind.explanation && (!kind.params || !Object.keys(kind.params).length)) body.append(node("pre", "approval-command", "Details unavailable"));
+  function optionDescription(question, option) {
+    const label = optionLabel(option);
+    const detail = (question?.optionDetails ?? []).find(entry => entry && (entry.label === label || entry.id === label));
+    return (detail?.description ?? (option && typeof option === "object" ? option.description : "") ?? "").trim();
+  }
+
+  function dispatchAnswers(approval, choice, answers) {
+    window.pharosTransport.dispatch("resolveApproval", {
+      choice, approvalId: approval.approvalId, sessionId: approval.sessionId, answers
+    });
+  }
+
+  function submittedGuard(form) {
+    // The answer card must accept exactly one submission; replays are dropped
+    // here and the server is idempotent as the second line of defence.
+    let submitted = false;
+    return {
+      lock(button) {
+        if (submitted) return false;
+        submitted = true;
+        form.classList.add("is-submitted");
+        form.setAttribute("aria-busy", "false");
+        for (const control of form.querySelectorAll("button, input, textarea, select")) control.disabled = true;
+        if (button) button.value = button.value || "";
+        return true;
       }
-      const controls = node("div", "approval-actions");
-      const choices = [["rejected", "Reject"], ["allowed_once", questionnaire ? "Submit" : "Allow once"]];
-      if (!questionnaire && approval.availableChoices?.includes("cancelled")) choices.push(["cancelled", "Cancel turn"]);
-      if (!questionnaire) choices.push(["allowed_always", "Always allow"]);
-      const available = approval.availableChoices;
-      for (const [choice, label] of choices.filter(([choice]) => !Array.isArray(available) || available.includes(choice))) {
-        const button = node("button", "dsh-button" + (choice === "allowed_once" ? " primary" : ""), label);
-        button.value = choice;
-        controls.append(button);
-      }
-      form.append(controls);
-      form.addEventListener("submit", event => {
-        event.preventDefault();
-        const choice = event.submitter?.value;
-        if (!choice) return;
-        const answers = Object.fromEntries(fields.map(({ question, field, custom }) => {
-          const selected = [...field.querySelectorAll("input:checked")].map(input => input.value);
-          const text = custom?.value.trim();
-          return [question.id, text ? (question.isMultiSelect ? [...selected, text] : [text]) : selected];
-        }));
-        window.pharosTransport.dispatch("resolveApproval", { choice, approvalId: approval.approvalId, sessionId: approval.sessionId, answers });
+    };
+  }
+
+  // Secret answers are never rendered, serialized back into the DOM, logged, or
+  // copied into the "answered" summary. Only the fact that a secret was
+  // provided is ever shown.
+  function renderSecretField(question, onChange) {
+    const input = node("input", "dsh-question-field dsh-question-secret");
+    input.type = "password";
+    input.autocomplete = "new-password";
+    input.spellcheck = false;
+    input.setAttribute("autocapitalize", "off");
+    input.setAttribute("aria-label", question.question || "Secret answer");
+    input.setAttribute("placeholder", "Enter a secret value");
+    input.addEventListener("input", () => onChange(input.value));
+    input.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      onChange(input.value);
+    });
+    return input;
+  }
+
+  function renderPermissionCard(approval) {
+    const { kind } = approval;
+    const form = node("form", "dsh-approval-card");
+    form.setAttribute("aria-label", "Permission required");
+    const guard = submittedGuard(form);
+    const body = node("div", "approval-body");
+    form.append(node("div", "approval-strip", "Waiting for approval"), body);
+    body.append(node("div", "approval-title", kind.toolName ?? kind.intent ?? "Permission required"));
+    if (kind.explanation) body.append(node("pre", "approval-command", kind.explanation));
+    if (kind.params && Object.keys(kind.params).length) body.append(node("pre", "approval-command", formatValue(kind.params)));
+    if (!kind.explanation && (!kind.params || !Object.keys(kind.params).length)) body.append(node("pre", "approval-command", "Details unavailable"));
+    const controls = node("div", "approval-actions");
+    const available = approval.availableChoices;
+    // Superset decision vocabulary; a button is shown only when this provider
+    // (or this request) advertises it in `availableChoices`.
+    const choices = [
+      ["rejected", "Reject"],
+      ["allowed_once", "Allow once"],
+      ["allowed_session", "Allow for session"],
+      ["cancelled", "Cancel turn"],
+      ["allowed_always", "Always allow"]
+    ];
+    for (const [choice, label] of choices.filter(([choice]) => !Array.isArray(available) || available.includes(choice))) {
+      const button = node("button", "dsh-button" + (choice === "allowed_once" ? " primary" : ""), label);
+      button.type = "submit";
+      button.value = choice;
+      controls.append(button);
+    }
+    form.append(controls);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const choice = event.submitter?.value;
+      if (!choice || !guard.lock(event.submitter)) return;
+      dispatchAnswers(approval, choice, {});
+    });
+    return form;
+  }
+
+  function questionHeading(approval, index, total) {
+    return total > 1
+      ? "Question " + (index + 1) + " of " + total
+      : (approval.kind?.intent || "Input requested");
+  }
+
+  function renderQuestionCard(approval) {
+    const questions = Array.isArray(approval.kind?.questions) ? approval.kind.questions : [];
+    const drafts = questions.map(question => ({ id: question.id, selected: [], custom: "", skipped: false }));
+    let index = 0;
+    const card = node("div", "dsh-question-card");
+    card.setAttribute("role", "form");
+    card.setAttribute("aria-label", "Input requested");
+    const guard = submittedGuard(card);
+
+    function isFilled(item) {
+      return item.selected.length > 0 || item.custom.trim() !== "";
+    }
+
+    // Build the wire answers in the {questionId: [values]} shape that
+    // transport.js converts to the contract's {questionId, selected, text?}.
+    function collectAnswers() {
+      const out = {};
+      questions.forEach((question, i) => {
+        const item = drafts[i];
+        const text = item.skipped ? "" : item.custom.trim();
+        if (item.skipped) out[question.id] = [];
+        else if (text) out[question.id] = question.isMultiSelect ? [...item.selected, text] : [text];
+        else out[question.id] = [...item.selected];
       });
-      approvalSlot.append(form);
+      return out;
+    }
+
+    // Drop every secret from the in-memory draft before dispatching. Nothing
+    // below this point may serialize it back into the page.
+    function clearSecrets() {
+      questions.forEach((question, i) => {
+        if (question.isSecret) {
+          drafts[i].custom = "";
+          drafts[i].selected = [];
+        }
+      });
+    }
+
+    function submitAll(submitter, choice = "allowed_once") {
+      if (!guard.lock(submitter)) return;
+      const answers = collectAnswers();
+      clearSecrets();
+      dispatchAnswers(approval, choice, answers);
+    }
+
+    function skipAll(submitter) {
+      // Skipping every question is not a denial: it is a dismissed question
+      // batch, which maps onto the provider's skip/cancel vocabulary.
+      if (drafts.every(draft => draft.skipped)) submitAll(submitter, "skipped");
+      else submitAll(submitter, "allowed_once");
+    }
+
+    function render() {
+      const question = questions[index] ?? { id: "q", question: approval.kind?.intent ?? "Question", options: [], isMultiSelect: false };
+      const draft = drafts[index] ?? { id: question.id, selected: [], custom: "", skipped: false };
+      const options = Array.isArray(question.options) ? question.options : [];
+      const hasOptions = options.length > 0;
+      const allowsFree = !!(question.allowsFreeText || !hasOptions);
+      const last = index >= questions.length - 1;
+      card.replaceChildren();
+
+      const header = node("div", "dsh-question-header");
+      const heading = node("div", "dsh-question-heading");
+      const eyebrow = node("div", "dsh-question-eyebrow", questionHeading(approval, index, questions.length));
+      const title = node("h2", "dsh-question-title", question.question || "Question");
+      heading.append(eyebrow, title);
+      header.append(heading);
+      if (questions.length > 1) header.append(node("div", "dsh-question-pager", (index + 1) + " / " + questions.length));
+      card.append(header);
+
+      const body = node("div", "dsh-question-body");
+      if (hasOptions) {
+        const list = node("div", "dsh-question-options");
+        list.setAttribute("role", question.isMultiSelect ? "group" : "radiogroup");
+        list.setAttribute("aria-label", question.question || "Options");
+        options.forEach((option, optionIndex) => {
+          const labelText = optionLabel(option);
+          const desc = optionDescription(question, option);
+          const selected = draft.selected.includes(labelText);
+          const row = node("div", "dsh-question-option-row" + (selected ? " is-selected" : ""));
+          const btn = node("button", "dsh-question-option", null);
+          btn.type = "button";
+          btn.setAttribute("role", question.isMultiSelect ? "checkbox" : "radio");
+          btn.setAttribute("aria-checked", selected ? "true" : "false");
+          const mark = node("span", question.isMultiSelect ? "dsh-question-check" : "dsh-question-number");
+          mark.textContent = question.isMultiSelect ? (selected ? "✓" : "") : String(optionIndex + 1);
+          mark.classList.toggle("is-on", selected);
+          const copy = node("span", "dsh-question-option-copy");
+          copy.append(node("span", "dsh-question-option-label", labelText));
+          if (desc) copy.append(node("span", "dsh-question-option-desc", desc));
+          btn.append(mark, copy);
+          btn.addEventListener("click", () => {
+            if (question.isMultiSelect) {
+              const set = new Set(draft.selected);
+              if (set.has(labelText)) set.delete(labelText); else set.add(labelText);
+              draft.selected = [...set];
+            } else {
+              draft.selected = [labelText];
+              draft.custom = "";
+            }
+            draft.skipped = false;
+            render();
+          });
+          btn.addEventListener("keydown", event => {
+            if (event.key !== "Enter" || event.shiftKey) return;
+            event.preventDefault();
+            if (question.isMultiSelect) {
+              btn.click();
+            } else {
+              draft.selected = [labelText];
+              draft.skipped = false;
+            }
+            if (last) submitAll(btn);
+            else { index += 1; render(); }
+          });
+          row.append(btn);
+          list.append(row);
+        });
+        body.append(list);
+      }
+      if (allowsFree) {
+        const wrap = node("div", hasOptions ? "dsh-question-custom-row" : "dsh-question-custom-block");
+        const secret = !!question.isSecret;
+        const field = secret ? renderSecretField(question, value => { draft.custom = value; draft.skipped = false; }) : node("textarea", "dsh-question-field");
+        if (!secret) {
+          field.rows = hasOptions ? 1 : 2;
+          field.placeholder = hasOptions ? "Or type your own answer" : "Type an answer";
+          field.setAttribute("aria-label", question.question || "Answer");
+          field.value = draft.custom;
+          field.addEventListener("input", () => {
+            draft.custom = field.value;
+            draft.skipped = false;
+            field.style.height = "auto";
+            field.style.height = Math.min(field.scrollHeight, 160) + "px";
+          });
+          field.addEventListener("keydown", event => {
+            if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+            event.preventDefault();
+            draft.custom = field.value;
+            if (!question.isMultiSelect && field.value.trim()) draft.selected = [];
+            if (last) submitAll(field);
+            else { index += 1; render(); }
+          });
+        } else {
+          draft.custom = "";
+          if (field.value) field.value = "";
+        }
+        wrap.append(field);
+        if (secret) wrap.append(node("div", "dsh-question-secret-note", "This value is submitted once and never displayed again."));
+        body.append(wrap);
+      }
+      card.append(body);
+
+      const footer = node("div", "dsh-question-footer");
+      const nav = node("div", "dsh-question-nav");
+      if (index > 0) {
+        const back = node("button", "dsh-button", "Back");
+        back.type = "button";
+        back.addEventListener("click", () => { index -= 1; render(); });
+        nav.append(back);
+      }
+      const skip = node("button", "dsh-button dsh-question-skip", "Skip");
+      skip.type = "button";
+      skip.addEventListener("click", () => {
+        draft.selected = [];
+        draft.custom = "";
+        draft.skipped = true;
+        // A skipped secret is cleared like any other secret draft.
+        if (last) skipAll(skip);
+        else { index += 1; render(); }
+      });
+      nav.append(skip);
+      const next = node("button", "dsh-button primary", last ? "Submit" : "Next");
+      next.type = "button";
+      next.addEventListener("click", () => {
+        if (!isFilled(draft) && !draft.skipped) {
+          let hint = footer.querySelector(".dsh-question-feedback");
+          if (!hint) {
+            hint = node("div", "dsh-question-feedback", "Select an option, type an answer, or skip.");
+            footer.insertBefore(hint, nav);
+          }
+          return;
+        }
+        if (last) submitAll(next, drafts.every(draft => draft.skipped) ? "skipped" : "allowed_once");
+        else { index += 1; render(); }
+      });
+      const actions = node("div", "dsh-question-actions");
+      actions.append(next);
+      footer.append(nav, actions);
+      card.append(footer);
+    }
+    render();
+    return card;
+  }
+
+  function answeredValue(question, answer) {
+    if (question?.isSecret || answer?.secretProvided) return "•••• provided";
+    const values = [];
+    if (Array.isArray(answer?.selected)) {
+      for (const value of answer.selected) if (typeof value === "string" && value) values.push(value);
+    }
+    if (typeof answer?.text === "string" && answer.text) values.push(answer.text);
+    return values.length ? values.join(", ") : "Skipped";
+  }
+
+  function renderAnsweredCard(item) {
+    const card = node("div", "dsh-question-card dsh-answered-card");
+    card.setAttribute("aria-label", "Answered");
+    const header = node("div", "dsh-answered-header");
+    const glyph = node("span", "dsh-answered-glyph", "✓");
+    glyph.setAttribute("aria-hidden", "true");
+    const title = node("span", "dsh-answered-title", item.intent || "Input provided");
+    const outcome = item.decision === "rejected" ? "Declined"
+      : item.decision === "cancelled" ? "Cancelled"
+      : "Answered";
+    header.append(glyph, title, node("span", "dsh-answered-outcome", outcome));
+    card.append(header);
+    const list = node("div", "dsh-answered-list");
+    if (item.kind?.type === "structuredQuestionnaire") {
+      const questions = Array.isArray(item.kind.questions) ? item.kind.questions : [];
+      const answers = Array.isArray(item.answers) ? item.answers : [];
+      if (!answers.length) list.append(node("div", "dsh-answered-empty", "No answer was recorded."));
+      for (const question of questions) {
+        const answer = answers.find(entry => entry.questionId === question.id) ?? null;
+        const row = node("div", "dsh-answered-row");
+        row.append(node("span", "dsh-answered-question", question.question || question.id));
+        row.append(node("span", "dsh-answered-value", answeredValue(question, answer)));
+        list.append(row);
+      }
+    } else {
+      const row = node("div", "dsh-answered-row");
+      row.append(node("span", "dsh-answered-question", item.kind?.toolName || item.intent || "Permission"));
+      row.append(node("span", "dsh-answered-value", outcome === "Answered" ? "Allowed once" : outcome));
+      list.append(row);
+    }
+    card.append(list);
+    return card;
+  }
+
+  let currentApproval = null;
+  let currentAnswered = [];
+
+  function setApproval(approval, answered) {
+    currentApproval = approval ?? null;
+    currentAnswered = Array.isArray(answered) ? answered.slice(-4) : [];
+    update(() => {
+      const cards = [];
+      if (currentApproval) {
+        const questionnaire = currentApproval.kind?.type === "structuredQuestionnaire";
+        cards.push(questionnaire ? renderQuestionCard(currentApproval) : renderPermissionCard(currentApproval));
+      }
+      for (const item of currentAnswered) {
+        if (!item?.approvalId || item.approvalId === currentApproval?.approvalId) continue;
+        cards.push(renderAnsweredCard(item));
+      }
+      approvalSlot.replaceChildren(...cards);
+      approvalSlot.hidden = cards.length === 0;
     });
   }
 

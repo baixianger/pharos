@@ -639,12 +639,22 @@ async fn snapshot_and_resolve_error_contract() {
         "a rejected session mismatch must not mutate the pending snapshot"
     );
 
-    // Unsupported snapshot states are an error, not a fabricated empty success.
+    // `resolved` is the answered-state snapshot: a real list (empty here),
+    // never a fabricated one.
     let (status, json) = get(&app, "/api/v1/approvals?state=resolved").await;
+    assert_eq!(status, StatusCode::OK, "state=resolved body: {json}");
+    assert_eq!(
+        json["approvals"].as_array().expect("resolved list").len(),
+        0
+    );
+    assert_eq!(json["contractsVersion"], "0.1.0");
+
+    // Other snapshot states are still an error, not a fabricated empty success.
+    let (status, json) = get(&app, "/api/v1/approvals?state=expired").await;
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
-        "state=resolved must be 400 invalidRequest; body: {json}"
+        "state=expired must be 400 invalidRequest; body: {json}"
     );
     assert_eq!(json["error"]["code"], "invalidRequest");
     assert_eq!(json["contractsVersion"], "0.1.0");

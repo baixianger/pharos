@@ -15,6 +15,7 @@ mod codex_hitl;
 mod decision;
 mod error;
 mod pending;
+mod provider_questions;
 mod webhook;
 
 pub use approval_store::{
@@ -34,4 +35,14 @@ pub use pending::{
 };
 pub use webhook::{
     NotifyResult, WebhookConfig, default_webhook_env_path, load_webhook_config, notify_hitl_request,
+};
+
+pub use pharos_api::{
+    NativeQuestionRequest, QuestionInputKind, SECRET_ANSWER_PLACEHOLDER,
+    redact_questionnaire_answers,
+};
+pub use provider_questions::{
+    MappedQuestion, QuestionProvider, cursor_lacks_native_elicitation, is_simple_form,
+    map_approval_inbound, map_approval_outbound, map_inbound, map_inbound_auto, map_outbound,
+    question_kinds,
 };

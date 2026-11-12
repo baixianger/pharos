@@ -957,6 +957,7 @@ async fn questionnaire_answers_are_persisted_with_the_decision() {
                     question: "Which env?".into(),
                     options: vec!["prod".into(), "staging".into()],
                     is_multi_select: false,
+                    ..Default::default()
                 }],
             },
             &["allowedOnce", "rejected"],
@@ -1020,6 +1021,7 @@ async fn questionnaire_answers_are_persisted_with_the_decision() {
                     question: "Which env?".into(),
                     options: vec!["prod".into()],
                     is_multi_select: false,
+                    ..Default::default()
                 }],
             },
             &["allowedOnce"],

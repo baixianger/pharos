@@ -2,8 +2,9 @@
 
 use async_trait::async_trait;
 use pharos_api::{
-    CanonicalTurn, HostInventorySnapshot, PharosApiError, ProjectSummary, ResolveApprovalRequest,
-    SendSessionMessageRequest, SessionProgress, SessionSummary, SteerSessionRequest,
+    CanonicalTurn, HostInventorySnapshot, PharosApiError, ProjectSummary, ProviderHitlCapabilities,
+    ResolveApprovalRequest, SendSessionMessageRequest, SessionProgress, SessionSummary,
+    SteerSessionRequest,
 };
 use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
 use serde::{Deserialize, Serialize};
@@ -291,6 +292,12 @@ pub trait SessionService: Send + Sync {
             "attachments",
             "the configured session adapter does not accept attachments",
         ))
+    }
+
+    /// Provider HITL capability flags for the configured adapter (UI source of
+    /// truth for which buttons/widgets to show). Default: no flags advertised.
+    async fn hitl_capabilities(&self) -> Result<Vec<ProviderHitlCapabilities>, PharosApiError> {
+        Ok(Vec::new())
     }
 
     /// Resolve an approval with the extended decision model (`cancelled`,

@@ -11,12 +11,14 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest};
+use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest, QuestionAnswerDisposition};
 use pharos_codex_adapter::resolve::resolve_codex_executable;
 use serde_json::{Value, json};
 
+use crate::decision::QuestionnaireAnswer;
 use crate::error::HitlError;
 use crate::pending::HitlDecision;
+use crate::provider_questions::{QuestionProvider, map_inbound, map_outbound};
 
 #[derive(Debug, Clone)]
 pub struct PendingCodexApproval {
@@ -215,6 +217,33 @@ impl CodexHitlClient {
         pending: &PendingCodexApproval,
         decision: HitlDecision,
     ) -> Result<(), HitlError> {
+        self.resolve_approval_with_answers(pending, decision, &[])
+    }
+
+    /// Resolve a pending Codex request, forwarding questionnaire answers on
+    /// the real JSON-RPC reply when the inbound frame was `requestUserInput`.
+    pub fn resolve_approval_with_answers(
+        &mut self,
+        pending: &PendingCodexApproval,
+        decision: HitlDecision,
+        answers: &[QuestionnaireAnswer],
+    ) -> Result<(), HitlError> {
+        if let ApprovalKind::StructuredQuestionnaire { questions, .. } = &pending.approval.kind {
+            let questions = questions.clone();
+            let disposition = match decision {
+                HitlDecision::AllowedOnce => QuestionAnswerDisposition::Answered,
+                HitlDecision::Denied => QuestionAnswerDisposition::Cancelled,
+            };
+            let payload = map_outbound(
+                QuestionProvider::Codex,
+                Some(&pending.rpc_id),
+                &questions,
+                answers,
+                disposition,
+            );
+            self.write_json(&payload)?;
+            return Ok(());
+        }
         let decision_str = match decision {
             HitlDecision::AllowedOnce => "accept",
             HitlDecision::Denied => "decline",
@@ -366,6 +395,19 @@ impl CodexHitlClient {
             .ok_or_else(|| HitlError::new("server request missing id"))?;
         let params = message.get("params").cloned().unwrap_or(Value::Null);
 
+        if method.contains("requestUserInput") {
+            let session_id = self.thread_id.clone().unwrap_or_default();
+            if let Some(mapped) = map_inbound(QuestionProvider::Codex, message, &session_id) {
+                self.pending_approvals.push_back(PendingCodexApproval {
+                    rpc_id: rpc_id.clone(),
+                    method: method.clone(),
+                    approval: mapped.request,
+                    command: None,
+                    cwd: None,
+                });
+                return Ok(());
+            }
+        }
         if method.contains("requestApproval") || method.contains("requestUserInput") {
             let approval_id = rpc_id
                 .as_str()

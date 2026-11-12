@@ -3,14 +3,15 @@
 use crate::history::{TurnRecord, parse_turns};
 use crate::host::{DshHost, DshHostConfig};
 use crate::transport::DshHttpTransport;
-use pharos_api::AdapterManifest;
+use pharos_api::{AdapterManifest, NativeQuestionRequest};
 use pharos_codex_adapter::{
     AdapterError, DeliveryDispatchResult, DeliveryJob, DeliveryWorker, InterruptOutcome,
     PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn, TurnOutcome,
     TurnStatus, format_delivery_prompt,
 };
 use pharos_protocol::{AdapterKind, DeliveryState};
-use std::collections::HashMap;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,6 +38,8 @@ pub struct DshSessionAdapter {
     /// session id → active turn id (`turn_N`)
     active_turns: HashMap<String, String>,
     workspace_path: Option<String>,
+    /// Native question/approval frames already surfaced to the web layer.
+    seen_native: HashSet<String>,
 }
 
 impl DshSessionAdapter {
@@ -54,6 +57,7 @@ impl DshSessionAdapter {
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             workspace_path: Some(workspace.display().to_string()),
+            seen_native: HashSet::new(),
         })
     }
 
@@ -271,9 +275,71 @@ impl SessionAdapter for DshSessionAdapter {
             .collect())
     }
 
+    fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+        // Newest journal page per live session is enough: questions/approvals
+        // are recent by construction and the web poller runs continuously.
+        let sessions: Vec<(String, String)> = self
+            .sessions
+            .iter()
+            .map(|(pharos_id, vendor)| (pharos_id.clone(), vendor.clone()))
+            .collect();
+        let mut frames = Vec::new();
+        for (pharos_id, vendor) in sessions {
+            let Ok(page) = self.transport.session_page(&vendor, None) else {
+                continue;
+            };
+            let records = page
+                .get("records")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for frame in crate::history::native_question_frames(&records, &pharos_id) {
+                let key = format!("{}|{}", frame.session_id, frame.native_id);
+                if self.seen_native.insert(key) {
+                    frames.push(frame);
+                }
+            }
+        }
+        frames
+    }
+
+    fn respond_native_question(
+        &mut self,
+        request: &NativeQuestionRequest,
+        reply: Value,
+    ) -> Result<(), AdapterError> {
+        // The mapped reply is the provider answer body; dsh carries it as the
+        // `value` of a forwarded Remote event result.
+        let value = match reply.get("result") {
+            Some(result) => result.clone(),
+            None => reply,
+        };
+        let event_id = request
+            .payload
+            .get("eventId")
+            .cloned()
+            .or_else(|| Some(request.native_id.clone()))
+            .filter(|id| !id.is_null());
+        let client_id = request.payload.get("clientId").cloned();
+        let (Some(event_id), Some(client_id)) = (event_id, client_id) else {
+            return Err(AdapterError::new(
+                "dsh question reply unavailable: the Host did not expose eventId/clientId \
+                 correlation for this request; refusing to fake delivery",
+            ));
+        };
+        let body = json!({
+            "clientId": client_id,
+            "eventId": event_id,
+            "outcome": { "kind": "result", "value": value },
+        });
+        self.transport.rpc("$events/result", body)?;
+        Ok(())
+    }
+
     fn close(&mut self) {
         self.sessions.clear();
         self.active_turns.clear();
+        self.seen_native.clear();
         self.host.stop();
     }
 }
