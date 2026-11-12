@@ -1,4 +1,8 @@
-STATUS: WS-DONE (t255u generated CAPABILITIES.md + t256u goldens/live suite implemented; live cells pending supervisor E2E)
+STATUS: WS-DONE
+
+> t255u generated CAPABILITIES.md + t256u golden fixtures / opt-in live
+> regression are implemented; live cells stay `no` until the supervisor E2E on
+> the Mac mini.
 
 # Round-4 implementation notes — Pharos web dsh-style HITL
 
