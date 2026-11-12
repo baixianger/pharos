@@ -407,11 +407,12 @@
   filter: brightness(0.97);
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-send,
-#grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-stop {
+#grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-stop,
+#grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-send.gb-primary {
   width: 34px;
   height: 34px;
-  background: var(--dsh-send-fill);
-  color: var(--dsh-send-ink);
+  background: var(--dsh-send-fill) !important;
+  color: var(--dsh-send-ink) !important;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-send:hover {
   background: var(--dsh-send-fill);
@@ -449,15 +450,11 @@
   background: var(--dsh-chip-bg);
 }
 
-#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-hint {
-  margin: 8px 0 0;
-  text-align: center;
-  color: var(--dsh-caption);
-  font-size: 11px;
-  line-height: 16px;
-}
-#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-hint[hidden] { display: none; }
+#grok-ui-mockup .gb-chat.dsh-session-pane .dsh-composer-hint { display: none; }
 
+#grok-ui-mockup .gb-chat.dsh-session-pane:has(#dsh-composer-dock:not([hidden])) .dsh-jump-latest {
+  bottom: 280px;
+}
 #grok-ui-mockup .gb-chat.dsh-session-pane .dsh-jump-latest {
   position: absolute;
   left: 50%;
