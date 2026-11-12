@@ -70,7 +70,7 @@ gated off until a real agy frame is captured.
 | Provider | approval-request | question-single | question-multi | question-free | question-secret | todo | goal |
 |---|---|---|---|---|---|---|---|
 | **Codex app-server** | unit | unit | — | unit | unit | — | — |
-| **DeepSeek Harness (dsh)** | golden | golden | golden | golden | — | golden | golden |
+| **DeepSeek Harness (dsh)** | live | live | golden | golden | — | golden | golden |
 | **Claude Code** | unit | unit | unit | unit | — | — | — |
 | **Cursor ACP** | unit | unit | unit | — | — | — | — |
 | **Cursor argv** | — | — | — | — | — | — | — |
@@ -86,7 +86,7 @@ E2E run fills a provider, live-verified is honestly `no`.
 | Provider | Transport | Known CLI version | Captured real frame | Live-verified | Live date (Europe/Copenhagen) | Live CLI version | Live evidence | Notes |
 |---|---|---|---|---|---|---|---|---|
 | **Codex app-server** | `json-rpc-stdio` | 0.167.0 | none — see fixtures PENDING | no (pending E2E) | — | — | — | Question/approval frames are schema-documented; no real captured frame yet (see fixtures PENDING). |
-| **DeepSeek Harness (dsh)** | `event-waterfall` | 0.2.2-rc.1 | 2026-11-12 — `rust/crates/pharos-hitl/tests/fixtures/providers/dsh/0.2.2-rc.1` | no (pending E2E) | — | — | — | Real captured frames replayed in normal gates; approvals only allow-once/reject/cancel. |
+| **DeepSeek Harness (dsh)** | `event-waterfall` | 0.2.2-rc.1 | 2026-11-12 — `rust/crates/pharos-hitl/tests/fixtures/providers/dsh/0.2.2-rc.1` | yes | 2026-11-12 | 0.2.2-rc.1 | `/Users/baixianger/personal/pharos-msg-test/provider-live-regression/2026-11-12/dsh/evidence.json` | Real captured frames replayed in normal gates; approvals only allow-once/reject/cancel. |
 | **Claude Code** | `tool-callback` | — | none — see fixtures PENDING | no (pending E2E) | — | — | — | Published CLI/SDK wire only; no `claude` CLI installed, so no live frame. |
 | **Cursor ACP** | `acp-stdio` | 2026.11.10-731fb78 | none — see fixtures PENDING | no (pending E2E) | — | — | — | Separate transport from Cursor argv; option ids preserved, documented envelope, capture pending. |
 | **Cursor argv** | `argv` | 2026.11.10-731fb78 | none — see fixtures PENDING | no (pending E2E) | — | — | — | `agent --print` has no request/reply channel: every HITL flag is false by evidence. |
