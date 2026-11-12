@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "note": "Machine-readable live-verification evidence for docs/providers/CAPABILITIES.md. The generated table is rendered from hitl_capabilities_for plus this sidecar; never hand-edit CAPABILITIES.md. `captureDate`/`captureEvidence` describe a real captured native frame (golden fixture provenance). `liveVerified`/`liveDate`/`liveCliVersion`/`liveEvidence`/`liveKinds` are filled only by scripts/provider-live-regression.sh (PHAROS_LIVE_REGRESSION=1) after an end-to-end answer delivery on the real provider channel, then the generated doc is re-blessed with PHAROS_BLESS_CAPABILITIES=1.",
+  "providers": {
+    "codex": {
+      "knownCliVersion": "0.167.0",
+      "captureDate": null,
+      "captureEvidence": null,
+      "liveVerified": false,
+      "liveDate": null,
+      "liveCliVersion": null,
+      "liveEvidence": null,
+      "liveKinds": []
+    },
+    "dsh": {
+      "knownCliVersion": "0.2.2-rc.1",
+      "captureDate": "2026-11-12",
+      "captureEvidence": "rust/crates/pharos-hitl/tests/fixtures/providers/dsh/0.2.2-rc.1",
+      "liveVerified": false,
+      "liveDate": null,
+      "liveCliVersion": null,
+      "liveEvidence": null,
+      "liveKinds": []
+    },
+    "claude": {
+      "knownCliVersion": null,
+      "captureDate": null,
+      "captureEvidence": null,
+      "liveVerified": false,
+      "liveDate": null,
+      "liveCliVersion": null,
+      "liveEvidence": null,
+      "liveKinds": []
+    },
+    "cursor-acp": {
+      "knownCliVersion": "2026.11.10-731fb78",
+      "captureDate": null,
+      "captureEvidence": null,
+      "liveVerified": false,
+      "liveDate": null,
+      "liveCliVersion": null,
+      "liveEvidence": null,
+      "liveKinds": []
+    },
+    "cursor": {
+      "knownCliVersion": "2026.11.10-731fb78",
+      "captureDate": null,
+      "captureEvidence": null,
+      "liveVerified": false,
+      "liveDate": null,
+      "liveCliVersion": null,
+      "liveEvidence": null,
+      "liveKinds": []
+    },
+    "agy": {
+      "knownCliVersion": "1.5.3",
+      "captureDate": null,
+      "captureEvidence": null,
+      "liveVerified": false,
+      "liveDate": null,
+      "liveCliVersion": null,
+      "liveEvidence": null,
+      "liveKinds": []
+    },
+    "mcp": {
+      "knownCliVersion": null,
+      "captureDate": null,
+      "captureEvidence": null,
+      "liveVerified": false,
+      "liveDate": null,
+      "liveCliVersion": null,
+      "liveEvidence": null,
+      "liveKinds": []
+    }
+  }
+}

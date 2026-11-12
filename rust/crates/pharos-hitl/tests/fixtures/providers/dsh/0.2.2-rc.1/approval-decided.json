@@ -1,0 +1,12 @@
+{
+  "type": "event",
+  "event": {
+    "type": "approval/decided",
+    "seq": 92,
+    "time": 1794503567855,
+    "data": {
+      "id": "33c1a195-c4ee-438d-9d22-15871d055160",
+      "outcome": "allowed-once"
+    }
+  }
+}

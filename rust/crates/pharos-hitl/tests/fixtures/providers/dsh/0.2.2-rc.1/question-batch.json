@@ -1,0 +1,50 @@
+{
+  "type": "waterfall",
+  "event": "user-questions/request",
+  "eventId": "79e47121-02b6-4988-88a0-e61cc7a76379",
+  "agentId": "session-a00e0d8d-2153-47fb-9501-6874726ce02c",
+  "request": {
+    "questions": [
+      {
+        "id": "api_key",
+        "question": "The CLI needs an API token=<redacted> put in the local config. What value should I use for TEST_API_KEY? (This is a dummy test value, not a real secret. Type it as a custom answer — it will only ever be written to the config file, never printed to stdout.)",
+        "header": "TEST_API_KEY"
+      },
+      {
+        "id": "config_format",
+        "question": "Which config format should `keyring-lite` write?",
+        "header": "Config Format",
+        "options": [
+          {
+            "label": "json (Recommended)",
+            "description": "Stdlib-only, no extra parsing code, easiest to inspect by hand."
+          },
+          {
+            "label": "toml",
+            "description": "Human-friendlier file; needs a small stdlib-ish writer/reader fallback since tomllib is read-only."
+          }
+        ]
+      },
+      {
+        "id": "features",
+        "question": "Which features should be enabled? (select all that apply)",
+        "header": "Features",
+        "options": [
+          {
+            "label": "greeting",
+            "description": "Print the one-line greeting (core behavior of --greet)."
+          },
+          {
+            "label": "timestamp",
+            "description": "Prefix the greeting line with an ISO-8601 timestamp."
+          },
+          {
+            "label": "verbose-log",
+            "description": "Emit extra diagnostic lines to stderr."
+          }
+        ],
+        "multiSelect": true
+      }
+    ]
+  }
+}

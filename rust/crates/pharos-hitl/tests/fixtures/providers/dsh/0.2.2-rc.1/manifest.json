@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "provider": "dsh",
+  "transport": "event-waterfall",
+  "cliVersion": "0.2.2-rc.1",
+  "capturedDate": "2026-11-12",
+  "capturedTimezone": "Europe/Copenhagen",
+  "capturedFrom": "/workspace/pharos/2026-11-12_dsh-real/logs/native-frame-inventory/",
+  "sourceCaptures": [
+    "/workspace/pharos/2026-11-12_dsh-real/logs/dsh-web-ws.jsonl",
+    "/workspace/pharos/2026-11-12_dsh-real/logs/dsh-web-ws-round2.jsonl"
+  ],
+  "redaction": "The upstream capture was already redacted before extraction: the TEST_API_KEY question text ends in `<redacted>` and no answer value is present in any frame. The `api_key` question is NOT a provider secret (`secret:false`); it must never be relabelled as one. Normalized secret answers would use SECRET_ANSWER_PLACEHOLDER (`\u2022\u2022\u2022\u2022 provided`), never plaintext.",
+  "fixtures": [
+    {
+      "file": "question-batch.json",
+      "capture": "dsh-web-ws.jsonl:192",
+      "nativeEvent": "user-questions/request",
+      "kind": "question-batch",
+      "projects": ["question-single", "question-multi", "question-free"],
+      "note": "One authentic batch: three real questions in one frame (free-text api_key, single-choice config_format, multi-select features). The replay test maps this single authentic frame and asserts the three projected kinds; it is not split into synthetic standalone frames."
+    },
+    {
+      "file": "approval-request.json",
+      "capture": "dsh-web-ws-round2.jsonl:1994",
+      "nativeEvent": "approval/request",
+      "kind": "approval-request",
+      "projects": ["approval-request"],
+      "note": "Real waterfall approval for an out-of-workspace install (toolName bash, callId call_b5e9197e31fb44859c730818)."
+    },
+    {
+      "file": "approval-asked.json",
+      "capture": "dsh-web-ws-round2.jsonl:1993",
+      "nativeEvent": "approval/asked",
+      "kind": "approval-request",
+      "projects": ["approval-request"],
+      "note": "Journal-event shape of the same approval, recorded one sequence before the waterfall. Locks the alternate envelope the adapter accepts."
+    },
+    {
+      "file": "approval-decided.json",
+      "capture": "dsh-web-ws-round2.jsonl:1995",
+      "nativeEvent": "approval/decided",
+      "kind": "approval-outcome",
+      "projects": [],
+      "note": "Locks the provider outcome vocabulary (`allowed-once`)."
+    },
+    {
+      "file": "todo.json",
+      "capture": "dsh-web-ws-round2.jsonl:1942",
+      "nativeEvent": "todo/write",
+      "kind": "todo",
+      "projects": ["todo"],
+      "note": "Real todo/write journal event (7 todos). Pharos does not yet map todo frames into a HITL question; the replay test locks the parse so a CLI upgrade cannot silently change the shape."
+    },
+    {
+      "file": "goal-change.json",
+      "capture": "dsh-web-ws.jsonl:121",
+      "nativeEvent": "goal/change",
+      "kind": "goal",
+      "projects": ["goal"],
+      "note": "Real goal/change journal event (operation create, phase active). Stored and parse-locked; no HITL mapper yet."
+    },
+    {
+      "file": "goal-activation.json",
+      "capture": "dsh-web-ws.jsonl:120",
+      "nativeEvent": "goal/activation-changed",
+      "kind": "goal",
+      "projects": ["goal"],
+      "note": "Real emit frame that flips goal activation to armed. Stored and parse-locked."
+    }
+  ]
+}

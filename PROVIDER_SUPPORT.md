@@ -7,7 +7,9 @@ unsupported is faked on the wire.
 
 Status legend: **yes** (implemented + unit-tested) · **unverified** (mapper
 exists, no captured live frame — not shipped as a live path) · **no** (documented
-unsupported with file-level evidence). "live-verified" is marked separately;
+unsupported with file-level evidence). Live verification (date, CLI version,
+evidence path) and the per-provider `unit` / `golden` / `live` matrix live only
+in the generated [`docs/providers/CAPABILITIES.md`](docs/providers/CAPABILITIES.md);
 full live gates for Codex/dsh/Antigravity/Claude run on the Mac mini.
 
 ## Normalized contract (`pharos-api`)
@@ -71,41 +73,47 @@ independently. Answered state: `?state=resolved` on each family (secrets
 omitted). Question expiry uses the provider's `timeout_ms` when present; the
 45 minute HITL window is only a backstop.
 
-## Capability matrix (flags)
+## Capability matrix (flags) — generated
 
-Union flags from `ProviderHitlCapabilities`; `—` = not a question provider.
+**Do not hand-maintain a second matrix here.** The union flag matrix, the
+per-provider `unit` / `golden` / `live` verification matrix, capture dates, CLI
+versions and evidence paths are generated from the code into
+[`docs/providers/CAPABILITIES.md`](docs/providers/CAPABILITIES.md):
 
-| Provider | A: once | A: session | A: always | A: deny | A: cancel | A: amendments | Q: single | Q: multi | Q: free/other | Q: secret | Q: form | Q: batch | Q: plan-review | Q: timeout | Q: skip | option ids/preview/desc |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **Codex** (`item/tool/requestUserInput`, app-server) | yes | no | no | yes | no | yes (execpolicy/network) | yes | **no** | yes (`isOther`) | **yes** (`isSecret`) | no | yes | no | yes (`isBlocking`) | yes | desc yes, preview no |
-| **dsh** (waterfall `user-questions/request`, SDK `user-question/ask`) | yes | no | **no** (protocol only `allowed-once`) | yes | yes | no | yes | yes | yes (`custom`) | **no** | no | yes | yes (intent) | yes (`askTimed`) | yes | desc yes, preview no |
-| **Cursor ACP** (`cursor/ask_question`, `cursor/create_plan`, `session/request_permission`) | yes | no | yes (agent-owned scope) | yes (`reject-once`) | yes | no | yes | yes (`allowMultiple`) | unverified (no documented ACP field) | **no** | no | yes | yes (`create_plan` approval) | no | yes (`skipped`) | **ids yes** (`selectedOptionIds`), desc no |
-| **Cursor argv** (`agent --print`) | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | transport has no request/reply channel (`cli.rs` argv construction) |
-| **Claude Code** (`AskUserQuestion` via `canUseTool`) | yes | yes (`PermissionUpdate` destination) | yes | yes | yes (`interrupt`) | yes (`updatedPermissions`) | yes | yes (comma-joined) | yes (Other) | **no** | no | yes (1–4) | no (`ExitPlanMode` is a separate tool) | yes (CLI `askUserQuestionTimeout`; SDK host unverified) | yes | desc yes, preview yes (opt-in) |
-| **Antigravity (agy)** ACP | yes | no | unverified | yes | yes | no | **unverified** (gated off) | unverified | unverified | no | unverified | unverified | unverified | unverified | unverified | unverified |
-| **MCP elicitation** | — | — | — | — | — | — | yes | yes | yes | **no** (URL mode only) | yes (bool/number/enum/array) | no | no | no | no | enum ids yes, desc yes |
+- source of truth: `hitl_capabilities_for` / `ProviderHitlCapabilities` in
+  `rust/crates/pharos-api/src/lib.rs` — the same flags the web UI reads;
+- a normal `cargo test --workspace` gate fails on drift
+  (`rust/crates/pharos-hitl/tests/capabilities_doc.rs`); intentional updates are
+  blessed with `PHAROS_BLESS_CAPABILITIES=1`;
+- real captured native frames live under
+  `rust/crates/pharos-hitl/tests/fixtures/providers/<provider>/<cli-version>/`
+  and are replayed in the normal gates (`provider_fixtures`); providers without
+  a real capture carry a `PENDING.md` instead of an invented golden;
+- live verification is opt-in and machine-readable:
+  `PHAROS_LIVE_REGRESSION=1 ./scripts/provider-live-regression.sh` fills
+  `docs/providers/live-evidence.json` and re-blesses the generated doc.
 
-A = approvals, Q = questions. "no" cells are enforced by the mapper (flags are
-sanitized: e.g. Codex questions never gain `is_multi_select`, and only Codex
-questions keep `is_secret`).
+The prose below describes *how* each transport is wired; the flag/verification
+values themselves are only in the generated file.
 
 ### Round-5 implementation status
 
 The web binary roster is `--session-adapter none|codex|dsh|cursor-acp|cursor|
 claude|agy`. A missing vendor binary is always a hard startup error (never a
-fake session). "live-verified" stays **no (mini)** for every provider until the
-supervisor runs E2E on the Mac mini.
+fake session). Live verification is tracked only in the generated
+[`docs/providers/CAPABILITIES.md`](docs/providers/CAPABILITIES.md); until the
+supervisor's E2E run fills the sidecar, live cells are honestly `no`.
 
-| Provider / transport | Questions | Approvals | Unit-tested | Live-verified |
+| Provider / transport | Questions | Approvals | Unit-tested | Verification |
 |---|---|---|---|---|
-| Codex app-server (JSON-RPC stdio) | yes: single/free/secret/batch | yes: accept/decline (`on-request` default) | yes | no (mini) |
-| dsh web Host (`$events/result` + real `$events` mux) | yes: single/multi/free/form | yes: allowed-once/reject/cancel | yes | no (mini; the mux now binds the ready-frame `clientId`) |
-| Cursor ACP (`agent acp`) | yes: single/multi, option ids, skip/cancel | yes: permission option ids + create_plan | yes (mapper + transport seam) | no (mini) |
-| Cursor argv (`agent --print`) | no (transport has no channel) | no | yes (evidence) | n/a |
-| Claude Code (CLI control protocol) | yes: single/multi/free, comma-joined | yes: allow/deny `PermissionResult` | yes (wire shape + adapter seam) | no (mini; no `claude` CLI installed) |
-| Antigravity (agy ACP) | gated off (no captured question frame) | yes: `session/request_permission` | yes | no (mini) |
-| MCP elicitation | form/url mapped, no secrets | — | mapper only | no |
-| OpenCode | not wired (no adapter crate) | not wired | no | no |
+| Codex app-server (JSON-RPC stdio) | yes: single/free/secret/batch | yes: accept/decline (`on-request` default) | yes | generated doc |
+| dsh web Host (`$events/result` + real `$events` mux) | yes: single/multi/free/form | yes: allowed-once/reject/cancel | yes | golden frames + generated doc |
+| Cursor ACP (`agent acp`) | yes: single/multi, option ids, skip/cancel | yes: permission option ids + create_plan | yes (mapper + transport seam) | unit; capture pending |
+| Cursor argv (`agent --print`) | no (transport has no channel) | no | yes (evidence) | no channel by design |
+| Claude Code (CLI control protocol) | yes: single/multi/free, comma-joined | yes: allow/deny `PermissionResult` | yes (wire shape + adapter seam) | unit; CLI not installed |
+| Antigravity (agy ACP) | gated off (no captured question frame) | yes: `session/request_permission` | yes | generated doc |
+| MCP elicitation | form/url mapped, no secrets | — | mapper only | mapper only |
+| OpenCode | not wired (no adapter crate) | not wired | no | not wired |
 
 Question answers never go through `ApprovalDecision`; approvals and questions
 have separate stores, endpoints and event families and may be pending at once.

@@ -1,0 +1,14 @@
+{
+  "type": "emit",
+  "event": "goal/activation-changed",
+  "args": [
+    {
+      "sessionId": "session-a00e0d8d-2153-47fb-9501-6874726ce02c",
+      "goal": {
+        "id": "goal-caefd1f7-756f-4f5e-931d-f19ebff00cb9",
+        "revision": 1,
+        "activation": "armed"
+      }
+    }
+  ]
+}

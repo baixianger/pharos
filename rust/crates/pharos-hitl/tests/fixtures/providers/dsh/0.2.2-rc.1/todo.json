@@ -1,0 +1,40 @@
+{
+  "type": "event",
+  "event": {
+    "type": "todo/write",
+    "seq": 85,
+    "time": 1794503563389,
+    "data": {
+      "todos": [
+        {
+          "content": "Ask user for TEST_API_KEY=<redacted> question)",
+          "status": "completed"
+        },
+        {
+          "content": "Ask user for config format choice (json vs toml, recommended first)",
+          "status": "completed"
+        },
+        {
+          "content": "Ask user which features to enable (multi-select: greeting, timestamp, verbose-log)",
+          "status": "completed"
+        },
+        {
+          "content": "Implement keyring_lite.py with --write-config and --greet using chosen format/features",
+          "status": "completed"
+        },
+        {
+          "content": "Test CLI locally in repo (write config, greet, verify key=<redacted> printed)",
+          "status": "completed"
+        },
+        {
+          "content": "Install copy to /tmp/pharos-dsh-real-install/keyring-lite.py through permission approval",
+          "status": "in_progress"
+        },
+        {
+          "content": "Verify install or stop cleanly if approval denied",
+          "status": "pending"
+        }
+      ]
+    }
+  }
+}

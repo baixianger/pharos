@@ -1,0 +1,21 @@
+{
+  "type": "waterfall",
+  "event": "approval/request",
+  "eventId": "d6a25810-6a0b-468d-bac2-79170142a018",
+  "agentId": "session-a00e0d8d-2153-47fb-9501-6874726ce02c",
+  "request": {
+    "toolName": "bash",
+    "callId": "call_b5e9197e31fb44859c730818",
+    "reason": "escalate sandbox to danger-full-access: The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox.",
+    "displayReason": {
+      "en": "Allow this operation with danger-full-access permissions: The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox.",
+      "zh": "允许本次操作使用 danger-full-access 权限：The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox.",
+      "ja": "danger-full-access 権限でこの操作を許可します：The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox.",
+      "es": "Permitir esta operación con permisos danger-full-access: The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox.",
+      "fr": "Autoriser cette opération avec les permissions danger-full-access : The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox.",
+      "de": "Diesen Vorgang mit danger-full-access-Berechtigungen zulassen: The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox.",
+      "ru": "Разрешить эту операцию с правами danger-full-access: The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox.",
+      "pt": "Permitir esta operação com permissões danger-full-access: The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox."
+    }
+  }
+}

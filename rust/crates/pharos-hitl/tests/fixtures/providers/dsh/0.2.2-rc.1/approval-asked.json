@@ -1,0 +1,14 @@
+{
+  "type": "event",
+  "event": {
+    "type": "approval/asked",
+    "seq": 91,
+    "time": 1794503566409,
+    "data": {
+      "id": "33c1a195-c4ee-438d-9d22-15871d055160",
+      "toolName": "bash",
+      "callId": "call_b5e9197e31fb44859c730818",
+      "reason": "escalate sandbox to danger-full-access: The task requires installing a copy of the finished CLI to /tmp/pharos-dsh-real-install/keyring-lite.py, which is outside the workspace sandbox."
+    }
+  }
+}

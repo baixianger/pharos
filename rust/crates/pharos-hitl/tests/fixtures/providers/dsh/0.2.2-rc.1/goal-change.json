@@ -1,0 +1,23 @@
+{
+  "type": "event",
+  "event": {
+    "type": "goal/change",
+    "seq": 18,
+    "time": 1794503357893,
+    "data": {
+      "kind": "goal/change",
+      "version": 1,
+      "operation": "create",
+      "goal": {
+        "id": "goal-caefd1f7-756f-4f5e-931d-f19ebff00cb9",
+        "revision": 1,
+        "objective": "Build a tiny Python CLI `keyring-lite` in /workspace/pharos/2026-11-12_dsh-real/repo that writes a local config (in the user-chosen json/toml format) and provides a one-line greeting tool. Must ask the user for TEST_API_KEY, the config format (single-choice, recommended first), and features (multi-select: greeting, timestamp, verbose-log). Then implement and install a copy to /tmp/pharos-dsh-real-install/keyring-lite.py via the real permission/approval prompt; if denied, stop at in-repo only. Keep it tiny, no venv, no downloads.",
+        "phase": "active",
+        "maxGoalRounds": 256
+      },
+      "roundsStarted": 0,
+      "createdAt": 1794503357893,
+      "updatedAt": 1794503357893
+    }
+  }
+}
