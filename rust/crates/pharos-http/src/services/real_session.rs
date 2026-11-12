@@ -468,7 +468,7 @@ impl SessionService for RealSessionService {
         session_id: &str,
         approval_id: &str,
         decision: StoredDecision,
-        answers: Option<&[QuestionnaireAnswer]>,
+        _answers: Option<&[QuestionnaireAnswer]>,
     ) -> Result<(), PharosApiError> {
         if self.live.is_none() {
             return Err(no_adapter_error());
@@ -523,7 +523,6 @@ impl SessionService for RealSessionService {
                     .insert(approval_id.to_string(), pending);
                 return Err(map_session_error(error));
             }
-            let _ = answers;
             if let Some(api_decision) = decision.to_api() {
                 self.events.publish(ClientEvent::ApprovalResolved {
                     approval_id: approval_id.to_string(),
