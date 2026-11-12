@@ -298,13 +298,13 @@ pub fn native_ref_for(provider: QuestionProvider, message: &Value, method: &str)
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
-    native.event_id = find_event_id(message).and_then(|value| match value {
-        Value::String(s) => Some(s),
-        other => Some(other.to_string()),
+    native.event_id = find_event_id(message).map(|value| match value {
+        Value::String(s) => s,
+        other => other.to_string(),
     });
-    native.client_id = find_client_id(message).and_then(|value| match value {
-        Value::String(s) => Some(s),
-        other => Some(other.to_string()),
+    native.client_id = find_client_id(message).map(|value| match value {
+        Value::String(s) => s,
+        other => other.to_string(),
     });
     native.option_id = params
         .pointer("/outcome/optionId")
@@ -1545,7 +1545,7 @@ mod tests {
             &[q_answer("extras", &["Logs"], Some("Breadcrumbs"))],
             QuestionAnswerDisposition::Answered,
         );
-        assert_eq!(custom["answers"][0]["custom"], "Breadcrumbs");
+        assert_eq!(custom["result"]["answers"][0]["custom"], "Breadcrumbs");
         let skipped = map_outbound(
             QuestionProvider::Dsh,
             &mapped.request.native,
@@ -1553,7 +1553,7 @@ mod tests {
             &[],
             QuestionAnswerDisposition::Skipped,
         );
-        assert_eq!(skipped["answers"], json!([]));
+        assert_eq!(skipped["result"]["answers"], json!([]));
         let dismissed = map_outbound(
             QuestionProvider::Dsh,
             &mapped.request.native,
@@ -1561,7 +1561,7 @@ mod tests {
             &[],
             QuestionAnswerDisposition::Cancelled,
         );
-        assert_eq!(dismissed["cancelled"], true);
+        assert_eq!(dismissed["result"]["cancelled"], true);
 
         // dsh approval frame + allowed-once-only vocabulary (no allow-always).
         let approval = json!({
@@ -1672,7 +1672,7 @@ mod tests {
                 QuestionInputKind::MultiSelect
             ]
         );
-        assert!(questions(&mapped.request).iter().all(|q| !q.secret()));
+        assert!(questions(&mapped.request).iter().all(|q| !q.is_secret()));
     }
 
     #[test]

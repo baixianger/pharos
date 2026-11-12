@@ -65,6 +65,7 @@ impl AppState {
 
     /// Build state with every service supplied explicitly. `build_real_app_state`
     /// uses this to wire the file-backed stores under the Host data dir.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_extras(
         threads: Arc<dyn ThreadService>,
         sessions: Arc<dyn SessionService>,

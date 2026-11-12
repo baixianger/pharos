@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use pharos_api::{
     ApprovalRequest, CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus,
-    NativeQuestionRequest, PharosApiError, ProjectSummary, QuestionAnswerDisposition,
-    QuestionRequest, QuestionResponse, ResolveApprovalRequest, SendSessionMessageRequest,
-    SessionProgress, SessionSummary, SteerSessionRequest,
+    NativeQuestionRequest, PharosApiError, ProjectSummary, QuestionRequest, QuestionResponse,
+    ResolveApprovalRequest, SendSessionMessageRequest, SessionProgress, SessionSummary,
+    SteerSessionRequest,
 };
 use pharos_codex_adapter::SessionAdapter;
 use pharos_goals::GoalsStore;
@@ -830,7 +830,9 @@ pub fn map_session_error(error: SessionError) -> PharosApiError {
 mod tests {
     use std::time::Duration;
 
-    use pharos_api::{AdapterManifest, SendSessionMessageRequest, TurnStatus};
+    use pharos_api::{
+        AdapterManifest, QuestionAnswerDisposition, SendSessionMessageRequest, TurnStatus,
+    };
     use pharos_codex_adapter::{
         AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
         StartedSession, StartedTurn, TurnOutcome, TurnStatus as AdapterTurnStatus,

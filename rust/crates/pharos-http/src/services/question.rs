@@ -97,6 +97,7 @@ impl From<StoredQuestion> for QuestionView {
                 })
                 .collect()
         });
+        let state = record.state_str().to_string();
         Self {
             request_id: record.request_id,
             session_id: record.session_id,
@@ -106,7 +107,7 @@ impl From<StoredQuestion> for QuestionView {
             questions: record.questions,
             is_blocking: record.is_blocking,
             timeout_ms: record.timeout_ms,
-            state: record.state_str().to_string(),
+            state,
             created_at: record.created_at,
             expires_at: record.expires_at,
             outcome: record.outcome,
@@ -169,10 +170,11 @@ pub struct ResolveQuestionResponse {
 }
 
 fn resolve_response(record: StoredQuestion, already_resolved: bool) -> ResolveQuestionResponse {
+    let state = record.state_str().to_string();
     ResolveQuestionResponse {
         ok: true,
         request_id: record.request_id,
-        state: record.state_str().to_string(),
+        state,
         outcome: record.outcome.unwrap_or(QuestionAnswerDisposition::Skipped),
         answers: record.answers,
         already_resolved,

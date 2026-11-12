@@ -530,10 +530,9 @@ impl SessionAdapter for ClaudeCliAdapter {
         if response.get("behavior").and_then(Value::as_str) == Some("allow")
             && response.get("updatedInput").is_none()
             && let Some(input) = request.payload.get("input")
+            && let Some(object) = response.as_object_mut()
         {
-            if let Some(object) = response.as_object_mut() {
-                object.insert("updatedInput".into(), input.clone());
-            }
+            object.insert("updatedInput".into(), input.clone());
         }
         self.process()?.respond(&request.native_id, response)
     }

@@ -91,10 +91,10 @@ pub async fn list_questions(
         let pending = state.questions.list_pending(session_id).await?;
         mark_dead_questions(&state, pending).await
     };
-    let capabilities = state.sessions.hitl_capabilities().await.unwrap_or_default();
+    let caps = state.sessions.hitl_capabilities().await.unwrap_or_default();
     Ok(Json(QuestionListResponse {
         questions,
-        capabilities: capabilities(capabilities),
+        capabilities: capabilities(caps),
     }))
 }
 
@@ -108,11 +108,11 @@ pub async fn session_interactions(
     let approvals = state.approvals.list_pending(Some(id.clone())).await?;
     let questions =
         mark_dead_questions(&state, state.questions.list_pending(Some(id)).await?).await;
-    let capabilities = state.sessions.hitl_capabilities().await.unwrap_or_default();
+    let caps = state.sessions.hitl_capabilities().await.unwrap_or_default();
     Ok(Json(SessionInteractionsResponse {
         approvals,
         questions,
-        capabilities: capabilities(capabilities),
+        capabilities: capabilities(caps),
     }))
 }
 

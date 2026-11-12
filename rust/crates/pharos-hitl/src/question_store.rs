@@ -813,9 +813,9 @@ fn legacy_outcome(decision: Option<StoredDecision>) -> QuestionAnswerDisposition
 /// Move every pre-split questionnaire approval into the question store, then
 /// remove it from the approval store. Idempotent: migrated ids no longer match
 /// the questionnaire shape, so a second run is a no-op.
-pub fn migrate_legacy_questionnaire_approvals(
-    approvals: &PendingApprovalStore,
-    questions: &PendingQuestionStore,
+pub fn migrate_legacy_questionnaire_approvals<C: WallClock>(
+    approvals: &PendingApprovalStore<C>,
+    questions: &PendingQuestionStore<C>,
 ) -> Result<usize, QuestionStoreError> {
     let records = approvals.all_records()?;
     let mut migrated = 0;
@@ -849,9 +849,7 @@ pub fn migrate_legacy_questionnaire_files(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use pharos_api::{
-        Provider, QuestionOption, QuestionOptionDetail, SECRET_ANSWER_PLACEHOLDER, Transport,
-    };
+    use pharos_api::{Provider, QuestionOptionDetail, SECRET_ANSWER_PLACEHOLDER, Transport};
     use tempfile::TempDir;
 
     use super::*;
