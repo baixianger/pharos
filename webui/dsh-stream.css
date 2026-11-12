@@ -179,8 +179,9 @@
 :is(#session-stream, .dsh-stream) .dsh-approval-card {
   overflow: hidden; width: 100%; max-width: 742px;
   border: 1px solid var(--dsh-hitl-border, #f7ad31); border-radius: var(--dsh-radius-xl);
-  background: var(--dsh-composer-surface, var(--dsh-base));
+  background: var(--dsh-bubble);
   box-shadow: var(--dsh-elevation-panel);
+  padding: 0 0 10px;
 }
 :is(#session-stream, .dsh-stream) .approval-strip {
   display: flex; align-items: center; gap: 8px;
@@ -197,7 +198,7 @@
 :is(#session-stream, .dsh-stream) .approval-option { display: flex; gap: 8px; align-items: center; }
 :is(#session-stream, .dsh-stream) .approval-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 14px 16px; }
 :is(#session-stream, .dsh-stream) .dsh-approval-card.is-submitted { opacity: .7; }
-:is(#session-stream, .dsh-stream) button.dsh-button { background: var(--dsh-base); color: var(--dsh-secondary); border: 0.5px solid var(--dsh-divider); border-radius: 8px; padding: 3px 10px; font: 13px/22px -apple-system, sans-serif; cursor: pointer; }
+:is(#session-stream, .dsh-stream) button.dsh-button { background: var(--dsh-chip-bg); color: var(--dsh-secondary); border: 0.5px solid var(--dsh-divider); border-radius: var(--dsh-radius-md); padding: 4px 14px; font: 13px/22px -apple-system, sans-serif; cursor: pointer; }
 :is(#session-stream, .dsh-stream) button.dsh-button.primary { background: var(--dsh-accent); border-color: transparent; color: var(--dsh-base); }
 :is(#session-stream, .dsh-stream) button.dsh-button:disabled { cursor: default; opacity: .5; }
 :is(#session-stream, .dsh-stream) .dsh-question-card.is-submitted { opacity: .7; }
@@ -207,7 +208,11 @@
 
 /* Answered inline state: the card stays in the stream, read-only, showing what
    was chosen. A secret question only ever renders "•••• provided". */
-:is(#session-stream, .dsh-stream) .dsh-answered-card { padding: 14px 18px 12px; }
+:is(#session-stream, .dsh-stream) .dsh-answered-card {
+  padding: 10px 16px;
+  border: 1px solid var(--dsh-border);
+  background: var(--dsh-bubble);
+}
 :is(#session-stream, .dsh-stream) .dsh-answered-header { display: flex; align-items: center; gap: 8px; min-width: 0; }
 :is(#session-stream, .dsh-stream) .dsh-answered-glyph {
   display: inline-grid; place-items: center; flex: none;
@@ -969,7 +974,7 @@
   gap: 10px;
   width: 100%;
   margin: 0;
-  padding: 10px 8px;
+  padding: 8px 12px 8px 8px;
   border: 0;
   background: transparent;
   color: var(--dsh-ink);
@@ -1075,7 +1080,7 @@
   flex-shrink: 0;
   min-height: 36px;
   margin-top: 12px;
-  padding: 0 12px 0 24px;
+  padding: 0 10px 0 18px;
 }
 :is(#grok-ui-mockup .gb-chat.dsh-session-pane, .dsh-stream) .dsh-question-nav,
 :is(#grok-ui-mockup .gb-chat.dsh-session-pane, .dsh-stream) .dsh-question-actions {
