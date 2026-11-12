@@ -642,6 +642,7 @@ fn known_agent_names(supported: &[String]) -> Vec<String> {
         AdapterKind::Agy,
         AdapterKind::Cursor,
         AdapterKind::Grokbot,
+        AdapterKind::Claude,
     ]
     .iter()
     .map(|kind| kind.as_str().to_string())

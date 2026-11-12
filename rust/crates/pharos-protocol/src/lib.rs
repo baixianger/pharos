@@ -219,6 +219,9 @@ pub enum AdapterKind {
     Agy,
     Cursor,
     Grokbot,
+    /// Claude Code (Agent SDK / CLI control protocol). Additive to the frozen
+    /// kind list; the `pharos-web` adapter roster uses the `claude` label.
+    Claude,
 }
 
 impl AdapterKind {
@@ -229,6 +232,7 @@ impl AdapterKind {
             Self::Agy => "agy",
             Self::Cursor => "cursor",
             Self::Grokbot => "grokbot",
+            Self::Claude => "claude",
         }
     }
 }

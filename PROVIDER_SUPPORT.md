@@ -127,19 +127,30 @@ questions keep `is_secret`).
   (plan approval) and `session/request_permission`
   (`{outcome:"selected",optionId}` / `{outcome:"cancelled"}`). Mapped + tested
   (`provider_questions::cursor_acp_*`). Option **ids** are preserved in
-  `QuestionOption::option_details`; replies never send labels where ids are
-  required. No adapter crate in this workspace drives ACP yet (transport seam +
-  mapper are ready; `pharos-adapter-cursor` is argv-only today).
+  `Question::options` / `option_details`; replies never send labels where ids
+  are required. **Wired into the web binary** as `--session-adapter cursor-acp`
+  (`pharos-adapter-cursor::CursorAcpSessionAdapter` spawns `agent acp`; the
+  mapper/delivery uses the real JSON-RPC id). Envelope details beyond the
+  documented payloads remain unverified (REPORT §5.1); a missing binary is a
+  hard startup error.
 - **argv** (`agent --print --mode ask`): no request/reply channel. Evidence:
   `pharos-adapter-cursor/src/cli.rs`; `cursor_argv_lacks_native_questions()`.
-  Capability flags all `false`; documented as a transport limitation.
+  Capability flags all `false`; documented as a transport limitation. Exposed as
+  the separate `--session-adapter cursor` choice; it never advertises HITL.
 
-### Claude Code — mapper only — **yes, unit-tested (no crate)**
-- `AskUserQuestion` tool input; answers are keyed by **question text** and
-  multi-select is one **comma-joined string** (array accepted on input).
-  No secret flag. MCP form-mode elicitation is mapped with the schema helper and
-  never yields a secret field. No Claude adapter crate exists in this workspace,
-  so nothing claims live delivery (a thin adapter can reuse the mapper).
+### Claude Code — CLI control protocol — **yes, unit-tested; live CLI not installed**
+- Real wire: `{type:"control_request", request_id, request:{subtype:
+  "can_use_tool", tool_name:"AskUserQuestion", input:{questions}}}` and reply
+  `control_response` with a genuine `PermissionResult`
+  (`{behavior:"allow", updatedInput:{questions, answers:{<question text>: ...}}}`,
+  multi-select comma-joined; `{behavior:"deny", message}` for dismiss).
+- Thin `ClaudeCliAdapter` (in `pharos-http::services`) spawns the CLI in its
+  documented headless streaming mode (`--print --verbose --input-format
+  stream-json --output-format stream-json`), surfaces control requests, and
+  writes real control responses. Wired as `--session-adapter claude`.
+- The mini has **no `claude` binary installed**: `connect()` returns an explicit
+  error (never a fake session); set `PHAROS_CLAUDE_BIN` when the CLI appears.
+  Live delivery is therefore not verified yet.
 
 ### Antigravity (agy) — ACP permissions **yes**, questions **gated off**
 - `session/request_permission` → permission card; reply written on the ACP stdio
@@ -148,9 +159,9 @@ questions keep `is_secret`).
   no captured live frame, so `map_inbound` returns `None`, `map_outbound`
   returns an explicit error, and `native_frame_from_message` only surfaces
   `session/request_permission`. Capability `questions.* = false`.
-- The agy crate has a mirrored `SessionAdapter` trait, so the web binary's
-  shared adapter composition (`none|codex|dsh`) cannot box it without a shim;
-  adapter-level seam + tests are in place.
+- The agy crate has a mirrored `SessionAdapter` trait; the web binary boxes it
+  through `pharos-http::services::AgyAdapterShim` (`--session-adapter agy`).
+  Question elicitation stays gated off.
 
 ### Cursor argv / unsupported summary
 - No questions, no approvals over argv. Asserted by `cursor::no_native_question_or_approval_channel`.
@@ -178,6 +189,8 @@ questions keep `is_secret`).
    Codex web approval frames now default to `approvalPolicy = on-request`
    (unit-tested); Cursor ACP / Claude / agy adapters are wired into the web
    binary (unit-tested at the mapper/transport seam; live gate still on mini).
+   The web binary roster is `none|codex|dsh|cursor-acp|cursor|claude|agy`; a
+   missing vendor binary is always a hard startup error, never a fake session.
 5. **Form field types** (MCP bool/number/enum/array) are represented via schema
    enums/arrays textually; no dedicated typed form widgets yet.
 

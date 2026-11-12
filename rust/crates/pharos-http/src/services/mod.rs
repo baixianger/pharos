@@ -7,9 +7,11 @@
 //!   `--fake` flag; every type is named `Fake*` so they cannot be mistaken for
 //!   production backends.
 
+mod adapter_shims;
 mod approval;
 mod attachments;
 mod bindings;
+mod claude_adapter;
 mod event_bus;
 pub mod fake;
 mod member_settings;
@@ -22,6 +24,7 @@ pub mod remote_session;
 mod session;
 mod thread;
 
+pub use adapter_shims::AgyAdapterShim;
 pub use approval::{
     AnsweredQuestionView, ApprovalService, ExtendedResolveApprovalResponse, FileApprovalService,
     InMemoryApprovalService, PendingApprovalListResponse, PendingApprovalView,
@@ -35,6 +38,7 @@ pub use bindings::{
     FileThreadBindingService, InMemoryThreadBindingService, THREAD_BINDINGS_FILE, ThreadBinding,
     ThreadBindingService, ThreadBindingView,
 };
+pub use claude_adapter::ClaudeCliAdapter;
 pub use event_bus::{EventBus, EventSubscriber};
 pub use fake::{FakeEventBus, FakeSessionService, FakeThreadService};
 pub use member_settings::{

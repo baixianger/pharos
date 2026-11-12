@@ -41,6 +41,14 @@ pub enum SessionAdapterChoice {
     Codex,
     /// Live dsh web sessions (managed `dsh web` Host; `dsh` CLI on PATH).
     Dsh,
+    /// Cursor **ACP** (`agent acp`): real permissions, questions, plan review.
+    CursorAcp,
+    /// Cursor **argv** (`agent --print`): no request/reply channel; HITL false.
+    Cursor,
+    /// Claude Code CLI control protocol (`canUseTool`); missing CLI is an error.
+    Claude,
+    /// Antigravity ACP (`agy acp --stdio`): permission approvals only.
+    Agy,
 }
 
 impl SessionAdapterChoice {
@@ -49,17 +57,29 @@ impl SessionAdapterChoice {
             Self::None => "none",
             Self::Codex => "codex",
             Self::Dsh => "dsh",
+            Self::CursorAcp => "cursor-acp",
+            Self::Cursor => "cursor",
+            Self::Claude => "claude",
+            Self::Agy => "agy",
         }
     }
 
-    /// Parse a CLI/env value (`none` | `codex` | `dsh`).
+    /// Parse a CLI/env value.
+    ///
+    /// `cursor` is the argv adapter (no HITL); `cursor-acp`/`cursor_acp` is the
+    /// bidirectional ACP transport. `claude` and `agy` are wired too.
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "" | "none" => Ok(Self::None),
             "codex" => Ok(Self::Codex),
             "dsh" => Ok(Self::Dsh),
+            "cursor-acp" | "cursor_acp" => Ok(Self::CursorAcp),
+            "cursor" | "cursor-argv" => Ok(Self::Cursor),
+            "claude" | "claude-code" => Ok(Self::Claude),
+            "agy" | "antigravity" => Ok(Self::Agy),
             other => Err(format!(
-                "unsupported session adapter {other:?} (expected none|codex|dsh)"
+                "unsupported session adapter {other:?} \
+                 (expected none|codex|dsh|cursor-acp|cursor|claude|agy)"
             )),
         }
     }
@@ -160,6 +180,52 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
                 "dsh",
             ))
         }
+        SessionAdapterChoice::CursorAcp => {
+            // Bidirectional `agent acp`; vendor absence is a hard startup error.
+            let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect()
+                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
+            Arc::new(RealSessionService::with_live_adapter(
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "cursor-acp",
+            ))
+        }
+        SessionAdapterChoice::Cursor => {
+            // argv-only `agent --print`: capabilities are all false, so the UI
+            // never shows a HITL card this transport cannot answer.
+            let adapter = pharos_adapter_cursor::CursorSessionAdapter::connect()
+                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
+            Arc::new(RealSessionService::with_live_adapter(
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "cursor",
+            ))
+        }
+        SessionAdapterChoice::Claude => {
+            // Missing `claude` CLI is an explicit startup error, never a fake
+            // session (the mini currently has no Claude CLI installed).
+            let adapter = crate::services::ClaudeCliAdapter::connect()
+                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
+            Arc::new(RealSessionService::with_live_adapter(
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "claude",
+            ))
+        }
+        SessionAdapterChoice::Agy => {
+            // agy mirrors the S5a trait: forward it through the local shim.
+            let adapter = pharos_adapter_agy::AgySessionAdapter::connect()
+                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
+            Arc::new(RealSessionService::with_live_adapter(
+                Box::new(crate::services::AgyAdapterShim(adapter)),
+                goals,
+                events.clone(),
+                "agy",
+            ))
+        }
     };
     // Background poller: provider questions/permission prompts become
     // `ApprovalRequired` events (persisted by the approval tap) and answers are
@@ -214,7 +280,21 @@ mod tests {
             SessionAdapterChoice::parse("").unwrap(),
             SessionAdapterChoice::None
         );
-        assert!(SessionAdapterChoice::parse("agy").is_err());
+        for (raw, expected) in [
+            ("cursor-acp", SessionAdapterChoice::CursorAcp),
+            ("cursor_acp", SessionAdapterChoice::CursorAcp),
+            ("cursor", SessionAdapterChoice::Cursor),
+            ("claude", SessionAdapterChoice::Claude),
+            ("claude-code", SessionAdapterChoice::Claude),
+            ("agy", SessionAdapterChoice::Agy),
+            ("antigravity", SessionAdapterChoice::Agy),
+        ] {
+            assert_eq!(SessionAdapterChoice::parse(raw).unwrap(), expected);
+        }
+        assert_eq!(SessionAdapterChoice::CursorAcp.as_str(), "cursor-acp");
+        assert_eq!(SessionAdapterChoice::Claude.as_str(), "claude");
+        assert_eq!(SessionAdapterChoice::Agy.as_str(), "agy");
+        assert!(SessionAdapterChoice::parse("opencode").is_err());
         assert_eq!(SessionAdapterChoice::default(), SessionAdapterChoice::None);
         assert_eq!(SessionAdapterChoice::Codex.as_str(), "codex");
     }

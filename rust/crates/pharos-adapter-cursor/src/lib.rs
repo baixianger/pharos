@@ -6,10 +6,12 @@
 //! Implements [`SessionAdapter`] / [`DeliveryWorker`] from
 //! `pharos-codex-adapter` (current trait home until a Phase 0.x contract bump).
 
+pub mod acp;
 pub mod cli;
 pub mod cursor;
 pub mod resolve;
 
+pub use acp::{CursorAcpSessionAdapter, native_frame};
 pub use cursor::{CursorSessionAdapter, msg_test_root, unsupported_list_chats};
 pub use resolve::resolve_agent_executable;
 
