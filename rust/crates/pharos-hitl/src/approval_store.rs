@@ -726,7 +726,6 @@ mod tests {
                 pharos_api::Transport::EventWaterfall,
                 "approval/request",
             ),
-            native: Default::default(),
             kind: ApprovalKind::ToolPermission {
                 tool_name: "shell".to_string(),
                 params: json!({ "command": "printf ok" }),
@@ -1164,7 +1163,6 @@ mod tests {
             .record(&ApprovalRequest {
                 approval_id: "secret-approval".into(),
                 session_id: "session-1".into(),
-                native: Default::default(),
                 native: Default::default(),
                 kind: ApprovalKind::StructuredQuestionnaire {
                     intent: "ask_user".into(),
