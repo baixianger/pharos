@@ -51,7 +51,7 @@ pub use pharos_api::{
     SECRET_ANSWER_PLACEHOLDER, Transport, redact_question_answers, redact_questionnaire_answers,
 };
 pub use provider_questions::{
-    MappedQuestion, QuestionProvider, cursor_argv_lacks_native_questions, is_simple_form,
-    map_approval_inbound, map_approval_outbound, map_inbound, map_inbound_auto, map_outbound,
-    question_kinds,
+    MappedQuestion, QuestionProvider, cursor_argv_lacks_native_questions, find_client_id,
+    is_simple_form, map_approval_inbound, map_approval_outbound, map_inbound, map_inbound_auto,
+    map_outbound, map_question_inbound, native_ref_for, normalize_frame, question_kinds,
 };

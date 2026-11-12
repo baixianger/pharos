@@ -775,7 +775,7 @@ fn load_entries(path: &Path) -> Result<Vec<StoredQuestion>, QuestionStoreError> 
 /// Convert one legacy questionnaire approval into a [`QuestionRequest`].
 ///
 /// The v1 record has no native frame, so the migrated request is honestly
-/// marked [`Provider::Legacy`]/[`pharos_api::Transport::Legacy`] and therefore
+/// marked `Provider::Legacy` / `Transport::Legacy` and therefore
 /// `answerable: false` — the UI shows the historical card read-only instead of
 /// pretending a reply channel exists.
 pub fn question_request_from_legacy(record: &StoredApproval) -> Option<QuestionRequest> {
