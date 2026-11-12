@@ -50,17 +50,59 @@
     return svg;
   }
 
+  function atBottom() {
+    return stream.scrollHeight - stream.scrollTop - stream.clientHeight < 70;
+  }
+
+  function refreshJump(pinned) {
+    const jump = byId("dsh-jump-latest");
+    if (!jump) return;
+    const inSession = stream.id === "session-stream" || stream.closest?.("#session-stream") || stream.classList.contains("dsh-stream");
+    const emptyView = turnsList.hidden && liveTurn.hidden;
+    jump.hidden = !inSession || emptyView || pinned;
+  }
+
   function update(change, reset = false) {
-    const pinned = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 70;
+    const pinned = atBottom();
     change();
     liveTurn.hidden = liveReasoning.hidden && liveAssistant.hidden && liveTools.hidden && running.hidden;
     empty.hidden = !turnsList.hidden || !liveTurn.hidden || !approvalSlot.hidden;
     if (reset || pinned) stream.scrollTop = stream.scrollHeight;
+    refreshJump(reset || pinned || atBottom());
+  }
+
+  function decorateCodeBlocks(element) {
+    for (const pre of element.querySelectorAll("pre")) {
+      if (pre.closest(".md-code-block") || pre.closest(".tool-section, .approval-command")) continue;
+      const code = pre.querySelector("code");
+      const langClass = [...(code?.classList ?? [])].find(name => name.startsWith("language-"));
+      const lang = langClass ? langClass.slice("language-".length) : "";
+      const wrap = node("div", "md-code-block");
+      const banner = node("div", "md-code-banner");
+      banner.append(node("span", "md-code-lang", lang || "code"));
+      const copy = node("button", "md-code-copy", "Copy");
+      copy.type = "button";
+      copy.addEventListener("click", async event => {
+        event.preventDefault();
+        try {
+          await navigator.clipboard.writeText(code?.textContent ?? pre.textContent ?? "");
+          copy.textContent = "Copied";
+          setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+        } catch (_) {
+          copy.textContent = "Unable to copy";
+          setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+        }
+      });
+      banner.append(copy);
+      pre.replaceWith(wrap);
+      wrap.append(banner, pre);
+    }
+    return element;
   }
 
   function formatted(element, text) {
     element.innerHTML = markdown.render(text ?? "");
-    return element;
+    return decorateCodeBlocks(element);
   }
 
   function disclosure(className, id, glyph, label, preview, status, body) {
@@ -336,6 +378,12 @@
     }
     progress.hidden = !progress.childElementCount;
   }
+
+  stream.addEventListener("scroll", () => refreshJump(atBottom()), { passive: true });
+  byId("dsh-jump-latest")?.addEventListener("click", () => {
+    stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
+    refreshJump(true);
+  });
 
   window.pharosAPI = {
     setTurns, setLiveText, setReasoning, setApproval, setTools, setProgress,

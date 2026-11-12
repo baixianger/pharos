@@ -23,6 +23,7 @@
   let detailTab = "details";
   let isSteering = false;
   let pendingPermission = null;
+  let lastStopEscape = 0;
   let threadBindingDraft = { sessionId: "", nickname: "" };
   let overflowAnchor;
   let overflowTimer;
@@ -519,11 +520,21 @@
 
   function resizeComposer() {
     const send = composer.querySelector("button[type=submit]");
-    send.disabled = input.disabled || (!input.value.trim() && !(attachmentDrafts.get(state.selection)?.length));
+    const sessionPane = state?.tab === "sessions";
+    const working = sessionPane && state.activity === "working";
+    const canStop = working && state.capabilities?.stop === true;
+    const stop = composer.querySelector(".dsh-composer-stop");
+    if (stop) {
+      stop.hidden = !canStop;
+      stop.disabled = !canStop;
+    }
+    send.hidden = canStop;
+    send.disabled = canStop || input.disabled || (!input.value.trim() && !(attachmentDrafts.get(state.selection)?.length));
     input.style.height = "";
     const expanded = input.scrollHeight > 34 || input.value.includes("\n");
     composer.classList.toggle("is-expanded", expanded);
-    if (expanded) input.style.height = Math.min(input.scrollHeight, 120) + "px";
+    const cap = sessionPane ? 220 : 120;
+    if (expanded) input.style.height = Math.min(input.scrollHeight, cap) + "px";
   }
 
   function renderAttachments() {
@@ -627,7 +638,22 @@
       ? state.detail.workspace : "Choose a conversation";
     input.disabled = !state.selection || state.tab === "projects" || state.canSend === false;
     composer.querySelector("[data-action=composer-menu]").disabled = input.disabled;
-    input.placeholder = input.disabled ? (state.selection && state.tab !== "projects" ? "Loading conversation…" : "No conversation selected") : (isSteering ? "Steer " : "Message ") + state.title + "…";
+    const sessionPane = state.tab === "sessions";
+    $(".gb-chat").classList.toggle("dsh-session-pane", sessionPane);
+    $(".gb-chat").classList.toggle("is-dark", sessionPane && state.theme === "dark");
+    const hint = $(".dsh-composer-hint");
+    if (hint) hint.hidden = !sessionPane;
+    const jump = $("#dsh-jump-latest");
+    if (jump && !sessionPane) jump.hidden = true;
+    if (input.disabled) {
+      input.placeholder = state.selection && state.tab !== "projects" ? "Loading conversation…" : "No conversation selected";
+    } else if (isSteering) {
+      input.placeholder = "Steer " + state.title + "…";
+    } else if (sessionPane) {
+      input.placeholder = "Ask anything…";
+    } else {
+      input.placeholder = "Message " + state.title + "…";
+    }
     resizeComposer();
 
     const error = $("#conversation-error");
@@ -728,7 +754,7 @@
         break;
       case "steering":
         isSteering = !isSteering;
-        input.placeholder = (isSteering ? "Steer " : "Message ") + state.title + "…";
+        input.placeholder = isSteering ? "Steer " + state.title + "…" : (state.tab === "sessions" ? "Ask anything…" : "Message " + state.title + "…");
         input.focus();
         setMenu(false);
         break;
@@ -797,6 +823,7 @@
   });
   composer.addEventListener("submit", async event => {
     event.preventDefault();
+    if (document.activeElement && document.activeElement.closest("#session-config-controls")) return;
     const text = input.value.trim();
     const id = state.selection, tab = state.tab, steering = isSteering;
     const files = tab === "sessions" ? [...(attachmentDrafts.get(id) ?? [])] : [];
@@ -850,9 +877,20 @@
       rail.focus();
       return;
     }
-    if (!menu.hidden) setMenu(false);
-    else if (!$(".gb-avatar-editor").hidden) closeEditor();
-    else if (!app.classList.contains("gb-no-details")) openDetails(false);
+    if (!menu.hidden) { setMenu(false); lastStopEscape = 0; }
+    else if (!$(".gb-avatar-editor").hidden) { closeEditor(); lastStopEscape = 0; }
+    else if (!app.classList.contains("gb-no-details")) { openDetails(false); lastStopEscape = 0; }
+    else {
+      const canStop = state?.tab === "sessions" && state.activity === "working" && state.capabilities?.stop === true;
+      const now = Date.now();
+      if (canStop && now - lastStopEscape < 500) {
+        lastStopEscape = 0;
+        command("stop");
+        event.preventDefault();
+        return;
+      }
+      lastStopEscape = canStop ? now : 0;
+    }
   });
 
   window.pharosWorkspace = Object.freeze({ update });

@@ -22,6 +22,8 @@
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+  <symbol id="stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
   <symbol id="edit" viewBox="0 0 24 24"><path d="m14 6 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></symbol>
   <symbol id="settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--gb-elevated)"/><circle cx="15" cy="17" r="2.5" fill="var(--gb-elevated)"/></symbol>
@@ -65,7 +67,7 @@
       </div>
       <div id="conversation-error" role="alert" hidden><span></span><button type="button" data-action="dismissError">Dismiss</button></div>
       <div class="gb-transcript" id="thread-stream" aria-label="Thread messages" hidden></div>
-      <div class="dsh-stream" id="session-stream" aria-label="Session messages" hidden>
+      <div class="dsh-stream theme-light" id="session-stream" aria-label="Session messages" hidden>
         <div id="stream-container">
           <div id="dsh-command-result" class="dsh-hint" role="status" hidden></div>
           <div id="dsh-error" class="dsh-error" role="alert" hidden><span></span><button type="button" class="dsh-button" data-action="dismissError">Dismiss</button></div>
@@ -92,18 +94,21 @@
           <div class="gb-permission-confirm-actions"><button type="button" class="gb-button" data-action="cancelPermission">Cancel</button><button type="button" class="gb-button" data-action="confirmPermission">Continue</button></div>
         </div>
       </div>
-      <div id="session-config-controls" aria-label="Session configuration" hidden></div>
       <div class="gb-composer-wrap">
         <div class="gb-attachments" aria-label="Attachments" hidden></div>
         <div class="gb-attachment-error" role="status" hidden></div>
         <input type="file" id="session-files" multiple hidden>
         <form class="gb-composer">
-          <button type="button" class="gb-icon" aria-label="Composer actions" aria-expanded="false" data-action="composer-menu"><svg><use href="#plus"/></svg></button>
           <textarea rows="1" aria-label="Message"></textarea>
-          <button type="submit" class="gb-icon gb-primary" aria-label="Send message"><svg><use href="#send"/></svg></button>
+          <button type="button" class="gb-icon dsh-composer-plus" aria-label="Composer actions" aria-expanded="false" data-action="composer-menu"><svg><use href="#plus"/></svg></button>
+          <div id="session-config-controls" class="dsh-composer-chips" aria-label="Session configuration" hidden></div>
+          <button type="button" class="gb-icon dsh-composer-stop" aria-label="Stop generating" data-action="stop" hidden><svg><use href="#stop"/></svg></button>
+          <button type="submit" class="gb-icon gb-primary dsh-composer-send" aria-label="Send message"><svg><use href="#send"/></svg></button>
         </form>
         <div class="gb-composer-menu" hidden></div>
+        <p class="dsh-composer-hint" hidden>Enter to send · Shift+Enter for a new line</p>
       </div>
+      <button type="button" class="dsh-jump-latest" id="dsh-jump-latest" hidden><svg><use href="#chevron-down"/></svg>Jump to latest</button>
     </section>
     <aside class="gb-details" aria-label="Conversation details">
       <div class="gb-details-top">

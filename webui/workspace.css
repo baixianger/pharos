@@ -139,3 +139,10 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 #grok-ui-mockup .gb-permission-confirm-card { max-width:360px; margin:20px; padding:20px; border:1px solid var(--gb-border); border-radius:16px; background:var(--gb-elevated); color:var(--gb-text); }
 #grok-ui-mockup .gb-permission-confirm-card p { line-height:1.5; font-size:13px; }
 #grok-ui-mockup .gb-permission-confirm-actions { display:flex; justify-content:flex-end; gap:8px; }
+
+/* Keep thread composer as plus | textarea | send after the session-pane HTML reorder. */
+#grok-ui-mockup .gb-composer .dsh-composer-plus { order: 0; }
+#grok-ui-mockup .gb-composer textarea { order: 1; }
+#grok-ui-mockup .gb-composer .dsh-composer-send { order: 2; }
+#grok-ui-mockup .dsh-composer-hint { display: none; }
+#grok-ui-mockup .dsh-jump-latest { display: none; }
