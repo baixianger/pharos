@@ -34,7 +34,7 @@ use pharos_session::{
 
 use super::session::{
     CreateSessionRequest, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
-    unsupported_field, unsupported_operation,
+    standard_modes, unsupported_field, unsupported_operation,
 };
 use super::{EventBus, SessionService};
 
@@ -65,6 +65,10 @@ pub struct RealSessionService {
     native_pending: Mutex<HashMap<String, PendingNative>>,
     /// Approval ids already announced, so the poller never duplicates cards.
     native_seen: Mutex<HashSet<String>>,
+    /// Current permission mode per live session (`safe`/`yolo`), recorded from
+    /// `start_session` and updated on a successful config PATCH. `SessionSummary`
+    /// has no `mode` field, so this stays a side map and never changes the wire.
+    modes: Mutex<HashMap<String, String>>,
 }
 
 /// One deferred provider interaction tracked for answer delivery.
@@ -145,6 +149,7 @@ impl RealSessionService {
             events: EventBus::new(16),
             native_pending: Mutex::new(HashMap::new()),
             native_seen: Mutex::new(HashSet::new()),
+            modes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -171,6 +176,7 @@ impl RealSessionService {
             events,
             native_pending: Mutex::new(HashMap::new()),
             native_seen: Mutex::new(HashSet::new()),
+            modes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -189,9 +195,61 @@ impl RealSessionService {
         let Some(service) = self.live.as_ref() else {
             return Err(no_adapter_error());
         };
-        service
+        let summary = service
             .start_session(workspace_path, mode)
-            .map_err(map_session_error)
+            .map_err(map_session_error)?;
+        // Record the requested mode (`safe` when none was given) so the config
+        // view can report a real current mode without a SessionSummary change.
+        self.record_mode(&summary.session_id, mode)?;
+        Ok(summary)
+    }
+
+    /// Record the mode a live session was started with.
+    fn record_mode(&self, session_id: &str, mode: Option<&str>) -> Result<(), PharosApiError> {
+        let stored = mode.unwrap_or("safe").to_owned();
+        self.modes
+            .lock()
+            .map_err(|_| Self::lock_error())?
+            .insert(session_id.to_owned(), stored);
+        Ok(())
+    }
+
+    /// Mode recorded for a live session (`safe` when it was started without one).
+    fn stored_mode(&self, session_id: &str) -> Result<String, PharosApiError> {
+        Ok(self
+            .modes
+            .lock()
+            .map_err(|_| Self::lock_error())?
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| "safe".to_owned()))
+    }
+
+    /// Live-adapter mid-session mode capability, read off the tokio worker.
+    async fn supports_mode_update(&self) -> Result<bool, PharosApiError> {
+        self.on_live(|service| Ok(service.supports_mode_update()))
+            .await
+    }
+
+    /// The config view for an existing live session: a real mode control plus
+    /// read-only capabilities. The model is omitted because no adapter exposes
+    /// a model list here — never invent one.
+    async fn session_mode_config(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionConfigView, PharosApiError> {
+        let readonly = !self.supports_mode_update().await?;
+        Ok(SessionConfigView {
+            session_id: session_id.to_owned(),
+            supported: true,
+            supported_fields: vec!["mode".to_owned()],
+            model: None,
+            mode: Some(self.stored_mode(session_id)?),
+            models: Vec::new(),
+            modes: standard_modes(),
+            capabilities: Default::default(),
+            readonly,
+        })
     }
 
     fn lock_error() -> PharosApiError {
@@ -247,6 +305,12 @@ impl RealSessionService {
         };
         let natives = service.take_native_questions().map_err(map_session_error)?;
         let withdrawn = service.take_withdrawn_native().map_err(map_session_error)?;
+        let progress_updates = service.take_progress_updates().map_err(map_session_error)?;
+        for (session_id, progress) in progress_updates {
+            service
+                .set_progress(&session_id, &progress)
+                .map_err(map_session_error)?;
+        }
         let mut announced = 0;
         for native in natives {
             let Some((family, provider)) = map_native_frame(&self.agent_type, &native) else {
@@ -487,19 +551,29 @@ impl SessionService for RealSessionService {
     ) -> Result<SessionSummary, PharosApiError> {
         let path = request.workspace_path;
         let mode = request.mode;
-        self.on_live(move |service| {
-            service
-                .start_session(&path, mode.as_deref())
-                .map_err(map_session_error)
-        })
-        .await
+        let started_mode = mode.clone().unwrap_or_else(|| "safe".to_owned());
+        let summary = self
+            .on_live(move |service| {
+                service
+                    .start_session(&path, mode.as_deref())
+                    .map_err(map_session_error)
+            })
+            .await?;
+        // Same side-map record as the inherent `start_session` path.
+        self.modes
+            .lock()
+            .map_err(|_| Self::lock_error())?
+            .insert(summary.session_id.clone(), started_mode);
+        Ok(summary)
     }
 
     async fn session_config(&self, session_id: &str) -> Result<SessionConfigView, PharosApiError> {
         // Unknown session (also every session in unconfigured mode) is an
         // honest 404 rather than an invented configuration.
         let _ = self.get_session(session_id).await?;
-        Ok(SessionConfigView::unsupported(session_id))
+        // A live, existing session does have a real mode control (dsh maps
+        // safe/yolo onto its permission presets); only the model is omitted.
+        self.session_mode_config(session_id).await
     }
 
     async fn update_session_config(
@@ -511,18 +585,48 @@ impl SessionService for RealSessionService {
         if let Err(message) = patch.validate() {
             return Err(PharosApiError::InvalidRequest { message });
         }
-        let field = if patch.model.is_some() {
-            "model"
-        } else {
-            "mode"
+        if patch.model.is_some() {
+            // No adapter exposes a mid-session model switch: report the field
+            // honestly instead of pretending it was applied.
+            return Err(unsupported_field(
+                "model",
+                format!(
+                    "the {} session adapter does not support changing the model mid-session",
+                    self.agent_type
+                ),
+            ));
+        }
+        let Some(mode) = patch.mode.as_deref().map(str::trim) else {
+            // `validate` rejects the empty patch above; keep the compiler honest.
+            return Err(PharosApiError::InvalidRequest {
+                message: "configuration patch must set at least one field".into(),
+            });
         };
-        Err(unsupported_field(
-            field,
-            format!(
-                "the {} session adapter does not support updating session configuration",
-                self.agent_type
-            ),
-        ))
+        if !self.supports_mode_update().await? {
+            return Err(unsupported_field(
+                "mode",
+                format!(
+                    "the {} session adapter cannot change session mode mid-session",
+                    self.agent_type
+                ),
+            ));
+        }
+        let applied = mode.to_owned();
+        let target = session_id.to_owned();
+        let requested = applied.clone();
+        self.on_live(move |service| {
+            service
+                .set_session_mode(&target, &requested)
+                .map_err(map_session_error)
+        })
+        .await?;
+        // Only record after the adapter accepted the change: a failed write
+        // must leave the reported mode untouched.
+        self.modes
+            .lock()
+            .map_err(|_| Self::lock_error())?
+            .insert(session_id.to_owned(), applied);
+        self.session_mode_config(session_id).await
     }
 
     async fn stop_session(
@@ -1168,6 +1272,216 @@ mod tests {
         fn close(&mut self) {}
     }
 
+    /// Adapter that advertises mid-session mode support and records every
+    /// applied mode, so the live PATCH path is asserted end-to-end without a
+    /// vendor process.
+    struct ModeAdapter {
+        set_modes: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl SessionAdapter for ModeAdapter {
+        fn kind(&self) -> AdapterKind {
+            AdapterKind::Dsh
+        }
+
+        fn manifest(&self) -> AdapterManifest {
+            AdapterManifest {
+                id: "pharos.fake-mode".into(),
+                kind: AdapterKind::Dsh,
+                capabilities: vec!["session.list".into()],
+            }
+        }
+
+        fn start_session(
+            &mut self,
+            _request: StartSessionRequest,
+        ) -> Result<StartedSession, AdapterError> {
+            Ok(StartedSession {
+                session_id: "live-session-1".into(),
+                vendor_thread_id: "vendor-thread-1".into(),
+            })
+        }
+
+        fn send_prompt(
+            &mut self,
+            session_id: &str,
+            _prompt: &str,
+            _mode: PromptMode,
+        ) -> Result<StartedTurn, AdapterError> {
+            Ok(StartedTurn {
+                session_id: session_id.to_owned(),
+                turn_id: "turn-1".into(),
+            })
+        }
+
+        fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+            Ok(InterruptOutcome {
+                session_id: session_id.to_owned(),
+                turn_id: None,
+                turn_status: None,
+            })
+        }
+
+        fn wait_turn(
+            &mut self,
+            _session_id: &str,
+            turn_id: &str,
+            _timeout: Duration,
+        ) -> Result<TurnOutcome, AdapterError> {
+            Ok(TurnOutcome {
+                turn_id: turn_id.to_owned(),
+                status: AdapterTurnStatus::Completed,
+                raw_status: "completed".into(),
+                assistant_text: "done".into(),
+                vendor_error: None,
+            })
+        }
+
+        fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+            Ok(Vec::new())
+        }
+
+        fn supports_mode_update(&self) -> bool {
+            true
+        }
+
+        fn set_mode(&mut self, session_id: &str, mode: &str) -> Result<(), AdapterError> {
+            self.set_modes
+                .lock()
+                .unwrap()
+                .push((session_id.to_owned(), mode.to_owned()));
+            Ok(())
+        }
+
+        fn close(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn live_adapter_mode_config_is_supported_and_patchable() {
+        use crate::services::session::SessionCapabilities;
+
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(16);
+        let set_modes = Arc::new(Mutex::new(Vec::new()));
+        let service = RealSessionService::with_live_adapter(
+            Box::new(ModeAdapter {
+                set_modes: Arc::clone(&set_modes),
+            }),
+            goals(dir.path()),
+            events,
+            "dsh",
+        );
+
+        // create_session must record the requested mode on the side map.
+        let summary = service
+            .create_session(CreateSessionRequest {
+                workspace_path: "/tmp/pharos-mode-ws".into(),
+                mode: Some("yolo".into()),
+            })
+            .await
+            .expect("create");
+        let session_id = summary.session_id;
+
+        // Live, existing session: real mode control, current mode from start.
+        let view = service.session_config(&session_id).await.expect("config");
+        assert!(view.supported);
+        assert_eq!(view.supported_fields, vec!["mode".to_string()]);
+        assert_eq!(view.mode.as_deref(), Some("yolo"));
+        assert!(view.model.is_none());
+        assert!(view.models.is_empty());
+        assert_eq!(view.modes, standard_modes());
+        assert_eq!(view.capabilities, SessionCapabilities::default());
+        assert!(!view.readonly);
+
+        // PATCH mode applies on the adapter's real channel and is reflected.
+        let view = service
+            .update_session_config(
+                &session_id,
+                SessionConfigPatch {
+                    model: None,
+                    mode: Some("safe".into()),
+                },
+            )
+            .await
+            .expect("patch mode");
+        assert_eq!(
+            set_modes.lock().unwrap().as_slice(),
+            &[(session_id.clone(), "safe".to_string())]
+        );
+        assert_eq!(view.mode.as_deref(), Some("safe"));
+        assert!(!view.readonly);
+        assert_eq!(
+            service
+                .session_config(&session_id)
+                .await
+                .expect("config after patch")
+                .mode
+                .as_deref(),
+            Some("safe")
+        );
+
+        // An invalid mode is rejected by validation before touching the adapter.
+        let error = service
+            .update_session_config(
+                &session_id,
+                SessionConfigPatch {
+                    model: None,
+                    mode: Some("bogus".into()),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, PharosApiError::InvalidRequest { .. }));
+        assert_eq!(set_modes.lock().unwrap().len(), 1);
+
+        // The model still has no mid-session channel: honest unsupported field.
+        let error = service
+            .update_session_config(
+                &session_id,
+                SessionConfigPatch {
+                    model: Some("gpt-5".into()),
+                    mode: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        match error {
+            PharosApiError::OperationFailed { message } => {
+                assert!(
+                    message.starts_with(crate::services::UNSUPPORTED_FIELD_PREFIX),
+                    "{message}"
+                );
+                assert!(message.contains("model"), "{message}");
+            }
+            other => panic!("expected OperationFailed, got {other:?}"),
+        }
+
+        // Unknown session is still an honest 404, and an unconfigured service
+        // keeps its honest 404 for config (no invented mode).
+        assert!(matches!(
+            service.session_config("missing").await.unwrap_err(),
+            PharosApiError::SessionNotFound { .. }
+        ));
+        assert!(matches!(
+            service
+                .update_session_config(
+                    "missing",
+                    SessionConfigPatch {
+                        model: None,
+                        mode: Some("safe".into()),
+                    },
+                )
+                .await
+                .unwrap_err(),
+            PharosApiError::SessionNotFound { .. }
+        ));
+        let unconfigured = RealSessionService::unconfigured(goals(dir.path()), EventBus::new(8));
+        assert!(matches!(
+            unconfigured.session_config("missing").await.unwrap_err(),
+            PharosApiError::SessionNotFound { .. }
+        ));
+    }
+
     #[tokio::test]
     async fn provider_question_is_announced_and_answered_on_the_real_channel() {
         let dir = tempfile::tempdir().unwrap();
@@ -1518,14 +1832,16 @@ mod tests {
             .unwrap();
         let session_id = summary.session_id;
 
-        // Known live session: honest empty config view (nothing invented).
+        // Known live session: a real mode control from the recorded start mode.
+        // The default adapter trait impl cannot change it mid-session, so the
+        // view stays read-only; the model is omitted instead of invented.
         let view = service.session_config(&session_id).await.expect("config");
-        assert!(!view.supported);
-        assert!(view.supported_fields.is_empty());
+        assert!(view.supported);
+        assert_eq!(view.supported_fields, vec!["mode".to_string()]);
+        assert_eq!(view.mode.as_deref(), Some("yolo"));
         assert!(view.model.is_none());
-        assert!(view.mode.is_none());
         assert!(view.models.is_empty());
-        assert!(view.modes.is_empty());
+        assert_eq!(view.modes, standard_modes());
         assert!(view.readonly);
 
         let error = service
@@ -1548,6 +1864,39 @@ mod tests {
             }
             other => panic!("expected OperationFailed, got {other:?}"),
         }
+
+        // The default trait impl cannot change mode mid-session: an explicit
+        // unsupported field, never a fake save.
+        let error = service
+            .update_session_config(
+                &session_id,
+                SessionConfigPatch {
+                    model: None,
+                    mode: Some("safe".into()),
+                },
+            )
+            .await
+            .unwrap_err();
+        match error {
+            PharosApiError::OperationFailed { message } => {
+                assert!(
+                    message.starts_with(crate::services::UNSUPPORTED_FIELD_PREFIX),
+                    "{message}"
+                );
+                assert!(message.contains("mode"), "{message}");
+            }
+            other => panic!("expected OperationFailed, got {other:?}"),
+        }
+        // A rejected mode PATCH must not change the reported mode.
+        assert_eq!(
+            service
+                .session_config(&session_id)
+                .await
+                .expect("config after rejected patch")
+                .mode
+                .as_deref(),
+            Some("yolo")
+        );
 
         let stop_error = service.stop_session(&session_id).await.unwrap_err();
         match stop_error {

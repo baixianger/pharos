@@ -133,6 +133,54 @@ test('web transport reports an unsupported config view honestly and never invent
   assert.equal(calls.filter(call => call.path === '/api/v1/sessions/s/attachments').length, 0, 'no attachment fetch without the capability');
 });
 
+test('web transport renders only the controls a supported config can fill', async () => {
+  // A live dsh session advertises its permission mode but has no model list;
+  // the Model dropdown must be omitted instead of rendered empty/"Unavailable".
+  const modeOnly = {
+    sessionId: 's', supported: true, supportedFields: ['mode'],
+    model: null, mode: 'safe', models: [],
+    modes: [{ value: 'safe', name: 'Safe' }, { value: 'yolo', name: 'YOLO' }],
+    capabilities: { attachments: false, commands: false, stop: false, revive: false },
+    readonly: false
+  };
+  const data = webData({ '/api/v1/sessions/s/config': modeOnly });
+  const { window, snapshots } = boot({ data });
+  window.pharosTransport.start();
+  await settle();
+  const state = snapshots.at(-1);
+  assert.deepEqual(plain(state.sessionConfiguration), [
+    {
+      type: 'select', id: 'mode', name: 'Mode', currentValue: 'safe',
+      options: [{ value: 'safe', name: 'Safe' }, { value: 'yolo', name: 'YOLO' }], readOnly: false
+    }
+  ]);
+  assert.equal(
+    JSON.stringify(state.sessionConfiguration).includes('Configuration unavailable'),
+    false,
+    'a supported config with real controls is never reported as unavailable'
+  );
+  assert.equal(state.detail.model, '', 'no model list means no invented model');
+  assert.equal(state.detail.mode, 'safe');
+});
+
+test('web transport keeps the Configuration unavailable notice for supported:false or a null view', async () => {
+  const unsupported = {
+    sessionId: 's', supported: false, supportedFields: [], model: null, mode: null, models: [], modes: [],
+    capabilities: { attachments: false, commands: false, stop: false, revive: false }, readonly: true
+  };
+  for (const config of [unsupported, null]) {
+    const data = webData({ '/api/v1/sessions/s/config': config });
+    const { window, snapshots } = boot({ data });
+    window.pharosTransport.start();
+    await settle();
+    assert.deepEqual(
+      plain(snapshots.at(-1).sessionConfiguration),
+      [{ type: 'status', name: 'Configuration unavailable' }],
+      `supported:${config === null ? 'null' : 'false'} is reported honestly`
+    );
+  }
+});
+
 test('web transport publishes no configuration notice for an empty session list', async () => {
   const data = webData({
     '/api/v1/sessions': [],
@@ -480,7 +528,13 @@ test('web transport restores pending approvals, dedupes live events, and recover
     availableChoices: ['allowedOnce', 'allowedAlways'], state: 'pending',
     createdAt: '2026-01-01T00:00:00Z', expiresAt: '2026-01-01T00:45:00Z'
   };
-  const data = webData({ '/api/v1/approvals?state=pending': { approvals: [pending] } });
+  const data = webData({
+    '/api/v1/approvals?state=pending': { approvals: [pending] },
+    // The combined hydration route is fetched for the selected Session on
+    // refresh; the fixture must answer it (a real server returns this shape) or
+    // refresh would clear the approvals restored by the additive snapshot.
+    '/api/v1/sessions/s/interactions': { approvals: [pending], questions: [], capabilities: [] }
+  });
   const { window, calls, snapshots, sockets } = boot({ data });
   window.pharosTransport.start();
   await settle();
@@ -506,11 +560,15 @@ test('web transport restores pending approvals, dedupes live events, and recover
   assert.equal(snapshots.at(-1).approval, null);
   assert.equal(snapshots.at(-1).pendingApprovals.length, 0);
 
-  const snapshotFetches = calls.filter(call => call.path === approvalsPath).length;
+  // Reconnect hydration is session-scoped: `refreshLive` reloads the selected
+  // Session's combined interactions snapshot, which restores the pending card.
+  const interactionsPath = '/api/v1/sessions/s/interactions';
+  const interactionFetches = calls.filter(call => call.path === interactionsPath).length;
   const socketCount = sockets.length;
   sockets[0].onclose();
   assert.match(snapshots.at(-1).error, /reconnecting/);
   await new Promise(resolve => setTimeout(resolve, 400));
   assert.equal(sockets.length, socketCount + 1, 'a second WebSocket was constructed');
-  assert.ok(calls.filter(call => call.path === approvalsPath).length > snapshotFetches, 'approvals snapshot reloaded on reconnect');
+  assert.ok(calls.filter(call => call.path === interactionsPath).length > interactionFetches, 'session interactions reloaded on reconnect');
+  assert.equal(snapshots.at(-1).approval?.approvalId, 'a', 'the pending approval is restored after reconnect');
 });

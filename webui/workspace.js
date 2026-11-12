@@ -626,6 +626,36 @@
     }
   }
 
+  // A selected Session with any content must keep the normal transcript layout,
+  // even when no turn has been recorded yet. A live dsh session can ask a
+  // question (or report a goal/todo/approval) before its first turn lands; that
+  // is not an empty session. Pure so it can be unit-tested without CSS.
+  function sessionHasContent(current) {
+    if (!current) return false;
+    return !!(
+      current.turns?.length ||
+      current.streamingText ||
+      current.reasoningText ||
+      current.tools?.length ||
+      current.question ||
+      current.pendingQuestions?.length ||
+      current.answeredQuestions?.length ||
+      current.approval ||
+      current.pendingApprovals?.length ||
+      current.answeredApprovals?.length ||
+      current.todos?.length ||
+      current.goal ||
+      current.messages?.length
+    );
+  }
+
+  // The empty-state hero ("New session", `.is-hero`, centered composer) is only
+  // for a selected Session with truly nothing to show. No selection never gets
+  // the hero: that is the "no conversation" path.
+  function sessionIsHero(current, sessionPane) {
+    return !!sessionPane && !!current?.selection && !sessionHasContent(current);
+  }
+
   function update(next) {
     const previous = state;
     const changed = key => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]);
@@ -693,8 +723,7 @@
     const chat = $(".gb-chat");
     chat.classList.toggle("dsh-session-pane", sessionPane);
     chat.classList.toggle("is-dark", sessionPane && state.theme === "dark");
-    const hasTurns = !!(state.turns?.length || state.streamingText || state.reasoningText || state.tools?.length);
-    const isHero = sessionPane && !!state.selection && !hasTurns;
+    const isHero = sessionIsHero(state, sessionPane);
     chat.classList.toggle("is-hero", isHero);
     const hero = $("#dsh-composer-hero");
     if (hero) hero.hidden = !isHero;
@@ -973,6 +1002,6 @@
 
   window.addEventListener("pharos-queue", event => onQueueAction(event.detail));
 
-  window.pharosWorkspace = Object.freeze({ update });
+  window.pharosWorkspace = Object.freeze({ update, sessionHasContent, sessionIsHero });
   window.pharosTransport.start();
 })();

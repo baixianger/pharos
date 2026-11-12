@@ -221,25 +221,36 @@
   }
   // Session config view -> the select controls the workspace renders. An honest
   // empty view (or a failed fetch) is reported as unavailable, never invented.
+  // A supported view only advertises controls it can actually fill: an adapter
+  // with no model list must not render an empty Model dropdown as "Unavailable".
   function sessionControls(config) {
     if (!config || config.supported !== true) return [{ type: 'status', name: 'Configuration unavailable' }];
     const fields = Array.isArray(config.supportedFields) && config.supportedFields.length ? config.supportedFields : ['model', 'mode'];
     const models = Array.isArray(config.models) ? config.models : [];
     const modes = Array.isArray(config.modes) ? config.modes : [];
-    return [
-      {
+    const model = typeof config.model === 'string' ? config.model : '';
+    const mode = typeof config.mode === 'string' ? config.mode : '';
+    const controls = [];
+    if (fields.includes('model') && (models.length || model)) {
+      controls.push({
         type: 'select', id: 'model', name: 'Model',
-        currentValue: typeof config.model === 'string' ? config.model : '',
-        options: models.map(model => ({ value: model, name: model })),
-        readOnly: config.readonly === true || !fields.includes('model')
-      },
-      {
+        currentValue: model,
+        options: models.map(item => ({ value: item, name: item })),
+        readOnly: config.readonly === true
+      });
+    }
+    const modeOptions = modes
+      .filter(item => typeof item?.value === 'string' && item.value)
+      .map(item => ({ value: item.value, name: item.name || item.value }));
+    if (fields.includes('mode') && (modeOptions.length || mode)) {
+      controls.push({
         type: 'select', id: 'mode', name: 'Mode',
-        currentValue: typeof config.mode === 'string' ? config.mode : '',
-        options: modes.filter(mode => typeof mode?.value === 'string').map(mode => ({ value: mode.value, name: mode.name || mode.value })),
-        readOnly: config.readonly === true || !fields.includes('mode')
-      }
-    ];
+        currentValue: mode,
+        options: modeOptions,
+        readOnly: config.readonly === true
+      });
+    }
+    return controls;
   }
   function applyIdentity(member) {
     if (!member || typeof member !== 'object') return false;
