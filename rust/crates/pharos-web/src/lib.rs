@@ -195,12 +195,20 @@ fn open_question_store(data_dir: &Path) -> Result<FileQuestionService, String> {
             store_path.display()
         )
     })?;
-    // One-shot migration from the pre-split `StructuredQuestionnaire` approval
-    // records. Idempotent; never invents a native frame (migrated records are
-    // marked unanswerable).
+    info!(
+        store = %store_path.display(),
+        "pending questions persisted to disk"
+    );
+    Ok(questions)
+}
+
+/// Move pre-split `StructuredQuestionnaire` approval records into the question
+/// store. Must run **before** the approval service is opened, otherwise its
+/// in-memory registry would still hold (and re-persist) the legacy records.
+fn migrate_v1_questionnaires(data_dir: &Path) -> Result<(), String> {
     match pharos_http::migrate_legacy_questionnaire_files(
         data_dir.join(PENDING_APPROVALS_FILE),
-        &store_path,
+        data_dir.join(PENDING_QUESTIONS_FILE),
     ) {
         Ok(migrated) if migrated > 0 => info!(
             migrated,
@@ -214,11 +222,7 @@ fn open_question_store(data_dir: &Path) -> Result<FileQuestionService, String> {
             ));
         }
     }
-    info!(
-        store = %store_path.display(),
-        "pending questions persisted to disk"
-    );
-    Ok(questions)
+    Ok(())
 }
 
 /// Construct `AppState` with an explicit approval service + fake S1/S2 services.
@@ -283,6 +287,7 @@ fn open_web_stores(
 /// The fake Thread/Session state remains in memory; everything the web-endpoint
 /// routes persist is durable across restarts, exactly like the real mode.
 pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
+    migrate_v1_questionnaires(data_dir)?;
     let approvals = open_approval_store(data_dir)?;
     let questions = open_question_store(data_dir)?;
     let (bindings, members, attachments) = open_web_stores(data_dir)?;
@@ -307,6 +312,7 @@ pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
 /// This is the default `pharos-web` mode (the binary's `--fake` flag opts out
 /// of the real S1/S2 services, not out of approval persistence).
 pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<AppState, String> {
+    migrate_v1_questionnaires(data_dir)?;
     let approvals = open_approval_store(data_dir)?;
     let questions = open_question_store(data_dir)?;
     let state = build_real_app_state(RealOptions::new(data_dir).with_session_adapter(adapter))

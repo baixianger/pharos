@@ -171,10 +171,12 @@ no push. Commits (one per step):
 | A3 | `45c86cc` | wire cursor-acp, claude, agy into the web session adapter roster |
 | A4 | `a8ceab5` | dsh eventId/clientId correlation + real `$events/result` body |
 | A5 | `cdb3e77` + `72e5521` | persist NativeRef on durable records + restart retry |
+| docs/fixes | `7f12b89` + final follow-up | handoff/status docs, question exports, migration ordering |
 
 A5 spans two commits: `cdb3e77` is the required persistence and `72e5521` is the
 retry path that consumes the persisted correlation (same step, no history
-rewrite).
+rewrite). `7f12b89` is the docs/export commit and the final follow-up commit
+fixes v1-migration ordering so it runs before the approval store is opened.
 
 ### Files touched (what to review on the mini)
 
