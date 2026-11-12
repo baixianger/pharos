@@ -10,10 +10,60 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Run `reqwest::blocking` work off the current thread.
+///
+/// `pharos-web` is `#[tokio::main]`. Constructing or dropping a
+/// `reqwest::blocking::Client` on that runtime panics with "Cannot drop a
+/// runtime in a context where blocking is not allowed" (live E2E, 2026-11-12:
+/// `--session-adapter dsh` died before `/health`). A dedicated thread keeps
+/// the inner reqwest runtime off the async workers, including later RPCs
+/// from axum handlers.
+fn on_blocking_thread<T, F>(work: F) -> Result<T, AdapterError>
+where
+    F: FnOnce() -> Result<T, AdapterError> + Send + 'static,
+    T: Send + 'static,
+{
+    match std::thread::Builder::new()
+        .name("dsh-http".into())
+        .spawn(work)
+    {
+        Ok(handle) => match handle.join() {
+            Ok(result) => result,
+            Err(_) => Err(AdapterError::new("dsh HTTP worker thread panicked")),
+        },
+        Err(error) => Err(AdapterError::new(format!("spawn dsh HTTP worker: {error}"))),
+    }
+}
+
+/// `reqwest::blocking::Client` whose inner runtime is always dropped off the
+/// current thread (see [`on_blocking_thread`]).
+struct OffRuntimeClient(Option<Client>);
+
+impl OffRuntimeClient {
+    fn new(client: Client) -> Self {
+        Self(Some(client))
+    }
+
+    fn clone_inner(&self) -> Client {
+        self.0.as_ref().expect("dsh HTTP client dropped").clone()
+    }
+}
+
+impl Drop for OffRuntimeClient {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            let _ = std::thread::Builder::new()
+                .name("dsh-http-drop".into())
+                .spawn(move || drop(client))
+                .and_then(|handle| handle.join());
+        }
+    }
+}
+
 pub struct DshHttpTransport {
-    client: Client,
+    client: OffRuntimeClient,
     /// Client that does not follow redirects (for `/connect` Set-Cookie).
-    connect_client: Client,
+    connect_client: OffRuntimeClient,
     port: u16,
     token: String,
     cookie: Option<String>,
@@ -21,18 +71,21 @@ pub struct DshHttpTransport {
 
 impl DshHttpTransport {
     pub fn new(port: u16, token: impl Into<String>) -> Result<Self, AdapterError> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|e| AdapterError::new(format!("http client: {e}")))?;
-        let connect_client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(Policy::none())
-            .build()
-            .map_err(|e| AdapterError::new(format!("connect client: {e}")))?;
+        let (client, connect_client) = on_blocking_thread(|| {
+            let client = Client::builder()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .map_err(|e| AdapterError::new(format!("http client: {e}")))?;
+            let connect_client = Client::builder()
+                .timeout(Duration::from_secs(30))
+                .redirect(Policy::none())
+                .build()
+                .map_err(|e| AdapterError::new(format!("connect client: {e}")))?;
+            Ok((client, connect_client))
+        })?;
         Ok(Self {
-            client,
-            connect_client,
+            client: OffRuntimeClient::new(client),
+            connect_client: OffRuntimeClient::new(connect_client),
             port,
             token: token.into(),
             cookie: None,
@@ -53,16 +106,19 @@ impl DshHttpTransport {
             "http://127.0.0.1:{}/connect?token={}&interactions=answer",
             self.port, self.token
         );
-        let response = self
-            .connect_client
-            .get(&url)
-            .send()
-            .map_err(|e| AdapterError::new(format!("dsh connect failed: {e}")))?;
-        let cookie = extract_set_cookie(&response).ok_or_else(|| {
-            AdapterError::new(format!(
-                "dsh connect failed: missing Set-Cookie (status {})",
-                response.status()
-            ))
+        let client = self.connect_client.clone_inner();
+        let request_url = url.clone();
+        let cookie = on_blocking_thread(move || {
+            let response = client
+                .get(&request_url)
+                .send()
+                .map_err(|e| AdapterError::new(format!("dsh connect failed: {e}")))?;
+            extract_set_cookie(&response).ok_or_else(|| {
+                AdapterError::new(format!(
+                    "dsh connect failed: missing Set-Cookie (status {})",
+                    response.status()
+                ))
+            })
         })?;
         self.cookie = Some(cookie.clone());
         Ok(cookie)
@@ -77,22 +133,26 @@ impl DshHttpTransport {
             "method": method,
             "payload": { "args": args },
         });
-        let response = self
-            .client
-            .post(&url)
-            .header(COOKIE, cookie)
-            .json(&body)
-            .send()
-            .map_err(|e| AdapterError::new(format!("dsh HTTP {method}: {e}")))?;
-        if !response.status().is_success() {
-            return Err(AdapterError::new(format!(
-                "dsh web HTTP request failed for {method} (status {})",
-                response.status()
-            )));
-        }
-        let json: Value = response
-            .json()
-            .map_err(|e| AdapterError::new(format!("dsh HTTP {method} decode: {e}")))?;
+        let client = self.client.clone_inner();
+        let request_url = url.clone();
+        let method_name = method.to_owned();
+        let json: Value = on_blocking_thread(move || {
+            let response = client
+                .post(&request_url)
+                .header(COOKIE, cookie)
+                .json(&body)
+                .send()
+                .map_err(|e| AdapterError::new(format!("dsh HTTP {method_name}: {e}")))?;
+            if !response.status().is_success() {
+                return Err(AdapterError::new(format!(
+                    "dsh web HTTP request failed for {method_name} (status {})",
+                    response.status()
+                )));
+            }
+            response
+                .json()
+                .map_err(|e| AdapterError::new(format!("dsh HTTP {method_name} decode: {e}")))
+        })?;
         if let Some(result) = json.get("result") {
             if result.get("ok").and_then(Value::as_bool) == Some(true) {
                 return Ok(result.get("value").cloned().unwrap_or(json!({})));
@@ -239,5 +299,20 @@ mod tests {
         // Compile-time sanity: variants exist for queue/steer wire values.
         assert!(matches!(PromptMode::Queue, PromptMode::Queue));
         assert!(matches!(PromptMode::Steer, PromptMode::Steer));
+    }
+
+    #[test]
+    fn http_client_builds_inside_a_tokio_runtime() {
+        // Regression for the 2026-11-12 live E2E panic: constructing the
+        // blocking client on `#[tokio::main]` dropped a nested runtime.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        runtime.block_on(async {
+            let transport = DshHttpTransport::new(9, "fixture-token")
+                .expect("client must build off the async runtime");
+            drop(transport);
+        });
     }
 }
