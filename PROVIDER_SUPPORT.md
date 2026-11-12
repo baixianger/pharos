@@ -107,18 +107,27 @@ questions keep `is_secret`).
   `codex_hitl` glue.
 
 ### DeepSeek Harness (dsh) — `pharos-adapter-dsh` (HTTP RPC to `dsh web`) — **yes, unit-tested**
-- Inbound: waterfall `user-questions/request` (SDK `user-question/ask` accepted);
-  `approval/request` as permissions. Frames extracted from `session/page`
-  journal records with `eventId`/`callId`/`clientId` when exposed.
-- Reply: `{answers:[{id, selected:[label], custom?}]}` or `{cancelled:true}`;
-  approvals `{outcome:"allowed-once"|"rejected"|"cancelled"}`. Sent on the real
-  `POST /api/$events/result` forwarded-event RPC (matches
-  `@deepseek-ai/dsh-api-gateway` `REMOTE_EVENT_RESULT_ENDPOINT`).
+- Inbound shapes understood (real captures, 2026-11-12): raw forwarded
+  `$events` item (`{type:"item",value:{type:"waterfall",event,eventId,agentId,
+  request}}`), journal record (`{type:"event",event:{...}}`), bare waterfall
+  value, plus SDK `user-question/ask`; `approval/request` as permissions.
+  Frames keep `eventId`/`callId`/`clientId` from every path the Host actually
+  uses (top-level event, payload, `context`, forwarded envelope, `request`,
+  `$events` ready frame).
+- Reply is the **real gateway body** (`REMOTE_EVENT_RESULT_ENDPOINT`):
+  `{clientId,eventId,outcome:{kind:"result",value:{answers:[{id,selected,
+  custom?}]}}}`; a dismissed question is
+  `{kind:"rejected",error:{name:"UserQuestionError",code:"ASK_CANCELLED"}}`.
+  Approvals reply on the same channel with
+  `{kind:"result",value:{outcome:"allowed-once"|"rejected"|"cancelled"}}`.
 - dsh cannot express allow-always over the protocol: capability flag is `false`,
   so the card hides that button and `allowedAlways` is never sent.
-- Gap: journal records do not always expose `clientId`; when the correlation is
-  missing the adapter returns an explicit error (card stays retryable), never a
-  fake success. Capturing one real frame with `clientId` is the next step.
+- Correlation sources: the authoritative `clientId` is the `$events` stream
+  opening `ready` frame (`{type:"ready",clientId,host}`); the current HTTP-only
+  transport cannot open that WebSocket, so it accepts a bound clientId
+  (`observe_event_frame` / `bind_event_client_id`) and otherwise fails
+  explicitly (card stays retryable). Journal records sometimes carry
+  `clientId`/`context.clientId` and are merged when present — never invented.
 
 ### Cursor — two transports, **not one provider-level "no"**
 - **ACP** (`agent acp`, JSON-RPC stdio): `cursor/ask_question` (blocking,
@@ -178,10 +187,12 @@ questions keep `is_secret`).
    on both durable record families; an approval/question reply carries
    `nativeId`/method/thread/turn/item, ACP `optionId`, or dsh
    `eventId`/`clientId`/`callId`. A migrated v1 record is `Provider::Legacy`
-   and `answerable: false` (never re-emitted). Remaining honest gap: dsh journal
-   records do not always expose `clientId` (the authoritative source is the
-   `$events` ready frame, which the current HTTP-only adapter cannot open); in
-   that case the adapter returns an explicit error and the card stays retryable.
+   and `answerable: false` (never re-emitted). Remaining honest gap: the
+   HTTP-only dsh transport cannot open the `$events` WebSocket that supplies the
+   authoritative `clientId`; when neither the journal record nor a bound
+   `ready` frame provides it, the adapter returns an explicit error and the card
+   stays retryable (the exact captured frame shapes and the `$events/result`
+   body are unit-tested).
 3. **Amendments** are preserved in the request `params` and sent back unmodified
    for providers that accept the mapped accept/deny reply, but there is no typed
    `Amendment` in the decision yet.

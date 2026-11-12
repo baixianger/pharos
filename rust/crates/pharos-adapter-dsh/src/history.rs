@@ -189,75 +189,180 @@ mod tests {
 /// `session/page` record batch.
 ///
 /// dsh exposes these as Cordis waterfall events (`user-questions/request`,
-/// `approval/request`). The frame keeps every correlation id the Host provided
-/// (`eventId`, `callId`, and — when exposed — `clientId`) so the adapter can
-/// answer on the real `$events/result` channel or fail explicitly when the
-/// correlation is unavailable.
+/// `approval/request`). Real captured shapes (2026-11-12):
+///
+/// - forwarded WS item: `{type:"item", streamId, value:{type:"waterfall",
+///   event, eventId, agentId, request}}`;
+/// - journal record: `{type:"event", event:{type, eventId?, data}}`, where the
+///   Host may attach `clientId`/`context.clientId` at record or event level.
+///
+/// The frame keeps every correlation id the Host provided (`eventId`, `callId`,
+/// `clientId`) so the adapter can answer on the real `$events/result` channel or
+/// fail explicitly when the correlation is unavailable. No id is invented.
 pub fn native_question_frames(records: &[Value], session_id: &str) -> Vec<NativeQuestionRequest> {
     let mut frames = Vec::new();
     for record in records {
-        if record.get("type").and_then(Value::as_str) != Some("event") {
-            continue;
-        }
-        let Some(event) = record.get("event") else {
+        let Some(frame) = frame_from_record(record, session_id) else {
             continue;
         };
-        let typ = event
-            .get("type")
-            .or_else(|| event.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let is_question = typ.contains("user-questions/request")
-            || typ.contains("user-question/ask")
-            || typ.contains("ask_user_question")
-            || typ.contains("askuserquestion");
-        let is_approval = typ.contains("approval/request");
-        if !is_question && !is_approval {
-            continue;
-        }
-        let mut payload = event
-            .get("data")
-            .or_else(|| event.get("payload"))
-            .cloned()
-            .unwrap_or_else(|| event.clone());
-        let event_id = event
-            .get("eventId")
-            .or_else(|| event.get("id"))
-            .or_else(|| payload.get("eventId"))
-            .cloned();
-        let call_id = payload
-            .get("callId")
-            .or_else(|| event.get("callId"))
-            .cloned();
-        let client_id = event
-            .get("clientId")
-            .or_else(|| payload.get("clientId"))
-            .cloned();
-        let native_id = event_id
-            .clone()
-            .or_else(|| call_id.clone())
-            .unwrap_or(Value::Null);
-        // Keep callId for `$events/result` correlation and record the event
-        // type so the mapper can recognise the frame.
-        if let Value::Object(map) = &mut payload {
-            if let Some(event_id) = event_id {
-                map.insert("eventId".into(), event_id);
-            }
-            if let Some(call_id) = call_id {
-                map.insert("callId".into(), call_id);
-            }
-            if let Some(client_id) = client_id {
-                map.insert("clientId".into(), client_id);
-            }
-        }
-        frames.push(NativeQuestionRequest {
-            native_id,
-            method: typ.to_owned(),
-            payload,
-            session_id: session_id.to_owned(),
-        });
+        frames.push(frame);
     }
     frames
+}
+
+fn frame_from_record(record: &Value, session_id: &str) -> Option<NativeQuestionRequest> {
+    match record.get("type").and_then(Value::as_str) {
+        // Raw forwarded WS item wrapping a waterfall.
+        Some("item") => {
+            let value = record.get("value")?;
+            if value.get("type").and_then(Value::as_str) != Some("waterfall") {
+                return None;
+            }
+            frame_from_waterfall(value, record, session_id)
+        }
+        // dsh journal record.
+        Some("event") => {
+            let event = record.get("event")?;
+            frame_from_waterfall(event, record, session_id)
+        }
+        // A bare waterfall value.
+        Some("waterfall") => frame_from_waterfall(record, record, session_id),
+        _ => None,
+    }
+}
+
+fn frame_from_waterfall(
+    value: &Value,
+    record: &Value,
+    session_id: &str,
+) -> Option<NativeQuestionRequest> {
+    let typ = value
+        .get("type")
+        .filter(|kind| kind.as_str() != Some("waterfall"))
+        .or_else(|| value.get("event"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let is_question = typ.contains("user-questions/request")
+        || typ.contains("user-question/ask")
+        || typ.contains("ask_user_question")
+        || typ.contains("askuserquestion");
+    let is_approval = typ.contains("approval/request");
+    if !is_question && !is_approval {
+        return None;
+    }
+    let mut payload = value
+        .get("request")
+        .or_else(|| value.get("data"))
+        .or_else(|| value.get("payload"))
+        .cloned()
+        .unwrap_or_else(|| value.clone());
+    let event_id = find_correlation(
+        &[value, record],
+        &["eventId", "id"],
+        &["/event/eventId", "/value/eventId"],
+    );
+    let call_id = find_correlation(
+        &[value, record],
+        &["callId"],
+        &[
+            "/request/callId",
+            "/data/callId",
+            "/payload/callId",
+            "/event/callId",
+        ],
+    )
+    .or_else(|| payload.get("callId").cloned());
+    let client_id = client_id_from(&[value, record]).or_else(|| client_id_from(&[&payload]));
+    let agent_id = value
+        .get("agentId")
+        .cloned()
+        .or_else(|| record.get("agentId").cloned());
+    let native_id = event_id
+        .clone()
+        .or_else(|| call_id.clone())
+        .unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut payload {
+        if let Some(event_id) = event_id {
+            map.insert("eventId".into(), event_id);
+        }
+        if let Some(call_id) = call_id {
+            map.insert("callId".into(), call_id);
+        }
+        if let Some(client_id) = client_id {
+            map.insert("clientId".into(), client_id);
+        }
+        if let Some(agent_id) = agent_id {
+            map.insert("agentId".into(), agent_id);
+        }
+    }
+    Some(NativeQuestionRequest {
+        native_id,
+        method: typ.to_owned(),
+        payload,
+        session_id: session_id.to_owned(),
+    })
+}
+
+fn find_correlation(values: &[&Value], keys: &[&str], pointers: &[&str]) -> Option<Value> {
+    for value in values {
+        for key in keys {
+            if let Some(found) = value.get(*key).filter(|found| !found.is_null()) {
+                return Some(found.clone());
+            }
+        }
+        for pointer in pointers {
+            if let Some(found) = value.pointer(pointer).filter(|found| !found.is_null()) {
+                return Some(found.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Find the dsh event-stream `clientId` wherever a captured frame carries it:
+/// top-level event, record, `context`, forwarded-event envelope, or payload.
+///
+/// The authoritative source is the `$events` stream `ready` frame
+/// (`{type:"ready", clientId, host}`); journal records only carry it when the
+/// Host attached it. Never fabricate one.
+pub fn client_id_from(values: &[&Value]) -> Option<Value> {
+    for value in values {
+        for pointer in [
+            "/clientId",
+            "/remoteClientId",
+            "/answerClientId",
+            "/context/clientId",
+            "/value/clientId",
+            "/value/context/clientId",
+            "/event/clientId",
+            "/request/clientId",
+            "/data/clientId",
+            "/payload/clientId",
+        ] {
+            if let Some(found) = value
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+            {
+                return Some(Value::String(found.to_owned()));
+            }
+        }
+    }
+    None
+}
+
+/// Parse the dsh `$events` stream opening frame for its `clientId`.
+///
+/// `{type:"ready", clientId, host}` is delivered as the first item of the
+/// forwarded-event stream (`{type:"item", value:{type:"ready", ...}}`). A
+/// transport that can open that stream binds the id here; without it the
+/// adapter fails explicitly instead of inventing a correlation.
+pub fn ready_client_id(frame: &Value) -> Option<String> {
+    let value = frame.get("value").unwrap_or(frame);
+    if value.get("type").and_then(Value::as_str) != Some("ready") {
+        return None;
+    }
+    client_id_from(&[value]).and_then(|id| id.as_str().map(str::to_owned))
 }
 
 #[cfg(test)]
@@ -265,45 +370,117 @@ mod native_tests {
     use super::*;
     use serde_json::json;
 
+    /// Real captured shape (redacted): raw forwarded `$events` item.
+    fn forwarded_question() -> Value {
+        json!({
+            "type": "item",
+            "streamId": "ebedfca6-41a3-41cc-8e1f-545822d2befc",
+            "value": {
+                "type": "waterfall",
+                "event": "user-questions/request",
+                "eventId": "79e47121-02b6-4988-88a0-e61cc7a76379",
+                "agentId": "session-a00e0d8d-2153-47fb-9501-6874726ce02c",
+                "request": {
+                    "questions": [
+                        {"id": "api_key", "question": "The CLI needs an API token.", "header": "TEST_API_KEY"},
+                        {"id": "features", "question": "Features", "options": [{"label": "greeting"}], "multiSelect": true}
+                    ]
+                }
+            }
+        })
+    }
+
     #[test]
-    fn extracts_question_and_approval_frames_with_correlation() {
-        let records = vec![
-            json!({"type": "event", "event": {"type": "turn/start", "data": {"turn": 1}}}),
-            json!({
-                "type": "event",
-                "event": {
-                    "type": "user-questions/request",
-                    "eventId": "79e47121",
-                    "clientId": "client-7",
-                    "data": {
-                        "callId": "call_a6d9",
-                        "intent": "ask_user",
-                        "questions": [
-                            {"id": "api_key", "question": "API token"},
-                            {"id": "features", "question": "Features", "options": ["greeting"], "multiSelect": true}
-                        ]
-                    }
-                }
-            }),
-            json!({
-                "type": "event",
-                "event": {
-                    "type": "approval/request",
-                    "eventId": "ev-2",
-                    "data": {"callId": "call_bash", "toolName": "bash", "reason": "install outside workspace"}
-                }
-            }),
-        ];
-        let frames = native_question_frames(&records, "session-1");
-        assert_eq!(frames.len(), 2);
+    fn forwarded_question_keeps_event_id_and_questions() {
+        let frames = native_question_frames(&[forwarded_question()], "session-1");
+        assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].method, "user-questions/request");
         assert_eq!(frames[0].session_id, "session-1");
-        assert_eq!(frames[0].native_id, json!("79e47121"));
-        assert_eq!(frames[0].payload["callId"], "call_a6d9");
-        assert_eq!(frames[0].payload["clientId"], "client-7");
+        assert_eq!(
+            frames[0].native_id,
+            json!("79e47121-02b6-4988-88a0-e61cc7a76379")
+        );
+        assert_eq!(
+            frames[0].payload["eventId"],
+            "79e47121-02b6-4988-88a0-e61cc7a76379"
+        );
         assert_eq!(frames[0].payload["questions"][0]["id"], "api_key");
-        assert_eq!(frames[1].method, "approval/request");
-        assert_eq!(frames[1].payload["toolName"], "bash");
+    }
+
+    #[test]
+    fn journal_record_client_id_is_merged_from_every_real_path() {
+        for (record, label) in [
+            (
+                json!({
+                    "type": "event",
+                    "event": {"type": "user-questions/request", "eventId": "ev-1", "data": {"callId": "call_1", "questions": [{"id": "q", "question": "Q?"}]}},
+                    "clientId": "client-record"
+                }),
+                "record",
+            ),
+            (
+                json!({
+                    "type": "event",
+                    "event": {"type": "user-questions/request", "eventId": "ev-1", "clientId": "client-event", "data": {"callId": "call_1", "questions": [{"id": "q", "question": "Q?"}]}}
+                }),
+                "event",
+            ),
+            (
+                json!({
+                    "type": "event",
+                    "event": {"type": "user-questions/request", "eventId": "ev-1", "data": {"callId": "call_1", "questions": [{"id": "q", "question": "Q?"}]}},
+                    "context": {"clientId": "client-context"}
+                }),
+                "context",
+            ),
+        ] {
+            let expected_client = format!("client-{label}");
+            let frames = native_question_frames(&[record], "s");
+            assert_eq!(frames.len(), 1, "{label}");
+            assert_eq!(
+                frames[0].payload["clientId"],
+                json!(expected_client),
+                "{label}"
+            );
+            assert_eq!(frames[0].payload["callId"], "call_1");
+            assert_eq!(frames[0].payload["eventId"], "ev-1");
+        }
+    }
+
+    #[test]
+    fn ready_frame_supplies_the_event_stream_client_id() {
+        let ready = json!({
+            "type": "item",
+            "streamId": "ebedfca6",
+            "value": {"type": "ready", "clientId": "e23be0e3-97ba-49cb-81d8-0c6c7b05edc0", "host": {"home": "/home/box"}}
+        });
+        assert_eq!(
+            ready_client_id(&ready).as_deref(),
+            Some("e23be0e3-97ba-49cb-81d8-0c6c7b05edc0")
+        );
+        assert!(ready_client_id(&json!({"type": "item", "value": {"type": "emit"}})).is_none());
+    }
+
+    #[test]
+    fn approval_frame_keeps_the_same_correlation() {
+        let record = json!({
+            "type": "event",
+            "event": {
+                "type": "approval/request",
+                "eventId": "d6a25810-6a0b-468d-bac2-79170142a018",
+                "data": {"callId": "call_b5e9197e", "toolName": "bash", "reason": "install outside workspace"}
+            },
+            "clientId": "client-7"
+        });
+        let frames = native_question_frames(&[record], "s");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].method, "approval/request");
+        assert_eq!(
+            frames[0].payload["eventId"],
+            "d6a25810-6a0b-468d-bac2-79170142a018"
+        );
+        assert_eq!(frames[0].payload["clientId"], "client-7");
+        assert_eq!(frames[0].payload["callId"], "call_b5e9197e");
     }
 
     #[test]

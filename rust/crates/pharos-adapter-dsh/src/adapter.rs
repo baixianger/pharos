@@ -40,6 +40,9 @@ pub struct DshSessionAdapter {
     workspace_path: Option<String>,
     /// Native question/approval frames already surfaced to the web layer.
     seen_native: HashSet<String>,
+    /// dsh Web Gateway `$events` stream `clientId`, when a transport could
+    /// observe the opening `ready` frame. Never invented.
+    event_client_id: Option<String>,
 }
 
 impl DshSessionAdapter {
@@ -58,7 +61,26 @@ impl DshSessionAdapter {
             active_turns: HashMap::new(),
             workspace_path: Some(workspace.display().to_string()),
             seen_native: HashSet::new(),
+            event_client_id: None,
         })
+    }
+
+    /// Bind the `$events` stream generation id from a captured `ready` frame.
+    /// Returns true when the frame carried one.
+    pub fn observe_event_frame(&mut self, frame: &Value) -> bool {
+        match crate::history::ready_client_id(frame) {
+            Some(client_id) => {
+                self.event_client_id = Some(client_id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Explicit binding for transports that learn the id out-of-band (e.g. the
+    /// WebSocket `$events` ready frame). Never call with an invented id.
+    pub fn bind_event_client_id(&mut self, client_id: impl Into<String>) {
+        self.event_client_id = Some(client_id.into());
     }
 
     fn vendor_session(&self, session_id: &str) -> Result<String, AdapterError> {
@@ -308,30 +330,25 @@ impl SessionAdapter for DshSessionAdapter {
         request: &NativeQuestionRequest,
         reply: Value,
     ) -> Result<(), AdapterError> {
-        // The mapped reply is the provider answer body; dsh carries it as the
-        // `value` of a forwarded Remote event result.
-        let value = match reply.get("result") {
-            Some(result) => result.clone(),
-            None => reply,
-        };
         let event_id = request
             .payload
             .get("eventId")
             .cloned()
             .or_else(|| Some(request.native_id.clone()))
             .filter(|id| !id.is_null());
-        let client_id = request.payload.get("clientId").cloned();
+        let client_id = request
+            .payload
+            .get("clientId")
+            .cloned()
+            .or_else(|| self.event_client_id.clone().map(Value::String));
         let (Some(event_id), Some(client_id)) = (event_id, client_id) else {
             return Err(AdapterError::new(
                 "dsh question reply unavailable: the Host did not expose eventId/clientId \
-                 correlation for this request; refusing to fake delivery",
+                 correlation for this request (the authoritative clientId is the `$events` \
+                 ready frame); refusing to fake delivery",
             ));
         };
-        let body = json!({
-            "clientId": client_id,
-            "eventId": event_id,
-            "outcome": { "kind": "result", "value": value },
-        });
+        let body = dsh_event_result_body(&event_id, &client_id, &reply)?;
         self.transport.rpc("$events/result", body)?;
         Ok(())
     }
@@ -340,8 +357,54 @@ impl SessionAdapter for DshSessionAdapter {
         self.sessions.clear();
         self.active_turns.clear();
         self.seen_native.clear();
+        self.event_client_id = None;
         self.host.stop();
     }
+}
+
+/// Build the real dsh Web Gateway `$events/result` body (REPORT §4.7.5):
+///
+/// ```text
+/// {clientId, eventId, outcome:{kind:"result", value:{answers:[...]}}}
+/// {clientId, eventId, outcome:{kind:"rejected", error:{name, code}}}
+/// ```
+///
+/// The answer batch is the mapper's `{answers:[{id,selected,custom?}]}` (free
+/// text is the `custom` field); an approval reply carries its decision
+/// (`{outcome:"allowed-once"|"rejected"|"cancelled"}`) as the waterfall return
+/// value on the same channel. A `{cancelled:true}` body becomes a rejected
+/// outcome with the dsh `UserQuestionError` code, never a fake result.
+pub fn dsh_event_result_body(
+    event_id: &Value,
+    client_id: &Value,
+    reply: &Value,
+) -> Result<Value, AdapterError> {
+    let value = reply
+        .get("result")
+        .cloned()
+        .unwrap_or_else(|| reply.clone());
+    if value.get("error").is_some() {
+        return Err(AdapterError::new(format!(
+            "dsh mapper returned an unsupported reply: {value}"
+        )));
+    }
+    let outcome = if value.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        json!({
+            "kind": "rejected",
+            "error": {
+                "name": "UserQuestionError",
+                "code": "ASK_CANCELLED",
+                "message": "the user dismissed the question",
+            }
+        })
+    } else {
+        json!({ "kind": "result", "value": value })
+    };
+    Ok(json!({
+        "clientId": client_id,
+        "eventId": event_id,
+        "outcome": outcome,
+    }))
 }
 
 impl DeliveryWorker for DshSessionAdapter {
@@ -425,6 +488,39 @@ mod tests {
         let result = DeliveryDispatchResult::interrupted("d1", "turn_2", "aborted");
         assert_ne!(result.state, DeliveryState::Completed);
         assert_eq!(result.state, DeliveryState::Failed);
+    }
+
+    #[test]
+    fn event_result_body_matches_the_real_gateway_for_questions_and_approvals() {
+        // Question answer: value is the {answers:[{id,selected,custom?}]} batch.
+        let answered =
+            json!({"id": "e1", "result": {"answers": [{"id": "env", "selected": ["prod"]}]}});
+        let body =
+            dsh_event_result_body(&json!("e1"), &json!("client-7"), &answered).expect("body");
+        assert_eq!(body["clientId"], "client-7");
+        assert_eq!(body["eventId"], "e1");
+        assert_eq!(body["outcome"]["kind"], "result");
+        assert_eq!(body["outcome"]["value"]["answers"][0]["id"], "env");
+        assert_eq!(
+            body["outcome"]["value"]["answers"][0]["selected"][0],
+            "prod"
+        );
+
+        // Dismissed question: rejected envelope with the dsh error vocabulary.
+        let dismissed = json!({"cancelled": true});
+        let body =
+            dsh_event_result_body(&json!("e2"), &json!("client-7"), &dismissed).expect("body");
+        assert_eq!(body["outcome"]["kind"], "rejected");
+        assert_eq!(body["outcome"]["error"]["name"], "UserQuestionError");
+        assert_eq!(body["outcome"]["error"]["code"], "ASK_CANCELLED");
+
+        // Approval on the same channel carries the same correlation and the
+        // decision as the waterfall result value.
+        let approved = json!({"outcome": "allowed-once"});
+        let body =
+            dsh_event_result_body(&json!("e3"), &json!("client-7"), &approved).expect("body");
+        assert_eq!(body["outcome"]["kind"], "result");
+        assert_eq!(body["outcome"]["value"]["outcome"], "allowed-once");
     }
 
     #[test]
