@@ -651,11 +651,16 @@
   font-size: 12px;
 }
 
+/* Composer wrap: figma Input_Bottom drew B8 under the card; real dsh
+   InputBar.module.css .root pads `0 var(--dsh-composer-side-clearance) 8px`
+   in the docked seat. (Its 4px variant only applies when a StatsPills row is
+   mounted — Pharos has no such row.) The hero seat below keeps its own 32px
+   inset, so this rule is the docked default and the hero override follows. */
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer-wrap {
   position: relative;
   width: 100%;
   margin: 0 auto;
-  padding: 0 var(--dsh-composer-side-clearance) 4px;
+  padding: 0 var(--dsh-composer-side-clearance) 8px;
   background: transparent;
   box-sizing: border-box;
 }
