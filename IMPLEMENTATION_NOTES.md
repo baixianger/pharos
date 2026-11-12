@@ -1,3 +1,5 @@
+STATUS: A-DONE
+
 # Round-4 implementation notes — Pharos web dsh-style HITL
 
 > Path note: the brief asked for this file at
@@ -156,3 +158,97 @@ Full matrix + evidence in `PROVIDER_SUPPORT.md` (repo root).
    vendored crates offline; heavy builds prohibited). `cargo fmt --check` passes
    on every touched crate; JS is `node --check` clean; webui/WebCanvas copies
    are byte-identical.
+
+## Round-5 handoff (STEER 5 — E2E-blocking HITL gaps)
+
+Branch `rust/web-session-dshstyle`, base `c6f7fa8`. No history rewrite, no merge,
+no push. Commits (one per step):
+
+| Step | Commit | Subject |
+|---|---|---|
+| A1 | `c753899` | split questions into their own contract, store, events, endpoints |
+| A2 | `6584942` | Codex live sessions request approvals unless mode is yolo |
+| A3 | `45c86cc` | wire cursor-acp, claude, agy into the web session adapter roster |
+| A4 | `a8ceab5` | dsh eventId/clientId correlation + real `$events/result` body |
+| A5 | `cdb3e77` + `72e5521` | persist NativeRef on durable records + restart retry |
+
+A5 spans two commits: `cdb3e77` is the required persistence and `72e5521` is the
+retry path that consumes the persisted correlation (same step, no history
+rewrite).
+
+### Files touched (what to review on the mini)
+
+- `pharos-api/src/lib.rs` — `NativeRef`/`Provider`/`Transport`, `QuestionRequest`
+  /`Question`/`QuestionResponse`, `QuestionIntent`, `question.*` +
+  `approval.expired` events, question routes, `native` on `ApprovalRequest`; the
+  `accepted` outcome alias. `ApprovalKind::StructuredQuestionnaire` is retained
+  for v1 deserialization only.
+- `pharos-hitl/src/question_store.rs` (new) — durable question registry/store,
+  provider-timeout expiry, secret redaction, v1 questionnaire migration.
+- `pharos-hitl/src/provider_questions.rs` — mapper now emits `QuestionRequest`,
+  builds `NativeRef` from real frame shapes (forwarded dsh item, journal record,
+  Claude `control_request`), and maps replies back per provider.
+- `pharos-hitl/src/codex_hitl.rs` — `PendingCodexRequest::{Approval,Question}`.
+- `pharos-http/src/services/question.rs`, `questions.rs` (new) — question
+  service + `POST .../questions/{requestId}/resolve`, `.../interactions`,
+  `GET /api/v1/questions`; first-wins 409, expired 410, revert on dispatch.
+- `pharos-http/src/services/real_session.rs` — two-family pending map, question
+  events, real-channel question dispatch, NativeRef retry path.
+- `pharos-http/src/services/adapter_shims.rs`, `claude_adapter.rs` (new),
+  `real.rs` — `SessionAdapterChoice` roster and boxing.
+- `pharos-adapter-cursor/src/acp.rs` (new) — bidirectional `agent acp` adapter.
+- `pharos-adapter-dsh/src/{history,adapter}.rs` — correlation extraction and
+  `$events/result` body.
+- `adapter-codex/src/codex.rs` — `approvalPolicy` by mode.
+- `pharos-protocol/src/lib.rs` — additive `AdapterKind::Claude`.
+- `webui/` + `Sources/Pharos/Resources/WebCanvas/` (byte-identical) —
+  `transport.js` question state/events/endpoint, `dsh-stream.js` question card
+  for the new shape, `workspace.js` renders both families independently.
+
+### Verification done on this box (no heavy builds by rule)
+
+- `rustfmt --edition 2024` clean on every touched Rust file (syntax-parsed).
+- `node --check` clean on all three touched JS files.
+- `diff -rq webui Sources/Pharos/Resources/WebCanvas` clean.
+- `cargo metadata --offline` validates the manifests; a type-check was attempted
+  (`cargo check -p pharos-api --offline`) but the registry cache is incomplete
+  (`itoa` missing), so compile/clippy/test gates must run on the Mac mini.
+- Unit-shaped tests were added but not executed here: mapper (all providers +
+  real dsh/Claude frame shapes), question store (reopen/NativeRef/first-wins/
+  revert/timeout/secret/v1 migration), HTTP (both families pending, 409 replay,
+  500→revert, native exposure), real_session (question dispatch + NativeRef
+  retry), cursor ACP/Claude missing-binary and frame surfacing.
+
+### Remaining gaps (honest)
+
+1. **dsh `clientId`**: the authoritative source is the `$events` WebSocket
+   `ready` frame; the current HTTP-only transport cannot open it. Journal
+   record/context `clientId` is now extracted when present, and a transport can
+   bind the ready frame via `observe_event_frame`/`bind_event_client_id`; absent
+   that, the answer fails explicitly and the card stays retryable. This is the
+   one dsh live-gate blocker.
+2. **Live verification** of all providers is still pending on the mini; dsh
+   also needs the `$events` stream, Claude needs the CLI installed, Cursor ACP
+   envelopes beyond the documented payloads remain unverified (REPORT §5.1).
+3. **Codex pending approvals after a process restart**: the NativeRef retry path
+   rebuilds a request without the original tool input; Claude's `updatedInput`
+   echo therefore falls back to the stored ref (fine for Codex/dsh/ACP ids,
+   Claude question retry may need the full request payload persisted).
+4. **MCP typed form widgets** remain schema-mapped only (unchanged from round 4).
+5. No live E2E was started (supervisor task).
+
+### E2E entry points for the supervisor
+
+```
+pharos-web --data-dir <dir> --session-adapter dsh       # dsh Host (needs $events clientId)
+pharos-web --data-dir <dir> --session-adapter codex     # on-request approvals by default
+pharos-web --data-dir <dir> --session-adapter cursor-acp
+pharos-web --data-dir <dir> --session-adapter claude    # fails clearly while CLI is absent
+pharos-web --data-dir <dir> --session-adapter agy
+```
+
+Hydration: `GET /api/v1/sessions/{id}/interactions` → `{approvals, questions}`.
+Resolve: `POST .../approval` (approvals) vs
+`POST .../questions/{requestId}/resolve` (questions, body
+`{outcome:"accepted"|"skipped"|"cancelled"|"timedOut", answers, notes,
+clientRequestId}`).

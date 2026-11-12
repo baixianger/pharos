@@ -89,6 +89,27 @@ A = approvals, Q = questions. "no" cells are enforced by the mapper (flags are
 sanitized: e.g. Codex questions never gain `is_multi_select`, and only Codex
 questions keep `is_secret`).
 
+### Round-5 implementation status
+
+The web binary roster is `--session-adapter none|codex|dsh|cursor-acp|cursor|
+claude|agy`. A missing vendor binary is always a hard startup error (never a
+fake session). "live-verified" stays **no (mini)** for every provider until the
+supervisor runs E2E on the Mac mini.
+
+| Provider / transport | Questions | Approvals | Unit-tested | Live-verified |
+|---|---|---|---|---|
+| Codex app-server (JSON-RPC stdio) | yes: single/free/secret/batch | yes: accept/decline (`on-request` default) | yes | no (mini) |
+| dsh web Host (`$events/result`) | yes: single/multi/free/form | yes: allowed-once/reject/cancel | yes | no (mini; needs the `$events` `clientId`) |
+| Cursor ACP (`agent acp`) | yes: single/multi, option ids, skip/cancel | yes: permission option ids + create_plan | yes (mapper + transport seam) | no (mini) |
+| Cursor argv (`agent --print`) | no (transport has no channel) | no | yes (evidence) | n/a |
+| Claude Code (CLI control protocol) | yes: single/multi/free, comma-joined | yes: allow/deny `PermissionResult` | yes (wire shape + adapter seam) | no (mini; no `claude` CLI installed) |
+| Antigravity (agy ACP) | gated off (no captured question frame) | yes: `session/request_permission` | yes | no (mini) |
+| MCP elicitation | form/url mapped, no secrets | — | mapper only | no |
+| OpenCode | not wired (no adapter crate) | not wired | no | no |
+
+Question answers never go through `ApprovalDecision`; approvals and questions
+have separate stores, endpoints and event families and may be pending at once.
+
 ## Per-provider implementation
 
 ### Codex — `adapter-codex` (app-server JSON-RPC stdio) — **yes, unit-tested**

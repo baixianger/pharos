@@ -17,14 +17,17 @@ pub mod web_routes;
 pub mod ws;
 
 pub use approvals::{APPROVALS_ROUTE, ApprovalsQuery, list_approvals};
+pub use pharos_hitl::{migrate_legacy_questionnaire_approvals, migrate_legacy_questionnaire_files};
 pub use router::api_router;
 pub use services::{
     ApprovalService, ConfigModeOption, CreateSessionRequest, CreateThreadRequest, EventBus,
     EventSubscriber, ExtendedResolveApprovalResponse, FakeEventBus, FakeSessionService,
-    FakeThreadService, FileApprovalService, InMemoryApprovalService, PendingApprovalListResponse,
-    PendingApprovalView, RealOptions, RealServiceError, RealSessionService, RealThreadService,
-    ResolveApprovalDecisionRequest, ResolveApprovalResponse, SessionAdapterChoice,
-    SessionCapabilities, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
+    FakeThreadService, FileApprovalService, FileQuestionService, InMemoryApprovalService,
+    InMemoryQuestionService, PendingApprovalListResponse, PendingApprovalView,
+    QuestionListResponse, QuestionService, QuestionView, RealOptions, RealServiceError,
+    RealSessionService, RealThreadService, ResolveApprovalDecisionRequest, ResolveApprovalResponse,
+    ResolveQuestionRequest, ResolveQuestionResponse, SessionAdapterChoice, SessionCapabilities,
+    SessionConfigPatch, SessionConfigView, SessionInteractionsResponse, SessionLifecycleResponse,
     SessionService, ThreadService, build_real_app_state,
 };
 pub use state::AppState;

@@ -198,7 +198,7 @@ fn open_question_store(data_dir: &Path) -> Result<FileQuestionService, String> {
     // One-shot migration from the pre-split `StructuredQuestionnaire` approval
     // records. Idempotent; never invents a native frame (migrated records are
     // marked unanswerable).
-    match pharos_hitl::migrate_legacy_questionnaire_files(
+    match pharos_http::migrate_legacy_questionnaire_files(
         data_dir.join(PENDING_APPROVALS_FILE),
         &store_path,
     ) {
