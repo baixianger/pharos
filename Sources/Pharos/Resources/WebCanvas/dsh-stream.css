@@ -228,10 +228,11 @@
   --dsh-radius-lg: 16px;
   --dsh-radius-xl: 20px;
   --dsh-composer-surface: #fff;
-  --dsh-composer-shadow: 0 0 0 0.5px #00000014, 0 8px 28px #0000000f;
-  --dsh-send-fill: #0f1115;
+  --dsh-composer-shadow: 0 0 0 0.5px rgba(0,0,0,0.1), 0 4px 16px rgba(0,0,0,0.03), 0 0 24px rgba(0,0,0,0.03);
+  --dsh-send-fill: #4176e6;
   --dsh-send-ink: #fff;
-  --dsh-chip-bg: #f3f4f6;
+  --dsh-chip-bg: #f5f6f7;
+  --dsh-composer-radius: 28px;
   --dsh-code-font: ui-monospace, SFMono-Regular, Menlo, monospace;
   background: var(--dsh-base);
   color: var(--dsh-ink);
@@ -253,12 +254,16 @@
   --dsh-accent: #7aaaff;
   --dsh-warn-fill: #27241f;
   --dsh-composer-surface: #1c1c1e;
-  --dsh-composer-shadow: 0 0 0 0.5px #ffffff14, 0 8px 28px #00000066;
-  --dsh-send-fill: #f9fafb;
+  --dsh-composer-shadow: 0 0 0 0.5px rgba(255,255,255,0.12), 0 4px 16px rgba(0,0,0,0.35), 0 0 24px rgba(0,0,0,0.25);
+  --dsh-send-fill: #7aaaff;
   --dsh-send-ink: #151517;
   --dsh-chip-bg: #2c2c2e;
+  --dsh-composer-radius: 28px;
 }
 
+#grok-ui-mockup .gb-chat.dsh-session-pane #session-stream #stream-container {
+  width: min(774px, calc(100% - 32px));
+}
 #grok-ui-mockup .gb-chat.dsh-session-pane #session-stream {
   flex: 1;
   background: transparent;
@@ -268,7 +273,7 @@
 }
 
 #grok-ui-mockup .gb-chat.dsh-session-pane #dsh-composer-dock {
-  width: min(748px, calc(100% - 32px));
+  width: min(774px, calc(100% - 32px));
   margin: 0 auto 8px;
   background: transparent;
   color: var(--dsh-ink);
@@ -313,7 +318,7 @@
 
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer-wrap {
   position: relative;
-  width: min(748px, calc(100% - 32px));
+  width: min(774px, calc(100% - 32px));
   margin: 0 auto;
   padding: 0 0 20px;
   background: transparent;
@@ -356,8 +361,8 @@
   gap: 6px 8px;
   height: auto;
   min-height: 0;
-  padding: 12px 14px 10px;
-  border-radius: var(--dsh-radius-xl);
+  padding: 8px 14px 10px;
+  border-radius: var(--dsh-composer-radius);
   border: 0;
   background: var(--dsh-composer-surface);
   box-shadow: var(--dsh-composer-shadow);
@@ -368,8 +373,8 @@
   height: auto;
   min-height: 24px;
   max-height: 220px;
-  padding: 2px 4px 8px;
-  font: 400 15px/22px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  padding: 4px 14px 8px;
+  font: 400 14px/24px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   color: var(--dsh-ink);
   background: transparent;
   overflow-y: auto;
@@ -389,18 +394,22 @@
   justify-self: end;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .gb-icon {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  color: var(--dsh-secondary);
-  background: transparent;
+  color: var(--dsh-ink);
+  background: var(--dsh-chip-bg);
   flex: none;
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .gb-icon:hover {
   background: var(--dsh-chip-bg);
   color: var(--dsh-ink);
+  filter: brightness(0.97);
 }
-#grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-send {
+#grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-send,
+#grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-stop {
+  width: 34px;
+  height: 34px;
   background: var(--dsh-send-fill);
   color: var(--dsh-send-ink);
 }
@@ -413,10 +422,6 @@
   opacity: 0.35;
   filter: none;
   cursor: default;
-}
-#grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-stop {
-  background: var(--dsh-send-fill);
-  color: var(--dsh-send-ink);
 }
 #grok-ui-mockup .gb-chat.dsh-session-pane .gb-composer .dsh-composer-stop:hover {
   background: var(--dsh-send-fill);
