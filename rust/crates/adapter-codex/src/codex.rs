@@ -212,6 +212,19 @@ fn extract_vendor_error(error: &Value) -> Option<String> {
     Some(error.to_string())
 }
 
+/// Approval policy for a session mode.
+///
+/// `"yolo"` (or its `danger-full-access` alias) opts out of interactive
+/// approvals; every other mode (including `None`/`safe`) must keep
+/// `on-request` so Codex app-server still surfaces permission and question
+/// frames for the web HITL cards.
+pub fn approval_policy_for_mode(mode: Option<&str>) -> &'static str {
+    match mode.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("yolo") | Some("danger-full-access") => "never",
+        _ => "on-request",
+    }
+}
+
 impl SessionAdapter for CodexSessionAdapter {
     fn kind(&self) -> AdapterKind {
         AdapterKind::Codex
@@ -235,10 +248,12 @@ impl SessionAdapter for CodexSessionAdapter {
         &mut self,
         request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError> {
-        // Product-path / delivery worker default: never block on approvals.
-        // Mode `"yolo"` and non-yolo both map to never for now; safe/on-request
-        // can land once S2 wires HITL approvals through this adapter.
-        let approval_policy = "never";
+        // Live web/HITL sessions must not suppress permission frames: Codex
+        // only emits `item/*/requestApproval` when the policy is `on-request`
+        // (a global `approval_policy = "never"` would starve the approval card).
+        // `yolo` is the explicit opt-out; everything else asks first.
+        // The user's global ~/.codex/config.toml is never rewritten.
+        let approval_policy = approval_policy_for_mode(request.mode.as_deref());
         let mut params = json!({
             "cwd": request.workspace_path,
             "approvalPolicy": approval_policy,
@@ -592,4 +607,52 @@ pub fn run_jsonl_daemon_proxy_bridge() -> Result<(), String> {
 /// Convenience: msg-test data directory root for live evidence.
 pub fn msg_test_root() -> PathBuf {
     crate::resolve::home_dir().join("personal/pharos-msg-test")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{CodexTransport, RecordedAppServer};
+
+    fn adapter() -> CodexSessionAdapter {
+        let server =
+            RecordedAppServer::new().respond("thread/start", json!({"thread": {"id": "thr-1"}}));
+        CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
+    }
+
+    fn started_params(mode: Option<&str>) -> Value {
+        let mut adapter = adapter();
+        adapter
+            .start_session(StartSessionRequest {
+                workspace_path: "/tmp/pharos-codex-policy".into(),
+                model: None,
+                mode: mode.map(str::to_owned),
+            })
+            .expect("thread/start");
+        let transport = adapter.transport();
+        let recorded = transport
+            .as_recorded()
+            .expect("recorded transport")
+            .request_for("thread/start")
+            .expect("thread/start request");
+        recorded.params.clone()
+    }
+
+    #[test]
+    fn live_web_sessions_request_approvals_unless_yolo() {
+        // Default / safe must keep on-request so HITL frames are emitted.
+        for mode in [None, Some("safe"), Some("ask"), Some("default")] {
+            assert_eq!(
+                started_params(mode)["approvalPolicy"],
+                "on-request",
+                "mode {mode:?} must not suppress approvals"
+            );
+        }
+        // Only the explicit yolo opt-out maps to never.
+        for mode in [Some("yolo"), Some("YOLO")] {
+            assert_eq!(started_params(mode)["approvalPolicy"], "never");
+        }
+        assert_eq!(approval_policy_for_mode(None), "on-request");
+        assert_eq!(approval_policy_for_mode(Some("yolo")), "never");
+    }
 }

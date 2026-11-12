@@ -99,8 +99,10 @@ questions keep `is_secret`).
 - `StdioAppServer::answer_server_request` no longer auto-accepts: question and
   approval frames are deferred (`take_native_question_frames`) and written back
   (`write_native_reply`) on the real pipe. `CodexHitlClient` reuses the same
-  mapper. Live web sessions still start with `approvalPolicy = "never"`
-  (pre-existing); question frames are unaffected.
+  mapper. `start_session` now sends `approvalPolicy = "on-request"` for every
+  mode except the explicit `yolo` opt-out (previously hardcoded `never`, which
+  suppressed permission frames). The user's global `~/.codex/config.toml` is
+  never modified; HITL isolation uses CODEX_HOME / `-c` overrides.
 - Tests: `pharos-hitl::provider_questions::codex_*`, `..._secret_*`,
   `codex_hitl` glue.
 
@@ -173,9 +175,9 @@ questions keep `is_secret`).
    for providers that accept the mapped accept/deny reply, but there is no typed
    `Amendment` in the decision yet.
 4. **Live verification**: dsh answers depend on the Host exposing `clientId`;
-   Codex web approval frames need `approvalPolicy = on-request`; Cursor ACP /
-   Claude need adapter crates wired into the web binary. All are unit-tested at
-   the mapper/transport seam.
+   Codex web approval frames now default to `approvalPolicy = on-request`
+   (unit-tested); Cursor ACP / Claude / agy adapters are wired into the web
+   binary (unit-tested at the mapper/transport seam; live gate still on mini).
 5. **Form field types** (MCP bool/number/enum/array) are represented via schema
    enums/arrays textually; no dedicated typed form widgets yet.
 

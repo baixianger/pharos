@@ -6,8 +6,8 @@
 //! - 45 minutes without resolve → [`HitlState::Failed`]
 //!
 //! Live Codex approvals use a **deferred** stdio client (does not auto-accept).
-//! Interface issue: `pharos-codex-adapter` stdio transport currently auto-accepts
-//! server approval requests and hardcodes `approvalPolicy=never` — see handoff.
+//! Web sessions default to `approvalPolicy=on-request` (only explicit `yolo`
+//! suppresses frames) so the web approval/question cards receive real requests.
 
 mod approval_store;
 mod channel;
