@@ -10,7 +10,7 @@ Phase D Swift client cutover onto the S4 Rust HTTP/WS API
   `http://127.0.0.1:<port>/api/v1/...` and `/api/v1/events`.
 - **Feature flag** `PHAROS_CLIENT_BACKEND` = `rust-api` (**default**) |
   `desktop-mesh` (legacy `DesktopPharosClientService` retained; not deleted).
-  Base URL: `PHAROS_API_BASE_URL` (default `http://127.0.0.1:8787`).
+  Base URL: `PHAROS_API_BASE_URL` (default `http://127.0.0.1:18790`).
 - **WebKit** (`PharosWebCanvasView`) loads daemon-served UI when on rust-api path.
 - **WebCanvas** `dsh-stream.js`: product `resolveApproval` / history via **fetch**;
   `pharosBridge` kept only as legacy shim.
@@ -55,7 +55,7 @@ PHAROS_SMOKE_BASE_URL=http://127.0.0.1:18787 \
 |---|---|
 | `PHAROS_CLIENT_BACKEND` | `rust-api` (default) or `desktop-mesh` |
 | `pharos.clientBackend` | UserDefaults same values |
-| `PHAROS_API_BASE_URL` | S4 base URL (default `http://127.0.0.1:8787`) |
+| `PHAROS_API_BASE_URL` | S4 base URL (default `http://127.0.0.1:18790`) |
 
 ## PASS / PARTIAL / NOT-TESTED
 

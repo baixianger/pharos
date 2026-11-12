@@ -50,7 +50,7 @@ final class ArchitectureBoundaryClientKitTests: XCTestCase {
         )
         let client = HttpPharosClientService(
             configuration: PharosAPIConfiguration(
-                baseURL: URL(string: "http://127.0.0.1:8787")!,
+                baseURL: URL(string: "http://127.0.0.1:18790")!,
                 backendKind: .rustAPI
             )
         )

@@ -985,12 +985,12 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
         let guidance = PharosBackendDiagnostics.guidance(baseURL: baseURL, probe: probe)
         let text = guidance ?? ""
         XCTAssertTrue(text.contains(baseURL.absoluteString), text)
-        XCTAssertTrue(text.contains("8787"), text)
+        XCTAssertTrue(text.contains("18790"), text)
         XCTAssertTrue(text.contains("PHAROS_API_BASE_URL"), text)
     }
 
     func testBackendDiagnosticsGuidance() {
-        let url = URL(string: "http://127.0.0.1:8787")!
+        let url = URL(string: "http://127.0.0.1:18790")!
 
         // Another local app on the default port.
         let wrongService = BackendHealthProbe.reachable(
@@ -998,7 +998,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
         )
         let wrongText = PharosBackendDiagnostics.guidance(baseURL: url, probe: wrongService) ?? ""
         XCTAssertTrue(wrongText.contains("linked-demo"), wrongText)
-        XCTAssertTrue(wrongText.contains("8787"), wrongText)
+        XCTAssertTrue(wrongText.contains("18790"), wrongText)
         XCTAssertTrue(wrongText.contains("PHAROS_API_BASE_URL"), wrongText)
         XCTAssertTrue(wrongText.contains(url.absoluteString), wrongText)
 

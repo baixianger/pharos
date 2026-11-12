@@ -10,7 +10,7 @@ can build without the broken tip Mesh stack. Reconcile or keep as needed.
 |---|---|---|
 | Env `PHAROS_CLIENT_BACKEND` | `rust-api` \| `desktop-mesh` | `rust-api` |
 | UserDefaults `pharos.clientBackend` | same | (unset → rust-api) |
-| Env `PHAROS_API_BASE_URL` | URL | `http://127.0.0.1:8787` |
+| Env `PHAROS_API_BASE_URL` | URL | `http://127.0.0.1:18790` |
 | UserDefaults `pharos.apiBaseURL` | URL string | same default |
 
 Composition: `Sources/Pharos/ContentView.swift` (wiring-local touch) selects

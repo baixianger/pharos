@@ -41,7 +41,7 @@ Plus `[workspace.dependencies]` entries: `pharos-http`, `pharos-web`, `axum`,
 
 | Var | Purpose |
 |---|---|
-| `PHAROS_WEB_ADDR` | Listen socket (default `127.0.0.1:8787`) |
+| `PHAROS_WEB_ADDR` | Listen socket (default `127.0.0.1:18790`) |
 | `PHAROS_WEBUI_DIR` | Absolute/relative path to static `webui/` |
 
 Package the repo-root `webui/` directory next to the daemon (schema path

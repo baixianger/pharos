@@ -278,7 +278,7 @@ private struct MachinesSettingsTab: View {
                         Text(PharosClientBackend.configuration.baseURL.absoluteString)
                             .font(.system(.body, design: .monospaced))
                             .textSelection(.enabled)
-                        HelpBadge(text: "Port 8787 is a shared local default and may belong to another app. Set `PHAROS_API_BASE_URL` to reach a different `pharos-web` instance.")
+                        HelpBadge(text: "The default Pharos API is http://127.0.0.1:18790. Set `PHAROS_API_BASE_URL` to reach a different `pharos-web` instance.")
                     }
                 }
                 LabeledContent("Client backend") {
@@ -313,7 +313,7 @@ private struct MachinesSettingsTab: View {
     }
 
     /// Probe the configured endpoint and report either the honest reachable
-    /// service identity or the actionable guidance (wrong app on port 8787,
+    /// service identity or the actionable guidance (wrong app on the configured port,
     /// unreachable, unhealthy, contract mismatch).
     @MainActor
     private func checkBackend() async {

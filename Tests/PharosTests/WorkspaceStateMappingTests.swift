@@ -199,7 +199,7 @@ final class WorkspaceStateMappingTests: XCTestCase {
     // MARK: - Backend health guidance
 
     func testBackgroundErrorPrefersWrongServiceGuidance() {
-        let baseURL = URL(string: "http://127.0.0.1:8787")!
+        let baseURL = URL(string: "http://127.0.0.1:18790")!
         let message = WorkspaceWebState.backgroundError(
             PharosClientError.connectionFailed("Could not connect to the server."),
             baseURL: baseURL,
@@ -207,26 +207,26 @@ final class WorkspaceStateMappingTests: XCTestCase {
                 BackendHealth(ok: true, contractsVersion: "0.1.0", service: "linked-demo")
             )
         )
-        XCTAssertTrue(message.contains("http://127.0.0.1:8787"), "the tried URL is named")
+        XCTAssertTrue(message.contains("http://127.0.0.1:18790"), "the tried URL is named")
         XCTAssertTrue(message.contains("linked-demo"), "the wrong service is named")
         XCTAssertTrue(message.contains("not Pharos"), "the diagnosis is explicit")
         XCTAssertTrue(message.contains("PHAROS_API_BASE_URL"), "the override is suggested")
     }
 
     func testBackgroundErrorNamesUnreachableEndpointAndOverride() {
-        let baseURL = URL(string: "http://127.0.0.1:8787")!
+        let baseURL = URL(string: "http://127.0.0.1:18790")!
         let message = WorkspaceWebState.backgroundError(
             PharosClientError.connectionFailed("Could not connect to the server."),
             baseURL: baseURL,
             probe: .unreachable(reason: "Connection refused")
         )
         XCTAssertTrue(message.contains("No Pharos backend answered"))
-        XCTAssertTrue(message.contains("http://127.0.0.1:8787"))
+        XCTAssertTrue(message.contains("http://127.0.0.1:18790"))
         XCTAssertTrue(message.contains("PHAROS_API_BASE_URL"))
     }
 
     func testBackgroundErrorFallsBackToThePlainErrorWhenTheBackendIsHealthy() {
-        let baseURL = URL(string: "http://127.0.0.1:8787")!
+        let baseURL = URL(string: "http://127.0.0.1:18790")!
         let message = WorkspaceWebState.backgroundError(
             PharosClientError.connectionFailed("Could not connect to the server."),
             baseURL: baseURL,

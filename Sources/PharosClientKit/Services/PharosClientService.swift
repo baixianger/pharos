@@ -107,17 +107,16 @@ public enum BackendHealthProbe: Sendable, Equatable {
 }
 
 /// Optional capability: report whether the configured API endpoint is a healthy
-/// Pharos backend (used for the default-port-8787 wrong-service diagnosis).
+/// Pharos backend (used for the wrong-service diagnosis when another app answers at the configured URL).
 public protocol BackendHealthReporting: Sendable {
     func probeBackend() async -> BackendHealthProbe
 }
 
 /// Pure guidance for a failed/suspicious backend probe.
 ///
-/// Mainstream local setups collide on the default API port (`8787` is also used
-/// by other local apps); this helper turns a probe into an actionable message
-/// naming the URL that was tried, what answered there (if anything), and the
-/// `PHAROS_API_BASE_URL` override.
+/// Turns a probe into an actionable message naming the URL that was tried,
+/// what answered there (if anything), and the `PHAROS_API_BASE_URL` override.
+/// The Pharos API default is `http://127.0.0.1:18790`.
 public enum PharosBackendDiagnostics {
     /// `nil` only when the endpoint is reachable, healthy, a Pharos service and
     /// speaking the contracts version this client was built against.
@@ -126,13 +125,13 @@ public enum PharosBackendDiagnostics {
         let override = "PHAROS_API_BASE_URL"
         switch probe {
         case .unreachable(let reason):
-            return "No Pharos backend answered at \(url) (\(reason)). The default port 8787 can belong to another local app; start pharos-web on this address or set \(override) to the backend's URL."
+            return "No Pharos backend answered at \(url) (\(reason)). The default Pharos API is http://127.0.0.1:18790; start pharos-web on this address or set \(override) to the backend's URL."
         case .reachable(let health):
             guard health.ok else {
                 return "The service at \(url) (\(health.service)) reports an unhealthy Pharos backend (ok=false, contracts \(health.contractsVersion)). Check the backend logs, or set \(override) if this is not the instance you meant."
             }
             guard health.service.hasPrefix("pharos") else {
-                return "The endpoint at \(url) reports itself as \"\(health.service)\", not Pharos. The default port 8787 can belong to another local app; set \(override) to the pharos-web address."
+                return "The endpoint at \(url) reports itself as \"\(health.service)\", not Pharos. Set \(override) to the pharos-web address (default http://127.0.0.1:18790)."
             }
             guard health.contractsVersion == PharosAPIConfiguration.contractsVersion else {
                 return "The Pharos backend at \(url) (\(health.service)) speaks contracts \(health.contractsVersion); this client expects \(PharosAPIConfiguration.contractsVersion). Update the client/backend or set \(override) to a matching backend."

@@ -27,8 +27,8 @@ use tracing_subscriber::EnvFilter;
     about = "Pharos S4 web server (HTTP/WS + static UI)"
 )]
 struct Args {
-    /// Listen address (default 127.0.0.1:8787). Non-loopback binds require a token.
-    #[arg(long, env = "PHAROS_WEB_ADDR", default_value = "127.0.0.1:8787")]
+    /// Listen address (default 127.0.0.1:18790). Non-loopback binds require a token.
+    #[arg(long, env = "PHAROS_WEB_ADDR", default_value = "127.0.0.1:18790")]
     addr: SocketAddr,
 
     /// Static Web UI root (copy of WebCanvas). Overrides PHAROS_WEBUI_DIR.

@@ -490,14 +490,14 @@ mod tests {
 
     #[test]
     fn validate_bind_allows_loopback_without_token() {
-        assert!(validate_bind(addr("127.0.0.1:8787"), None).is_ok());
+        assert!(validate_bind(addr("127.0.0.1:18790"), None).is_ok());
         assert!(validate_bind(addr("127.0.0.5:1"), None).is_ok());
-        assert!(validate_bind(addr("[::1]:8787"), None).is_ok());
+        assert!(validate_bind(addr("[::1]:18790"), None).is_ok());
     }
 
     #[test]
     fn validate_bind_rejects_public_binds_without_token() {
-        for raw in ["0.0.0.0:8787", "[::]:8787", "192.168.1.20:8787"] {
+        for raw in ["0.0.0.0:18790", "[::]:18790", "192.168.1.20:18790"] {
             assert!(
                 validate_bind(addr(raw), None).is_err(),
                 "{raw} must be refused without a token"
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn validate_bind_allows_public_bind_with_token() {
         let token = AuthToken::new("tok").expect("token");
-        for raw in ["0.0.0.0:8787", "[::]:8787", "192.168.1.20:8787"] {
+        for raw in ["0.0.0.0:18790", "[::]:18790", "192.168.1.20:18790"] {
             assert!(
                 validate_bind(addr(raw), Some(&token)).is_ok(),
                 "{raw} must be allowed with a token"
