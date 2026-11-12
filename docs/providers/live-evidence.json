@@ -25,11 +25,14 @@
       "captureDate": null,
       "captureEvidence": null,
       "knownCliVersion": "0.167.0",
-      "liveCliVersion": null,
-      "liveDate": null,
-      "liveEvidence": null,
-      "liveKinds": [],
-      "liveVerified": false
+      "liveCliVersion": "0.167.0",
+      "liveDate": "2026-11-12",
+      "liveEvidence": "/Users/baixianger/personal/pharos-msg-test/provider-live-regression/2026-11-12/codex/evidence.json",
+      "liveKinds": [
+        "approval-request",
+        "question-single"
+      ],
+      "liveVerified": true
     },
     "cursor": {
       "captureDate": null,
@@ -60,7 +63,11 @@
       "liveEvidence": "/Users/baixianger/personal/pharos-msg-test/provider-live-regression/2026-11-12/dsh/evidence.json",
       "liveKinds": [
         "approval-request",
-        "question-single"
+        "question-single",
+        "question-multi",
+        "question-free",
+        "todo",
+        "goal"
       ],
       "liveVerified": true
     },
