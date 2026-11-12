@@ -1,6 +1,6 @@
 //! Cold-safe DSH journal → turn outcomes (Swift `DshSessionHistoryReader` subset).
 
-use pharos_api::NativeQuestionRequest;
+use pharos_api::{NativeQuestionRequest, SessionGoal, SessionTodo, TodoStatus};
 use pharos_codex_adapter::{TurnOutcome, TurnStatus};
 use serde_json::Value;
 
@@ -149,6 +149,124 @@ fn append_content_item(out: &mut String, item: &Value) {
             }
         }
         _ => {}
+    }
+}
+
+/// Todo-list or goal update parsed from a dsh `$events` / journal record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgressDelta {
+    Todos(Vec<SessionTodo>),
+    Goal(SessionGoal),
+}
+
+/// Pull a `todo/write` or `goal/change` out of a mux waterfall, a journal
+/// record, or a raw golden frame. Returns `None` for HITL / turn events.
+pub fn progress_delta(value: &Value) -> Option<ProgressDelta> {
+    if let Some(todos) = find_todos(value) {
+        return Some(ProgressDelta::Todos(todos));
+    }
+    if let Some(goal) = find_goal(value) {
+        return Some(ProgressDelta::Goal(goal));
+    }
+    None
+}
+
+fn event_kind(value: &Value) -> Option<&str> {
+    value
+        .get("event")
+        .and_then(|event| event.get("type"))
+        .and_then(Value::as_str)
+        .or_else(|| value.get("type").and_then(Value::as_str))
+        .or_else(|| value.get("event").and_then(Value::as_str))
+}
+
+fn find_todos(value: &Value) -> Option<Vec<SessionTodo>> {
+    walk_for(value, |node| {
+        if event_kind(node) != Some("todo/write") {
+            return None;
+        }
+        let data = node
+            .get("event")
+            .and_then(|event| event.get("data"))
+            .or_else(|| node.get("data"))
+            .unwrap_or(node);
+        parse_todos_array(data.get("todos")?)
+    })
+}
+
+fn find_goal(value: &Value) -> Option<SessionGoal> {
+    walk_for(value, |node| {
+        if event_kind(node) != Some("goal/change") {
+            return None;
+        }
+        let data = node
+            .get("event")
+            .and_then(|event| event.get("data"))
+            .or_else(|| node.get("data"))
+            .unwrap_or(node);
+        let goal = data.get("goal").unwrap_or(data);
+        let objective = goal
+            .get("objective")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())?;
+        let status = goal
+            .get("phase")
+            .or_else(|| goal.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("active");
+        Some(SessionGoal {
+            objective: objective.to_owned(),
+            status: status.to_owned(),
+        })
+    })
+}
+
+fn walk_for<T>(value: &Value, visit: impl Fn(&Value) -> Option<T> + Copy) -> Option<T> {
+    if let Some(found) = visit(value) {
+        return Some(found);
+    }
+    match value {
+        Value::Object(map) => map.values().find_map(|child| walk_for(child, visit)),
+        Value::Array(items) => items.iter().find_map(|child| walk_for(child, visit)),
+        _ => None,
+    }
+}
+
+fn parse_todos_array(value: &Value) -> Option<Vec<SessionTodo>> {
+    let items = value.as_array()?;
+    let todos = items
+        .iter()
+        .filter_map(|item| {
+            let text = item
+                .get("text")
+                .or_else(|| item.get("content"))
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())?;
+            let status = parse_todo_status(
+                item.get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pending"),
+            );
+            let priority = item
+                .get("priority")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Some(SessionTodo {
+                text: text.to_owned(),
+                status,
+                priority,
+            })
+        })
+        .collect::<Vec<_>>();
+    if todos.is_empty() { None } else { Some(todos) }
+}
+
+fn parse_todo_status(raw: &str) -> TodoStatus {
+    match raw {
+        "pending" => TodoStatus::Pending,
+        "inProgress" | "in_progress" => TodoStatus::InProgress,
+        "completed" => TodoStatus::Completed,
+        _ => TodoStatus::Unknown,
     }
 }
 
@@ -487,5 +605,73 @@ mod native_tests {
     fn turn_records_are_not_native_frames() {
         let records = vec![json!({"type": "event", "event": {"type": "turn/end", "data": {}}})];
         assert!(native_question_frames(&records, "s").is_empty());
+    }
+
+    #[test]
+    fn todo_write_golden_parses_statuses() {
+        let record = json!({
+            "type": "event",
+            "event": {
+                "type": "todo/write",
+                "seq": 85,
+                "data": {
+                    "todos": [
+                        {"content": "Ask the user", "status": "completed"},
+                        {"content": "Install a copy", "status": "in_progress"},
+                        {"content": "Verify", "status": "pending"}
+                    ]
+                }
+            }
+        });
+        match progress_delta(&record) {
+            Some(ProgressDelta::Todos(todos)) => {
+                assert_eq!(todos.len(), 3);
+                assert_eq!(todos[0].text, "Ask the user");
+                assert_eq!(todos[0].status, TodoStatus::Completed);
+                assert_eq!(todos[1].status, TodoStatus::InProgress);
+                assert_eq!(todos[2].status, TodoStatus::Pending);
+            }
+            other => panic!("expected todos, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn goal_change_golden_parses_objective() {
+        let record = json!({
+            "type": "event",
+            "event": {
+                "type": "goal/change",
+                "data": {
+                    "operation": "create",
+                    "goal": {
+                        "objective": "Land the live E2E",
+                        "phase": "active"
+                    }
+                }
+            }
+        });
+        match progress_delta(&record) {
+            Some(ProgressDelta::Goal(goal)) => {
+                assert_eq!(goal.objective, "Land the live E2E");
+                assert_eq!(goal.status, "active");
+            }
+            other => panic!("expected goal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn waterfall_wrapped_todo_is_found() {
+        let value = json!({
+            "type": "event",
+            "event": {
+                "type": "todo/write",
+                "data": {"todos": [{"text": "One", "status": "pending"}]}
+            }
+        });
+        assert!(matches!(
+            progress_delta(&value),
+            Some(ProgressDelta::Todos(_))
+        ));
+        assert!(progress_delta(&json!({"type":"event","event":{"type":"turn/end"}})).is_none());
     }
 }

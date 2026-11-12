@@ -77,8 +77,10 @@ pub fn open_frame(stream_id: &str) -> Value {
 
 /// Parse one server text frame from the mux.
 ///
-/// Returns `None` for frames that are not HITL-relevant (`emit`, chunks,
-/// snapshots) and for items belonging to a different stream. A `ready` frame
+/// Returns `None` for frames that are not session-relevant (chunks,
+/// snapshots) and for items belonging to a different stream. `emit` and
+/// journal-shaped `event` items are forwarded so todo/goal activity is not
+/// dropped. A `ready` frame
 /// without a non-empty `clientId` yields `None` — the adapter never invents an
 /// id.
 pub fn classify_mux_message(raw: &str, stream_id: &str) -> Option<MuxEvent> {
@@ -105,13 +107,18 @@ pub fn classify_mux_message(raw: &str, stream_id: &str) -> Option<MuxEvent> {
                 "waterfall" => Some(MuxEvent::Waterfall {
                     value: value.clone(),
                 }),
+                // Journal-shaped activity (`todo/write`, `goal/change`) and
+                // `emit` (`goal/activation-changed`) used to be dropped here,
+                // so the live suite could never bless todo/goal from `$events`.
+                "event" | "emit" => Some(MuxEvent::Waterfall {
+                    value: value.clone(),
+                }),
                 "cancel" => event_id(value).map(|event_id| MuxEvent::Cancel { event_id }),
                 "error" => Some(MuxEvent::StreamError {
                     message: error_message(value),
                 }),
                 "end" => Some(MuxEvent::StreamEnd),
-                // `emit` and every other forwarded event type is irrelevant for
-                // HITL; ignore it rather than guessing at a meaning.
+                // Other forwarded types (keep-alives, etc.) stay ignored.
                 _ => None,
             }
         }
@@ -397,12 +404,20 @@ mod tests {
     }
 
     #[test]
-    fn foreign_streams_and_emit_frames_are_ignored() {
+    fn foreign_streams_are_ignored_but_event_and_emit_are_forwarded() {
         let other_stream =
             r#"{"type":"item","streamId":"other","value":{"type":"ready","clientId":"nope"}}"#;
         assert!(classify_mux_message(other_stream, "ours").is_none());
-        let emit = r#"{"type":"item","streamId":"ours","value":{"type":"emit","event":"x"}}"#;
-        assert!(classify_mux_message(emit, "ours").is_none());
+        let emit = r#"{"type":"item","streamId":"ours","value":{"type":"emit","event":"goal/activation-changed"}}"#;
+        assert!(matches!(
+            classify_mux_message(emit, "ours"),
+            Some(MuxEvent::Waterfall { .. })
+        ));
+        let todo = r#"{"type":"item","streamId":"ours","value":{"type":"event","event":{"type":"todo/write","data":{"todos":[]}}}}"#;
+        assert!(matches!(
+            classify_mux_message(todo, "ours"),
+            Some(MuxEvent::Waterfall { .. })
+        ));
         assert!(classify_mux_message("not json", "ours").is_none());
     }
 }

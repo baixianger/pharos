@@ -26,13 +26,22 @@
 #                                 Copenhagen date explicitly so evidence is unambiguous)
 #   PHAROS_LIVE_ALLOW_VERSION_BUMP=1  accept a detected CLI bump for this run (still reported,
 #                                 never silently recorded)
+#   PHAROS_CODEX_HOME             isolated CODEX_HOME for the product path (default $outdir/codex-home)
+#   PHAROS_CURSOR_AGENT_EXECUTABLE  cursor-agent binary or stdio wrapper (box ACP fallback)
+#   PHAROS_LIVE_FORCE_AGY=1       retry agy even when the suite would skip it for quota
 #   --no-update                   run and report but do not write the sidecar / re-bless the doc
 #   --keep                        keep the scratch server data dirs (logs/evidence are always kept)
 #
 # Notes:
 # - Codex approval evidence reuses the existing `codex_hitl_live` gate
 #   (PHAROS_RUST_SESSION_HITL_LIVE=1); it does not fork a conflicting gate.
-# - Cursor argv has no request/reply channel and is skipped by design.
+# - Cursor argv has no request/reply channel and is skipped by design; cursor-acp
+#   is induced through pharos-web. On the Mac mini, cursor-agent may be blocked
+#   by a locked login keychain — set PHAROS_CURSOR_AGENT_EXECUTABLE to a stdio
+#   wrapper that talks to a signed-in box `cursor-agent acp` (never unlock the
+#   mini keychain).
+# - Agy is skipped while its Individual quota is exhausted (noted 2026-11-12);
+#   set PHAROS_LIVE_FORCE_AGY=1 to retry. This is not treated as a code bug.
 # - Antigravity question elicitation is gated off until a real frame is captured;
 #   only its permission approval is induced.
 # - Never prints secrets; secret answers use a dummy value and the provider reply
@@ -236,6 +245,24 @@ drive_provider_via_pharos() {
       fi
       pid=$!
       ;;
+    codex)
+      mkdir -p "$outdir/codex-home"
+      PHAROS_CODEX_HOME="${PHAROS_CODEX_HOME:-$outdir/codex-home}" \
+        "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+        --session-adapter "$provider" >>"$server_log" 2>&1 &
+      pid=$!
+      ;;
+    cursor-acp)
+      if [[ -n "${PHAROS_CURSOR_AGENT_EXECUTABLE:-}" ]]; then
+        PHAROS_CURSOR_AGENT_EXECUTABLE="$PHAROS_CURSOR_AGENT_EXECUTABLE" \
+          "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+          --session-adapter "$provider" >>"$server_log" 2>&1 &
+      else
+        "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+          --session-adapter "$provider" >>"$server_log" 2>&1 &
+      fi
+      pid=$!
+      ;;
     *)
       "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
         --session-adapter "$provider" >>"$server_log" 2>&1 &
@@ -269,7 +296,7 @@ import json, sys, time, threading, urllib.error, urllib.request, uuid
 
 base, outdir, provider, prompt, timeout, date = sys.argv[1:7]
 timeout = int(timeout)
-KIND_ORDER = ["approval-request", "question-single", "question-multi", "question-free", "question-secret"]
+KIND_ORDER = ["approval-request", "question-single", "question-multi", "question-free", "question-secret", "todo", "goal"]
 kinds = set()
 answered = []
 
@@ -299,7 +326,12 @@ def resolve_question(session_id, view):
     for question in view.get("questions", []):
         kinds.update(question_kinds(question))
         options = question.get("options") or []
-        selected = [options[0]["label"]] if options else []
+        if question.get("multiSelect") and len(options) >= 2:
+            selected = [options[0]["label"], options[1]["label"]]
+        elif options:
+            selected = [options[0]["label"]]
+        else:
+            selected = []
         text = None if options else "PHAROS_LIVE_TEST"
         entry = {"questionId": question["id"], "selected": selected}
         if text is not None:
@@ -375,6 +407,14 @@ try:
             history = api("GET", "/api/v1/sessions/%s/history" % session_id)
         except (urllib.error.HTTPError, TimeoutError, urllib.error.URLError):
             history = []
+        try:
+            progress = api("GET", "/api/v1/sessions/%s/progress" % session_id)
+        except (urllib.error.HTTPError, TimeoutError, urllib.error.URLError):
+            progress = {}
+        if progress.get("todos"):
+            kinds.add("todo")
+        if progress.get("goal"):
+            kinds.add("goal")
         if "PHAROS_LIVE_OK" in json.dumps(history):
             result["final"] = "answered-and-completed"
             break
@@ -475,6 +515,10 @@ for provider in $REQUESTED; do
     echo "    cursor argv has no request/reply channel — no dialog to induce (documented)"
     continue
   fi
+  if [[ "$provider" == "agy" && "${PHAROS_LIVE_FORCE_AGY:-0}" != "1" ]]; then
+    echo "    skipped: Individual quota exhausted (noted 2026-11-12; not a code bug). Re-run with PHAROS_LIVE_FORCE_AGY=1 when the quota resets."
+    continue
+  fi
   if [[ "$provider" == "codex" ]]; then
     if run_codex_approval_roundtrip "$outdir/codex-hitl-live.log"; then
       echo "    codex approval round-trip: OK"
@@ -485,12 +529,23 @@ for provider in $REQUESTED; do
     fi
   fi
 
-  prompt='Use your native user-question tool to ask me exactly one question: a single-choice question with the options "alpha" and "beta". Wait for my answer, then reply with the exact text PHAROS_LIVE_OK and nothing else. Also request one permission approval for a harmless command if your session policy asks for one.'
+  prompt='Do ALL of the following with your native tools, then wait for my answers before finishing:
+1) Ask a batch of user questions in one turn: (a) a single-choice question with options "alpha" and "beta"; (b) a multi-select question with options "red", "green", and "blue"; (c) a free-text question asking for a short dummy word, no options.
+2) Request permission approval for the harmless command `printf PHAROS_LIVE_OK`.
+3) Set a session goal whose objective is "live-e2e" and write a two-item todo list (for example "ask the questions" and "finish the reply").
+4) After I answer and approve, reply with the exact text PHAROS_LIVE_OK and nothing else.
+Do not ask for any real secrets.'
+  if [[ "$provider" == "codex" ]]; then
+    prompt='You must use the experimental request_user_input / item/tool/requestUserInput tool (do not just write a question in plain text) to ask me: (a) a single-choice question with options "alpha" and "beta"; (b) if the tool allows it, also a multi-select with "red","green","blue" and a free-text question. Wait for my answers. Also run the harmless command `printf PHAROS_LIVE_OK` so the on-request / read-only sandbox policy has to ask me for approval first. If you have a todo or goal tool, set a goal "live-e2e" and a two-item todo list. After I approve and answer, reply with the exact text PHAROS_LIVE_OK and nothing else. Do not ask for secrets.'
+  fi
   if [[ "$provider" == "agy" ]]; then
     prompt='Request permission to run the harmless command `printf PHAROS_LIVE_OK` and, once allowed, reply with the exact text PHAROS_LIVE_OK. Do not ask a question (Antigravity question elicitation is gated off in Pharos).'
   fi
   if [[ "$provider" == "claude" ]]; then
-    prompt='Use the AskUserQuestion tool to ask me a single-choice question with the options "alpha" and "beta". Wait for my answer, then reply with the exact text PHAROS_LIVE_OK and nothing else.'
+    prompt='Use the AskUserQuestion tool to ask me a batch: a single-choice question with options "alpha" and "beta", a multi-select with "red","green","blue", and a free-text question. Wait for my answers, then reply with the exact text PHAROS_LIVE_OK and nothing else.'
+  fi
+  if [[ "$provider" == "cursor-acp" ]]; then
+    prompt='Use your native request-permission / question tools if you have them: ask a single-choice question with options "alpha" and "beta", and request approval for a harmless command. After I answer, reply with the exact text PHAROS_LIVE_OK and nothing else.'
   fi
 
   echo "    inducing dialogs through pharos-web (port $PORT) ..."

@@ -145,7 +145,13 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             Arc::new(RealSessionService::unconfigured(goals, events.clone()))
         }
         SessionAdapterChoice::Codex => {
-            let adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio()
+            // Isolated HITL home: auth is seeded, the user's ~/.codex/config.toml
+            // is never copied (it may pin a high-reasoning model that cannot
+            // finish inside the live-suite window, or approval_policy=never).
+            let home = std::env::var_os("PHAROS_CODEX_HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("codex-home"));
+            let adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(&home)
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
             Arc::new(RealSessionService::with_live_adapter(
                 Box::new(adapter),

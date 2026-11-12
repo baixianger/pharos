@@ -5,7 +5,7 @@
 //! immediately; promote into `pharos-protocol` / `pharos-api` in Phase 0.x.
 
 use crate::error::AdapterError;
-use pharos_api::{AdapterManifest, NativeQuestionRequest};
+use pharos_api::{AdapterManifest, NativeQuestionRequest, SessionProgress};
 use pharos_protocol::AdapterKind;
 use std::time::Duration;
 
@@ -151,6 +151,31 @@ pub trait SessionAdapter: Send {
     ) -> Result<(), AdapterError> {
         Err(AdapterError::new(
             "this adapter has no native channel for deferred provider questions",
+        ))
+    }
+
+    /// Provider todo/goal activity observed since the last poll, keyed by
+    /// Pharos session id. Default: none.
+    fn take_progress_updates(&mut self) -> Vec<(String, SessionProgress)> {
+        Vec::new()
+    }
+
+    /// Whether the adapter can change an existing session's permission mode
+    /// mid-session (as opposed to only at `start_session` time).
+    ///
+    /// Default: no — a caller must not assume a writable live mode control.
+    fn supports_mode_update(&self) -> bool {
+        false
+    }
+
+    /// Change an existing session's permission mode on the provider's real
+    /// channel. Callers must check [`Self::supports_mode_update`] first.
+    ///
+    /// Default: explicit unsupported error — an adapter must never report a
+    /// mode change it has no channel for.
+    fn set_mode(&mut self, _session_id: &str, _mode: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::new(
+            "adapter cannot change session mode mid-session",
         ))
     }
 

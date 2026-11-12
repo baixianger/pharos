@@ -254,10 +254,18 @@ impl SessionAdapter for CodexSessionAdapter {
         // `yolo` is the explicit opt-out; everything else asks first.
         // The user's global ~/.codex/config.toml is never rewritten.
         let approval_policy = approval_policy_for_mode(request.mode.as_deref());
+        // Codex 0.167 `ThreadStartParams` accepts `sandbox`. A read-only
+        // sandbox is what actually forces `item/*/requestApproval` for a
+        // harmless command; approvalPolicy alone is not enough if the user's
+        // default sandbox is already full-access.
         let mut params = json!({
             "cwd": request.workspace_path,
             "approvalPolicy": approval_policy,
+            "approvalsReviewer": "user",
         });
+        if approval_policy == "on-request" {
+            params["sandbox"] = Value::from("read-only");
+        }
         if let Some(model) = request
             .model
             .as_ref()
@@ -642,15 +650,26 @@ mod tests {
     fn live_web_sessions_request_approvals_unless_yolo() {
         // Default / safe must keep on-request so HITL frames are emitted.
         for mode in [None, Some("safe"), Some("ask"), Some("default")] {
+            let params = started_params(mode);
             assert_eq!(
-                started_params(mode)["approvalPolicy"],
-                "on-request",
+                params["approvalPolicy"], "on-request",
                 "mode {mode:?} must not suppress approvals"
             );
+            assert_eq!(
+                params["sandbox"], "read-only",
+                "mode {mode:?} must send a read-only sandbox so command approvals fire"
+            );
+            assert_eq!(params["approvalsReviewer"], "user");
         }
         // Only the explicit yolo opt-out maps to never.
         for mode in [Some("yolo"), Some("YOLO")] {
-            assert_eq!(started_params(mode)["approvalPolicy"], "never");
+            let params = started_params(mode);
+            assert_eq!(params["approvalPolicy"], "never");
+            assert!(
+                params.get("sandbox").is_none() || params["sandbox"].is_null(),
+                "yolo must not force a read-only sandbox, got {}",
+                params["sandbox"]
+            );
         }
         assert_eq!(approval_policy_for_mode(None), "on-request");
         assert_eq!(approval_policy_for_mode(Some("yolo")), "never");

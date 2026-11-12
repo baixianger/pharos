@@ -5,6 +5,7 @@
 //! [`CodexHitlClient::resolve_approval`] answers them.
 
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -111,18 +112,31 @@ impl CodexHitlClient {
         command
             .arg("app-server")
             .arg("--stdio")
+            .arg("--enable")
+            .arg("default_mode_request_user_input")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .env_remove("CODEX_HOME");
         if let Some(home) = codex_home {
             command.env("CODEX_HOME", home);
+            let log = home.join("app-server.stderr.log");
+            match File::create(&log) {
+                Ok(file) => {
+                    command.stderr(Stdio::from(file));
+                }
+                Err(_) => {
+                    command.stderr(Stdio::null());
+                }
+            }
+        } else {
+            command.stderr(Stdio::null());
         }
         if let Some(url) = &code_mode_url {
             command.arg("--code-mode-host").arg(url);
         }
         command.arg("-c").arg("approval_policy=\"on-request\"");
         command.arg("-c").arg("sandbox_mode=\"read-only\"");
+        command.arg("-c").arg("approvals_reviewer=\"user\"");
         let mut child = command
             .spawn()
             .map_err(|e| HitlError::new(format!("spawn codex app-server: {e}")))?;
@@ -546,20 +560,51 @@ impl Drop for CodexHitlClient {
     }
 }
 
-fn spawn_code_mode_host() -> Result<(Child, String), HitlError> {
-    // Prefer the versioned daemon package binary next to managed Codex installs.
+/// Locate `codex-code-mode-host`. Codex 0.167 ships it next to the cask and
+/// in ChatGPT.app / package releases, but not at `/opt/homebrew/bin`.
+pub fn resolve_code_mode_host() -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(override_path) = std::env::var_os("PHAROS_CODEX_CODE_MODE_HOST") {
+        candidates.push(std::path::PathBuf::from(override_path));
+    }
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("/"));
-    let packaged = home
-        .join(".codex/packages/app-server-daemon/releases/0.167.0-aarch64-apple-darwin/bin/codex-code-mode-host");
-    let candidates = [
-        packaged,
-        Path::new("/opt/homebrew/bin/codex-code-mode-host").to_path_buf(),
-    ];
-    let bin = candidates
-        .into_iter()
-        .find(|p| p.is_file())
+    let releases = home.join(".codex/packages/app-server-daemon/releases");
+    if let Ok(entries) = std::fs::read_dir(&releases) {
+        let mut paths: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths.into_iter().rev() {
+            candidates.push(path.join("bin/codex-code-mode-host"));
+        }
+    }
+    candidates.push(Path::new("/opt/homebrew/bin/codex-code-mode-host").to_path_buf());
+    if let Ok(entries) = std::fs::read_dir("/opt/homebrew/Caskroom/codex") {
+        let mut paths: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths.into_iter().rev() {
+            candidates.push(path.join("bin/codex-code-mode-host"));
+        }
+    }
+    candidates.push(
+        Path::new(
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex-code-mode-host",
+        )
+        .to_path_buf(),
+    );
+    candidates
+        .push(home.join(".codex/plugins/.plugin-appserver/codex-cli/bin/codex-code-mode-host"));
+    // Same directory as the `codex` executable, if we can see it.
+    for hint in ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"] {
+        if let Some(dir) = Path::new(hint).parent() {
+            candidates.push(dir.join("codex-code-mode-host"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn spawn_code_mode_host() -> Result<(Child, String), HitlError> {
+    let bin = resolve_code_mode_host()
         .ok_or_else(|| HitlError::new("codex-code-mode-host binary not found"))?;
     // Bind an ephemeral port via asking the OS — host CLI wants host:port; pick free port.
     let listener = std::net::TcpListener::bind("127.0.0.1:0")

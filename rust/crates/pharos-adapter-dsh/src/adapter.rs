@@ -1,10 +1,10 @@
 //! `DshSessionAdapter` — SessionAdapter + DeliveryWorker over isolated dsh web.
 
-use crate::history::{TurnRecord, parse_turns};
+use crate::history::{ProgressDelta, TurnRecord, parse_turns, progress_delta};
 use crate::host::{DshHost, DshHostConfig};
 use crate::mux::{DshEventMux, MuxEvent};
 use crate::transport::DshHttpTransport;
-use pharos_api::{AdapterManifest, NativeQuestionRequest};
+use pharos_api::{AdapterManifest, NativeQuestionRequest, SessionProgress};
 use pharos_codex_adapter::{
     AdapterError, DeliveryDispatchResult, DeliveryJob, DeliveryWorker, InterruptOutcome,
     PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn, TurnOutcome,
@@ -57,6 +57,10 @@ pub struct DshSessionAdapter {
     /// Withdrawn ids not yet reported to the web layer (so its card can be
     /// hidden). Draining this never re-enables answering.
     withdrawn_native_queue: Vec<String>,
+    /// Merged todo/goal last seen for each Pharos session.
+    pending_progress: HashMap<String, SessionProgress>,
+    /// Sessions whose progress changed since the last `take_progress_updates`.
+    dirty_progress: HashSet<String>,
 }
 
 impl DshSessionAdapter {
@@ -88,6 +92,8 @@ impl DshSessionAdapter {
             pending_native: Vec::new(),
             withdrawn_native: HashSet::new(),
             withdrawn_native_queue: Vec::new(),
+            pending_progress: HashMap::new(),
+            dirty_progress: HashSet::new(),
         })
     }
 
@@ -136,6 +142,8 @@ impl DshSessionAdapter {
             pending_native: Vec::new(),
             withdrawn_native: HashSet::new(),
             withdrawn_native_queue: Vec::new(),
+            pending_progress: HashMap::new(),
+            dirty_progress: HashSet::new(),
         })
     }
 
@@ -152,10 +160,15 @@ impl DshSessionAdapter {
             match event {
                 MuxEvent::Ready { client_id } => self.bind_event_client_id(client_id),
                 MuxEvent::Waterfall { value } => {
-                    if let Some(frame) = self.native_frame_from_waterfall(value) {
+                    if let Some(frame) = self.native_frame_from_waterfall(value.clone()) {
                         let key = format!("{}|{}", frame.session_id, frame.native_id);
                         if self.seen_native.insert(key) {
                             self.pending_native.push(frame);
+                        }
+                    }
+                    if let Some(delta) = progress_delta(&value) {
+                        if let Some(session_id) = self.progress_session_id(&value) {
+                            self.merge_progress(&session_id, delta);
                         }
                     }
                 }
@@ -214,6 +227,83 @@ impl DshSessionAdapter {
             frame.payload.get("eventId").and_then(Value::as_str) != Some(event_id)
                 && frame.native_id.as_str() != Some(event_id)
         });
+    }
+
+    fn progress_session_id(&self, value: &Value) -> Option<String> {
+        let agent_id = value
+            .get("agentId")
+            .or_else(|| value.pointer("/event/agentId"))
+            .or_else(|| value.pointer("/data/sessionId"))
+            .or_else(|| value.pointer("/event/data/sessionId"))
+            .and_then(Value::as_str);
+        if let Some(id) = agent_id {
+            if self.sessions.contains_key(id) {
+                return Some(id.to_owned());
+            }
+            for (pharos, vendor) in &self.sessions {
+                if vendor == id {
+                    return Some(pharos.clone());
+                }
+            }
+        }
+        if self.sessions.len() == 1 {
+            return self.sessions.keys().next().cloned();
+        }
+        None
+    }
+
+    fn merge_progress(&mut self, session_id: &str, delta: ProgressDelta) {
+        let entry = self
+            .pending_progress
+            .entry(session_id.to_owned())
+            .or_insert_with(|| SessionProgress {
+                goal: None,
+                todos: Vec::new(),
+            });
+        let changed = match delta {
+            ProgressDelta::Todos(todos) => {
+                if entry.todos == todos {
+                    false
+                } else {
+                    entry.todos = todos;
+                    true
+                }
+            }
+            ProgressDelta::Goal(goal) => {
+                if entry.goal.as_ref() == Some(&goal) {
+                    false
+                } else {
+                    entry.goal = Some(goal);
+                    true
+                }
+            }
+        };
+        if changed {
+            self.dirty_progress.insert(session_id.to_owned());
+        }
+    }
+
+    fn scan_journal_progress(&mut self) {
+        let sessions: Vec<(String, String)> = self
+            .sessions
+            .iter()
+            .map(|(pharos, vendor)| (pharos.clone(), vendor.clone()))
+            .collect();
+        for (pharos_id, vendor) in sessions {
+            let Ok(page) = self.transport.session_page(&vendor, None) else {
+                continue;
+            };
+            let records = page
+                .get("records")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for record in records {
+                if let Some(delta) = progress_delta(&record) {
+                    self.merge_progress(&pharos_id, delta);
+                }
+            }
+        }
     }
 
     fn vendor_session(&self, session_id: &str) -> Result<String, AdapterError> {
@@ -320,6 +410,19 @@ impl SessionAdapter for DshSessionAdapter {
             session_id: vendor.clone(),
             vendor_thread_id: vendor,
         })
+    }
+
+    /// A managed dsh Host can change the permission preset of an existing
+    /// session through the `/permission` command.
+    fn supports_mode_update(&self) -> bool {
+        true
+    }
+
+    fn set_mode(&mut self, session_id: &str, mode: &str) -> Result<(), AdapterError> {
+        // Reuse the start-session path so safe/yolo map onto the same dsh
+        // permission presets in one place.
+        let vendor = self.vendor_session(session_id)?;
+        self.apply_mode(&vendor, Some(mode))
     }
 
     fn send_prompt(
@@ -510,6 +613,21 @@ impl SessionAdapter for DshSessionAdapter {
         std::mem::take(&mut self.withdrawn_native_queue)
     }
 
+    fn take_progress_updates(&mut self) -> Vec<(String, SessionProgress)> {
+        self.drain_event_mux();
+        self.scan_journal_progress();
+        let dirty = std::mem::take(&mut self.dirty_progress);
+        dirty
+            .into_iter()
+            .filter_map(|id| {
+                self.pending_progress
+                    .get(&id)
+                    .cloned()
+                    .map(|progress| (id, progress))
+            })
+            .collect()
+    }
+
     fn close(&mut self) {
         self.sessions.clear();
         self.active_turns.clear();
@@ -517,6 +635,8 @@ impl SessionAdapter for DshSessionAdapter {
         self.pending_native.clear();
         self.withdrawn_native.clear();
         self.withdrawn_native_queue.clear();
+        self.pending_progress.clear();
+        self.dirty_progress.clear();
         self.event_client_id = None;
         // Dropping the mux closes the socket and joins the reader thread.
         self.event_mux = None;

@@ -75,6 +75,11 @@ pub trait SessionService: Send + Sync {
             "the configured session adapter has no native channel for provider questions",
         ))
     }
+
+    /// Provider todo/goal activity observed since the last poll. Default: none.
+    fn take_progress_updates(&self) -> Result<Vec<(String, SessionProgress)>, SessionError> {
+        Ok(Vec::new())
+    }
 }
 
 struct SessionRecord {
@@ -144,6 +149,30 @@ impl AdapterSessionService {
                 Err(error) => return Err(SessionError::Adapter(error.to_string())),
             }
         }
+    }
+
+    /// True when the configured adapter can change a session's mode
+    /// mid-session. A poisoned lock degrades to read-only rather than claiming
+    /// a writable control the service cannot use.
+    pub fn supports_mode_update(&self) -> bool {
+        match self.adapter.lock() {
+            Ok(adapter) => adapter.supports_mode_update(),
+            Err(_) => false,
+        }
+    }
+
+    /// Change a session's mode on the adapter's real provider channel.
+    ///
+    /// Never fakes success: an adapter without a mid-session mode channel
+    /// returns its explicit error as [`SessionError::Adapter`].
+    pub fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), SessionError> {
+        let mut adapter = self
+            .adapter
+            .lock()
+            .map_err(|_| SessionError::new("adapter lock"))?;
+        adapter
+            .set_mode(session_id, mode)
+            .map_err(|error| SessionError::Adapter(error.to_string()))
     }
 }
 
@@ -374,6 +403,14 @@ impl SessionService for AdapterSessionService {
         adapter
             .respond_native_question(request, reply)
             .map_err(|error| SessionError::Adapter(error.to_string()))
+    }
+
+    fn take_progress_updates(&self) -> Result<Vec<(String, SessionProgress)>, SessionError> {
+        let mut adapter = self
+            .adapter
+            .lock()
+            .map_err(|_| SessionError::new("adapter lock"))?;
+        Ok(adapter.take_progress_updates())
     }
 
     fn progress(&self, session_id: &str) -> Result<SessionProgress, SessionError> {

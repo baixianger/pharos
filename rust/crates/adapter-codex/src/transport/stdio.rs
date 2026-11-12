@@ -4,8 +4,9 @@ use super::{
 use crate::error::AdapterError;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -33,12 +34,46 @@ impl StdioAppServer {
         executable: &Path,
         extra_env: Option<&[(String, String)]>,
     ) -> Result<Self, AdapterError> {
+        Self::connect_with_env_stderr(executable, extra_env, None)
+    }
+
+    fn connect_with_env_stderr(
+        executable: &Path,
+        extra_env: Option<&[(String, String)]>,
+        stderr_log: Option<&Path>,
+    ) -> Result<Self, AdapterError> {
         let mut command = Command::new(executable);
         command
             .arg("app-server")
+            // Runtime overrides only — never written to the user's ~/.codex.
+            // `item/tool/requestUserInput` is experimental on Codex 0.167 and is
+            // not offered unless this feature is on (live E2E, 2026-11-12).
+            .arg("--enable")
+            .arg("default_mode_request_user_input")
+            .arg("-c")
+            .arg("approval_policy=\"on-request\"")
+            .arg("-c")
+            .arg("sandbox_mode=\"read-only\"")
+            .arg("-c")
+            .arg("approvals_reviewer=\"user\"")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(Stdio::piped());
+        // A piped stderr that nobody drains will stall the child once the
+        // kernel pipe fills — that is one way a live turn can sit in
+        // "idle" with empty history for the whole suite timeout. Isolated
+        // homes keep a log; otherwise discard.
+        if let Some(path) = stderr_log {
+            match File::create(path) {
+                Ok(file) => {
+                    command.stderr(Stdio::from(file));
+                }
+                Err(_) => {
+                    command.stderr(Stdio::null());
+                }
+            }
+        } else {
+            command.stderr(Stdio::null());
+        }
         // Never inherit a stale CODEX_HOME from the parent agent shell unless
         // the caller explicitly set one in extra_env.
         command.env_remove("CODEX_HOME");
@@ -73,7 +108,7 @@ impl StdioAppServer {
             "initialize",
             json!({
                 "clientInfo": {"name": "pharos", "title": "Pharos", "version": "0.1.0"},
-                "capabilities": {"experimentalApi": false}
+                "capabilities": {"experimentalApi": true}
             }),
         )?;
         // Best-effort initialized notification (some builds ignore it).
@@ -84,11 +119,13 @@ impl StdioAppServer {
     pub fn connect_isolated(executable: &Path, codex_home: &Path) -> Result<Self, AdapterError> {
         std::fs::create_dir_all(codex_home)
             .map_err(|error| AdapterError::new(format!("create CODEX_HOME: {error}")))?;
-        // Copy auth/config from the user home without logging contents.
+        // Auth only + HITL-forcing config (see `seed_codex_home`).
         seed_codex_home(codex_home)?;
-        Self::connect_with_env(
+        let stderr_log = codex_home.join("app-server.stderr.log");
+        Self::connect_with_env_stderr(
             executable,
             Some(&[("CODEX_HOME".to_string(), codex_home.display().to_string())]),
+            Some(&stderr_log),
         )
     }
 
@@ -167,6 +204,8 @@ impl StdioAppServer {
         };
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         let lower = method.to_ascii_lowercase();
+        // Method name only — never log params (they can carry secrets).
+        eprintln!("codex app-server request method={method}");
         // Agent-initiated questions and permission prompts must reach a human;
         // they are deferred to the session/web layer instead of auto-accepted.
         if lower.contains("requestuserinput")
@@ -262,26 +301,38 @@ impl Drop for StdioAppServer {
 
 fn seed_codex_home(codex_home: &Path) -> Result<(), AdapterError> {
     let user_home = crate::resolve::home_dir().join(".codex");
-    for name in ["auth.json", "config.toml"] {
-        let src = user_home.join(name);
-        if src.is_file() {
-            let dst = codex_home.join(name);
-            std::fs::copy(&src, &dst)
-                .map_err(|error| AdapterError::new(format!("seed {name}: {error}")))?;
-            // Preserve restrictive mode best-effort.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = std::fs::metadata(&src) {
-                    let _ = std::fs::set_permissions(&dst, meta.permissions());
-                } else {
-                    let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o600));
-                }
-            }
+    // Auth only — never copy the user's config.toml into the isolated home.
+    let auth_src = user_home.join("auth.json");
+    if auth_src.is_file() {
+        let dst = codex_home.join("auth.json");
+        std::fs::copy(&auth_src, &dst)
+            .map_err(|error| AdapterError::new(format!("seed auth.json: {error}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o600));
         }
+    }
+    // Force HITL: on-request approvals, read-only sandbox, and the 0.167
+    // experimental `request_user_input` feature. The user's global config is
+    // never rewritten.
+    let config = concat!(
+        "approval_policy = \"on-request\"\n",
+        "approvals_reviewer = \"user\"\n",
+        "sandbox_mode = \"read-only\"\n",
+        "\n",
+        "[features]\n",
+        "default_mode_request_user_input = true\n",
+    );
+    let cfg_path = codex_home.join("config.toml");
+    std::fs::write(&cfg_path, config)
+        .map_err(|error| AdapterError::new(format!("write isolated config.toml: {error}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600));
     }
     // Ensure sessions dir exists so rollouts are not empty-race as often.
     let _ = std::fs::create_dir_all(codex_home.join("sessions"));
-    let _ = PathBuf::from(codex_home);
     Ok(())
 }
