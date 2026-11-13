@@ -265,9 +265,7 @@ impl CodexSessionAdapter {
                 });
             }
             "thread/tokenUsage/updated" => {
-                let (Some(turn_id), Some(token_usage)) =
-                    (turn_id, params.get("tokenUsage"))
-                else {
+                let (Some(turn_id), Some(token_usage)) = (turn_id, params.get("tokenUsage")) else {
                     return;
                 };
                 self.with_turn_parts(&turn_id, |accumulator| {
@@ -904,12 +902,7 @@ fn command_input(item: &Value) -> Option<String> {
 fn joined_strings(value: Option<&Value>) -> String {
     value
         .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<String>()
-        })
+        .map(|entries| entries.iter().filter_map(Value::as_str).collect::<String>())
         .unwrap_or_default()
 }
 
@@ -944,11 +937,10 @@ pub fn codex_exec_turn_parts(events: &[Value]) -> Vec<TurnPart> {
                         else {
                             continue;
                         };
-                        let slot = exec_part_slot(&mut parts, &mut index, item_id, || {
-                            TurnPart::Text {
+                        let slot =
+                            exec_part_slot(&mut parts, &mut index, item_id, || TurnPart::Text {
                                 text: String::new(),
-                            }
-                        });
+                            });
                         if let TurnPart::Text { text: text_slot } = &mut parts[slot] {
                             *text_slot = text.to_owned();
                         }
@@ -985,9 +977,7 @@ pub fn codex_exec_turn_parts(events: &[Value]) -> Vec<TurnPart> {
                             {
                                 *output_slot = Some(output.to_owned());
                             }
-                            if let Some(exit_code) =
-                                item.get("exit_code").and_then(Value::as_i64)
-                            {
+                            if let Some(exit_code) = item.get("exit_code").and_then(Value::as_i64) {
                                 *exit_code_slot = Some(exit_code);
                             }
                         }

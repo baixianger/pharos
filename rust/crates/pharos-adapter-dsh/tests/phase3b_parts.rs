@@ -108,10 +108,7 @@ fn real_capture_bash_turn_has_exit_code_output_and_provider_meta() {
         other => panic!("expected userText first, got {other:?}"),
     };
     assert!(user_text.starts_with("Create hello.txt containing the text hi."));
-    assert!(matches!(
-        &parts[1],
-        TurnPart::Step { step: 1 }
-    ));
+    assert!(matches!(&parts[1], TurnPart::Step { step: 1 }));
     let bash = parts
         .iter()
         .find_map(|part| match part {
@@ -132,7 +129,9 @@ fn real_capture_bash_turn_has_exit_code_output_and_provider_meta() {
     // re-parsed into a Value.
     assert_eq!(
         bash.1.as_deref(),
-        Some(r#"{"command":"pwd && ls -la","description":"Show working directory and list files"}"#)
+        Some(
+            r#"{"command":"pwd && ls -la","description":"Show working directory and list files"}"#
+        )
     );
     assert!(
         bash.2
@@ -215,14 +214,19 @@ fn real_capture_read_and_edit_parts_preserve_read_card_and_fs_diff_meta() {
         })
         .expect("edit part");
     assert_eq!(*edit.0, ToolCallStatus::Completed);
-    assert!(edit.1.is_none(), "dsh has no unified patch; diff stays None");
+    assert!(
+        edit.1.is_none(),
+        "dsh has no unified patch; diff stays None"
+    );
     assert_eq!(
         edit.2
             .as_ref()
             .and_then(|meta| meta.get("diffs"))
             .and_then(|diffs| diffs.get(0))
             .and_then(|diff| diff.get("newText")),
-        Some(&serde_json::json!("notes for the right panel capture (edited)"))
+        Some(&serde_json::json!(
+            "notes for the right panel capture (edited)"
+        ))
     );
 }
 

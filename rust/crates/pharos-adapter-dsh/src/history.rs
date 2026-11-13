@@ -102,12 +102,7 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
                             // The Host journals `step/start` before it records
                             // the prompt; the human bubble belongs before the
                             // first step marker in transcript order.
-                            turn.parts.insert(
-                                0,
-                                TurnPart::UserText {
-                                    text,
-                                },
-                            );
+                            turn.parts.insert(0, TurnPart::UserText { text });
                         } else {
                             turn.parts.push(TurnPart::UserText { text });
                         }
@@ -186,11 +181,7 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
                         .and_then(Value::as_str)
                         .and_then(parse_exit_code)
                         .or(*exit_code);
-                    *status = match data
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                    {
+                    *status = match data.get("status").and_then(Value::as_str).unwrap_or("") {
                         "completed" => ToolCallStatus::Completed,
                         "failed" | "error" => ToolCallStatus::Failed,
                         "killed" | "aborted" | "interrupted" => ToolCallStatus::Interrupted,
@@ -209,9 +200,7 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
                         .pointer("/reason/kind")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
-                    let detail = data
-                        .pointer("/reason/reason/kind")
-                        .and_then(Value::as_str);
+                    let detail = data.pointer("/reason/reason/kind").and_then(Value::as_str);
                     let (status, raw) = map_end_reason(reason);
                     turn.status = status;
                     turn.raw_status = raw;
@@ -736,9 +725,7 @@ mod tests {
         assert_eq!(
             from_bare[0].parts,
             vec![
-                TurnPart::UserText {
-                    text: "hi".into()
-                },
+                TurnPart::UserText { text: "hi".into() },
                 TurnPart::Step { step: 1 },
                 TurnPart::Reasoning {
                     text: "why".into(),

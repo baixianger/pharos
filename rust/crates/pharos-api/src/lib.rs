@@ -2141,7 +2141,10 @@ mod session_surface_tests {
             (ToolCallStatus::Failed, "failed"),
             (ToolCallStatus::Interrupted, "interrupted"),
         ] {
-            assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!(wire));
+            assert_eq!(
+                serde_json::to_value(status).unwrap(),
+                serde_json::json!(wire)
+            );
             assert_eq!(
                 serde_json::from_value::<ToolCallStatus>(serde_json::json!(wire)).unwrap(),
                 status

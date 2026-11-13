@@ -318,9 +318,7 @@ fn acp_tool_name(kind: &str) -> String {
 fn acp_tool_status(raw: Option<&str>) -> Option<ToolCallStatus> {
     match raw {
         Some("pending") => Some(ToolCallStatus::Preparing),
-        Some("in_progress") | Some("inProgress") | Some("running") => {
-            Some(ToolCallStatus::Running)
-        }
+        Some("in_progress") | Some("inProgress") | Some("running") => Some(ToolCallStatus::Running),
         Some("completed") | Some("complete") | Some("done") => Some(ToolCallStatus::Completed),
         Some("failed") | Some("error") | Some("errored") => Some(ToolCallStatus::Failed),
         Some("cancelled") | Some("canceled") | Some("interrupted") => {
@@ -616,13 +614,7 @@ impl AcpStdio {
     fn peek_assistant_text(&mut self, id: u64) -> String {
         self.shared
             .lock()
-            .map(|state| {
-                state
-                    .assistant_text
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_default()
-            })
+            .map(|state| state.assistant_text.get(&id).cloned().unwrap_or_default())
             .unwrap_or_default()
     }
 
@@ -1218,9 +1210,7 @@ mod tests {
             if frame.get("method").and_then(Value::as_str) == Some("session/update") {
                 let update = frame.pointer("/params/update").expect("captured update");
                 parts.ingest_update(update);
-            } else if let Some(reason) = frame
-                .pointer("/result/stopReason")
-                .and_then(Value::as_str)
+            } else if let Some(reason) = frame.pointer("/result/stopReason").and_then(Value::as_str)
             {
                 stop_reason = Some(reason.to_owned());
             }
@@ -1305,7 +1295,10 @@ mod tests {
                 assert_eq!(call_id, EXEC_CALL_ID);
                 assert_eq!(name, "bash");
                 assert_eq!(*status, ToolCallStatus::Completed);
-                assert_eq!(input.as_deref(), Some("{\"command\":\"git status && pwd\"}"));
+                assert_eq!(
+                    input.as_deref(),
+                    Some("{\"command\":\"git status && pwd\"}")
+                );
                 // Exact captured stdout, verbatim (stderr was empty in the capture).
                 assert_eq!(
                     output.as_deref(),

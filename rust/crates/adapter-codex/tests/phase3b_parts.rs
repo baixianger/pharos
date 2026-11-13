@@ -36,7 +36,13 @@ fn fixture(raw: &str) -> Value {
 /// Replay one captured turn through the real `SessionAdapter` surface: scripted
 /// `thread/start` / `turn/start` / `thread/read` results from the capture plus the
 /// captured notification stream, then `send_prompt` + `peek_turn` + `wait_turn`.
-fn replay_turn(fixture: &Value) -> (CodexSessionAdapter, String, pharos_codex_adapter::TurnOutcome) {
+fn replay_turn(
+    fixture: &Value,
+) -> (
+    CodexSessionAdapter,
+    String,
+    pharos_codex_adapter::TurnOutcome,
+) {
     let mut server = RecordedAppServer::new()
         .respond("thread/start", fixture["threadStart"].clone())
         .respond("turn/start", fixture["turnStart"].clone())
@@ -111,7 +117,10 @@ fn real_appserver_turn_maps_ordered_text_patch_bash_usage() {
         "ordered parts drifted from the real-capture contract"
     );
     // Ordering is explicit as well: commentary, apply_patch, bash, final answer, usage.
-    assert_eq!(kinds(&outcome.parts), ["text", "toolCall", "toolCall", "text", "usage"]);
+    assert_eq!(
+        kinds(&outcome.parts),
+        ["text", "toolCall", "toolCall", "text", "usage"]
+    );
 
     match &outcome.parts[0] {
         TurnPart::Text { text } => assert!(text.contains("notes.md"), "{text:?}"),
@@ -134,7 +143,8 @@ fn real_appserver_turn_maps_ordered_text_patch_bash_usage() {
             assert_eq!(diff.as_deref(), Some("hello\n"));
             // Verbatim captured changes payload rides along as opaque meta.
             assert_eq!(
-                meta.as_ref().and_then(|meta| meta.pointer("/changes/0/path"))
+                meta.as_ref()
+                    .and_then(|meta| meta.pointer("/changes/0/path"))
                     .and_then(Value::as_str),
                 Some(
                     "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/codex/scratch/notes.md"
@@ -198,7 +208,9 @@ fn real_appserver_turn_maps_ordered_text_patch_bash_usage() {
     }
 
     // `read_turns` returns the same ordered parts for the finished turn.
-    let turns = adapter.read_turns(&session_id).expect("scripted thread/read");
+    let turns = adapter
+        .read_turns(&session_id)
+        .expect("scripted thread/read");
     let replayed = turns
         .iter()
         .find(|turn| turn.turn_id == outcome.turn_id)
@@ -249,7 +261,10 @@ fn real_codex_exec_events_map_to_ordered_parts() {
         .map(|line| serde_json::from_str(line).expect("exec capture event"))
         .collect();
     let parts = codex_exec_turn_parts(&events);
-    assert_eq!(kinds(&parts), ["text", "toolCall", "toolCall", "text", "usage"]);
+    assert_eq!(
+        kinds(&parts),
+        ["text", "toolCall", "toolCall", "text", "usage"]
+    );
     match &parts[1] {
         TurnPart::ToolCall {
             call_id,

@@ -770,14 +770,11 @@ mod tests {
             ],
             ..FakeAdapter::new("fake-sess-stream")
         };
-        let service = AdapterSessionService::new(
-            Box::new(adapter),
-            goals,
-            sink.clone(),
-            "mac-air",
-            "codex",
-        );
-        service.start_session("/tmp/pharos-fake-ws", Some("yolo")).unwrap();
+        let service =
+            AdapterSessionService::new(Box::new(adapter), goals, sink.clone(), "mac-air", "codex");
+        service
+            .start_session("/tmp/pharos-fake-ws", Some("yolo"))
+            .unwrap();
 
         let turn = service
             .send_message(
@@ -861,17 +858,13 @@ mod tests {
         assert_eq!(
             compose_turn_parts("hi", &[TurnPart::Step { step: 1 }]),
             vec![
-                TurnPart::UserText {
-                    text: "hi".into()
-                },
+                TurnPart::UserText { text: "hi".into() },
                 TurnPart::Step { step: 1 },
             ]
         );
         assert_eq!(
             compose_turn_parts("hi", &[]),
-            vec![TurnPart::UserText {
-                text: "hi".into()
-            }]
+            vec![TurnPart::UserText { text: "hi".into() }]
         );
         // A provider transcript that already starts with the same prompt is
         // not duplicated (dsh journals the real user/message).
@@ -879,16 +872,12 @@ mod tests {
             compose_turn_parts(
                 "hi",
                 &[
-                    TurnPart::UserText {
-                        text: "hi".into()
-                    },
+                    TurnPart::UserText { text: "hi".into() },
                     TurnPart::Step { step: 1 },
                 ],
             ),
             vec![
-                TurnPart::UserText {
-                    text: "hi".into()
-                },
+                TurnPart::UserText { text: "hi".into() },
                 TurnPart::Step { step: 1 },
             ]
         );
