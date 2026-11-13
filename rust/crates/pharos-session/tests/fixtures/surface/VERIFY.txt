@@ -1,0 +1,62 @@
+VERIFY — normalized SurfaceEvent replay fixtures
+run: python3 work/fixtures/build_fixtures.py --verify
+spec: work/SPEC-SURFACE-EVENTS.md
+
+Per-file results
+----------------
+codex-app-server-2.events.jsonl
+  adapter:  codex
+  sessionId: 01a1d212-3f12-7360-968a-244a72d293a1
+  lines: 12  bytes: 19522
+  sections: artifacts, contextUsage, cost, mcpServers, model, projectTree, sessionStatus, terminal
+  errors: 0
+
+cursor-acp.events.jsonl
+  adapter:  cursor-acp
+  sessionId: e16c0ec9-2ec8-456d-ac21-c426b21e8dfb
+  lines: 6  bytes: 4087
+  sections: artifacts, model, projectTree, sessionStatus, terminal
+  errors: 0
+
+dsh-fd9a461c.events.jsonl
+  adapter:  dsh
+  sessionId: session-fd9a461c-ebf4-4e1b-83c4-421c320316cb
+  lines: 17  bytes: 12217
+  sections: artifacts, contextUsage, model, plan, projectTree, sessionStatus, terminal, todos
+  errors: 0
+
+dsh-02949117.events.jsonl
+  adapter:  dsh
+  sessionId: session-02949117-b7ce-4266-9c5e-f18e9295c4f6
+  lines: 8  bytes: 2617
+  sections: artifacts, contextUsage, model, projectTree, sessionStatus, terminal
+  errors: 0
+
+claude-init.events.jsonl
+  adapter:  claude
+  sessionId: 5ce12d64-01f4-4e8e-95f4-abc28dcf8984
+  lines: 6  bytes: 1115
+  sections: contextUsage, cost, mcpServers, model, projectTree, sessionStatus
+  errors: 0
+
+Checks
+------
+[PASS] five fixture files exist (codex-app-server-2.events.jsonl, cursor-acp.events.jsonl, dsh-fd9a461c.events.jsonl, dsh-02949117.events.jsonl, claude-init.events.jsonl)
+[PASS] every line parses as JSON
+[PASS] deterministic regeneration matches files on disk
+[PASS] no banned meta keys (revision/updatedAt/source) in payloads
+[PASS] only camelCase fields from the SPEC schema (no padding)
+[PASS] no event emits a section the adapter matrix marks unsupported/unverified
+[PASS] no codex totalUsd (never synthesize USD)
+[PASS] status strings use the SPEC enums
+[PASS] all *At data fields are RFC3339 UTC
+[PASS] sessionId matches the real vendor id and occurs in the capture
+[PASS] emitted sections equal the documented expected set
+[PASS] occurredAt omitted everywhere
+[PASS] UTF-8 + LF + no trailing content
+[PASS] PROVENANCE.md exists and covers every fixture
+[PASS] VERIFY script has no fixture errors (0 fixture error(s))
+
+Totals: 5 fixture files, 49 event lines, 0 fixture error(s), 0 failed check(s)
+
+RESULT: PASS

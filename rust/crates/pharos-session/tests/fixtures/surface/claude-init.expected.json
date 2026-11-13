@@ -1,0 +1,152 @@
+{
+  "adapterKind": "claude",
+  "capabilities": [
+    {
+      "capability": "unsupported",
+      "reason": "structural absence: CLI/stream-json has no panel model; transcript is the only native surface.",
+      "section": "chrome",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "terminal",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "projectTree",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "git",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "artifacts",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "images",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "documents",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "plan",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "todos",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "goal",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "contextUsage",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "cost",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "model",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "mcpServers",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "subagents",
+      "source": "claude"
+    },
+    {
+      "capability": "unsupported",
+      "reason": "structural absence: no web preview server, browser tab, or file preview primitive; Artifact publishes documents but does not preview session content.",
+      "section": "preview",
+      "source": "claude"
+    },
+    {
+      "capability": "supported",
+      "section": "sessionStatus",
+      "source": "claude"
+    }
+  ],
+  "generatedAt": "2027-01-15T08:00:05Z",
+  "revision": 6,
+  "schemaVersion": 1,
+  "sections": {
+    "contextUsage": {
+      "breakdown": [],
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "reasoningTokens": 0,
+      "revision": 1,
+      "source": "claude",
+      "updatedAt": "2027-01-15T08:00:04Z",
+      "usageSource": "vendor"
+    },
+    "cost": {
+      "costSource": "vendor",
+      "quota": [],
+      "revision": 1,
+      "source": "claude",
+      "totalUsd": 0.0,
+      "turnCosts": [],
+      "updatedAt": "2027-01-15T08:00:05Z"
+    },
+    "mcpServers": {
+      "revision": 1,
+      "servers": [],
+      "source": "claude",
+      "updatedAt": "2027-01-15T08:00:02Z"
+    },
+    "model": {
+      "availableModels": [],
+      "availableModes": [],
+      "model": "claude-opus-5-5",
+      "revision": 1,
+      "source": "claude",
+      "updatedAt": "2027-01-15T08:00:01Z"
+    },
+    "projectTree": {
+      "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13",
+      "revision": 1,
+      "roots": [
+        "/workspace/tmp/pharos-dsh-right-panel-2026-11-13"
+      ],
+      "source": "claude",
+      "updatedAt": "2027-01-15T08:00:00Z"
+    },
+    "sessionStatus": {
+      "activity": "unknown",
+      "agent": "claude",
+      "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13",
+      "lastError": "authentication_failed",
+      "revision": 1,
+      "running": false,
+      "source": "claude",
+      "updatedAt": "2027-01-15T08:00:03Z"
+    }
+  },
+  "sessionId": "5ce12d64-01f4-4e8e-95f4-abc28dcf8984"
+}

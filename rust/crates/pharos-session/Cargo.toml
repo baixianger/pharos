@@ -12,6 +12,7 @@ pharos-protocol = { workspace = true }
 pharos-codex-adapter = { path = "../adapter-codex" }
 pharos-goals = { path = "../pharos-goals" }
 pharos-hitl = { path = "../pharos-hitl" }
+pharos-store-schema = { workspace = true }
 # Cross-host session bridge: callee-side HostSessionHandler + caller-side
 # RemoteSessionSource both live in this crate.
 pharos-replica = { path = "../pharos-replica" }
@@ -23,7 +24,6 @@ time = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-pharos-store-schema = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
 uuid = { workspace = true }

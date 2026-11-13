@@ -1,0 +1,254 @@
+{
+  "adapterKind": "dsh",
+  "capabilities": [
+    {
+      "capability": "supported",
+      "section": "chrome",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "terminal",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "projectTree",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "git",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "artifacts",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "images",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "documents",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "plan",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "todos",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "goal",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "contextUsage",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "cost",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "model",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "mcpServers",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "subagents",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "preview",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "sessionStatus",
+      "source": "dsh"
+    }
+  ],
+  "generatedAt": "2027-01-15T08:00:16Z",
+  "revision": 17,
+  "schemaVersion": 1,
+  "sections": {
+    "artifacts": {
+      "items": [
+        {
+          "additions": 0,
+          "binary": false,
+          "change": "added",
+          "deletions": 0,
+          "hasDiff": false,
+          "id": "call_e7f896a32c314052aa10cf89",
+          "oversized": false,
+          "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/report.md"
+        }
+      ],
+      "revision": 1,
+      "source": "dsh",
+      "totalAdditions": 0,
+      "totalDeletions": 0,
+      "truncated": false,
+      "updatedAt": "2027-01-15T08:00:08Z"
+    },
+    "contextUsage": {
+      "breakdown": [],
+      "contextWindow": 1000000,
+      "revision": 1,
+      "source": "dsh",
+      "updatedAt": "2027-01-15T08:00:02Z",
+      "usageSource": "vendor"
+    },
+    "model": {
+      "availableModels": [],
+      "availableModes": [],
+      "model": "deepseek-v4.1-flash",
+      "provider": "opencode-go",
+      "revision": 1,
+      "source": "dsh",
+      "updatedAt": "2027-01-15T08:00:01Z"
+    },
+    "plan": {
+      "active": true,
+      "entries": [],
+      "pending": false,
+      "revision": 1,
+      "source": "dsh",
+      "updatedAt": "2027-01-15T08:00:15Z"
+    },
+    "projectTree": {
+      "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+      "revision": 1,
+      "roots": [
+        "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws"
+      ],
+      "source": "dsh",
+      "updatedAt": "2027-01-15T08:00:00Z"
+    },
+    "sessionStatus": {
+      "activity": "working",
+      "agent": "dsh",
+      "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+      "revision": 4,
+      "running": true,
+      "source": "dsh",
+      "title": "Create hello.txt and workspace report",
+      "turn": {
+        "status": "inProgress",
+        "step": 1,
+        "turnNumber": 2
+      },
+      "updatedAt": "2027-01-15T08:00:16Z"
+    },
+    "terminal": {
+      "recentCommands": [
+        {
+          "command": "pwd && ls -la",
+          "completedAt": "2026-11-12T23:27:55.568Z",
+          "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "exitCode": 0,
+          "id": "bash-0937ce68d1be4285",
+          "outputBytes": 460,
+          "outputPreview": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws\ntotal 32\ndrwxr-xr-x 4 box box 4096 Nov 13 00:21 .\ndrwxr-xr-x 3 box box 4096 Nov 13 00:21 ..\ndrwxr-xr-x 8 box box 4096 Nov 13 00:21 .git\n-rw-r--r-- 1 box box   48 Nov 1",
+          "startedAt": "2026-11-12T23:27:55.548Z",
+          "status": "completed",
+          "truncated": false
+        },
+        {
+          "command": "ls -la src && for f in src/*; do echo \"=== $f ===\"; cat \"$f\"; done",
+          "completedAt": "2026-11-12T23:27:57.947Z",
+          "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "exitCode": 0,
+          "id": "bash-9796a10e51cd498d",
+          "outputBytes": 213,
+          "outputPreview": "total 12\ndrwxr-xr-x 2 box box 4096 Nov 13 00:21 .\ndrwxr-xr-x 4 box box 4096 Nov 13 00:21 ..\n-rw-r--r-- 1 box box   56 Nov 13 00:21 app.py\n=== src/app.py ===\ndef add(a, b):\n    return a + b  # modified for capture\n",
+          "startedAt": "2026-11-12T23:27:57.935Z",
+          "status": "completed",
+          "truncated": false
+        },
+        {
+          "command": "git status --short; echo \"[exit: $?]\"",
+          "completedAt": "2026-11-12T23:28:04.109Z",
+          "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "exitCode": 0,
+          "id": "bash-51b2d355882d4d09",
+          "outputBytes": 107,
+          "outputPreview": "[exit: 128]\n[stderr]\nerror: missing config key GIT_CONFIG_KEY_0\nfatal: unable to parse command-line config\n",
+          "startedAt": "2026-11-12T23:28:04.091Z",
+          "status": "completed",
+          "truncated": false
+        },
+        {
+          "command": "env | grep -i '^GIT' | sed 's/^/ENV: /'; echo \"---\"; git --version",
+          "completedAt": "2026-11-12T23:28:06.253Z",
+          "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "exitCode": 0,
+          "id": "bash-efbe06108f1f48f1",
+          "outputBytes": 96,
+          "outputPreview": "ENV: GIT_PAGER=cat\nENV: GIT_CONFIG_VALUE_0=false\nENV: GIT_CONFIG_COUNT=1\n---\ngit version 2.47.3\n",
+          "startedAt": "2026-11-12T23:28:06.235Z",
+          "status": "completed",
+          "truncated": false
+        },
+        {
+          "command": "env -u GIT_CONFIG_COUNT -u GIT_CONFIG_VALUE_0 git status --short; echo \"[exit: $?]\"",
+          "completedAt": "2026-11-12T23:28:08.751Z",
+          "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "exitCode": 0,
+          "id": "bash-fd9a3f200aa84a51",
+          "outputBytes": 75,
+          "outputPreview": " M src/app.py\n?? hello.txt\n?? report.md\n?? scratch-untracked.txt\n[exit: 0]\n",
+          "startedAt": "2026-11-12T23:28:08.738Z",
+          "status": "completed",
+          "truncated": false
+        }
+      ],
+      "revision": 5,
+      "sessions": [],
+      "source": "dsh",
+      "truncated": false,
+      "updatedAt": "2027-01-15T08:00:12Z"
+    },
+    "todos": {
+      "fullReplace": true,
+      "items": [
+        {
+          "status": "completed",
+          "text": "Create hello.txt containing \"hi\""
+        },
+        {
+          "status": "completed",
+          "text": "Create report.md summarizing workspace files"
+        },
+        {
+          "status": "completed",
+          "text": "Run git status --short"
+        }
+      ],
+      "revision": 3,
+      "source": "dsh",
+      "updatedAt": "2027-01-15T08:00:13Z"
+    }
+  },
+  "sessionId": "session-fd9a461c-ebf4-4e1b-83c4-421c320316cb"
+}

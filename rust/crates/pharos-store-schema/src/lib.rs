@@ -32,6 +32,57 @@ pub mod paths {
     pub const WEBUI_DIR: &str = "webui";
     /// Human-proxy request drop directory (tests use pharos-msg-test mirror).
     pub const HUMAN_REQUESTS_DIR: &str = "human-requests";
+    /// Right-panel session-surface store root inside the Host data dir
+    /// (REPORT §5.6; a file tree — no SQL table, no schema migration).
+    pub const SURFACES_DIR: &str = "surfaces";
+}
+
+/// Right-panel `SurfaceStore` file-tree contract (REPORT §5.6).
+///
+/// Additive to [`SCHEMA_VERSION`] = 1: the surface store is a per-session file
+/// tree under [`paths::SURFACES_DIR`], not a SQL table, so no DDL/migration bump
+/// is required (the report explicitly allows this). Retention caps are part of the
+/// contract because eviction must be visible (`truncated: true`), never silent.
+pub mod surface_store {
+    /// Layout/file-name version of `<surfaces>/index.json`.
+    pub const INDEX_VERSION: u32 = 1;
+    /// Layout version of `<surfaces>/<sessionId>/artifacts.json`.
+    pub const ARTIFACTS_VERSION: u32 = 1;
+    /// Layout version of `<surfaces>/<sessionId>/terminal/index.json`.
+    pub const TERMINAL_INDEX_VERSION: u32 = 1;
+    /// Layout version of `<surfaces>/<sessionId>/commands/commands.json`.
+    pub const COMMANDS_INDEX_VERSION: u32 = 1;
+    /// Snapshot schema version this store writes
+    /// (`pharos_protocol::session_surface::SESSION_SURFACE_CONTRACT_VERSION`).
+    pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+    /// File name of the store index inside [`super::paths::SURFACES_DIR`].
+    pub const INDEX_FILE: &str = "index.json";
+    /// Artifact manifest file name inside one session directory.
+    pub const ARTIFACTS_FILE: &str = "artifacts.json";
+    /// Content-addressed blob directory (sha256 file names).
+    pub const BLOBS_DIR: &str = "blobs";
+    /// Unified-diff directory (`<artifactId>.patch`).
+    pub const DIFFS_DIR: &str = "diffs";
+    /// Terminal ring-buffer directory (`<streamId>.bin` + `index.json`).
+    pub const TERMINAL_DIR: &str = "terminal";
+    /// Terminal stream index file name inside [`TERMINAL_DIR`].
+    pub const TERMINAL_INDEX_FILE: &str = "index.json";
+    /// Command-log directory (`<commandId>.log` + `commands.json`).
+    pub const COMMANDS_DIR: &str = "commands";
+    /// Command log index file name inside [`COMMANDS_DIR`].
+    pub const COMMANDS_INDEX_FILE: &str = "commands.json";
+
+    /// Retention cap: artifact blobs kept per session (128 MiB, REPORT §5.6).
+    pub const MAX_ARTIFACT_BYTES_PER_SESSION: u64 = 128 * 1024 * 1024;
+    /// Retention cap: retained terminal bytes per stream (2 MiB, REPORT §5.6).
+    pub const MAX_TERMINAL_BYTES_PER_STREAM: u64 = 2 * 1024 * 1024;
+    /// Retention cap: live terminal streams per session (REPORT §5.6: 50).
+    pub const MAX_TERMINAL_STREAMS: usize = 50;
+    /// Retention cap: command logs per session (REPORT §5.6: 2000).
+    pub const MAX_COMMANDS: usize = 2000;
+    /// Retention cap: retained output bytes per command log (host default, 1 MiB).
+    pub const MAX_COMMAND_OUTPUT_BYTES: u64 = 1024 * 1024;
 }
 
 /// Well-known absolute config paths (Host-local, never logged with secrets).
@@ -245,6 +296,26 @@ mod tests {
         let meta = SchemaMeta::phase0();
         assert_eq!(meta.contracts_version, "0.1.0");
         assert_eq!(meta.schema_version, 1);
+    }
+
+    #[test]
+    fn surface_store_contract_is_additive_file_tree() {
+        // A file tree under the Host data dir: no SCHEMA_VERSION bump / migration.
+        assert_eq!(SCHEMA_VERSION, 1);
+        assert_eq!(MIGRATIONS.len(), 1);
+        assert_eq!(paths::SURFACES_DIR, "surfaces");
+        assert_eq!(surface_store::INDEX_FILE, "index.json");
+        assert_eq!(
+            surface_store::MAX_TERMINAL_BYTES_PER_STREAM,
+            2 * 1024 * 1024
+        );
+        assert_eq!(
+            surface_store::MAX_ARTIFACT_BYTES_PER_SESSION,
+            128 * 1024 * 1024
+        );
+        assert_eq!(surface_store::MAX_TERMINAL_STREAMS, 50);
+        assert_eq!(surface_store::MAX_COMMANDS, 2000);
+        assert_eq!(surface_store::SNAPSHOT_SCHEMA_VERSION, 1);
     }
 
     #[test]

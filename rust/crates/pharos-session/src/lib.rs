@@ -15,6 +15,9 @@ mod events;
 pub mod host_bridge;
 pub mod remote;
 mod service;
+pub mod surface;
+pub mod surface_sha256;
+pub mod surface_store;
 
 pub use error::SessionError;
 pub use events::{
@@ -26,3 +29,13 @@ pub use remote::{
     remote_session_id, split_remote_session_id,
 };
 pub use service::{AdapterSessionService, SessionService};
+pub use surface::{
+    HIGH_FREQUENCY_SECTIONS, MAX_UPDATES_PER_TURN_SECOND, SurfaceProjection,
+    SurfaceProjectionError, SurfaceUpdate,
+};
+pub use surface_store::{
+    CommandAppend, CommandOutput, CommandRecord, StoredArtifact, SurfaceArtifactManifest,
+    SurfaceArtifactRecord, SurfaceIndex, SurfaceIndexEntry, SurfaceStore, SurfaceStoreError,
+    SurfaceStoreLimits, TerminalAppend, TerminalIndex, TerminalStream, TerminalStreamRecord,
+    encode_component,
+};

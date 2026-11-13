@@ -1,0 +1,6 @@
+{"sessionId":"5ce12d64-01f4-4e8e-95f4-abc28dcf8984","kind":{"section":"projectTree","payload":{"roots":["/workspace/tmp/pharos-dsh-right-panel-2026-11-13"],"cwd":"/workspace/tmp/pharos-dsh-right-panel-2026-11-13"}}}
+{"sessionId":"5ce12d64-01f4-4e8e-95f4-abc28dcf8984","kind":{"section":"model","payload":{"model":"claude-opus-5-5","availableModels":[],"availableModes":[]}}}
+{"sessionId":"5ce12d64-01f4-4e8e-95f4-abc28dcf8984","kind":{"section":"mcpServers","payload":{"servers":[]}}}
+{"sessionId":"5ce12d64-01f4-4e8e-95f4-abc28dcf8984","kind":{"section":"sessionStatus","payload":{"activity":"unknown","agent":"claude","cwd":"/workspace/tmp/pharos-dsh-right-panel-2026-11-13","running":false,"lastError":"authentication_failed"}}}
+{"sessionId":"5ce12d64-01f4-4e8e-95f4-abc28dcf8984","kind":{"section":"contextUsage","payload":{"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"breakdown":[],"usageSource":"vendor"}}}
+{"sessionId":"5ce12d64-01f4-4e8e-95f4-abc28dcf8984","kind":{"section":"cost","payload":{"totalUsd":0,"quota":[],"turnCosts":[],"costSource":"vendor"}}}

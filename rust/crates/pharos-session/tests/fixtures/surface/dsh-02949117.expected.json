@@ -1,0 +1,177 @@
+{
+  "adapterKind": "dsh",
+  "capabilities": [
+    {
+      "capability": "supported",
+      "section": "chrome",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "terminal",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "projectTree",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "git",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "artifacts",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "images",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "documents",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "plan",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "todos",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "goal",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "contextUsage",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "cost",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "model",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "mcpServers",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "subagents",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "preview",
+      "source": "dsh"
+    },
+    {
+      "capability": "supported",
+      "section": "sessionStatus",
+      "source": "dsh"
+    }
+  ],
+  "generatedAt": "2027-01-15T08:00:07Z",
+  "revision": 8,
+  "schemaVersion": 1,
+  "sections": {
+    "artifacts": {
+      "items": [
+        {
+          "additions": 0,
+          "binary": false,
+          "change": "added",
+          "deletions": 0,
+          "hasDiff": false,
+          "id": "call_00384d267fdd49cba94cb3bb",
+          "oversized": false,
+          "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt"
+        }
+      ],
+      "revision": 1,
+      "source": "dsh",
+      "totalAdditions": 0,
+      "totalDeletions": 0,
+      "truncated": false,
+      "updatedAt": "2027-01-15T08:00:05Z"
+    },
+    "contextUsage": {
+      "breakdown": [],
+      "contextWindow": 1000000,
+      "revision": 1,
+      "source": "dsh",
+      "updatedAt": "2027-01-15T08:00:02Z",
+      "usageSource": "vendor"
+    },
+    "model": {
+      "availableModels": [],
+      "availableModes": [],
+      "model": "deepseek-v4.1-flash",
+      "provider": "opencode-go",
+      "revision": 1,
+      "source": "dsh",
+      "updatedAt": "2027-01-15T08:00:01Z"
+    },
+    "projectTree": {
+      "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+      "revision": 1,
+      "roots": [
+        "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws"
+      ],
+      "source": "dsh",
+      "updatedAt": "2027-01-15T08:00:00Z"
+    },
+    "sessionStatus": {
+      "activity": "idle",
+      "agent": "dsh",
+      "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+      "revision": 3,
+      "running": false,
+      "source": "dsh",
+      "title": "Create hello.txt and check git status",
+      "turn": {
+        "status": "completed",
+        "turnNumber": 1
+      },
+      "updatedAt": "2027-01-15T08:00:07Z"
+    },
+    "terminal": {
+      "recentCommands": [
+        {
+          "command": "git status --short",
+          "completedAt": "2026-11-12T23:21:40.552Z",
+          "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "exitCode": 0,
+          "id": "bash-fec1bd7d6b744067",
+          "outputBytes": 52,
+          "outputPreview": " M src/app.py\n?? hello.txt\n?? scratch-untracked.txt\n",
+          "startedAt": "2026-11-12T23:21:40.502Z",
+          "status": "completed",
+          "truncated": false
+        }
+      ],
+      "revision": 1,
+      "sessions": [],
+      "source": "dsh",
+      "truncated": false,
+      "updatedAt": "2027-01-15T08:00:06Z"
+    }
+  },
+  "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6"
+}
