@@ -852,6 +852,7 @@ impl SessionService for UnsupportedCapabilitySession {
                 created_at: "2026-11-11T00:00:01Z".to_string(),
                 completed_at: Some("2026-11-11T00:00:02Z".to_string()),
                 assistant_text: vec![format!("adapter echo: {}", request.text)],
+                parts: Vec::new(),
             })
         })
     }

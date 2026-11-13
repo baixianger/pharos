@@ -1,0 +1,201 @@
+{
+  "_comment": "dsh Host chrome catalogs captured from an isolated real dsh 0.2.2-rc.1 host. These are the Host's own theme/permission settings documents and preset catalogs - control surface configuration, not provider session data. Phase 3b serves them through the real dsh Host Remote wire; every session/transcript/HITL value comes from live Pharos HTTP/WS instead.",
+  "settings": {
+    "writable": true,
+    "hasDocument": true,
+    "namespaces": [
+      {
+        "ns": "permission",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 4939,
+          "refs": {
+            "4938": {
+              "type": "string",
+              "meta": {}
+            },
+            "4939": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "defaultPreset": 4938
+              }
+            }
+          }
+        },
+        "value": {},
+        "base": {},
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      },
+      {
+        "ns": "ui-theme",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 5186,
+          "refs": {
+            "5176": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "light"
+            },
+            "5177": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "dark"
+            },
+            "5178": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "system"
+            },
+            "5179": {
+              "type": "union",
+              "meta": {
+                "default": "system"
+              },
+              "list": [
+                5176,
+                5177,
+                5178
+              ]
+            },
+            "5180": {
+              "type": "number",
+              "meta": {
+                "step": 1,
+                "min": 10,
+                "max": 22,
+                "default": 14
+              }
+            },
+            "5181": {
+              "type": "number",
+              "meta": {
+                "step": 1,
+                "min": 10,
+                "max": 16,
+                "default": 11
+              }
+            },
+            "5182": {
+              "type": "number",
+              "meta": {
+                "step": 1,
+                "min": 10,
+                "max": 20,
+                "default": 13
+              }
+            },
+            "5183": {
+              "type": "string",
+              "meta": {
+                "default": ""
+              }
+            },
+            "5184": {
+              "type": "string",
+              "meta": {
+                "default": ""
+              }
+            },
+            "5185": {
+              "type": "string",
+              "meta": {
+                "default": ""
+              }
+            },
+            "5186": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "preference": 5179,
+                "fontSize": 5180,
+                "codeFontSize": 5181,
+                "terminalFontSize": 5182,
+                "textFontFamily": 5183,
+                "codeFontFamily": 5184,
+                "terminalFontFamily": 5185
+              }
+            }
+          }
+        },
+        "value": {
+          "preference": "system",
+          "fontSize": 14,
+          "codeFontSize": 11,
+          "terminalFontSize": 13,
+          "textFontFamily": "",
+          "codeFontFamily": "",
+          "terminalFontFamily": ""
+        },
+        "base": {
+          "preference": "system",
+          "fontSize": 14,
+          "codeFontSize": 11,
+          "terminalFontSize": 13,
+          "textFontFamily": "",
+          "codeFontFamily": "",
+          "terminalFontFamily": ""
+        },
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      }
+    ]
+  },
+  "agentPresets": {
+    "presets": [
+      {
+        "id": "standard",
+        "order": 1,
+        "isDefault": true
+      }
+    ]
+  },
+  "permissionPresets": {
+    "options": [
+      {
+        "value": "read-only",
+        "name": "read-only"
+      },
+      {
+        "value": "workspace-write",
+        "name": "workspace-write"
+      },
+      {
+        "value": "danger-full-access",
+        "name": "danger-full-access"
+      }
+    ],
+    "defaultOptions": [
+      {
+        "value": "read-only",
+        "name": "read-only"
+      },
+      {
+        "value": "workspace-write",
+        "name": "workspace-write"
+      },
+      {
+        "value": "danger-full-access",
+        "name": "danger-full-access"
+      }
+    ],
+    "defaultPreset": "workspace-write"
+  },
+  "providers": []
+}

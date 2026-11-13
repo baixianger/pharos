@@ -163,6 +163,7 @@ fn turn(turn_id: &str, number: u32, text: &str) -> CanonicalTurn {
         created_at: "2026-11-11T00:00:00Z".into(),
         completed_at: Some("2026-11-11T00:00:01Z".into()),
         assistant_text: vec![text.into()],
+        parts: Vec::new(),
     }
 }
 

@@ -73,6 +73,7 @@ impl FakeRemoteHost {
                 created_at: "2026-11-11T00:00:00Z".into(),
                 completed_at: Some("2026-11-11T00:00:01Z".into()),
                 assistant_text: vec!["remote hello".into()],
+                parts: Vec::new(),
             }],
         );
         Self {
@@ -134,6 +135,7 @@ impl RemoteSessionSource for FakeRemoteHost {
             created_at: "2026-11-11T00:00:02Z".into(),
             completed_at: None,
             assistant_text: vec![format!("remote echo: {}", request.text)],
+            parts: Vec::new(),
         })
     }
 

@@ -374,6 +374,7 @@ impl SessionService for FakeSessionService {
             created_at: "2026-11-10T00:00:03Z".into(),
             completed_at: Some("2026-11-10T00:00:03Z".into()),
             assistant_text: vec![format!("fake echo: {}", request.text)],
+            parts: Vec::new(),
         };
         guard
             .history

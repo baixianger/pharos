@@ -9,7 +9,7 @@
  * `workspace.html`; the left sidebar stays Pharos-native.
  */
 import './pharos-override.css'
-import { installScaffoldDataStub } from './pharos-data-stub'
+import { attachPharosBridge, installPharosHostTransport } from './pharos-host'
 import {
   applyBootTheme,
   currentThemePreference,
@@ -89,10 +89,10 @@ async function boot(): Promise<void> {
   installProcessShim()
   installBootGlobals()
   applyBootTheme(currentThemePreference())
-  installScaffoldDataStub()
+  installPharosHostTransport()
   watchPharosTabs()
 
-  // Loaded lazily so the stand-in transport and page globals are installed
+  // Loaded lazily so the Host transport and page globals are installed
   // before the shell materializes any client bundle.
   const { AppWebEntry } = await import('@deepseek-ai/dsh-client-web')
   const app = new AppWebEntry(mountNode, { resolveAsset })
@@ -111,6 +111,7 @@ async function boot(): Promise<void> {
     mountNode.setAttribute('data-boot-failed', '')
   }
   if (failed) return
+  attachPharosBridge(app)
   reportBootState(mountNode, app)
   mountNode.setAttribute('data-boot-ready', '')
 }

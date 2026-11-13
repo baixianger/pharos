@@ -919,6 +919,111 @@ pub enum TurnStatus {
     NeedsHuman,
 }
 
+/// Lifecycle of one provider tool call inside a turn.
+///
+/// Verbatim provider status is not always available; adapters only report a
+/// state they actually observed (never a fabricated success).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolCallStatus {
+    /// Provider announced the call; no result observed yet.
+    Preparing,
+    /// Provider reported the call is executing.
+    Running,
+    /// Provider returned a successful result.
+    Completed,
+    /// Provider returned an error result.
+    Failed,
+    /// The call was aborted/interrupted before it could finish.
+    Interrupted,
+}
+
+/// One ordered message part inside a [`CanonicalTurn`].
+///
+/// Externally tagged (`{"type": ...}`, camelCase) so the web UI can switch on
+/// the provider-neutral part kind. Every part is derived from real provider
+/// data (captures/streams); nothing here is inferred or invented.
+// The `ToolCall` variant carries the whole provider tool view (raw argument
+// string + rendered output + opaque provider meta); boxing every part would
+// only add an allocation on the transcript hot path.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum TurnPart {
+    /// The human prompt of a turn.
+    UserText { text: String },
+    /// Assistant-visible answer text.
+    Text { text: String },
+    /// Assistant reasoning/thinking text (rendered collapsed by the UI).
+    Reasoning {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+    /// One provider tool call with its result, when observed.
+    #[serde(rename_all = "camelCase")]
+    ToolCall {
+        call_id: String,
+        /// Provider-native tool name, verbatim.
+        name: String,
+        status: ToolCallStatus,
+        /// Raw JSON arguments string exactly as the provider produced it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        /// Verbatim tool-result text (provider rendering preserved).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i64>,
+        /// Unified patch when the provider only exposes a diff.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        /// Opaque provider presentation metadata passed through verbatim.
+        ///
+        /// Core never interprets this value; the dsh UI adapter consumes it
+        /// only when it understands that provider's tool view (e.g. dsh
+        /// `tool/result.meta` read-card/search/diff payloads).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta: Option<serde_json::Value>,
+    },
+    /// Token accounting reported by the provider for one model call.
+    ///
+    /// No monetary fields: cost is a separate surface section, never derived
+    /// from tokens.
+    #[serde(rename_all = "camelCase")]
+    Usage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cached_input_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_window: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        used_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    /// Turn-level provider error/failure reason.
+    Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        message: String,
+    },
+    /// A model-call boundary inside the turn (provider-neutral).
+    ///
+    /// dsh emits one per journal `step/start`; providers without explicit
+    /// steps omit it and the UI assumes a single implicit step.
+    Step { step: u32 },
+}
+
 /// Compact turn DTO for history lists (full block model may extend later).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -932,6 +1037,10 @@ pub struct CanonicalTurn {
     pub completed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assistant_text: Vec<String>,
+    /// Ordered message parts for this turn. Additive: old consumers ignore it
+    /// and old JSON (no `parts`) deserializes to an empty vector.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<TurnPart>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1208,6 +1317,11 @@ pub enum ClientEvent {
     TurnStarted { turn: CanonicalTurn },
     #[serde(rename_all = "camelCase")]
     TurnCompleted { turn: CanonicalTurn },
+    /// In-progress view of the running turn (honest streaming at the
+    /// provider-poll granularity). The final [`Self::TurnCompleted`] replaces
+    /// this preview with the complete part list.
+    #[serde(rename_all = "camelCase")]
+    TurnUpdated { turn: CanonicalTurn },
     #[serde(rename_all = "camelCase")]
     SessionGoalUpdated {
         session_id: String,
@@ -1902,5 +2016,203 @@ mod session_surface_tests {
             routes::session_terminal_stream(id, "stream-1"),
             "/api/v1/sessions/sess-fake/terminal/stream-1"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Turn parts (Phase 3b): wire shape is the cross-language contract.
+    // ------------------------------------------------------------------
+
+    fn sample_parts() -> Vec<TurnPart> {
+        vec![
+            TurnPart::UserText {
+                text: "hello".into(),
+            },
+            TurnPart::Step { step: 1 },
+            TurnPart::Reasoning {
+                text: "thinking".into(),
+                summary: None,
+            },
+            TurnPart::Text {
+                text: "answer".into(),
+            },
+            TurnPart::ToolCall {
+                call_id: "call_1".into(),
+                name: "bash".into(),
+                status: ToolCallStatus::Completed,
+                input: Some(r#"{"command":"pwd"}"#.into()),
+                output: Some("/ws\n[exit code: 0]".into()),
+                exit_code: Some(0),
+                diff: None,
+                error: None,
+                meta: Some(serde_json::json!({"cwd": "/ws"})),
+            },
+            TurnPart::Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(2),
+                cached_input_tokens: Some(4),
+                reasoning_tokens: None,
+                context_window: Some(1_000_000),
+                used_tokens: None,
+                provider: Some("opencode-go".into()),
+                model: Some("deepseek-v4.1-flash".into()),
+            },
+            TurnPart::Error {
+                code: Some("ABORTED".into()),
+                message: "turn aborted".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn turn_part_wire_shapes_are_the_cross_language_contract() {
+        let values: Vec<serde_json::Value> = sample_parts()
+            .iter()
+            .map(|part| serde_json::to_value(part).expect("serialize"))
+            .collect();
+
+        assert_eq!(
+            values[0],
+            serde_json::json!({"type": "userText", "text": "hello"})
+        );
+        assert_eq!(values[1], serde_json::json!({"type": "step", "step": 1}));
+        assert_eq!(
+            values[2],
+            serde_json::json!({"type": "reasoning", "text": "thinking"})
+        );
+        assert_eq!(
+            values[3],
+            serde_json::json!({"type": "text", "text": "answer"})
+        );
+        assert_eq!(
+            values[4],
+            serde_json::json!({
+                "type": "toolCall",
+                "callId": "call_1",
+                "name": "bash",
+                "status": "completed",
+                "input": "{\"command\":\"pwd\"}",
+                "output": "/ws\n[exit code: 0]",
+                "exitCode": 0,
+                "meta": {"cwd": "/ws"},
+            })
+        );
+        assert_eq!(
+            values[5],
+            serde_json::json!({
+                "type": "usage",
+                "inputTokens": 10,
+                "outputTokens": 2,
+                "cachedInputTokens": 4,
+                "contextWindow": 1_000_000,
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+            })
+        );
+        assert_eq!(
+            values[6],
+            serde_json::json!({"type": "error", "code": "ABORTED", "message": "turn aborted"})
+        );
+
+        // Reasoning summary is only present when the provider reported one.
+        let with_summary = TurnPart::Reasoning {
+            text: "thinking".into(),
+            summary: Some("short".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&with_summary).unwrap(),
+            serde_json::json!({"type": "reasoning", "text": "thinking", "summary": "short"})
+        );
+
+        // Every part round-trips byte-for-byte through JSON.
+        for (part, value) in sample_parts().iter().zip(values.iter()) {
+            let raw = serde_json::to_string(part).unwrap();
+            let back: TurnPart = serde_json::from_str(&raw).unwrap();
+            assert_eq!(&back, part);
+            assert_eq!(&serde_json::to_value(&back).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn tool_call_status_uses_camel_case_wire_names() {
+        for (status, wire) in [
+            (ToolCallStatus::Preparing, "preparing"),
+            (ToolCallStatus::Running, "running"),
+            (ToolCallStatus::Completed, "completed"),
+            (ToolCallStatus::Failed, "failed"),
+            (ToolCallStatus::Interrupted, "interrupted"),
+        ] {
+            assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!(wire));
+            assert_eq!(
+                serde_json::from_value::<ToolCallStatus>(serde_json::json!(wire)).unwrap(),
+                status
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_turn_parts_are_additive_on_the_wire() {
+        // Old history JSON (no `parts`) still deserializes.
+        let legacy = serde_json::json!({
+            "turnId": "turn_1",
+            "sessionId": "s1",
+            "turnNumber": 1,
+            "status": "completed",
+            "createdAt": "2026-11-13T00:00:00Z",
+            "assistantText": ["hi"],
+        });
+        let turn: CanonicalTurn = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(turn.parts.is_empty());
+        // An empty part list is omitted, so old consumers see the old shape.
+        let empty = CanonicalTurn {
+            turn_id: "turn_1".into(),
+            session_id: "s1".into(),
+            turn_number: 1,
+            status: TurnStatus::Completed,
+            created_at: "2026-11-13T00:00:00Z".into(),
+            completed_at: None,
+            assistant_text: vec!["hi".into()],
+            parts: Vec::new(),
+        };
+        let value = serde_json::to_value(&empty).unwrap();
+        assert!(value.get("parts").is_none());
+        assert_eq!(value["assistantText"], serde_json::json!(["hi"]));
+
+        // Real parts serialize alongside the old fields.
+        let mut with_parts = empty.clone();
+        with_parts.parts = vec![TurnPart::UserText { text: "hi".into() }];
+        let value = serde_json::to_value(&with_parts).unwrap();
+        assert_eq!(
+            value["parts"],
+            serde_json::json!([{"type": "userText", "text": "hi"}])
+        );
+        let back: CanonicalTurn = serde_json::from_value(value).unwrap();
+        assert_eq!(back, with_parts);
+    }
+
+    #[test]
+    fn turn_updated_client_event_shape() {
+        let turn = CanonicalTurn {
+            turn_id: "turn_2".into(),
+            session_id: "s1".into(),
+            turn_number: 2,
+            status: TurnStatus::InProgress,
+            created_at: "2026-11-13T00:00:00Z".into(),
+            completed_at: None,
+            assistant_text: Vec::new(),
+            parts: vec![
+                TurnPart::UserText {
+                    text: "hello".into(),
+                },
+                TurnPart::Text {
+                    text: "partial".into(),
+                },
+            ],
+        };
+        let value = serde_json::to_value(ClientEvent::TurnUpdated { turn }).unwrap();
+        assert_eq!(value["eventType"], "turnUpdated");
+        assert_eq!(value["turn"]["turnId"], "turn_2");
+        assert_eq!(value["turn"]["status"], "in_progress");
+        assert_eq!(value["turn"]["parts"][0]["type"], "userText");
+        assert_eq!(value["turn"]["parts"][1]["text"], "partial");
     }
 }

@@ -1,0 +1,154 @@
+{
+ "name": "dsh-second",
+ "home": "/home/box",
+ "sessions": [
+  {
+   "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6",
+   "machineId": "pharos",
+   "agentType": "dsh",
+   "workspacePath": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+   "title": "Create hello.txt and check git status",
+   "status": "idle",
+   "updatedAt": "2026-11-12T23:21:41.501Z",
+   "avatarSeed": "Create hello.txt and check git status"
+  }
+ ],
+ "history": {
+  "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": [
+   {
+    "turnId": "turn-1",
+    "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6",
+    "turnNumber": 1,
+    "status": "completed",
+    "createdAt": "2026-11-12T23:21:36.714Z",
+    "completedAt": "2026-11-12T23:21:41.501Z",
+    "assistantText": [
+     "I'll create the file and check git status.",
+     "done"
+    ],
+    "parts": [
+     {
+      "type": "userText",
+      "text": "Create a file hello.txt containing the word hi. Then run git status --short. Then reply with the single word done."
+     },
+     {
+      "type": "step",
+      "step": 1
+     },
+     {
+      "type": "text",
+      "text": "I'll create the file and check git status."
+     },
+     {
+      "type": "usage",
+      "inputTokens": 5113,
+      "outputTokens": 96,
+      "cachedInputTokens": 384,
+      "contextWindow": 1000000,
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash"
+     },
+     {
+      "type": "toolCall",
+      "callId": "call_00384d267fdd49cba94cb3bb",
+      "name": "write",
+      "status": "completed",
+      "input": "{\"file_path\":\"/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt\",\"content\":\"hi\\n\"}",
+      "output": "<path>/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>",
+      "meta": {
+       "operation": "create",
+       "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt",
+       "diffs": []
+      }
+     },
+     {
+      "type": "step",
+      "step": 2
+     },
+     {
+      "type": "usage",
+      "inputTokens": 279,
+      "outputTokens": 60,
+      "cachedInputTokens": 5376,
+      "contextWindow": 1000000,
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash"
+     },
+     {
+      "type": "toolCall",
+      "callId": "call_095b626c435f497e9844f20e",
+      "name": "bash",
+      "status": "completed",
+      "input": "{\"description\":\"Show short git status\",\"command\":\"git status --short\"}",
+      "output": " M src/app.py\n?? hello.txt\n?? scratch-untracked.txt\n",
+      "exitCode": 0,
+      "meta": {
+       "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws"
+      }
+     },
+     {
+      "type": "step",
+      "step": 3
+     },
+     {
+      "type": "text",
+      "text": "done"
+     },
+     {
+      "type": "usage",
+      "inputTokens": 111,
+      "outputTokens": 3,
+      "cachedInputTokens": 5632,
+      "contextWindow": 1000000,
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash"
+     }
+    ]
+   }
+  ]
+ },
+ "progress": {
+  "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+   "goal": null,
+   "todos": []
+  }
+ },
+ "config": {
+  "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+   "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6",
+   "supported": true,
+   "model": null,
+   "mode": "safe",
+   "modes": [
+    {
+     "value": "safe",
+     "name": "Safe"
+    },
+    {
+     "value": "yolo",
+     "name": "YOLO"
+    }
+   ],
+   "capabilities": {
+    "attachments": false,
+    "commands": false,
+    "stop": true,
+    "revive": false
+   },
+   "readonly": false
+  }
+ },
+ "interactions": {
+  "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+   "approvals": [],
+   "questions": []
+  }
+ },
+ "events": [],
+ "provenance": {
+  "source": "live/phase-3b-wire/wire-interrupted.json",
+  "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6",
+  "mappedBy": "work/phase-3b/dsh-wire-to-parts.mjs",
+  "note": "Every field is copied from the captured real dsh session/follow snapshot; injected context/system-prompt/request-header rows are not part of the transcript part union (Pharos parts do not carry them)."
+ }
+}

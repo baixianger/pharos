@@ -490,6 +490,7 @@ impl SessionAdapter for ClaudeCliAdapter {
                 assistant_text
             },
             vendor_error,
+            parts: Vec::new(),
         };
         self.active.remove(session_id);
         self.history

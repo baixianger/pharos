@@ -1,16 +1,31 @@
 //! Cold-safe DSH journal → turn outcomes (Swift `DshSessionHistoryReader` subset).
+//!
+//! The adapter's real source is `session/page` (the Host's journal records).
+//! Records may arrive wrapped in the transport envelope
+//! (`{"type":"event","event":{type,seq,time,data}}`) or bare (the journal-file
+//! line shape `{type,seq,time,data}`); both are accepted.
+//!
+//! Part mapping is provider-faithful: every `TurnPart` comes from an actual
+//! journal event. Injected model-visible context (`runtime-context`,
+//! `time-context`, plan-mode notices, …) never becomes a user bubble; only
+//! `user/message` with `source.kind == "user"` does (verified against dsh's own
+//! `turnOutline.prompt` projection in the real captures).
 
-use pharos_api::{NativeQuestionRequest, SessionGoal, SessionTodo, TodoStatus};
+use pharos_api::{
+    NativeQuestionRequest, SessionGoal, SessionTodo, TodoStatus, ToolCallStatus, TurnPart,
+};
 use pharos_codex_adapter::{TurnOutcome, TurnStatus};
 use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TurnRecord {
     pub number: u32,
     pub status: TurnStatus,
     pub raw_status: String,
     pub assistant_text: String,
     pub vendor_error: Option<String>,
+    /// Ordered provider-neutral transcript parts for this turn.
+    pub parts: Vec<TurnPart>,
 }
 
 impl TurnRecord {
@@ -25,6 +40,7 @@ impl TurnRecord {
             raw_status: self.raw_status,
             assistant_text: self.assistant_text,
             vendor_error: self.vendor_error,
+            parts: self.parts,
         }
     }
 }
@@ -32,13 +48,19 @@ impl TurnRecord {
 /// Parse `session/page` records into turns (oldest→newest expected).
 pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
     let mut turns: Vec<TurnRecord> = Vec::new();
+    // callId → index into the current turn's parts, so `tool/result`,
+    // `job/registered` and `job/settled` complete the matching toolCall part.
+    let mut tool_indices: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    // Latest real context window / provider / model from `request/context`;
+    // reused for later `usage` parts when the assistant message omits it.
+    let mut context_window: Option<u64> = None;
+    let mut context_provider: Option<String> = None;
+    let mut context_model: Option<String> = None;
+
     for record in records {
-        if record.get("type").and_then(Value::as_str) != Some("event") {
+        let Some(event) = journal_event(record) else {
             continue;
-        }
-        let event = match record.get("event") {
-            Some(event) => event,
-            None => continue,
         };
         let typ = event.get("type").and_then(Value::as_str).unwrap_or("");
         let data = event.get("data").cloned().unwrap_or(json_object());
@@ -54,11 +76,131 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
                     raw_status: "inProgress".into(),
                     assistant_text: String::new(),
                     vendor_error: None,
+                    parts: Vec::new(),
                 });
+                tool_indices.clear();
+            }
+            "step/start" => {
+                if let Some(turn) = turns.last_mut()
+                    && let Some(step) = data.get("step").and_then(Value::as_u64)
+                {
+                    // Model-call boundary; the client groups the step's parts.
+                    turn.parts.push(TurnPart::Step { step: step as u32 });
+                }
+            }
+            "user/message" => {
+                if let Some(turn) = turns.last_mut()
+                    && is_human_authored_message(&data)
+                {
+                    let text = join_text_blocks(data.get("content"));
+                    if !text.is_empty() {
+                        let first_user_text = !turn
+                            .parts
+                            .iter()
+                            .any(|part| matches!(part, TurnPart::UserText { .. }));
+                        if first_user_text {
+                            // The Host journals `step/start` before it records
+                            // the prompt; the human bubble belongs before the
+                            // first step marker in transcript order.
+                            turn.parts.insert(
+                                0,
+                                TurnPart::UserText {
+                                    text,
+                                },
+                            );
+                        } else {
+                            turn.parts.push(TurnPart::UserText { text });
+                        }
+                    }
+                }
             }
             "assistant/message" => {
                 if let Some(turn) = turns.last_mut() {
                     turn.assistant_text.push_str(&extract_assistant_text(&data));
+                    append_assistant_parts(
+                        turn,
+                        &data,
+                        context_window,
+                        context_provider.as_deref(),
+                        context_model.as_deref(),
+                    );
+                }
+            }
+            "request/context" => {
+                context_window = data.get("contextWindow").and_then(Value::as_u64);
+                context_provider = data
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                context_model = data.get("model").and_then(Value::as_str).map(str::to_owned);
+            }
+            "tool/call" => {
+                if let Some(turn) = turns.last_mut() {
+                    let call_id = data
+                        .get("callId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let name = data
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let index = turn.parts.len();
+                    turn.parts.push(TurnPart::ToolCall {
+                        call_id: call_id.clone(),
+                        name,
+                        status: ToolCallStatus::Preparing,
+                        input: raw_arguments_string(data.get("arguments")),
+                        output: None,
+                        exit_code: None,
+                        diff: None,
+                        error: None,
+                        meta: None,
+                    });
+                    if !call_id.is_empty() {
+                        tool_indices.insert(call_id, index);
+                    }
+                }
+            }
+            "job/registered" => {
+                if let Some(turn) = turns.last_mut()
+                    && let Some(index) = job_tool_part_index(&data, &tool_indices)
+                    && let Some(TurnPart::ToolCall { status, .. }) = turn.parts.get_mut(index)
+                {
+                    *status = ToolCallStatus::Running;
+                }
+            }
+            "job/settled" => {
+                if let Some(turn) = turns.last_mut()
+                    && let Some(index) = job_tool_part_index(&data, &tool_indices)
+                    && let Some(TurnPart::ToolCall {
+                        status, exit_code, ..
+                    }) = turn.parts.get_mut(index)
+                {
+                    // `detail` is the provider's own rendering: "exit code: N"
+                    // or "signal: SIGTERM; …". The text output keeps its own
+                    // verbatim markers; only the numeric status is lifted here.
+                    *exit_code = data
+                        .get("detail")
+                        .and_then(Value::as_str)
+                        .and_then(parse_exit_code)
+                        .or(*exit_code);
+                    *status = match data
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                    {
+                        "completed" => ToolCallStatus::Completed,
+                        "failed" | "error" => ToolCallStatus::Failed,
+                        "killed" | "aborted" | "interrupted" => ToolCallStatus::Interrupted,
+                        _ => *status,
+                    };
+                }
+            }
+            "tool/result" => {
+                if let Some(turn) = turns.last_mut() {
+                    apply_tool_result(turn, &data, &tool_indices);
                 }
             }
             "turn/end" => {
@@ -67,11 +209,25 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
                         .pointer("/reason/kind")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
+                    let detail = data
+                        .pointer("/reason/reason/kind")
+                        .and_then(Value::as_str);
                     let (status, raw) = map_end_reason(reason);
                     turn.status = status;
                     turn.raw_status = raw;
                     if matches!(status, TurnStatus::Failed) {
                         turn.vendor_error = Some(format!("turn/end reason={reason}"));
+                    }
+                    if !matches!(status, TurnStatus::Completed) {
+                        // Failure/interrupt reason is a real turn-level error
+                        // (never reported as a completed turn).
+                        turn.parts.push(TurnPart::Error {
+                            code: Some(reason.to_owned()),
+                            message: match detail {
+                                Some(detail) => format!("turn {reason}: {detail}"),
+                                None => format!("turn {reason}"),
+                            },
+                        });
                     }
                 }
             }
@@ -81,8 +237,231 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
     turns
 }
 
+/// Parse-so-far view of the currently open turn, if any.
+///
+/// Returns `Some` with the honest partial parts while a `turn/start` has no
+/// matching `turn/end` (dsh overrides
+/// [`pharos_codex_adapter::SessionAdapter::peek_turn`] with this), and `None`
+/// when every journaled turn is terminal.
+pub fn peek_open_turn(records: &[Value]) -> Option<TurnOutcome> {
+    parse_turns(records)
+        .into_iter()
+        .rev()
+        .find(|turn| turn.status == TurnStatus::InProgress)
+        .map(TurnRecord::into_outcome)
+}
+
+/// The inner journal event of a `session/page` record (transport envelope or
+/// the bare journal-file line shape).
+fn journal_event(record: &Value) -> Option<&Value> {
+    let record_type = record.get("type").and_then(Value::as_str)?;
+    if record_type == "event" {
+        record
+            .get("event")
+            .filter(|event| event.get("type").and_then(Value::as_str).is_some())
+    } else {
+        Some(record)
+    }
+}
+
 fn json_object() -> Value {
     Value::Object(Default::default())
+}
+
+/// Only messages a human actually authored become `userText` parts.
+///
+/// dsh injects model-visible context as `user/message` too, with
+/// `source.kind` = `runtime-context` / `time-context` / `plan-mode` / …;
+/// dsh's own `turnOutline.prompt` projection shows only `source.kind == "user"`.
+fn is_human_authored_message(data: &Value) -> bool {
+    data.pointer("/source/kind").and_then(Value::as_str) == Some("user")
+}
+
+/// Join a content array's text blocks with a single newline (the provider's
+/// rendered text; other block kinds are ignored).
+fn join_text_blocks(content: Option<&Value>) -> String {
+    let Some(items) = content.and_then(Value::as_array) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let Some(text) = item.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(text);
+    }
+    out
+}
+
+/// Raw `arguments` string exactly as the provider produced it (`tool/call`
+/// arguments are already a JSON string in the dsh journal).
+fn raw_arguments_string(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(raw) => Some(raw.clone()),
+        other => serde_json::to_string(other).ok(),
+    }
+}
+
+fn append_assistant_parts(
+    turn: &mut TurnRecord,
+    data: &Value,
+    context_window: Option<u64>,
+    context_provider: Option<&str>,
+    context_model: Option<&str>,
+) {
+    let content = data
+        .pointer("/message/content")
+        .or_else(|| data.get("content"))
+        .and_then(Value::as_array);
+    if let Some(items) = content {
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = item.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        turn.parts.push(TurnPart::Text {
+                            text: text.to_owned(),
+                        });
+                    }
+                }
+                Some("reasoning") => {
+                    if let Some(text) = item.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        // dsh `ReasoningBlock` carries only text; a summary is
+                        // only forwarded when the provider actually gave one.
+                        let summary = item
+                            .get("summary")
+                            .and_then(Value::as_str)
+                            .filter(|summary| !summary.is_empty())
+                            .map(str::to_owned);
+                        turn.parts.push(TurnPart::Reasoning {
+                            text: text.to_owned(),
+                            summary,
+                        });
+                    }
+                }
+                // `tool-call` blocks are represented by the separate
+                // `tool/call` + `tool/result` parts (never duplicated as text).
+                _ => {}
+            }
+        }
+    }
+    if let Some(usage) = data.get("usage").filter(|usage| usage.is_object()) {
+        let source = data.pointer("/message/source");
+        let provider = source
+            .and_then(|source| source.get("provider"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| context_provider.map(str::to_owned));
+        let model = source
+            .and_then(|source| source.get("model"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| context_model.map(str::to_owned));
+        turn.parts.push(TurnPart::Usage {
+            input_tokens: usage.get("inputTokens").and_then(Value::as_u64),
+            output_tokens: usage.get("outputTokens").and_then(Value::as_u64),
+            cached_input_tokens: usage.get("cacheReadTokens").and_then(Value::as_u64),
+            reasoning_tokens: usage.get("reasoningTokens").and_then(Value::as_u64),
+            context_window,
+            used_tokens: None,
+            provider,
+            model,
+        });
+    }
+}
+
+fn job_tool_part_index(
+    data: &Value,
+    tool_indices: &std::collections::HashMap<String, usize>,
+) -> Option<usize> {
+    let call_id = data.pointer("/toolCall/callId").and_then(Value::as_str)?;
+    tool_indices.get(call_id).copied()
+}
+
+fn apply_tool_result(
+    turn: &mut TurnRecord,
+    data: &Value,
+    tool_indices: &std::collections::HashMap<String, usize>,
+) {
+    let message = data.get("message");
+    let call_id = message
+        .and_then(|message| message.get("toolCallId"))
+        .or_else(|| data.pointer("/message/source/callId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let Some(index) = tool_indices.get(call_id).copied() else {
+        return;
+    };
+    let is_error = message
+        .and_then(|message| message.get("isError"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let output = join_text_blocks(message.and_then(|message| message.get("content")));
+    let error_object = data.get("error").filter(|error| !error.is_null());
+    let code = error_object
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_str);
+    let reason = error_object
+        .and_then(|error| error.get("reason"))
+        .and_then(Value::as_str);
+    let interrupted = code.is_some_and(|code| {
+        let code = code.to_ascii_lowercase();
+        code.contains("abort") || code.contains("interrupt") || code.contains("cancel")
+    });
+    let status = if is_error {
+        if interrupted {
+            ToolCallStatus::Interrupted
+        } else {
+            ToolCallStatus::Failed
+        }
+    } else {
+        ToolCallStatus::Completed
+    };
+    let error = if is_error {
+        Some(match (code, reason) {
+            (Some(code), Some(reason)) => format!("{code}: {reason}"),
+            (Some(code), None) => code.to_owned(),
+            (None, Some(reason)) => reason.to_owned(),
+            // No structured error: the provider's rendered text is the error.
+            (None, None) => output.clone(),
+        })
+        .filter(|error| !error.is_empty())
+    } else {
+        None
+    };
+    let meta = data.get("meta").filter(|meta| !meta.is_null()).cloned();
+    if let Some(TurnPart::ToolCall {
+        status: part_status,
+        output: part_output,
+        error: part_error,
+        meta: part_meta,
+        ..
+    }) = turn.parts.get_mut(index)
+    {
+        *part_status = status;
+        if !output.is_empty() {
+            *part_output = Some(output);
+        }
+        *part_error = error;
+        *part_meta = meta;
+    }
+}
+
+/// Parse the provider's `job/settled.detail` exit code rendering.
+fn parse_exit_code(detail: &str) -> Option<i64> {
+    detail
+        .trim()
+        .strip_prefix("exit code:")
+        .and_then(|rest| rest.trim().parse::<i64>().ok())
 }
 
 fn map_end_reason(reason: &str) -> (TurnStatus, String) {
@@ -289,6 +668,12 @@ mod tests {
         assert_eq!(turns[0].status, TurnStatus::Completed);
         assert_eq!(turns[0].assistant_text, "HELLO");
         assert_eq!(turns[0].turn_id(), "turn_1");
+        assert_eq!(
+            turns[0].parts,
+            vec![TurnPart::Text {
+                text: "HELLO".into()
+            }]
+        );
     }
 
     #[test]
@@ -300,6 +685,144 @@ mod tests {
         let turns = parse_turns(&records);
         assert_eq!(turns[0].status, TurnStatus::Interrupted);
         assert_ne!(turns[0].status, TurnStatus::Completed);
+        // The failure/interrupt reason is a real turn-level error part.
+        assert_eq!(
+            turns[0].parts,
+            vec![TurnPart::Error {
+                code: Some("aborted".into()),
+                message: "turn aborted".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn bare_journal_lines_parse_like_transport_envelopes() {
+        let bare = vec![
+            json!({"type":"turn/start","seq":4,"data":{"turn":1}}),
+            json!({"type":"step/start","seq":5,"data":{"turn":1,"step":1}}),
+            json!({"type":"user/message","seq":6,"data":{
+                "content":[{"type":"text","text":"hi"}],
+                "source":{"kind":"user"},
+                "role":"user"
+            }}),
+            json!({"type":"assistant/message","seq":7,"data":{
+                "turn":1,"step":1,
+                "message":{"role":"assistant","content":[
+                    {"type":"reasoning","text":"why"},
+                    {"type":"text","text":"answer"},
+                    {"type":"tool-call","id":"c1","name":"bash","arguments":"{}"}
+                ]},
+                "usage":{"inputTokens":3,"outputTokens":2,"cacheReadTokens":1}
+            }}),
+            json!({"type":"tool/call","seq":8,"data":{"turn":1,"callId":"c1","name":"bash","arguments":"{\"command\":\"pwd\"}"}}),
+            json!({"type":"job/registered","seq":9,"data":{"toolCall":{"callId":"c1"}}}),
+            json!({"type":"job/settled","seq":10,"data":{"toolCall":{"callId":"c1"},"status":"completed","detail":"exit code: 0"}}),
+            json!({"type":"tool/result","seq":11,"data":{
+                "turn":1,
+                "message":{"role":"tool","toolCallId":"c1","content":[{"type":"text","text":"/ws"}],"isError":false},
+                "meta":{"cwd":"/ws"}
+            }}),
+            json!({"type":"turn/end","seq":12,"data":{"turn":1,"reason":{"kind":"completed"}}}),
+        ];
+        let wrapped: Vec<Value> = bare
+            .iter()
+            .cloned()
+            .map(|record| json!({"type":"event","event":record}))
+            .collect();
+        let from_bare = parse_turns(&bare);
+        let from_wrapped = parse_turns(&wrapped);
+        assert_eq!(from_bare, from_wrapped);
+        assert_eq!(from_bare.len(), 1);
+        assert_eq!(
+            from_bare[0].parts,
+            vec![
+                TurnPart::UserText {
+                    text: "hi".into()
+                },
+                TurnPart::Step { step: 1 },
+                TurnPart::Reasoning {
+                    text: "why".into(),
+                    summary: None,
+                },
+                TurnPart::Text {
+                    text: "answer".into()
+                },
+                TurnPart::Usage {
+                    input_tokens: Some(3),
+                    output_tokens: Some(2),
+                    cached_input_tokens: Some(1),
+                    reasoning_tokens: None,
+                    context_window: None,
+                    used_tokens: None,
+                    provider: None,
+                    model: None,
+                },
+                TurnPart::ToolCall {
+                    call_id: "c1".into(),
+                    name: "bash".into(),
+                    status: ToolCallStatus::Completed,
+                    input: Some("{\"command\":\"pwd\"}".into()),
+                    output: Some("/ws".into()),
+                    exit_code: Some(0),
+                    diff: None,
+                    error: None,
+                    meta: Some(json!({"cwd": "/ws"})),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn injected_user_context_never_becomes_a_user_bubble() {
+        let records = vec![
+            json!({"type":"event","event":{"type":"turn/start","data":{"turn":1}}}),
+            json!({"type":"event","event":{"type":"step/start","data":{"turn":1,"step":1}}}),
+            json!({"type":"event","event":{"type":"user/message","data":{
+                "content":[{"type":"text","text":"Current runtime context. …"}],
+                "source":{"kind":"runtime-context","form":"snapshot"}
+            }}}),
+            json!({"type":"event","event":{"type":"user/message","data":{
+                "content":[{"type":"text","text":"real prompt"}],
+                "source":{"kind":"user"}
+            }}}),
+        ];
+        let turns = parse_turns(&records);
+        // Prompt first (before the step marker), injected context dropped.
+        assert_eq!(
+            turns[0].parts,
+            vec![
+                TurnPart::UserText {
+                    text: "real prompt".into()
+                },
+                TurnPart::Step { step: 1 },
+            ]
+        );
+    }
+
+    #[test]
+    fn open_turn_peek_is_honest_and_terminal_turns_are_none() {
+        let open = vec![
+            json!({"type":"event","event":{"type":"turn/start","data":{"turn":3}}}),
+            json!({"type":"event","event":{"type":"step/start","data":{"turn":3,"step":1}}}),
+            json!({"type":"event","event":{"type":"assistant/message","data":{
+                "message":{"content":[{"type":"text","text":"partial"}]}
+            }}}),
+        ];
+        let peeked = peek_open_turn(&open).expect("open turn");
+        assert_eq!(peeked.turn_id, "turn_3");
+        assert_eq!(peeked.status, TurnStatus::InProgress);
+        assert_eq!(
+            peeked.parts,
+            vec![
+                TurnPart::Step { step: 1 },
+                TurnPart::Text {
+                    text: "partial".into()
+                }
+            ]
+        );
+        let mut closed = open.clone();
+        closed.push(json!({"type":"event","event":{"type":"turn/end","data":{"turn":3,"reason":{"kind":"completed"}}}}));
+        assert!(peek_open_turn(&closed).is_none());
     }
 }
 

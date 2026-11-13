@@ -9,7 +9,9 @@ use crate::session::{
 };
 use crate::surface_ingest::CodexSurfaceAccumulator;
 use crate::transport::{AppServerTransport, CodexTransport, DaemonProxyAppServer, StdioAppServer};
-use pharos_api::{AdapterManifest, SurfaceAdapterKind, SurfaceIngestItem};
+use pharos_api::{
+    AdapterManifest, SurfaceAdapterKind, SurfaceIngestItem, ToolCallStatus, TurnPart,
+};
 use pharos_protocol::AdapterKind;
 use pharos_protocol::session_surface::{SurfaceEvent, SurfaceSectionEvent};
 use serde_json::{Value, json};
@@ -33,10 +35,18 @@ pub struct CodexSessionAdapter {
     /// Fingerprints of the last ingested `thread` JSON per session, so the
     /// 400 ms `wait_turn` poll does not re-project an unchanged thread.
     surface_thread_fingerprints: HashMap<String, String>,
+    /// Vendor turn id → ordered message parts accumulated from the real
+    /// App Server notification stream and `thread/read` snapshots.
+    turn_parts: HashMap<String, CodexTurnParts>,
+    /// Insertion order of `turn_parts` for bounded eviction.
+    turn_parts_order: VecDeque<String>,
 }
 
 /// Bounded surface-ingest item buffer drained by the session layer.
 const MAX_SURFACE_INGEST_ITEMS: usize = 4_096;
+
+/// Bounded number of turns whose parts are retained per adapter instance.
+const MAX_CACHED_TURN_PARTS: usize = 256;
 
 /// Largest image bytes the adapter will read from the host for an image item.
 const MAX_SURFACE_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
@@ -56,6 +66,8 @@ impl CodexSessionAdapter {
             surface_items: VecDeque::new(),
             surface_state: HashMap::new(),
             surface_thread_fingerprints: HashMap::new(),
+            turn_parts: HashMap::new(),
+            turn_parts_order: VecDeque::new(),
         })
     }
 
@@ -70,6 +82,8 @@ impl CodexSessionAdapter {
             surface_items: VecDeque::new(),
             surface_state: HashMap::new(),
             surface_thread_fingerprints: HashMap::new(),
+            turn_parts: HashMap::new(),
+            turn_parts_order: VecDeque::new(),
         })
     }
 
@@ -83,6 +97,8 @@ impl CodexSessionAdapter {
             surface_items: VecDeque::new(),
             surface_state: HashMap::new(),
             surface_thread_fingerprints: HashMap::new(),
+            turn_parts: HashMap::new(),
+            turn_parts_order: VecDeque::new(),
         })
     }
 
@@ -95,6 +111,8 @@ impl CodexSessionAdapter {
             surface_items: VecDeque::new(),
             surface_state: HashMap::new(),
             surface_thread_fingerprints: HashMap::new(),
+            turn_parts: HashMap::new(),
+            turn_parts_order: VecDeque::new(),
         }
     }
 
@@ -123,7 +141,14 @@ impl CodexSessionAdapter {
             .ok_or_else(|| AdapterError::new(format!("unknown session: {session_id}")))
     }
 
-    fn parse_turns(thread: &Value) -> Vec<TurnOutcome> {
+    /// Map a `thread/read` (or `turn/completed`) turn list to outcomes **and**
+    /// fold every snapshot item into the per-turn parts accumulator.
+    ///
+    /// The snapshot is authoritative for item payloads (a poll can miss
+    /// notifications), while notification-delivered `agentMessage` deltas keep
+    /// the preview live. Accumulation is keyed by vendor item id, so re-reading an
+    /// unchanged thread never duplicates or reorders parts.
+    fn parse_turns(&mut self, thread: &Value) -> Vec<TurnOutcome> {
         let turns = thread
             .get("turns")
             .and_then(Value::as_array)
@@ -144,19 +169,131 @@ impl CodexSessionAdapter {
                     .and_then(Value::as_array)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
+                self.with_turn_parts(&turn_id, |accumulator| {
+                    for item in items {
+                        accumulator.ingest_item(item);
+                    }
+                });
+                if let Some(error) = turn.get("error").filter(|error| !error.is_null()) {
+                    self.with_turn_parts(&turn_id, |accumulator| {
+                        accumulator.ingest_turn_error(error);
+                    });
+                }
                 // Only the final answer counts as the reply: never join every
                 // agentMessage (that leaks streamed commentary into the reply).
                 let assistant_text = crate::reply::assistant_reply_text(items).unwrap_or_default();
                 let vendor_error = turn.get("error").and_then(extract_vendor_error);
+                let parts = self
+                    .turn_parts
+                    .get(&turn_id)
+                    .map(CodexTurnParts::parts)
+                    .unwrap_or_default();
                 Some(TurnOutcome {
                     turn_id,
                     status,
                     raw_status,
                     assistant_text,
                     vendor_error,
+                    parts,
                 })
             })
             .collect()
+    }
+
+    /// Run `f` against the parts accumulator for `turn_id`, creating it (and
+    /// evicting the oldest cached turn) on first sight.
+    fn with_turn_parts(&mut self, turn_id: &str, f: impl FnOnce(&mut CodexTurnParts)) {
+        if !self.turn_parts.contains_key(turn_id) {
+            self.turn_parts
+                .insert(turn_id.to_owned(), CodexTurnParts::default());
+            self.turn_parts_order.push_back(turn_id.to_owned());
+            while self.turn_parts_order.len() > MAX_CACHED_TURN_PARTS {
+                if let Some(evicted) = self.turn_parts_order.pop_front() {
+                    self.turn_parts.remove(&evicted);
+                }
+            }
+        }
+        if let Some(accumulator) = self.turn_parts.get_mut(turn_id) {
+            f(accumulator);
+        }
+    }
+
+    /// Fold one already-decoded App Server notification into its turn's parts.
+    ///
+    /// Everything here is a field the real capture (or the vendor-generated
+    /// protocol schema) actually carries; unknown methods/items are ignored.
+    fn ingest_frame_for_parts(&mut self, frame: &Value) {
+        let Some(method) = frame.get("method").and_then(Value::as_str) else {
+            return;
+        };
+        // Cloned so the borrow of `frame` never outlives this statement.
+        let params = frame.get("params").cloned().unwrap_or(Value::Null);
+        let turn_id = params
+            .get("turnId")
+            .and_then(Value::as_str)
+            .or_else(|| params.pointer("/turn/id").and_then(Value::as_str))
+            .map(str::to_owned);
+        match method {
+            "item/started" | "item/updated" | "item/completed" => {
+                let (Some(turn_id), Some(item)) = (turn_id, params.get("item")) else {
+                    return;
+                };
+                self.with_turn_parts(&turn_id, |accumulator| accumulator.ingest_item(item));
+            }
+            "item/agentMessage/delta" => {
+                let (Some(turn_id), Some(item_id), Some(delta)) = (
+                    turn_id,
+                    params.get("itemId").and_then(Value::as_str),
+                    params.get("delta").and_then(Value::as_str),
+                ) else {
+                    return;
+                };
+                self.with_turn_parts(&turn_id, |accumulator| {
+                    accumulator.append_agent_delta(item_id, delta);
+                });
+            }
+            "item/commandExecution/outputDelta" => {
+                let (Some(turn_id), Some(item_id), Some(delta)) = (
+                    turn_id,
+                    params.get("itemId").and_then(Value::as_str),
+                    params.get("delta").and_then(Value::as_str),
+                ) else {
+                    return;
+                };
+                self.with_turn_parts(&turn_id, |accumulator| {
+                    accumulator.append_command_output(item_id, delta);
+                });
+            }
+            "thread/tokenUsage/updated" => {
+                let (Some(turn_id), Some(token_usage)) =
+                    (turn_id, params.get("tokenUsage"))
+                else {
+                    return;
+                };
+                self.with_turn_parts(&turn_id, |accumulator| {
+                    accumulator.ingest_token_usage(token_usage);
+                });
+            }
+            "turn/completed" => {
+                let turn = params.get("turn");
+                let (Some(turn_id), Some(turn)) = (turn_id, turn) else {
+                    return;
+                };
+                if let Some(items) = turn.get("items").and_then(Value::as_array) {
+                    self.with_turn_parts(&turn_id, |accumulator| {
+                        for item in items {
+                            accumulator.ingest_item(item);
+                        }
+                    });
+                }
+                if let Some(error) = turn.get("error").filter(|error| !error.is_null()) {
+                    self.with_turn_parts(&turn_id, |accumulator| {
+                        accumulator.ingest_turn_error(error);
+                    });
+                }
+            }
+            _ => {}
+        }
     }
 
     fn read_thread(&mut self, thread_id: &str, include_turns: bool) -> Result<Value, AdapterError> {
@@ -264,6 +401,11 @@ impl CodexSessionAdapter {
             by_session.entry(session_id).or_default().push(frame);
         }
         for (session_id, frames) in by_session {
+            // Message parts are accumulated from the *same* decoded frames that feed
+            // the right-panel surface sections (one pass over the wire, one parser).
+            for frame in &frames {
+                self.ingest_frame_for_parts(frame);
+            }
             let items = {
                 let accumulator = self
                     .surface_state
@@ -393,6 +535,512 @@ impl CodexSessionAdapter {
             self.push_surface_item(item);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Turn parts (DESIGN §2)
+// ---------------------------------------------------------------------------
+
+/// Ordered [`TurnPart`] accumulator for one Codex turn.
+///
+/// Fed from the same real App Server frames that feed the right-panel surface
+/// (`item/started|updated|completed`, `item/agentMessage/delta`,
+/// `item/commandExecution/outputDelta`, `thread/tokenUsage/updated`,
+/// `turn/completed`) plus `thread/read` snapshots. Parts are keyed by the vendor
+/// item id, so start/update/complete of one item stays one part in first-seen
+/// order and re-reading a thread never duplicates parts.
+///
+/// Token usage is cumulative, so the latest `thread/tokenUsage/updated` frame
+/// becomes a single trailing `usage` part (integer token counts only — the model
+/// has no money field, and cost is never derived from tokens). A vendor turn
+/// error becomes a trailing `error` part only when the capture actually carries
+/// one.
+#[derive(Debug, Default)]
+pub(crate) struct CodexTurnParts {
+    parts: Vec<TurnPart>,
+    /// Vendor item id → index into `parts`.
+    item_index: HashMap<String, usize>,
+    /// Streaming state of `agentMessage` items (delta text vs. full item text).
+    agents: HashMap<String, AgentTextState>,
+    usage: Option<TurnPart>,
+    error: Option<TurnPart>,
+    last_text: Option<String>,
+    final_text: Option<String>,
+}
+
+/// Streaming state for one `agentMessage` item.
+#[derive(Debug, Default)]
+struct AgentTextState {
+    text: String,
+    phase: Option<String>,
+}
+
+impl CodexTurnParts {
+    fn ensure<F>(&mut self, item_id: &str, make: F) -> usize
+    where
+        F: FnOnce() -> TurnPart,
+    {
+        if let Some(index) = self.item_index.get(item_id) {
+            return *index;
+        }
+        let index = self.parts.len();
+        self.parts.push(make());
+        self.item_index.insert(item_id.to_owned(), index);
+        index
+    }
+
+    fn ingest_item(&mut self, item: &Value) {
+        let (Some(item_type), Some(item_id)) = (
+            item.get("type").and_then(Value::as_str),
+            item.get("id").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        match item_type {
+            "agentMessage" => self.ingest_agent_message(item_id, item),
+            "reasoning" => self.ingest_reasoning(item_id, item),
+            "commandExecution" => self.ingest_command(item_id, item),
+            "fileChange" => self.ingest_file_change(item_id, item),
+            // `userMessage` is supplied as `UserText` by the session layer from the
+            // request text; plan/image/MCP items belong to right-panel sections, not
+            // turn parts. Unknown item kinds are ignored, never guessed.
+            _ => {}
+        }
+    }
+
+    fn ingest_agent_message(&mut self, item_id: &str, item: &Value) {
+        let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+        let phase = item.get("phase").and_then(Value::as_str);
+        let state = self.agents.entry(item_id.to_owned()).or_default();
+        if let Some(phase) = phase {
+            state.phase = Some(phase.to_owned());
+        }
+        // A non-empty item text is the full text known so far (the started frame is
+        // empty; item/completed carries the authoritative full text). Deltas are
+        // appended in `append_agent_delta`.
+        if !text.is_empty() {
+            state.text = text.to_owned();
+        }
+        let text = state.text.clone();
+        let phase = state.phase.clone();
+        self.sync_agent_part(item_id, &text, phase.as_deref());
+    }
+
+    fn append_agent_delta(&mut self, item_id: &str, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        let state = self.agents.entry(item_id.to_owned()).or_default();
+        state.text.push_str(delta);
+        let text = state.text.clone();
+        let phase = state.phase.clone();
+        self.sync_agent_part(item_id, &text, phase.as_deref());
+    }
+
+    fn sync_agent_part(&mut self, item_id: &str, text: &str, phase: Option<&str>) {
+        let index = self.ensure(item_id, || TurnPart::Text {
+            text: String::new(),
+        });
+        if let TurnPart::Text { text: slot } = &mut self.parts[index] {
+            *slot = text.to_owned();
+        }
+        if !text.is_empty() {
+            self.last_text = Some(text.to_owned());
+            if phase == Some("final_answer") {
+                self.final_text = Some(text.to_owned());
+            }
+        }
+    }
+
+    fn ingest_reasoning(&mut self, item_id: &str, item: &Value) {
+        // Vendor schema (codex-cli 0.167 `ReasoningThreadItem`): `content` and
+        // `summary` are arrays of strings, not objects.
+        let text = joined_strings(item.get("content"));
+        let summary = joined_strings(item.get("summary"));
+        if text.is_empty() && summary.is_empty() {
+            return;
+        }
+        let index = self.ensure(item_id, || TurnPart::Reasoning {
+            text: String::new(),
+            summary: None,
+        });
+        if let TurnPart::Reasoning {
+            text: text_slot,
+            summary: summary_slot,
+        } = &mut self.parts[index]
+        {
+            if !text.is_empty() {
+                *text_slot = text;
+            }
+            if !summary.is_empty() {
+                *summary_slot = Some(summary);
+            }
+        }
+    }
+
+    fn ingest_command(&mut self, item_id: &str, item: &Value) {
+        let status = tool_call_status(item.get("status").and_then(Value::as_str));
+        let input = command_input(item);
+        let output = item
+            .get("aggregatedOutput")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let exit_code = item.get("exitCode").and_then(Value::as_i64);
+        let index = self.ensure(item_id, || TurnPart::ToolCall {
+            call_id: item_id.to_owned(),
+            name: "bash".to_owned(),
+            status,
+            input: None,
+            output: None,
+            exit_code: None,
+            diff: None,
+            error: None,
+            meta: None,
+        });
+        if let TurnPart::ToolCall {
+            name,
+            status: status_slot,
+            input: input_slot,
+            output: output_slot,
+            exit_code: exit_code_slot,
+            ..
+        } = &mut self.parts[index]
+        {
+            *name = "bash".to_owned();
+            *status_slot = status;
+            if input.is_some() {
+                *input_slot = input;
+            }
+            if let Some(output) = output {
+                *output_slot = Some(output);
+            }
+            if let Some(exit_code) = exit_code {
+                *exit_code_slot = Some(exit_code);
+            }
+        }
+    }
+
+    fn ingest_file_change(&mut self, item_id: &str, item: &Value) {
+        let changes = item.get("changes").and_then(Value::as_array);
+        // A single captured change carries the provider's own `diff` string; for an
+        // `add` Codex puts the new file content there (not a unified patch), for
+        // update/delete it is the patch. It is passed through verbatim — never
+        // re-rendered from guessed old/new text.
+        let diff = match changes {
+            Some(changes) if changes.len() == 1 => changes[0]
+                .get("diff")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            _ => None,
+        };
+        // Verbatim presentation metadata: the captured `changes` array.
+        let meta = changes.map(|changes| json!({ "changes": Value::Array(changes.clone()) }));
+        let status = tool_call_status(item.get("status").and_then(Value::as_str));
+        let index = self.ensure(item_id, || TurnPart::ToolCall {
+            call_id: item_id.to_owned(),
+            name: "apply_patch".to_owned(),
+            status,
+            input: None,
+            output: None,
+            exit_code: None,
+            diff: None,
+            error: None,
+            meta: None,
+        });
+        if let TurnPart::ToolCall {
+            name,
+            status: status_slot,
+            diff: diff_slot,
+            meta: meta_slot,
+            ..
+        } = &mut self.parts[index]
+        {
+            *name = "apply_patch".to_owned();
+            *status_slot = status;
+            if diff.is_some() {
+                *diff_slot = diff;
+            }
+            if meta.is_some() {
+                *meta_slot = meta;
+            }
+        }
+    }
+
+    fn append_command_output(&mut self, item_id: &str, delta: &str) {
+        let Some(index) = self.item_index.get(item_id).copied() else {
+            return;
+        };
+        if let TurnPart::ToolCall { output, .. } = &mut self.parts[index] {
+            match output {
+                Some(existing) => existing.push_str(delta),
+                None => *output = Some(delta.to_owned()),
+            }
+        }
+    }
+
+    fn ingest_token_usage(&mut self, token_usage: &Value) {
+        let total = token_usage.get("total");
+        let token = |key: &str| {
+            total
+                .and_then(|total| total.get(key))
+                .and_then(Value::as_u64)
+        };
+        let usage = TurnPart::Usage {
+            input_tokens: token("inputTokens"),
+            output_tokens: token("outputTokens"),
+            cached_input_tokens: token("cachedInputTokens"),
+            reasoning_tokens: token("reasoningOutputTokens"),
+            context_window: token_usage
+                .get("modelContextWindow")
+                .and_then(Value::as_u64),
+            used_tokens: token("totalTokens"),
+            provider: None,
+            model: None,
+        };
+        if usage_has_tokens(&usage) {
+            self.usage = Some(usage);
+        }
+    }
+
+    fn ingest_turn_error(&mut self, error: &Value) {
+        let Some(message) = extract_vendor_error(error) else {
+            return;
+        };
+        self.error = Some(TurnPart::Error {
+            code: None,
+            message,
+        });
+    }
+
+    /// Final ordered part list (empty text placeholders dropped, usage/error last).
+    fn parts(&self) -> Vec<TurnPart> {
+        let mut parts: Vec<TurnPart> = self
+            .parts
+            .iter()
+            .filter(|part| !part_is_empty(part))
+            .cloned()
+            .collect();
+        if let Some(usage) = &self.usage {
+            parts.push(usage.clone());
+        }
+        if let Some(error) = &self.error {
+            parts.push(error.clone());
+        }
+        parts
+    }
+
+    /// Best honest assistant-text preview for `peek_turn` (final answer, else the
+    /// latest streamed agent text).
+    fn preview_text(&self) -> String {
+        self.final_text
+            .clone()
+            .or_else(|| self.last_text.clone())
+            .unwrap_or_default()
+    }
+}
+
+fn part_is_empty(part: &TurnPart) -> bool {
+    match part {
+        TurnPart::Text { text } => text.is_empty(),
+        TurnPart::Reasoning { text, summary } => {
+            text.is_empty() && summary.as_deref().is_none_or(str::is_empty)
+        }
+        _ => false,
+    }
+}
+
+fn usage_has_tokens(usage: &TurnPart) -> bool {
+    match usage {
+        TurnPart::Usage {
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+            reasoning_tokens,
+            context_window,
+            used_tokens,
+            ..
+        } => {
+            input_tokens.is_some()
+                || output_tokens.is_some()
+                || cached_input_tokens.is_some()
+                || reasoning_tokens.is_some()
+                || context_window.is_some()
+                || used_tokens.is_some()
+        }
+        _ => false,
+    }
+}
+
+/// Map a Codex item status (`inProgress|completed|failed|declined`) onto the
+/// provider-neutral tool-call status.
+fn tool_call_status(raw: Option<&str>) -> ToolCallStatus {
+    match raw.unwrap_or("") {
+        "pending" | "preparing" => ToolCallStatus::Preparing,
+        "in_progress" | "inProgress" | "running" => ToolCallStatus::Running,
+        "completed" | "complete" | "done" => ToolCallStatus::Completed,
+        "declined" | "failed" | "error" | "errored" => ToolCallStatus::Failed,
+        "cancelled" | "canceled" | "interrupted" => ToolCallStatus::Interrupted,
+        _ => ToolCallStatus::Preparing,
+    }
+}
+
+/// Raw JSON arguments string for a `commandExecution` item (captured `command`
+/// and, when present, `cwd` — no other arguments are invented).
+fn command_input(item: &Value) -> Option<String> {
+    let command = item.get("command").and_then(Value::as_str)?;
+    let mut input = serde_json::Map::new();
+    input.insert("command".to_owned(), Value::from(command));
+    if let Some(cwd) = item
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+    {
+        input.insert("cwd".to_owned(), Value::from(cwd));
+    }
+    Some(Value::Object(input).to_string())
+}
+
+/// Concatenate a vendor array-of-strings field (reasoning `content`/`summary`).
+fn joined_strings(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}
+
+/// Ordered parts for one turn from a real `codex exec --json` event stream.
+///
+/// `codex exec` uses a different wire than the App Server (snake_case `item.*`
+/// events with the aggregated item payload). Only item types proven by the real
+/// capture are mapped: `agent_message` → [`TurnPart::Text`] and
+/// `command_execution` → a `bash` [`TurnPart::ToolCall`]; the captured
+/// `turn.completed.usage` becomes the trailing [`TurnPart::Usage`]. Unknown
+/// event/item types are ignored, never guessed. (`cache_write_input_tokens` has no
+/// field in the Pharos model and is intentionally dropped.)
+pub fn codex_exec_turn_parts(events: &[Value]) -> Vec<TurnPart> {
+    let mut parts: Vec<TurnPart> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut usage: Option<TurnPart> = None;
+    for event in events {
+        match event.get("type").and_then(Value::as_str) {
+            Some("item.started") | Some("item.updated") | Some("item.completed") => {
+                let Some(item) = event.get("item") else {
+                    continue;
+                };
+                let Some(item_id) = item.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                match item.get("type").and_then(Value::as_str) {
+                    Some("agent_message") => {
+                        let Some(text) = item
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty())
+                        else {
+                            continue;
+                        };
+                        let slot = exec_part_slot(&mut parts, &mut index, item_id, || {
+                            TurnPart::Text {
+                                text: String::new(),
+                            }
+                        });
+                        if let TurnPart::Text { text: text_slot } = &mut parts[slot] {
+                            *text_slot = text.to_owned();
+                        }
+                    }
+                    Some("command_execution") => {
+                        let status = tool_call_status(item.get("status").and_then(Value::as_str));
+                        let slot = exec_part_slot(&mut parts, &mut index, item_id, || {
+                            TurnPart::ToolCall {
+                                call_id: item_id.to_owned(),
+                                name: "bash".to_owned(),
+                                status,
+                                input: None,
+                                output: None,
+                                exit_code: None,
+                                diff: None,
+                                error: None,
+                                meta: None,
+                            }
+                        });
+                        if let TurnPart::ToolCall {
+                            status: status_slot,
+                            input: input_slot,
+                            output: output_slot,
+                            exit_code: exit_code_slot,
+                            ..
+                        } = &mut parts[slot]
+                        {
+                            *status_slot = status;
+                            if let Some(input) = command_input(item) {
+                                *input_slot = Some(input);
+                            }
+                            if let Some(output) =
+                                item.get("aggregated_output").and_then(Value::as_str)
+                            {
+                                *output_slot = Some(output.to_owned());
+                            }
+                            if let Some(exit_code) =
+                                item.get("exit_code").and_then(Value::as_i64)
+                            {
+                                *exit_code_slot = Some(exit_code);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some("turn.completed") => {
+                let raw_usage = event.get("usage");
+                let token = |key: &str| {
+                    raw_usage
+                        .and_then(|usage| usage.get(key))
+                        .and_then(Value::as_u64)
+                };
+                let mapped = TurnPart::Usage {
+                    input_tokens: token("input_tokens"),
+                    output_tokens: token("output_tokens"),
+                    cached_input_tokens: token("cached_input_tokens"),
+                    reasoning_tokens: token("reasoning_output_tokens"),
+                    context_window: None,
+                    used_tokens: None,
+                    provider: None,
+                    model: None,
+                };
+                if usage_has_tokens(&mapped) {
+                    usage = Some(mapped);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(usage) = usage {
+        parts.push(usage);
+    }
+    parts
+}
+
+fn exec_part_slot<F>(
+    parts: &mut Vec<TurnPart>,
+    index: &mut HashMap<String, usize>,
+    item_id: &str,
+    make: F,
+) -> usize
+where
+    F: FnOnce() -> TurnPart,
+{
+    if let Some(slot) = index.get(item_id) {
+        return *slot;
+    }
+    let slot = parts.len();
+    parts.push(make());
+    index.insert(item_id.to_owned(), slot);
+    slot
 }
 
 fn is_benign_thread_read_race(message: &str) -> bool {
@@ -617,15 +1265,18 @@ impl SessionAdapter for CodexSessionAdapter {
         while Instant::now() < deadline {
             match self.read_thread(&thread_id, true) {
                 Ok(thread) => {
+                    // Fold notifications that arrived while the read was in flight
+                    // before building the outcome, so the final deltas/usage are not
+                    // dropped from `TurnOutcome.parts`.
+                    self.drain_notifications_for_surface();
                     self.ingest_thread_for_surface(session_id, &thread);
-                    let turns = Self::parse_turns(&thread);
+                    let turns = self.parse_turns(&thread);
                     if let Some(found) = turns.into_iter().find(|t| t.turn_id == turn_id)
                         && found.status.is_terminal()
                     {
                         if found.status == TurnStatus::Completed {
                             self.active_turns.remove(session_id);
                         }
-                        self.drain_notifications_for_surface();
                         return Ok(found);
                     }
                 }
@@ -649,9 +1300,32 @@ impl SessionAdapter for CodexSessionAdapter {
 
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
         let thread_id = self.thread_id(session_id)?;
+        // Parts for turns whose notifications were already queued must be folded in
+        // first; the thread snapshot then fills/overrides item payloads by item id.
+        self.drain_notifications_for_surface();
         let thread = self.read_thread(&thread_id, true)?;
         self.ingest_thread_for_surface(session_id, &thread);
-        Ok(Self::parse_turns(&thread))
+        self.drain_notifications_for_surface();
+        Ok(self.parse_turns(&thread))
+    }
+
+    fn peek_turn(&mut self, session_id: &str) -> Option<TurnOutcome> {
+        // Honest streaming preview at provider-poll granularity: only what the real
+        // App Server frames already proved for the in-flight turn.
+        let turn_id = self.active_turns.get(session_id)?.clone();
+        let accumulator = self.turn_parts.get(&turn_id)?;
+        let parts = accumulator.parts();
+        if parts.is_empty() {
+            return None;
+        }
+        Some(TurnOutcome {
+            turn_id,
+            status: TurnStatus::InProgress,
+            raw_status: "inProgress".to_owned(),
+            assistant_text: accumulator.preview_text(),
+            vendor_error: None,
+            parts,
+        })
     }
 
     fn take_native_questions(&mut self) -> Vec<pharos_api::NativeQuestionRequest> {
@@ -701,6 +1375,8 @@ impl SessionAdapter for CodexSessionAdapter {
         self.surface_items.clear();
         self.surface_state.clear();
         self.surface_thread_fingerprints.clear();
+        self.turn_parts.clear();
+        self.turn_parts_order.clear();
     }
 }
 

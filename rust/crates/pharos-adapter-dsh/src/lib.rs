@@ -24,7 +24,7 @@ mod transport;
 pub use adapter::{
     DshSessionAdapter, RUNTIME_DRIVER_CAPABILITIES, dsh_event_result_body, msg_test_root,
 };
-pub use history::{TurnRecord, parse_turns};
+pub use history::{TurnRecord, parse_turns, peek_open_turn};
 pub use host::{DshHost, DshHostConfig, prepare_isolated_home};
 pub use mux::{DshEventMux, MuxEvent, REMOTE_EVENT_STREAM_ENDPOINT, REMOTE_STREAM_MUX_PATH};
 pub use surface_ingest::{

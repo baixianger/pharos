@@ -387,6 +387,7 @@ fn map_turn_outcome(
             raw_status: "interrupted".into(),
             assistant_text: parsed.result_text.unwrap_or_default(),
             vendor_error: Some(detail),
+            parts: Vec::new(),
         };
     }
 
@@ -403,6 +404,7 @@ fn map_turn_outcome(
                     Some(stderr.chars().take(240).collect())
                 }
             }),
+            parts: Vec::new(),
         };
     }
 
@@ -414,6 +416,7 @@ fn map_turn_outcome(
             raw_status: "interrupted".into(),
             assistant_text: parsed.result_text.unwrap_or_default(),
             vendor_error: Some(format!("signal exit {exit_code:?}")),
+            parts: Vec::new(),
         };
     }
 
@@ -428,6 +431,7 @@ fn map_turn_outcome(
             } else {
                 stderr.chars().take(240).collect()
             }),
+            parts: Vec::new(),
         };
     }
 
@@ -438,6 +442,7 @@ fn map_turn_outcome(
             raw_status: "completed".into(),
             assistant_text: text,
             vendor_error: None,
+            parts: Vec::new(),
         };
     }
 
@@ -450,6 +455,7 @@ fn map_turn_outcome(
             "no result JSON from agent (exit={exit_code:?}; stderr={})",
             stderr.chars().take(160).collect::<String>()
         )),
+        parts: Vec::new(),
     }
 }
 

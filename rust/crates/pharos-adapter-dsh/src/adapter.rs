@@ -1,6 +1,6 @@
 //! `DshSessionAdapter` — SessionAdapter + DeliveryWorker over isolated dsh web.
 
-use crate::history::{ProgressDelta, TurnRecord, parse_turns, progress_delta};
+use crate::history::{ProgressDelta, TurnRecord, parse_turns, peek_open_turn, progress_delta};
 use crate::host::{DshHost, DshHostConfig};
 use crate::mux::{DshEventMux, MuxEvent};
 use crate::surface_ingest::{self, DshChanges, DshSurfaceFrames};
@@ -771,6 +771,17 @@ impl SessionAdapter for DshSessionAdapter {
             .into_iter()
             .map(TurnRecord::into_outcome)
             .collect())
+    }
+
+    /// Honest parse-so-far view of the open turn from the journal poll.
+    ///
+    /// dsh journals every `step/start`, `assistant/message`, `tool/call` and
+    /// `tool/result` before the turn closes, so the transcript prefix is real
+    /// provider data, never a guess. `None` when no turn is open.
+    fn peek_turn(&mut self, session_id: &str) -> Option<TurnOutcome> {
+        let vendor = self.vendor_session(session_id).ok()?;
+        let records = self.transport.session_history(&vendor).ok()?;
+        peek_open_turn(&records)
     }
 
     fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {

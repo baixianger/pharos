@@ -5,8 +5,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use pharos_api::{
-    CanonicalTurn, NativeQuestionRequest, ResolveApprovalRequest, SendSessionMessageRequest,
-    SessionActivityStatus, SessionProgress, SessionSummary, SteerSessionRequest, TurnStatus,
+    CanonicalTurn, ClientEvent, NativeQuestionRequest, ResolveApprovalRequest,
+    SendSessionMessageRequest, SessionActivityStatus, SessionProgress, SessionSummary,
+    SteerSessionRequest, TurnPart, TurnStatus,
 };
 use pharos_codex_adapter::{
     AdapterError, PromptMode, SessionAdapter, StartSessionRequest, TurnStatus as AdapterTurnStatus,
@@ -120,22 +121,77 @@ impl AdapterSessionService {
     /// Wait for a turn in short slices, releasing the adapter lock between
     /// slices. That lets the web layer drain deferred question frames and write
     /// answers on the same provider connection while the turn is in flight.
+    ///
+    /// After every slice, an adapter that can observe its provider's journal
+    /// (see [`pharos_codex_adapter::SessionAdapter::peek_turn`]) is asked for the
+    /// parse-so-far view of the running turn; a changed part list is streamed to
+    /// the web layer as an honest [`ClientEvent::TurnUpdated`] preview at that
+    /// polling granularity (never a fabricated terminal state).
     fn wait_turn_yielding(
         &self,
         session_id: &str,
         turn_id: &str,
+        user_text: &str,
     ) -> Result<pharos_codex_adapter::TurnOutcome, SessionError> {
         const TOTAL: Duration = Duration::from_secs(180);
         const SLICE: Duration = Duration::from_millis(250);
+        let turn_number = {
+            let sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            sessions
+                .get(session_id)
+                .map(|r| r.turns.len() as u32 + 1)
+                .unwrap_or(1)
+        };
+        let created_at = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
         let mut waited = Duration::ZERO;
+        let mut streamed_parts: Vec<TurnPart> = Vec::new();
+        let mut streamed_any = false;
         loop {
-            let result = {
+            let (result, peeked) = {
                 let mut adapter = self
                     .adapter
                     .lock()
                     .map_err(|_| SessionError::new("adapter lock"))?;
-                adapter.wait_turn(session_id, turn_id, SLICE)
+                let result = adapter.wait_turn(session_id, turn_id, SLICE);
+                let timed_out = match &result {
+                    Ok(_) => false,
+                    Err(error) => adapter_wait_timed_out(error),
+                };
+                let peeked = if timed_out {
+                    adapter.peek_turn(session_id)
+                } else {
+                    None
+                };
+                (result, peeked)
             };
+            // Stream only the running turn the caller is waiting for, and only
+            // when the honest part view actually advanced.
+            if let Some(peek) = peeked
+                && peek.turn_id == turn_id
+            {
+                let parts = compose_turn_parts(user_text, &peek.parts);
+                if !streamed_any || parts != streamed_parts {
+                    streamed_any = true;
+                    streamed_parts = parts.clone();
+                    self.events.emit(ClientEvent::TurnUpdated {
+                        turn: CanonicalTurn {
+                            turn_id: turn_id.to_owned(),
+                            session_id: session_id.to_owned(),
+                            turn_number,
+                            status: TurnStatus::InProgress,
+                            created_at: created_at.clone(),
+                            completed_at: None,
+                            assistant_text: Vec::new(),
+                            parts,
+                        },
+                    });
+                }
+            }
             match result {
                 Ok(outcome) => return Ok(outcome),
                 Err(error) if adapter_wait_timed_out(&error) => {
@@ -194,6 +250,24 @@ fn adapter_wait_timed_out(error: &AdapterError) -> bool {
     message.contains("timed out")
         || message.contains("timeout")
         || message.contains("did not complete")
+}
+
+/// Compose a turn's part list: the human prompt first (unless the provider's
+/// own transcript already starts with the same prompt), then the provider's
+/// parts in event order.
+fn compose_turn_parts(user_text: &str, outcome_parts: &[TurnPart]) -> Vec<TurnPart> {
+    let mut parts = Vec::with_capacity(outcome_parts.len() + 1);
+    let prompt_already_present = matches!(
+        outcome_parts.first(),
+        Some(TurnPart::UserText { text }) if text == user_text
+    );
+    if !prompt_already_present {
+        parts.push(TurnPart::UserText {
+            text: user_text.to_owned(),
+        });
+    }
+    parts.extend(outcome_parts.iter().cloned());
+    parts
 }
 
 impl SessionService for AdapterSessionService {
@@ -315,10 +389,15 @@ impl SessionService for AdapterSessionService {
             created_at: now.clone(),
             completed_at: None,
             assistant_text: vec![],
+            // The human prompt is known before the provider reports anything,
+            // so it is part of the streaming preview too.
+            parts: vec![TurnPart::UserText {
+                text: request.text.clone(),
+            }],
         };
         emit_turn_started(self.events.as_ref(), turn.clone());
 
-        let outcome = self.wait_turn_yielding(session_id, &started.turn_id)?;
+        let outcome = self.wait_turn_yielding(session_id, &started.turn_id, &request.text)?;
         turn.status = map_turn_status(outcome.status);
         // Hard rule: interrupt/failed never reported as Completed.
         if matches!(
@@ -335,6 +414,10 @@ impl SessionService for AdapterSessionService {
                 .format(&Rfc3339)
                 .unwrap_or_else(|_| now.clone()),
         );
+        // Final parts replace the streamed preview. `outcome.parts` is the
+        // provider's transcript order; a provider that already reports the
+        // turn's user message must not get a duplicate one prepended.
+        turn.parts = compose_turn_parts(&request.text, &outcome.parts);
         if !outcome.assistant_text.trim().is_empty() {
             turn.assistant_text = vec![outcome.assistant_text];
         }
@@ -468,14 +551,34 @@ fn map_turn_status(status: AdapterTurnStatus) -> TurnStatus {
 #[cfg(test)]
 pub mod testutil {
     use super::*;
-    use pharos_api::AdapterManifest;
+    use pharos_api::{AdapterManifest, TurnPart};
     use pharos_codex_adapter::{
         AdapterError, InterruptOutcome, StartedSession, StartedTurn, TurnOutcome,
     };
     use pharos_protocol::AdapterKind;
 
+    /// Test adapter whose `wait_turn` reports `timeouts_before_complete` timed-out
+    /// slices first, so the `peek_turn` streaming path can be exercised.
     pub struct FakeAdapter {
         pub session_id: String,
+        pub timeouts_before_complete: u32,
+        /// Honest partial parts served by `peek_turn` while waiting.
+        pub peek_parts: Vec<TurnPart>,
+        /// Final parts reported with the completed turn.
+        pub final_parts: Vec<TurnPart>,
+        pub wait_calls: u32,
+    }
+
+    impl FakeAdapter {
+        pub fn new(session_id: impl Into<String>) -> Self {
+            Self {
+                session_id: session_id.into(),
+                timeouts_before_complete: 0,
+                peek_parts: Vec::new(),
+                final_parts: Vec::new(),
+                wait_calls: 0,
+            }
+        }
     }
 
     impl SessionAdapter for FakeAdapter {
@@ -522,13 +625,34 @@ pub mod testutil {
             turn_id: &str,
             _timeout: Duration,
         ) -> Result<TurnOutcome, AdapterError> {
+            self.wait_calls += 1;
+            if self.wait_calls <= self.timeouts_before_complete {
+                return Err(AdapterError::new(format!(
+                    "wait_turn timed out for {turn_id}"
+                )));
+            }
             Ok(TurnOutcome {
                 turn_id: turn_id.to_owned(),
                 status: AdapterTurnStatus::Completed,
                 raw_status: "completed".into(),
                 assistant_text: "PHAROS_FAKE_OK".into(),
                 vendor_error: None,
+                parts: self.final_parts.clone(),
             })
+        }
+        fn peek_turn(&mut self, _session_id: &str) -> Option<TurnOutcome> {
+            if self.wait_calls > 0 && self.wait_calls <= self.timeouts_before_complete {
+                Some(TurnOutcome {
+                    turn_id: "turn-fake-1".into(),
+                    status: AdapterTurnStatus::InProgress,
+                    raw_status: "inProgress".into(),
+                    assistant_text: String::new(),
+                    vendor_error: None,
+                    parts: self.peek_parts.clone(),
+                })
+            } else {
+                None
+            }
         }
         fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
             Ok(vec![])
@@ -552,9 +676,7 @@ mod tests {
         let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
         let sink = Arc::new(RecordingEventSink::new());
         let service = AdapterSessionService::new(
-            Box::new(FakeAdapter {
-                session_id: "fake-sess-1".into(),
-            }),
+            Box::new(FakeAdapter::new("fake-sess-1")),
             goals,
             sink.clone(),
             "mac-air",
@@ -577,6 +699,14 @@ mod tests {
             .unwrap();
         assert_eq!(turn.status, TurnStatus::Completed);
         assert_eq!(turn.assistant_text, vec!["PHAROS_FAKE_OK".to_string()]);
+        // The human prompt is always the first part, even for adapters that
+        // report no parts of their own.
+        assert_eq!(
+            turn.parts,
+            vec![TurnPart::UserText {
+                text: "hello".into()
+            }]
+        );
 
         let progress = service
             .set_progress(
@@ -616,6 +746,151 @@ mod tests {
                 .iter()
                 .any(|v| v["eventType"] == "sessionTodosUpdated"),
             "expected sessionTodosUpdated: {events:?}"
+        );
+    }
+
+    #[test]
+    fn peek_turn_streams_turn_updated_and_final_parts_replace_the_preview() {
+        let dir = tempdir().unwrap();
+        let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
+        let sink = Arc::new(RecordingEventSink::new());
+        let adapter = FakeAdapter {
+            timeouts_before_complete: 1,
+            peek_parts: vec![
+                TurnPart::Step { step: 1 },
+                TurnPart::Text {
+                    text: "partial answer".into(),
+                },
+            ],
+            final_parts: vec![
+                TurnPart::Step { step: 1 },
+                TurnPart::Text {
+                    text: "final answer".into(),
+                },
+            ],
+            ..FakeAdapter::new("fake-sess-stream")
+        };
+        let service = AdapterSessionService::new(
+            Box::new(adapter),
+            goals,
+            sink.clone(),
+            "mac-air",
+            "codex",
+        );
+        service.start_session("/tmp/pharos-fake-ws", Some("yolo")).unwrap();
+
+        let turn = service
+            .send_message(
+                "fake-sess-stream",
+                SendSessionMessageRequest {
+                    text: "stream this".into(),
+                    request_id: None,
+                },
+            )
+            .unwrap();
+
+        // Final turn: prompt first, then the provider's final transcript parts.
+        assert_eq!(
+            turn.parts,
+            vec![
+                TurnPart::UserText {
+                    text: "stream this".into()
+                },
+                TurnPart::Step { step: 1 },
+                TurnPart::Text {
+                    text: "final answer".into()
+                },
+            ]
+        );
+        assert_eq!(turn.assistant_text, vec!["PHAROS_FAKE_OK".to_string()]);
+
+        let events = sink.events();
+        // TurnStarted already carries the prompt (no empty user bubble).
+        let started = events
+            .iter()
+            .find_map(|event| match event {
+                ClientEvent::TurnStarted { turn } => Some(turn.clone()),
+                _ => None,
+            })
+            .expect("turnStarted");
+        assert_eq!(
+            started.parts,
+            vec![TurnPart::UserText {
+                text: "stream this".into()
+            }]
+        );
+
+        // The in-progress preview was streamed with the prompt first and the
+        // honest partial parts; it never claims a terminal status.
+        let updates: Vec<CanonicalTurn> = events
+            .iter()
+            .filter_map(|event| match event {
+                ClientEvent::TurnUpdated { turn } => Some(turn.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates.len(), 1, "expected exactly one changed preview");
+        assert_eq!(updates[0].status, TurnStatus::InProgress);
+        assert_eq!(
+            updates[0].parts,
+            vec![
+                TurnPart::UserText {
+                    text: "stream this".into()
+                },
+                TurnPart::Step { step: 1 },
+                TurnPart::Text {
+                    text: "partial answer".into()
+                },
+            ]
+        );
+
+        // Completion carries the final, replaced part list.
+        let completed = events
+            .iter()
+            .find_map(|event| match event {
+                ClientEvent::TurnCompleted { turn } => Some(turn.clone()),
+                _ => None,
+            })
+            .expect("turnCompleted");
+        assert_eq!(completed.parts, turn.parts);
+    }
+
+    #[test]
+    fn compose_turn_parts_inserts_the_prompt_once() {
+        // Adapters without a journal user message get the prompt prepended.
+        assert_eq!(
+            compose_turn_parts("hi", &[TurnPart::Step { step: 1 }]),
+            vec![
+                TurnPart::UserText {
+                    text: "hi".into()
+                },
+                TurnPart::Step { step: 1 },
+            ]
+        );
+        assert_eq!(
+            compose_turn_parts("hi", &[]),
+            vec![TurnPart::UserText {
+                text: "hi".into()
+            }]
+        );
+        // A provider transcript that already starts with the same prompt is
+        // not duplicated (dsh journals the real user/message).
+        assert_eq!(
+            compose_turn_parts(
+                "hi",
+                &[
+                    TurnPart::UserText {
+                        text: "hi".into()
+                    },
+                    TurnPart::Step { step: 1 },
+                ],
+            ),
+            vec![
+                TurnPart::UserText {
+                    text: "hi".into()
+                },
+                TurnPart::Step { step: 1 },
+            ]
         );
     }
 }

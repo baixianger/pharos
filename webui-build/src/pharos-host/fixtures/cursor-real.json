@@ -1,0 +1,126 @@
+{
+ "name": "cursor-real",
+ "home": "/home/box",
+ "sessions": [
+  {
+   "sessionId": "e16c0ec9-2ec8-456d-ac21-c426b21e8dfb",
+   "machineId": "pharos",
+   "agentType": "cursor",
+   "workspacePath": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/cursor-acp/scratch",
+   "title": "Create hello.txt containing 'hi'. Run git status and pwd. Reply done.",
+   "status": "idle",
+   "updatedAt": "2026-11-12T23:25:59.958Z",
+   "avatarSeed": "e16c0ec9-2ec8-456d-ac21-c426b21e8dfb",
+   "latestMessagePreview": [
+    "done"
+   ]
+  }
+ ],
+ "history": {
+  "e16c0ec9-2ec8-456d-ac21-c426b21e8dfb": [
+   {
+    "turnId": "cursor-turn-1",
+    "sessionId": "e16c0ec9-2ec8-456d-ac21-c426b21e8dfb",
+    "turnNumber": 1,
+    "status": "completed",
+    "createdAt": "2026-11-12T23:25:59.958Z",
+    "completedAt": "2026-11-12T23:25:59.958Z",
+    "assistantText": [
+     "done"
+    ],
+    "parts": [
+     {
+      "type": "userText",
+      "text": "Create hello.txt containing 'hi'. Run git status and pwd. Reply done."
+     },
+     {
+      "type": "reasoning",
+      "text": "The user wants me to:\n1. Create hello.txt containing 'hi'\n\nThen run git status and pwd. Reply done."
+     },
+     {
+      "type": "text",
+      "text": "Creating `hello.txt`, then running `git status` and `pwd`."
+     },
+     {
+      "type": "toolCall",
+      "callId": "call-5af45091-10d2-489f-b751-fb8c9c2bbe84-0\nfc_a48c83da-3d07-90f8-aa59-30fb5ff4b1d1_0",
+      "name": "edit",
+      "status": "completed",
+      "input": "{\"path\":\"/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/cursor-acp/scratch/hello.txt\"}",
+      "diff": "--- /dev/null\n+++ /workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/cursor-acp/scratch/hello.txt\n@@ -0,0 +1,2 @@\n+++ b//workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/cursor-acp/scratch/hello.txt\n+hi\n",
+      "meta": {
+       "diffs": [
+        {
+         "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/cursor-acp/scratch/hello.txt",
+         "oldText": "-- /dev/null",
+         "newText": "++ b//workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/cursor-acp/scratch/hello.txt\nhi"
+        }
+       ]
+      }
+     },
+     {
+      "type": "toolCall",
+      "callId": "call-5af45091-10d2-489f-b751-fb8c9c2bbe84-1\nfc_a48c83da-3d07-90f8-aa59-30fb5ff4b1d1_1",
+      "name": "bash",
+      "status": "completed",
+      "input": "{\"command\":\"git status && pwd\"}",
+      "output": "On branch master\nUntracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n\thello.txt\n\nnothing added to commit but untracked files present (use \"git add\" to track)\n/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/cursor-acp/scratch\n",
+      "exitCode": 0
+     },
+     {
+      "type": "reasoning",
+      "text": "Done. User asked to reply \"done\" - keep it concise."
+     },
+     {
+      "type": "text",
+      "text": "done"
+     }
+    ]
+   }
+  ]
+ },
+ "progress": {
+  "e16c0ec9-2ec8-456d-ac21-c426b21e8dfb": {
+   "goal": null,
+   "todos": []
+  }
+ },
+ "config": {
+  "e16c0ec9-2ec8-456d-ac21-c426b21e8dfb": {
+   "sessionId": "e16c0ec9-2ec8-456d-ac21-c426b21e8dfb",
+   "supported": true,
+   "model": null,
+   "mode": "safe",
+   "modes": [
+    {
+     "value": "safe",
+     "name": "Safe"
+    },
+    {
+     "value": "yolo",
+     "name": "YOLO"
+    }
+   ],
+   "capabilities": {
+    "attachments": false,
+    "commands": false,
+    "stop": false,
+    "revive": false
+   },
+   "readonly": false
+  }
+ },
+ "interactions": {
+  "e16c0ec9-2ec8-456d-ac21-c426b21e8dfb": {
+   "approvals": [],
+   "questions": []
+  }
+ },
+ "events": [],
+ "provenance": {
+  "provider": "cursor",
+  "expectedParts": "work/phase-3b/expected-parts/cursor-acp-acp-events.json",
+  "capture": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/cursor-acp/acp-events.jsonl",
+  "note": "Parts are exactly the Rust adapter expected-parts contract for the real capture; session metadata values come from the capture."
+ }
+}

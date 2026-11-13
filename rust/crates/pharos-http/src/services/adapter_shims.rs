@@ -40,6 +40,7 @@ fn adapt_outcome(outcome: pharos_adapter_agy::TurnOutcome) -> TurnOutcome {
         raw_status: outcome.raw_status,
         assistant_text: outcome.assistant_text,
         vendor_error: outcome.vendor_error,
+        parts: Vec::new(),
     }
 }
 

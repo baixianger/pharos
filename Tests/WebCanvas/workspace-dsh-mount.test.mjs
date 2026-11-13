@@ -65,5 +65,10 @@ test('the shell adaptation only seats the dsh root (no pane restyling)', async (
 test('the page globals and mount stay wired into the Vite entry', async () => {
   const app = await readFile(webui('app.js'), 'utf8');
   assert.match(app, /__pharosDshApp/);
-  assert.match(app, /pharos:3a-stub/, 'phase 3a data stand-in is present (removed in 3b)');
+  // Phase 3b replaced the Phase 3a empty-session stand-in with the real Pharos
+  // Host transport (dsh Host Remote wire over real Pharos HTTP/WS data).
+  assert.equal(app.includes('pharos:3a-stub'), false, 'phase 3a data stand-in is gone');
+  assert.match(app, /__pharosHostGateway/);
+  assert.match(app, /api\/v1\/sessions/);
+  assert.match(app, /remote\.mux/);
 });

@@ -1158,6 +1158,7 @@ mod tests {
                 raw_status: "completed".into(),
                 assistant_text: "PHAROS_FAKE_OK".into(),
                 vendor_error: None,
+                parts: Vec::new(),
             })
         }
 
@@ -1307,6 +1308,7 @@ mod tests {
                 raw_status: "completed".into(),
                 assistant_text: "done".into(),
                 vendor_error: None,
+                parts: Vec::new(),
             })
         }
 
@@ -1403,6 +1405,7 @@ mod tests {
                 raw_status: "completed".into(),
                 assistant_text: "done".into(),
                 vendor_error: None,
+                parts: Vec::new(),
             })
         }
 
@@ -2090,6 +2093,7 @@ mod tests {
                     raw_status: "completed".into(),
                     assistant_text: "SLOW_OK".into(),
                     vendor_error: None,
+                    parts: Vec::new(),
                 })
             }
 

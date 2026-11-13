@@ -158,14 +158,14 @@ fn tool_command(update: &serde_json::Value) -> Option<String> {
 /// ACP v1 (`evidence/docs/acp/v1-schema.md` §Diff) defines `newText` as the file
 /// content after the modification and `oldText` as the original content (`null`
 /// for a new file).
-struct CapturedDiff<'a> {
-    path: Option<&'a str>,
-    old_text: Option<&'a str>,
-    new_text: Option<&'a str>,
+pub(crate) struct CapturedDiff<'a> {
+    pub(crate) path: Option<&'a str>,
+    pub(crate) old_text: Option<&'a str>,
+    pub(crate) new_text: Option<&'a str>,
 }
 
 /// Extract the first captured diff content block from a tool update.
-fn captured_diff(update: &serde_json::Value) -> Option<CapturedDiff<'_>> {
+pub(crate) fn captured_diff(update: &serde_json::Value) -> Option<CapturedDiff<'_>> {
     let blocks = update.get("content")?.as_array()?;
     blocks.iter().find_map(|block| {
         if block.get("type").and_then(serde_json::Value::as_str) != Some("diff") {
@@ -203,7 +203,7 @@ fn artifact_change(diff: &CapturedDiff<'_>) -> String {
 /// A new file (`oldText` null, or the vendor's `/dev/null` marker) uses the
 /// conventional `--- /dev/null` / `-0,0` header. Returns `None` when there is no
 /// captured new content to render.
-fn render_unified_diff(path: &str, diff: &CapturedDiff<'_>) -> Option<String> {
+pub(crate) fn render_unified_diff(path: &str, diff: &CapturedDiff<'_>) -> Option<String> {
     let new_text = diff.new_text?;
     let old_text = if is_new_file_marker(diff.old_text) {
         None

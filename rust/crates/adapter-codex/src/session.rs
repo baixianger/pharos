@@ -5,7 +5,7 @@
 //! immediately; promote into `pharos-protocol` / `pharos-api` in Phase 0.x.
 
 use crate::error::AdapterError;
-use pharos_api::{AdapterManifest, NativeQuestionRequest, SessionProgress};
+use pharos_api::{AdapterManifest, NativeQuestionRequest, SessionProgress, TurnPart};
 use pharos_protocol::AdapterKind;
 use std::time::Duration;
 
@@ -60,7 +60,9 @@ impl TurnStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Eq is intentionally not derived: [`TurnPart`] carries provider JSON
+/// (`serde_json::Value`), which is only `PartialEq`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TurnOutcome {
     pub turn_id: String,
     pub status: TurnStatus,
@@ -69,6 +71,9 @@ pub struct TurnOutcome {
     pub assistant_text: String,
     /// Vendor turn error payload when present (message or JSON).
     pub vendor_error: Option<String>,
+    /// Ordered provider-neutral transcript parts observed for this turn.
+    /// Additive: adapters that do not map parts leave it empty.
+    pub parts: Vec<TurnPart>,
 }
 
 impl TurnOutcome {
@@ -119,6 +124,18 @@ pub trait SessionAdapter: Send {
     ) -> Result<TurnOutcome, AdapterError>;
 
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError>;
+
+    /// Parsed-so-far view of the running turn; `None` when the provider has no
+    /// partial view.
+    ///
+    /// Adapters that can observe their provider's journal/stream override this
+    /// so the session layer can emit [`pharos_api::ClientEvent::TurnUpdated`]
+    /// between `wait_turn` slices. The returned outcome must be the honest
+    /// partial state (usually [`TurnStatus::InProgress`]); it must never claim
+    /// a terminal state the provider has not reported.
+    fn peek_turn(&mut self, _session_id: &str) -> Option<TurnOutcome> {
+        None
+    }
 
     /// Provider-native server requests/events that need a human answer
     /// (question frames, permission/approval frames) observed since the last

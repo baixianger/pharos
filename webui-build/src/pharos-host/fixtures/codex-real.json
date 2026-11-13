@@ -1,0 +1,127 @@
+{
+ "name": "codex-real",
+ "home": "/home/box",
+ "sessions": [
+  {
+   "sessionId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+   "machineId": "pharos",
+   "agentType": "codex",
+   "workspacePath": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/codex/scratch",
+   "title": "Create hello.txt containing 'hi'. Run git status and pwd. Reply done.",
+   "status": "idle",
+   "updatedAt": "2026-11-12T23:28:21.591Z",
+   "avatarSeed": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+   "latestMessagePreview": [
+    "done"
+   ]
+  }
+ ],
+ "history": {
+  "01a1d211-d984-7653-8b02-f0a1699dfe07": [
+   {
+    "turnId": "codex-turn-1",
+    "sessionId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "turnNumber": 1,
+    "status": "completed",
+    "createdAt": "2026-11-12T23:28:21.591Z",
+    "completedAt": "2026-11-12T23:28:21.591Z",
+    "assistantText": [
+     "done"
+    ],
+    "parts": [
+     {
+      "type": "userText",
+      "text": "Create hello.txt containing 'hi'. Run git status and pwd. Reply done."
+     },
+     {
+      "type": "text",
+      "text": "I’ll create `hello.txt`, then run `git status` and `pwd`."
+     },
+     {
+      "type": "toolCall",
+      "callId": "exec-c28dbf61-ff78-4d1a-b876-0475248a00ae",
+      "name": "bash",
+      "status": "completed",
+      "input": "{\"command\":\"/bin/bash -lc \\\"printf 'hi' > hello.txt\\\"\",\"cwd\":\"/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/codex/scratch\"}",
+      "exitCode": 0
+     },
+     {
+      "type": "toolCall",
+      "callId": "exec-3b39f799-0d42-403b-9a73-a56db5bfadbb",
+      "name": "bash",
+      "status": "completed",
+      "input": "{\"command\":\"/bin/bash -lc 'git status'\",\"cwd\":\"/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/codex/scratch\"}",
+      "output": "On branch master\nUntracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n\thello.txt\n\nnothing added to commit but untracked files present (use \"git add\" to track)\n",
+      "exitCode": 0
+     },
+     {
+      "type": "toolCall",
+      "callId": "exec-42823e44-0e46-4785-8ef1-95e6301819c4",
+      "name": "bash",
+      "status": "completed",
+      "input": "{\"command\":\"/bin/bash -lc pwd\",\"cwd\":\"/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/codex/scratch\"}",
+      "output": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/codex/scratch\n",
+      "exitCode": 0
+     },
+     {
+      "type": "text",
+      "text": "done"
+     },
+     {
+      "type": "usage",
+      "inputTokens": 30083,
+      "outputTokens": 79,
+      "cachedInputTokens": 27136,
+      "reasoningTokens": 0,
+      "contextWindow": 475000,
+      "usedTokens": 30162
+     }
+    ]
+   }
+  ]
+ },
+ "progress": {
+  "01a1d211-d984-7653-8b02-f0a1699dfe07": {
+   "goal": null,
+   "todos": []
+  }
+ },
+ "config": {
+  "01a1d211-d984-7653-8b02-f0a1699dfe07": {
+   "sessionId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+   "supported": true,
+   "model": null,
+   "mode": "safe",
+   "modes": [
+    {
+     "value": "safe",
+     "name": "Safe"
+    },
+    {
+     "value": "yolo",
+     "name": "YOLO"
+    }
+   ],
+   "capabilities": {
+    "attachments": false,
+    "commands": false,
+    "stop": false,
+    "revive": false
+   },
+   "readonly": false
+  }
+ },
+ "interactions": {
+  "01a1d211-d984-7653-8b02-f0a1699dfe07": {
+   "approvals": [],
+   "questions": []
+  }
+ },
+ "events": [],
+ "provenance": {
+  "provider": "codex",
+  "expectedParts": "work/phase-3b/expected-parts/codex-app-server-events.json",
+  "capture": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/codex/app-server-events.jsonl",
+  "note": "Parts are exactly the Rust adapter expected-parts contract for the real capture; session metadata values come from the capture."
+ }
+}

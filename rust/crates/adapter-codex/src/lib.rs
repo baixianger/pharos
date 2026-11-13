@@ -16,7 +16,8 @@ pub(crate) mod thread_turns;
 pub mod transport;
 
 pub use codex::{
-    CodexSessionAdapter, approval_policy_for_mode, msg_test_root, run_jsonl_daemon_proxy_bridge,
+    CodexSessionAdapter, approval_policy_for_mode, codex_exec_turn_parts, msg_test_root,
+    run_jsonl_daemon_proxy_bridge,
 };
 pub use delivery::{DeliveryDispatchResult, DeliveryJob, DeliveryWorker, format_delivery_prompt};
 pub use error::AdapterError;

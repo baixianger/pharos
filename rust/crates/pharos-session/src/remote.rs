@@ -189,6 +189,7 @@ pub fn turn_from_wire(prefixed_session_id: &str, turn: HostSessionTurn) -> Canon
         created_at: turn.created_at,
         completed_at: turn.completed_at,
         assistant_text: turn.assistant_text,
+        parts: Vec::new(),
     }
 }
 
