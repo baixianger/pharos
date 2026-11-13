@@ -1,0 +1,11 @@
+{
+  "method": "mcpServer/startupStatus/updated",
+  "params": {
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "name": "codex_apps",
+    "status": "ready",
+    "error": null,
+    "failureReason": null
+  },
+  "emittedAtMs": 1794525748027
+}

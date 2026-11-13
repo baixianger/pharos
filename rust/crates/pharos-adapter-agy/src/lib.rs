@@ -10,6 +10,7 @@ pub mod delivery;
 pub mod error;
 pub mod resolve;
 pub mod session;
+pub mod surface_ingest;
 pub mod transport;
 
 pub use agy::{AgySessionAdapter, msg_test_root};
@@ -19,5 +20,8 @@ pub use resolve::resolve_agy_executable;
 pub use session::{
     InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn,
     TurnOutcome, TurnStatus,
+};
+pub use surface_ingest::{
+    AgySurfaceMapper, ingest_agy_acp_events, ingest_agy_headless_events, ingest_agy_statusline,
 };
 pub use transport::{AcpSpawnOptions, AcpTransport};

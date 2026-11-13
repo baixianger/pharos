@@ -1,0 +1,37 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "tool/call",
+      "seq": 40,
+      "time": 1700000000040,
+      "data": {
+        "turn": 1,
+        "step": 4,
+        "callId": "call_fixture_present_1",
+        "name": "present",
+        "arguments": "{\"files\":[{\"path\":\"report.md\",\"description\":\"Fixture deliverable\"}]}"
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "tool/result",
+      "seq": 41,
+      "time": 1700000000041,
+      "data": {
+        "turn": 1,
+        "step": 4,
+        "message": {
+          "role": "tool",
+          "source": { "kind": "tool", "callId": "call_fixture_present_1" },
+          "toolCallId": "call_fixture_present_1",
+          "content": [{ "type": "text", "text": "Presented 1 file." }],
+          "isError": false,
+          "id": "msg-fixture-tool-4"
+        }
+      }
+    }
+  }
+]

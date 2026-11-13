@@ -8,10 +8,12 @@ use crate::session::{
     TurnOutcome, TurnStatus,
 };
 use crate::transport::{AppServerTransport, CodexTransport, DaemonProxyAppServer, StdioAppServer};
-use pharos_api::AdapterManifest;
+use crate::surface_ingest::CodexSurfaceAccumulator;
+use pharos_api::{AdapterManifest, SurfaceAdapterKind, SurfaceIngestItem};
 use pharos_protocol::AdapterKind;
+use pharos_protocol::session_surface::{SurfaceEvent, SurfaceSectionEvent};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,7 +25,21 @@ pub struct CodexSessionAdapter {
     sessions: HashMap<String, String>,
     /// session id → active turn id
     active_turns: HashMap<String, String>,
+    /// Right-panel ingest items buffered for the session layer, drained by
+    /// `take_surface_ingest`. Bounded so a stalled consumer cannot grow it forever.
+    surface_items: VecDeque<SurfaceIngestItem>,
+    /// Per-session codex surface accumulators (section state across polls).
+    surface_state: HashMap<String, CodexSurfaceAccumulator>,
+    /// Fingerprints of the last ingested `thread` JSON per session, so the
+    /// 400 ms `wait_turn` poll does not re-project an unchanged thread.
+    surface_thread_fingerprints: HashMap<String, String>,
 }
+
+/// Bounded surface-ingest item buffer drained by the session layer.
+const MAX_SURFACE_INGEST_ITEMS: usize = 4_096;
+
+/// Largest image bytes the adapter will read from the host for an image item.
+const MAX_SURFACE_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
 impl CodexSessionAdapter {
     pub fn connect_stdio() -> Result<Self, AdapterError> {
@@ -37,6 +53,9 @@ impl CodexSessionAdapter {
             transport: CodexTransport::Stdio(transport),
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
+            surface_items: VecDeque::new(),
+            surface_state: HashMap::new(),
+            surface_thread_fingerprints: HashMap::new(),
         })
     }
 
@@ -48,6 +67,9 @@ impl CodexSessionAdapter {
             transport: CodexTransport::Stdio(transport),
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
+            surface_items: VecDeque::new(),
+            surface_state: HashMap::new(),
+            surface_thread_fingerprints: HashMap::new(),
         })
     }
 
@@ -58,6 +80,9 @@ impl CodexSessionAdapter {
             transport: CodexTransport::DaemonProxy(transport),
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
+            surface_items: VecDeque::new(),
+            surface_state: HashMap::new(),
+            surface_thread_fingerprints: HashMap::new(),
         })
     }
 
@@ -67,6 +92,9 @@ impl CodexSessionAdapter {
             transport,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
+            surface_items: VecDeque::new(),
+            surface_state: HashMap::new(),
+            surface_thread_fingerprints: HashMap::new(),
         }
     }
 
@@ -159,13 +187,14 @@ impl CodexSessionAdapter {
             match self.read_thread(&thread_id, false) {
                 Ok(thread) => {
                     saw_readable = true;
+                    self.ingest_thread_for_surface(session_id, &thread);
                     let status_type = thread
                         .pointer("/status/type")
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     last_status = status_type.to_owned();
                     if status_type == "idle" || status_type.is_empty() {
-                        let _ = self.transport.take_notifications();
+                        self.drain_notifications_for_surface();
                         return Ok(());
                     }
                 }
@@ -176,12 +205,12 @@ impl CodexSessionAdapter {
                     if !self.active_turns.contains_key(session_id)
                         && is_benign_thread_read_race(&error.message)
                     {
-                        let _ = self.transport.take_notifications();
+                        self.drain_notifications_for_surface();
                         return Ok(());
                     }
                 }
             }
-            let _ = self.transport.take_notifications();
+            self.drain_notifications_for_surface();
             thread::sleep(Duration::from_millis(250));
         }
         Err(AdapterError::new(format!(
@@ -190,6 +219,185 @@ impl CodexSessionAdapter {
                 .map(|e| format!("; last read error: {e}"))
                 .unwrap_or_default()
         )))
+    }
+
+    // -- right-panel surface ingestion (REPORT §8.1) ----------------------
+
+    /// Map the app-server notification frames currently queued on the transport.
+    fn drain_notifications_for_surface(&mut self) {
+        let frames = self.transport.take_notifications();
+        if frames.is_empty() {
+            return;
+        }
+        self.ingest_notification_frames(frames);
+    }
+
+    fn ingest_notification_frames(&mut self, frames: Vec<Value>) {
+        let mut thread_to_session: HashMap<String, String> =
+            HashMap::with_capacity(self.sessions.len());
+        for (session_id, vendor_thread_id) in &self.sessions {
+            thread_to_session.insert(vendor_thread_id.clone(), session_id.clone());
+        }
+        // Account-level frames (`account/rateLimits/updated`, `account/updated`) carry
+        // no threadId; attribute them only when the adapter has a single session.
+        let single_session = if self.sessions.len() == 1 {
+            self.sessions.keys().next().cloned()
+        } else {
+            None
+        };
+        let mut by_session: HashMap<String, Vec<Value>> = HashMap::new();
+        for frame in frames {
+            let thread_id = frame
+                .pointer("/params/threadId")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    frame
+                        .pointer("/params/thread/id")
+                        .and_then(Value::as_str)
+                });
+            let session_id = match thread_id {
+                Some(thread_id) => thread_to_session
+                    .get(thread_id)
+                    .cloned()
+                    .unwrap_or_else(|| thread_id.to_owned()),
+                None => match single_session.clone() {
+                    Some(session_id) => session_id,
+                    None => continue,
+                },
+            };
+            by_session.entry(session_id).or_default().push(frame);
+        }
+        for (session_id, frames) in by_session {
+            let items = {
+                let accumulator = self
+                    .surface_state
+                    .entry(session_id.clone())
+                    .or_insert_with(|| CodexSurfaceAccumulator::new(session_id.clone()));
+                let mut items = Vec::new();
+                for frame in &frames {
+                    items.extend(accumulator.ingest_frame(frame));
+                }
+                items
+            };
+            self.push_surface_items(items);
+            self.drain_surface_image_files(&session_id);
+        }
+    }
+
+    fn ingest_thread_for_surface(&mut self, session_id: &str, thread: &Value) {
+        let Ok(serialized) = serde_json::to_string(thread) else {
+            return;
+        };
+        let fingerprint = pharos_surface_probe::sha256_hex(serialized.as_bytes());
+        if self.surface_thread_fingerprints.get(session_id) == Some(&fingerprint) {
+            return;
+        }
+        self.surface_thread_fingerprints
+            .insert(session_id.to_owned(), fingerprint);
+        let items = {
+            let accumulator = self
+                .surface_state
+                .entry(session_id.to_owned())
+                .or_insert_with(|| CodexSurfaceAccumulator::new(session_id.to_owned()));
+            accumulator.ingest_thread(thread)
+        };
+        self.push_surface_items(items);
+        self.drain_surface_image_files(session_id);
+        self.probe_host_surface(session_id, thread);
+    }
+
+    /// Host-derived sections the vendor thread JSON cannot prove (REPORT §8 "shared
+    /// surface-probe"): derived git status and the project-tree entry count.
+    fn probe_host_surface(&mut self, session_id: &str, thread: &Value) {
+        let Some(cwd) = thread.get("cwd").and_then(Value::as_str).map(str::to_owned) else {
+            return;
+        };
+        let vendor_git = thread
+            .get("gitInfo")
+            .is_some_and(|git_info| !git_info.is_null());
+        if !vendor_git
+            && let Some(section) = pharos_surface_probe::git_section(Path::new(&cwd))
+        {
+            self.push_surface_item(SurfaceIngestItem::Event(SurfaceEvent::new(
+                session_id,
+                SurfaceSectionEvent::Git(section),
+            )));
+        }
+        let tree = pharos_surface_probe::project_tree_section(Path::new(&cwd));
+        self.push_surface_item(SurfaceIngestItem::Event(SurfaceEvent::new(
+            session_id,
+            SurfaceSectionEvent::ProjectTree(tree),
+        )));
+    }
+
+    /// Best-effort metadata requests proven by the 0.167 captures. Failures simply
+    /// leave the section absent — never a synthesized one.
+    fn fetch_surface_metadata(&mut self, session_id: &str, thread_id: &str) {
+        let requests = [
+            ("mcpServerStatus/list", json!({"limit": 50})),
+            ("model/list", json!({})),
+            ("thread/goal/get", json!({"threadId": thread_id})),
+        ];
+        for (method, params) in requests {
+            let request_id = Value::from(format!("surface-{method}-{thread_id}"));
+            let Ok(result) = self.transport.request(request_id, method, params) else {
+                // Honest absence: the section simply stays hidden.
+                continue;
+            };
+            let items = {
+                let accumulator = self
+                    .surface_state
+                    .entry(session_id.to_owned())
+                    .or_insert_with(|| CodexSurfaceAccumulator::new(session_id.to_owned()));
+                accumulator.ingest_response(method, &result)
+            };
+            self.push_surface_items(items);
+        }
+    }
+
+    fn drain_surface_image_files(&mut self, session_id: &str) {
+        let Some(accumulator) = self.surface_state.get_mut(session_id) else {
+            return;
+        };
+        let pending = accumulator.take_pending_image_files();
+        for (image_id, path) in pending {
+            let Ok(probed) =
+                pharos_surface_probe::read_file_limited(Path::new(&path), MAX_SURFACE_IMAGE_BYTES)
+            else {
+                continue;
+            };
+            // Never serve clipped bytes as a complete image: if the probe had to
+            // truncate, the item keeps its `contentUrl` and the image route answers
+            // an explicit `artifactNotFound` instead (honesty over a partial 200).
+            if probed.truncated {
+                continue;
+            }
+            self.push_surface_item(SurfaceIngestItem::Artifact {
+                session_id: session_id.to_owned(),
+                artifact: pharos_api::SurfaceArtifactBlob {
+                    artifact_id: image_id,
+                    path,
+                    change: "added".to_owned(),
+                    // Image bytes were actually read from the host, so `Some` here is
+                    // real content (not a fabricated empty blob).
+                    content: Some(probed.bytes),
+                    diff: None,
+                },
+            });
+        }
+    }
+
+    fn push_surface_item(&mut self, item: SurfaceIngestItem) {
+        if self.surface_items.len() >= MAX_SURFACE_INGEST_ITEMS {
+            let _ = self.surface_items.pop_front();
+        }
+        self.surface_items.push_back(item);
+    }
+
+    fn push_surface_items(&mut self, items: Vec<SurfaceIngestItem>) {
+        for item in items {
+            self.push_surface_item(item);
+        }
     }
 }
 
@@ -234,13 +442,20 @@ impl SessionAdapter for CodexSessionAdapter {
         AdapterManifest {
             id: "pharos.codex".to_string(),
             kind: AdapterKind::Codex,
-            capabilities: vec![
-                "delivery.poll".into(),
-                "session.list".into(),
-                "message.send".into(),
-                "session.observe".into(),
-                "turn.interrupt".into(),
-            ],
+            capabilities: {
+                let mut capabilities: Vec<String> = vec![
+                    "delivery.poll".into(),
+                    "session.list".into(),
+                    "message.send".into(),
+                    "session.observe".into(),
+                    "turn.interrupt".into(),
+                ];
+                // Visible right-panel sections only (REPORT §8; capability honesty).
+                capabilities.extend(
+                    pharos_api::surface_manifest_capabilities(SurfaceAdapterKind::Codex),
+                );
+                capabilities
+            },
         }
     }
 
@@ -285,6 +500,12 @@ impl SessionAdapter for CodexSessionAdapter {
         let session_id = vendor_thread_id.clone();
         self.sessions
             .insert(session_id.clone(), vendor_thread_id.clone());
+        // Right-panel surface: thread-derived sections first, then the metadata the
+        // 0.167 capture proves (mcp inventory, model catalog, current goal), then any
+        // notifications the transport already queued (thread/started, mcp statuses).
+        self.ingest_thread_for_surface(&session_id, &thread);
+        self.fetch_surface_metadata(&session_id, &vendor_thread_id);
+        self.drain_notifications_for_surface();
         Ok(StartedSession {
             session_id,
             vendor_thread_id,
@@ -346,6 +567,8 @@ impl SessionAdapter for CodexSessionAdapter {
             .to_owned();
         self.active_turns
             .insert(session_id.to_owned(), turn_id.clone());
+        // turn/started et al. are pumped while the transport waits for the response.
+        self.drain_notifications_for_surface();
         Ok(StartedTurn {
             session_id: session_id.to_owned(),
             turn_id,
@@ -400,6 +623,7 @@ impl SessionAdapter for CodexSessionAdapter {
         while Instant::now() < deadline {
             match self.read_thread(&thread_id, true) {
                 Ok(thread) => {
+                    self.ingest_thread_for_surface(session_id, &thread);
                     let turns = Self::parse_turns(&thread);
                     if let Some(found) = turns.into_iter().find(|t| t.turn_id == turn_id)
                         && found.status.is_terminal()
@@ -407,6 +631,7 @@ impl SessionAdapter for CodexSessionAdapter {
                         if found.status == TurnStatus::Completed {
                             self.active_turns.remove(session_id);
                         }
+                        self.drain_notifications_for_surface();
                         return Ok(found);
                     }
                 }
@@ -417,7 +642,7 @@ impl SessionAdapter for CodexSessionAdapter {
                 }
             }
             // Drain notifications so the transport buffer stays bounded.
-            let _ = self.transport.take_notifications();
+            self.drain_notifications_for_surface();
             thread::sleep(Duration::from_millis(400));
         }
         Err(AdapterError::new(format!(
@@ -431,6 +656,7 @@ impl SessionAdapter for CodexSessionAdapter {
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
         let thread_id = self.thread_id(session_id)?;
         let thread = self.read_thread(&thread_id, true)?;
+        self.ingest_thread_for_surface(session_id, &thread);
         Ok(Self::parse_turns(&thread))
     }
 
@@ -452,6 +678,13 @@ impl SessionAdapter for CodexSessionAdapter {
             .collect()
     }
 
+    fn take_surface_ingest(&mut self) -> Vec<SurfaceIngestItem> {
+        // Frames received after the last read/request may still sit on the transport;
+        // map them before draining so a turn's final notifications are not lost.
+        self.drain_notifications_for_surface();
+        self.surface_items.drain(..).collect()
+    }
+
     fn respond_native_question(
         &mut self,
         request: &pharos_api::NativeQuestionRequest,
@@ -471,6 +704,9 @@ impl SessionAdapter for CodexSessionAdapter {
         self.transport.close();
         self.sessions.clear();
         self.active_turns.clear();
+        self.surface_items.clear();
+        self.surface_state.clear();
+        self.surface_thread_fingerprints.clear();
     }
 }
 
@@ -673,5 +909,170 @@ mod tests {
         }
         assert_eq!(approval_policy_for_mode(None), "on-request");
         assert_eq!(approval_policy_for_mode(Some("yolo")), "never");
+    }
+
+    fn command_completed_notification(thread_id: &str) -> Value {
+        json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": thread_id,
+                "turnId": "turn-1",
+                "item": {
+                    "type": "commandExecution",
+                    "id": "exec-test-1",
+                    "command": "/bin/bash -lc 'pwd'",
+                    "cwd": "/tmp/pharos-codex-surface",
+                    "status": "completed",
+                    "aggregatedOutput": "/tmp/pharos-codex-surface\n",
+                    "exitCode": 0,
+                    "startedAtMs": 1794525752236,
+                    "completedAtMs": 1794525752237
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn manifest_advertises_only_visible_surface_sections() {
+        let adapter = adapter();
+        let manifest = adapter.manifest();
+        for expected in ["surface:terminal", "surface:projectTree", "surface:git"] {
+            assert!(
+                manifest.capabilities.contains(&expected.to_string()),
+                "missing {expected}: {:?}",
+                manifest.capabilities
+            );
+        }
+        for hidden in [
+            "surface:todos",
+            "surface:chrome",
+            "surface:documents",
+            "surface:preview",
+        ] {
+            assert!(!manifest.capabilities.contains(&hidden.to_string()), "{hidden}");
+        }
+        // Existing capabilities stay untouched (additive manifest extension only).
+        assert!(manifest.capabilities.contains(&"message.send".to_string()));
+        assert!(manifest.capabilities.contains(&"turn.interrupt".to_string()));
+        // Contracts the mapper never emits are also never advertised.
+        for hidden in ["surface:todos", "surface:chrome", "surface:documents", "surface:preview"] {
+            assert!(
+                !pharos_api::surface_manifest_capabilities(SurfaceAdapterKind::Codex)
+                    .contains(&hidden.to_string()),
+                "{hidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn take_surface_ingest_maps_queued_notifications_and_drains() {
+        use pharos_protocol::session_surface::SurfaceSectionKind;
+
+        let server = RecordedAppServer::new()
+            .respond("thread/start", json!({"thread": {"id": "thr-1"}}))
+            .with_notification(command_completed_notification("thr-1"));
+        let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        adapter
+            .start_session(StartSessionRequest {
+                workspace_path: "/tmp/pharos-codex-surface".into(),
+                model: None,
+                mode: None,
+            })
+            .expect("thread/start");
+
+        let items = adapter.take_surface_ingest();
+        assert!(items.iter().any(|item| matches!(
+            item,
+            SurfaceIngestItem::Event(event)
+                if event.kind.kind() == SurfaceSectionKind::Terminal
+        )));
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, SurfaceIngestItem::CommandOutput { .. }))
+        );
+        // Drained exactly once.
+        assert!(adapter.take_surface_ingest().is_empty());
+    }
+
+    #[test]
+    fn start_session_maps_thread_surface_sections() {
+        use pharos_protocol::session_surface::SurfaceSectionKind;
+
+        let server = RecordedAppServer::new().respond(
+            "thread/start",
+            json!({
+                "thread": {
+                    "id": "thr-2",
+                    "cwd": "/tmp/pharos-codex-surface",
+                    "model": "gpt-6.1-sol",
+                    "modelProvider": "openai",
+                    "status": {"type": "idle"},
+                    "gitInfo": {"sha": "3370a6ed", "branch": "master", "originUrl": null},
+                    "environments": [{
+                        "environmentId": "local",
+                        "cwd": "/tmp/pharos-codex-surface",
+                        "runtimeWorkspaceRoots": ["/tmp/pharos-codex-surface"]
+                    }],
+                    "turns": []
+                }
+            }),
+        );
+        let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        adapter
+            .start_session(StartSessionRequest {
+                workspace_path: "/tmp/pharos-codex-surface".into(),
+                model: None,
+                mode: None,
+            })
+            .expect("thread/start");
+        let items = adapter.take_surface_ingest();
+        let kinds: Vec<SurfaceSectionKind> = items
+            .iter()
+            .filter_map(|item| match item {
+                SurfaceIngestItem::Event(event) => Some(event.kind.kind()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            SurfaceSectionKind::ProjectTree,
+            SurfaceSectionKind::Git,
+            SurfaceSectionKind::Model,
+            SurfaceSectionKind::SessionStatus,
+        ] {
+            assert!(kinds.contains(&expected), "missing {expected:?}: {kinds:?}");
+        }
+        assert!(
+            !kinds.contains(&SurfaceSectionKind::Todos),
+            "codex todos are unverified and must stay hidden"
+        );
+    }
+
+    #[test]
+    fn threadless_rate_limit_notification_maps_to_cost_for_one_session() {
+        use pharos_protocol::session_surface::SurfaceSectionKind;
+
+        let rate_limits: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/surface/frame-rate-limits-updated.json"
+        ))
+        .expect("rate-limit fixture is valid JSON");
+        let server = RecordedAppServer::new()
+            .respond("thread/start", json!({"thread": {"id": "thr-3"}}))
+            .with_notification(rate_limits);
+        let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        adapter
+            .start_session(StartSessionRequest {
+                workspace_path: "/tmp/pharos-codex-surface".into(),
+                model: None,
+                mode: None,
+            })
+            .expect("thread/start");
+
+        let items = adapter.take_surface_ingest();
+        assert!(items.iter().any(|item| matches!(
+            item,
+            SurfaceIngestItem::Event(event)
+                if event.kind.kind() == SurfaceSectionKind::Cost
+        )));
     }
 }

@@ -2443,9 +2443,11 @@ dependencies = [
  "pharos-api",
  "pharos-codex-adapter",
  "pharos-protocol",
+ "pharos-surface-probe",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "time",
  "tokio",
  "tungstenite 0.26.2",
  "uuid",
@@ -2506,6 +2508,7 @@ dependencies = [
  "pharos-agent-core",
  "pharos-api",
  "pharos-protocol",
+ "pharos-surface-probe",
  "serde",
  "serde_json",
  "time",
@@ -2683,6 +2686,14 @@ name = "pharos-store-schema"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pharos-surface-probe"
+version = "0.1.0"
+dependencies = [
+ "pharos-protocol",
  "serde_json",
 ]
 

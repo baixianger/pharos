@@ -1,0 +1,18 @@
+{
+  "method": "turn/started",
+  "params": {
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "turn": {
+      "id": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+      "rootTurnId": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 1794525747,
+      "completedAt": null,
+      "durationMs": null
+    }
+  },
+  "emittedAtMs": 1794525747694
+}

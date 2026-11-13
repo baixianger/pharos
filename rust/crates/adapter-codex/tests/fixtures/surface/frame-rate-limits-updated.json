@@ -1,0 +1,30 @@
+{
+  "method": "account/rateLimits/updated",
+  "params": {
+    "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+        "usedPercent": 0,
+        "windowDurationMins": 300,
+        "resetsAt": 1794533608
+      },
+      "secondary": {
+        "usedPercent": 100,
+        "windowDurationMins": 10080,
+        "resetsAt": 1794750172
+      },
+      "credits": {
+        "hasCredits": true,
+        "unlimited": false,
+        "balance": "7098.3540785000"
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": "plus",
+      "rateLimitReachedType": null
+    }
+  },
+  "emittedAtMs": 1794525752394
+}

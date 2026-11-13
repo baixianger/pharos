@@ -1,0 +1,7 @@
+{
+  "method": "thread/goal/cleared",
+  "params": {
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07"
+  },
+  "emittedAtMs": 1794525821309
+}

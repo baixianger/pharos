@@ -16,7 +16,10 @@
 //! The argv adapter remains the default `cursor` choice and claims no HITL.
 
 use crate::resolve::resolve_agent_executable;
-use pharos_api::{AdapterManifest, NativeQuestionRequest};
+use crate::surface_ingest::CursorSurfaceMapper;
+use pharos_api::{
+    AdapterManifest, NativeQuestionRequest, SurfaceAdapterKind, SurfaceIngestItem,
+};
 use pharos_codex_adapter::{
     AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
     StartedSession, StartedTurn, TurnOutcome, TurnStatus,
@@ -42,6 +45,10 @@ struct Shared {
     /// sessionId -> active prompt request id.
     active_prompt: HashMap<String, u64>,
     notifications: VecDeque<Value>,
+    /// Parsed `session/update` notifications awaiting surface normalization.
+    /// Kept separate from `notifications` so the HITL poll and the surface ingest
+    /// poll never steal each other's frames.
+    surface_updates: VecDeque<Value>,
     child_error: Option<String>,
     reader_done: bool,
 }
@@ -83,6 +90,7 @@ impl AcpStdio {
             assistant_text: HashMap::new(),
             active_prompt: HashMap::new(),
             notifications: VecDeque::new(),
+            surface_updates: VecDeque::new(),
             child_error: None,
             reader_done: false,
         }));
@@ -242,6 +250,14 @@ impl AcpStdio {
             .unwrap_or_default()
     }
 
+    /// Drain parsed `session/update` notifications for surface ingestion.
+    fn take_surface_updates(&mut self) -> Vec<Value> {
+        self.shared
+            .lock()
+            .map(|mut state| state.surface_updates.drain(..).collect())
+            .unwrap_or_default()
+    }
+
     fn close(&mut self) {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
@@ -338,8 +354,11 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
     if let Some(method) = message.get("method").and_then(Value::as_str) {
         if method == "session/update" {
             accumulate_chunk(&mut state, &message);
+            // ACP surface state is carried by session/update only.
+            capture(&mut state.surface_updates, &message);
+        } else {
+            capture(&mut state.notifications, &message);
         }
-        capture(&mut state.notifications, &message);
         cv.notify_all();
     }
 }
@@ -390,6 +409,10 @@ pub struct CursorAcpSessionAdapter {
     sessions: HashMap<String, String>,
     active: HashMap<String, ActiveTurn>,
     history: HashMap<String, Vec<TurnOutcome>>,
+    /// Right-panel mappers, one per session id.
+    surface_mappers: HashMap<String, CursorSurfaceMapper>,
+    /// Right-panel ingest items waiting for the session layer to drain them.
+    surface_ingest: Vec<SurfaceIngestItem>,
 }
 
 impl CursorAcpSessionAdapter {
@@ -406,6 +429,8 @@ impl CursorAcpSessionAdapter {
             sessions: HashMap::new(),
             active: HashMap::new(),
             history: HashMap::new(),
+            surface_mappers: HashMap::new(),
+            surface_ingest: Vec::new(),
         })
     }
 
@@ -433,15 +458,22 @@ impl SessionAdapter for CursorAcpSessionAdapter {
     }
 
     fn manifest(&self) -> AdapterManifest {
+        let mut capabilities = vec![
+            "session.list".into(),
+            "message.send".into(),
+            "session.observe".into(),
+            "turn.interrupt".into(),
+        ];
+        // Visible right-panel sections only (`surface:<section>`); the helper is
+        // fed by the frozen cursor-acp matrix row, so unsupported sections
+        // (chrome/git/documents/goal/preview) are never advertised.
+        capabilities.extend(pharos_api::surface_manifest_capabilities(
+            SurfaceAdapterKind::CursorAcp,
+        ));
         AdapterManifest {
             id: "pharos.cursor-acp".into(),
             kind: AdapterKind::Cursor,
-            capabilities: vec![
-                "session.list".into(),
-                "message.send".into(),
-                "session.observe".into(),
-                "turn.interrupt".into(),
-            ],
+            capabilities,
         }
     }
 
@@ -449,11 +481,15 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         &mut self,
         request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError> {
-        std::fs::create_dir_all(&request.workspace_path)
+        let workspace_path = request.workspace_path.clone();
+        std::fs::create_dir_all(&workspace_path)
             .map_err(|error| AdapterError::new(format!("create workspace: {error}")))?;
+        // Cursor only accepts client-supplied MCP servers (it never enumerates
+        // the connected set back), so the request param is the only source.
+        let mcp_servers = json!([]);
         let result = self.transport()?.request(
             "session/new",
-            json!({"cwd": request.workspace_path, "mcpServers": []}),
+            json!({"cwd": workspace_path.clone(), "mcpServers": mcp_servers.clone()}),
         )?;
         let vendor = result
             .get("sessionId")
@@ -462,6 +498,12 @@ impl SessionAdapter for CursorAcpSessionAdapter {
             .to_owned();
         self.sessions.insert(vendor.clone(), vendor.clone());
         self.history.entry(vendor.clone()).or_default();
+        // Right-panel surface: models/modes + the workspace root we asked for.
+        let mut mapper = CursorSurfaceMapper::new(&vendor);
+        let mut items = mapper.ingest_session_new(&result, Some(workspace_path.as_str()));
+        items.extend(mapper.ingest_mcp_servers(&mcp_servers));
+        self.surface_ingest.append(&mut items);
+        self.surface_mappers.insert(vendor.clone(), mapper);
         Ok(StartedSession {
             session_id: vendor.clone(),
             vendor_thread_id: vendor,
@@ -483,6 +525,10 @@ impl SessionAdapter for CursorAcpSessionAdapter {
                 turn_id: turn_id.clone(),
             },
         );
+        if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
+            let mut items = mapper.ingest_turn_started();
+            self.surface_ingest.append(&mut items);
+        }
         Ok(StartedTurn {
             session_id: session_id.to_owned(),
             turn_id,
@@ -552,6 +598,10 @@ impl SessionAdapter for CursorAcpSessionAdapter {
             vendor_error: None,
         };
         self.active.remove(session_id);
+        if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
+            let mut items = mapper.ingest_prompt_result(&result);
+            self.surface_ingest.append(&mut items);
+        }
         self.history
             .entry(session_id.to_owned())
             .or_default()
@@ -562,6 +612,32 @@ impl SessionAdapter for CursorAcpSessionAdapter {
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
         let _ = self.vendor(session_id)?;
         Ok(self.history.get(session_id).cloned().unwrap_or_default())
+    }
+
+    fn take_surface_ingest(&mut self) -> Vec<SurfaceIngestItem> {
+        let frames = match self.transport.as_mut() {
+            Some(transport) => transport.take_surface_updates(),
+            None => Vec::new(),
+        };
+        for message in frames {
+            let Some(session_id) = message
+                .pointer("/params/sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let Some(update) = message.pointer("/params/update").cloned() else {
+                continue;
+            };
+            let m = self
+                .surface_mappers
+                .entry(session_id.clone())
+                .or_insert_with(|| CursorSurfaceMapper::new(&session_id));
+            let mut items = m.ingest_update(&update);
+            self.surface_ingest.append(&mut items);
+        }
+        std::mem::take(&mut self.surface_ingest)
     }
 
     fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
@@ -597,6 +673,8 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         self.sessions.clear();
         self.active.clear();
         self.history.clear();
+        self.surface_mappers.clear();
+        self.surface_ingest.clear();
     }
 }
 

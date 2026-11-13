@@ -1,0 +1,29 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "user/message",
+      "seq": 8,
+      "time": 1700000000008,
+      "data": {
+        "content": [
+          { "type": "text", "text": "See the attached fixture image." },
+          {
+            "type": "image",
+            "attachment": {
+              "attachmentId": "att-fixture-1",
+              "mediaType": "image/png",
+              "bytes": 4,
+              "width": 2,
+              "height": 2,
+              "name": "fixture.png"
+            }
+          }
+        ],
+        "source": { "kind": "user" },
+        "role": "user",
+        "id": "msg-fixture-user-1"
+      }
+    }
+  }
+]

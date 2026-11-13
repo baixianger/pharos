@@ -14,9 +14,12 @@ path = "src/lib.rs"
 pharos-api.workspace = true
 pharos-codex-adapter = { path = "../adapter-codex" }
 pharos-protocol.workspace = true
+# Host-derived git/tree probes for the right-panel surface (Phase 2b).
+pharos-surface-probe.workspace = true
 reqwest = { workspace = true, default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { workspace = true }
 serde_json.workspace = true
+time.workspace = true
 tungstenite = { workspace = true }
 uuid.workspace = true
 

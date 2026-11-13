@@ -1,0 +1,16 @@
+{
+  "sessionId": "session-fixture-dsh",
+  "running": true,
+  "cwd": "/tmp/dsh-fixture-wt",
+  "projections": {
+    "values": {
+      "workingDirectory": "/tmp/dsh-fixture-wt",
+      "forgeWorktree": {
+        "path": "/tmp/dsh-fixture-wt",
+        "branch": "dsh-fixture1234",
+        "baseCommit": "fixture-base-commit",
+        "repositoryRoot": "/tmp/dsh-fixture-repo"
+      }
+    }
+  }
+}

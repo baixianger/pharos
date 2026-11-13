@@ -1,0 +1,60 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "request/header",
+      "seq": 11,
+      "time": 1700000000011,
+      "data": {
+        "header": {
+          "config": { "provider": "fixture-provider", "model": "fixture-model" },
+          "tools": [
+            { "name": "bash" },
+            { "name": "todo_write" },
+            { "name": "mcp__fixture-server__ping" }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "request/context",
+      "seq": 12,
+      "time": 1700000000012,
+      "data": {
+        "provider": "fixture-provider",
+        "model": "fixture-model",
+        "contextWindow": 1000000
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "assistant/message",
+      "seq": 16,
+      "time": 1700000000016,
+      "data": {
+        "turn": 1,
+        "step": 1,
+        "message": {
+          "role": "assistant",
+          "content": [{ "type": "text", "text": "fixture" }],
+          "source": {
+            "kind": "model",
+            "provider": "fixture-provider",
+            "model": "fixture-model"
+          }
+        },
+        "usage": {
+          "inputTokens": 1024,
+          "outputTokens": 64,
+          "totalTokens": 1088,
+          "cacheReadTokens": 256
+        }
+      }
+    }
+  }
+]

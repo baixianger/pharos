@@ -1,0 +1,117 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "tool/call",
+      "seq": 17,
+      "time": 1700000000100,
+      "data": {
+        "turn": 1,
+        "step": 1,
+        "callId": "call_fixture_bash_1",
+        "name": "bash",
+        "arguments": "{\"command\":\"printf 'hello\\n'\",\"description\":\"Print a fixture greeting\"}"
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "job/registered",
+      "seq": 18,
+      "time": 1700000000101,
+      "data": {
+        "jobId": "bash-fixture00000001",
+        "owner": "session-fixture-dsh",
+        "kind": "bash",
+        "label": "printf 'hello\\n'",
+        "startedAt": 1700000000101,
+        "toolCall": {
+          "callId": "call_fixture_bash_1",
+          "rootCallId": "call_fixture_bash_1"
+        }
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "tool/result",
+      "seq": 19,
+      "time": 1700000000102,
+      "data": {
+        "turn": 1,
+        "step": 1,
+        "message": {
+          "role": "tool",
+          "source": { "kind": "tool", "callId": "call_fixture_bash_1" },
+          "toolCallId": "call_fixture_bash_1",
+          "content": [{ "type": "text", "text": "hello\n" }],
+          "isError": false,
+          "id": "msg-fixture-tool-1"
+        },
+        "meta": { "cwd": "/tmp/dsh-fixture-ws" }
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "job/settled",
+      "seq": 20,
+      "time": 1700000000103,
+      "data": {
+        "jobId": "bash-fixture00000001",
+        "owner": "session-fixture-dsh",
+        "kind": "bash",
+        "label": "printf 'hello\\n'",
+        "startedAt": 1700000000101,
+        "finishedAt": 1700000000103,
+        "status": "completed",
+        "cause": "producer",
+        "producerReported": true,
+        "detail": "exit code: 0",
+        "toolCall": {
+          "callId": "call_fixture_bash_1",
+          "rootCallId": "call_fixture_bash_1"
+        }
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "tool/call",
+      "seq": 21,
+      "time": 1700000000200,
+      "data": {
+        "turn": 1,
+        "step": 2,
+        "callId": "call_fixture_bash_2",
+        "name": "bash",
+        "arguments": "{\"command\":\"false\",\"description\":\"Fail on purpose\"}"
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "tool/result",
+      "seq": 22,
+      "time": 1700000000201,
+      "data": {
+        "turn": 1,
+        "step": 2,
+        "message": {
+          "role": "tool",
+          "source": { "kind": "tool", "callId": "call_fixture_bash_2" },
+          "toolCallId": "call_fixture_bash_2",
+          "content": [{ "type": "text", "text": "command failed\n" }],
+          "isError": true,
+          "id": "msg-fixture-tool-2"
+        },
+        "meta": { "cwd": "/tmp/dsh-fixture-ws" }
+      }
+    }
+  }
+]

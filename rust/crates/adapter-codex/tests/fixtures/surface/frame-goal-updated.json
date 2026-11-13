@@ -1,0 +1,18 @@
+{
+  "method": "thread/goal/updated",
+  "params": {
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "turnId": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+    "goal": {
+      "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+      "objective": "Ship the right-panel ingestion",
+      "status": "active",
+      "createdAt": 1794525747,
+      "updatedAt": 1794525753,
+      "timeUsedSeconds": 6,
+      "tokensUsed": 14978,
+      "tokenBudget": 200000
+    }
+  },
+  "emittedAtMs": 1794525753664
+}

@@ -1,0 +1,11 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "plan/mode",
+      "seq": 81,
+      "time": 1700000000081,
+      "data": { "active": true }
+    }
+  }
+]

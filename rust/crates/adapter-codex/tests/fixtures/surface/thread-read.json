@@ -1,0 +1,56 @@
+{
+  "id": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+  "environments": [
+    {
+      "environmentId": "local",
+      "cwd": "/repo",
+      "runtimeWorkspaceRoots": [
+        "/repo"
+      ]
+    }
+  ],
+  "sessionId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+  "preview": "Create hello.txt containing 'hi'. Run git status and pwd. Reply done.",
+  "historyMode": "paginated",
+  "modelProvider": "openai",
+  "model": "gpt-6.1-sol",
+  "reasoningEffort": null,
+  "createdAt": 1794525747,
+  "updatedAt": 1794525753,
+  "status": {
+    "type": "idle"
+  },
+  "cwd": "/repo",
+  "cliVersion": "0.167.0",
+  "gitInfo": {
+    "sha": "3370a6ed08504a07b14c99d92e4afd84176c135e",
+    "branch": "master",
+    "originUrl": null
+  },
+  "name": null,
+  "turns": [
+    {
+      "id": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+      "rootTurnId": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+      "items": [
+        {
+          "type": "commandExecution",
+          "id": "exec-3b39f799-0d42-403b-9a73-a56db5bfadbb",
+          "command": "/bin/bash -lc 'git status'",
+          "cwd": "/repo",
+          "status": "completed",
+          "aggregatedOutput": "On branch master\nUntracked files:\n\thello.txt\n",
+          "exitCode": 0,
+          "startedAtMs": 1794525752311,
+          "completedAtMs": 1794525752311
+        }
+      ],
+      "itemsView": "full",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1794525747,
+      "completedAt": 1794525753,
+      "durationMs": 6010
+    }
+  ]
+}

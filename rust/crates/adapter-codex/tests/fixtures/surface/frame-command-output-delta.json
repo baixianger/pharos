@@ -1,0 +1,9 @@
+{
+  "method": "item/commandExecution/outputDelta",
+  "params": {
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "turnId": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+    "itemId": "exec-3b39f799-0d42-403b-9a73-a56db5bfadbb",
+    "delta": "On branch master\n"
+  }
+}

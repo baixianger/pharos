@@ -234,6 +234,80 @@ impl DshHttpTransport {
         )
     }
 
+    /// One `session/list` page; the returned items carry the session projection
+    /// values (`title`, `modelSelection`, `tokenUsage`, `plan`, `subagentCatalog`,
+    /// …) the surface mapper consumes. Read-only.
+    pub fn session_list(&mut self) -> Result<Value, AdapterError> {
+        self.rpc("session/list", json!({ "_request": {} }))
+    }
+
+    /// `account/getBalance`: the only dsh money-adjacent data (account wallet
+    /// credits, never a per-session USD cost). The captured client hint shape is
+    /// sent verbatim from the live `s9-turn.json` capture.
+    pub fn account_balance(&mut self) -> Result<Value, AdapterError> {
+        self.rpc(
+            "account/getBalance",
+            json!({
+                "client": {
+                    "version": "0.2.2-rc.1",
+                    "locale": "en",
+                    "timezoneOffsetSeconds": 0,
+                }
+            }),
+        )
+    }
+
+    /// Captured side route `GET /api/changes.summary?sessionId=…&seq=…`.
+    ///
+    /// The `workspace/changes` journal event only carries the turn number; the
+    /// changed-file summary lives on this plain HTTP route.
+    pub fn changes_summary(
+        &mut self,
+        session_id: &str,
+        seq: i64,
+    ) -> Result<Value, AdapterError> {
+        self.side_route(&format!(
+            "/api/changes.summary?sessionId={session_id}&seq={seq}"
+        ))
+    }
+
+    /// Captured side route `GET /api/changes.diff?sessionId=…&seq=…&index=…`.
+    pub fn changes_diff(
+        &mut self,
+        session_id: &str,
+        seq: i64,
+        index: usize,
+    ) -> Result<Value, AdapterError> {
+        self.side_route(&format!(
+            "/api/changes.diff?sessionId={session_id}&seq={seq}&index={index}"
+        ))
+    }
+
+    /// Authenticated plain-HTTP GET for the captured side routes (same `/connect`
+    /// cookie as the RPC client).
+    fn side_route(&mut self, path_and_query: &str) -> Result<Value, AdapterError> {
+        let cookie = self.ensure_cookie()?;
+        let url = format!("http://127.0.0.1:{}{path_and_query}", self.port);
+        let client = self.client.clone_inner();
+        let path = path_and_query.to_owned();
+        on_blocking_thread(move || {
+            let response = client
+                .get(&url)
+                .header(COOKIE, cookie)
+                .send()
+                .map_err(|error| AdapterError::new(format!("dsh side route {path}: {error}")))?;
+            if !response.status().is_success() {
+                return Err(AdapterError::new(format!(
+                    "dsh side route {path} failed (status {})",
+                    response.status()
+                )));
+            }
+            response
+                .json()
+                .map_err(|error| AdapterError::new(format!("dsh side route {path} decode: {error}")))
+        })
+    }
+
     pub fn session_page(
         &mut self,
         session_id: &str,

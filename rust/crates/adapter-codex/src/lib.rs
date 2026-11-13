@@ -11,6 +11,7 @@ pub mod error;
 pub mod reply;
 pub mod resolve;
 pub mod session;
+pub mod surface_ingest;
 pub(crate) mod thread_turns;
 pub mod transport;
 
@@ -23,6 +24,10 @@ pub use reply::{ReplyInspection, assistant_reply_text, final_answer_text, inspec
 pub use session::{
     InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn,
     TurnOutcome, TurnStatus,
+};
+pub use surface_ingest::{
+    CodexSurfaceAccumulator, codex_surface_manifest_capabilities, ingest_codex_frames,
+    ingest_codex_notification, ingest_codex_response, ingest_codex_thread,
 };
 pub use transport::{
     AppServerTransport, CodexTransport, DaemonProxyAppServer, RecordedAppServer, RecordedRequest,

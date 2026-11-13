@@ -1,0 +1,24 @@
+{
+  "method": "item/completed",
+  "params": {
+    "item": {
+      "type": "commandExecution",
+      "id": "exec-c28dbf61-ff78-4d1a-b876-0475248a00ae",
+      "command": "/bin/bash -lc \"printf 'hi' > hello.txt\"",
+      "cwd": "/repo",
+      "processId": "67024",
+      "source": "unifiedExecStartup",
+      "status": "completed",
+      "commandActions": [],
+      "aggregatedOutput": null,
+      "exitCode": 0,
+      "durationMs": 1,
+      "startedAtMs": 1794525752236,
+      "completedAtMs": 1794525752237
+    },
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "turnId": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+    "completedAtMs": 1794525752237
+  },
+  "emittedAtMs": 1794525752240
+}

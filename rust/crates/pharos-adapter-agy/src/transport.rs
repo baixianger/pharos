@@ -45,6 +45,10 @@ pub struct AcpTransport {
     cv: Arc<Condvar>,
     next_id: u64,
     closed: Arc<AtomicBool>,
+    /// Retained `initialize` result for additive consumers (surface ingestion:
+    /// capability/chrome evidence). Purely informational — never alters the
+    /// handshake or retry behaviour.
+    initialize_result: Option<Value>,
 }
 
 pub struct AcpSpawnOptions {
@@ -134,13 +138,14 @@ impl AcpTransport {
             cv,
             next_id: 1,
             closed,
+            initialize_result: None,
         };
         transport.handshake()?;
         Ok(transport)
     }
 
     fn handshake(&mut self) -> Result<(), AdapterError> {
-        let _ = self.request(
+        let result = self.request(
             "initialize",
             json!({
                 "protocolVersion": 1,
@@ -150,8 +155,15 @@ impl AcpTransport {
                 "clientInfo": {"name": "pharos", "version": "0.1.0"}
             }),
         )?;
+        self.initialize_result = Some(result);
         self.notify("initialized", json!({}))?;
         Ok(())
+    }
+
+    /// Captured `initialize` result (ACP capabilities/`agentInfo`), if the
+    /// handshake completed. Additive accessor for surface ingestion.
+    pub fn initialize_result(&self) -> Option<&Value> {
+        self.initialize_result.as_ref()
     }
 
     fn alloc_id(&mut self) -> u64 {

@@ -1,0 +1,23 @@
+{
+  "method": "turn/plan/updated",
+  "params": {
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "turnId": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+    "explanation": "Inspect, edit, verify.",
+    "plan": [
+      {
+        "step": "Inspect the repository",
+        "status": "completed"
+      },
+      {
+        "step": "Add notes.md",
+        "status": "inProgress"
+      },
+      {
+        "step": "Run the test suite",
+        "status": "pending"
+      }
+    ]
+  },
+  "emittedAtMs": 1794525778637
+}

@@ -7,13 +7,20 @@ use crate::session::{
     InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn,
     TurnOutcome, TurnStatus,
 };
+use crate::surface_ingest::AgySurfaceMapper;
 use crate::transport::{AcpSpawnOptions, AcpTransport};
-use pharos_api::{AdapterManifest, NativeQuestionRequest};
+use pharos_api::{
+    AdapterManifest, NativeQuestionRequest, SurfaceAdapterKind, SurfaceIngestItem,
+};
 use pharos_protocol::AdapterKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// Bound on frames buffered while one poller runs between drains (the transport
+/// queue itself is already capped).
+const MAX_BUFFERED_FRAMES: usize = 4_096;
 
 #[derive(Clone)]
 struct ActiveTurn {
@@ -30,6 +37,14 @@ pub struct AgySessionAdapter {
     active_turns: HashMap<String, ActiveTurn>,
     /// Completed turn outcomes retained for `read_turns`.
     turn_history: HashMap<String, Vec<TurnOutcome>>,
+    /// Right-panel mappers, one per session id.
+    surface_mappers: HashMap<String, AgySurfaceMapper>,
+    /// Right-panel ingest items waiting for the session layer to drain them.
+    surface_ingest: Vec<SurfaceIngestItem>,
+    /// HITL server requests waiting for `take_native_questions`.
+    pending_native_frames: Vec<Value>,
+    /// Non-HITL notification frames waiting for surface normalization.
+    pending_surface_frames: Vec<Value>,
 }
 
 impl AgySessionAdapter {
@@ -55,6 +70,10 @@ impl AgySessionAdapter {
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             turn_history: HashMap::new(),
+            surface_mappers: HashMap::new(),
+            surface_ingest: Vec::new(),
+            pending_native_frames: Vec::new(),
+            pending_surface_frames: Vec::new(),
         })
     }
 
@@ -82,6 +101,46 @@ impl AgySessionAdapter {
         self.transport.take_notifications()
     }
 
+    /// Split transport notifications into HITL server requests and surface
+    /// frames without dropping either family: both pollers share one queue.
+    fn absorb_notifications(&mut self) {
+        for message in self.transport.take_notifications() {
+            let queue = if is_native_request(&message) {
+                &mut self.pending_native_frames
+            } else {
+                &mut self.pending_surface_frames
+            };
+            if queue.len() >= MAX_BUFFERED_FRAMES {
+                queue.remove(0);
+            }
+            queue.push(message);
+        }
+    }
+
+    /// Normalize buffered `session/update` frames into surface ingest items.
+    fn map_surface_frames(&mut self) {
+        let frames = std::mem::take(&mut self.pending_surface_frames);
+        for message in frames {
+            let session_id = message
+                .pointer("/params/sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| self.sessions.keys().next().cloned());
+            let Some(session_id) = session_id else {
+                continue;
+            };
+            let Some(update) = message.pointer("/params/update").cloned() else {
+                continue;
+            };
+            let mapper = self
+                .surface_mappers
+                .entry(session_id.clone())
+                .or_insert_with(|| AgySurfaceMapper::new(&session_id));
+            let mut items = mapper.ingest_update(&update);
+            self.surface_ingest.append(&mut items);
+        }
+    }
+
     pub fn wait_until_idle(
         &mut self,
         session_id: &str,
@@ -90,7 +149,7 @@ impl AgySessionAdapter {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if !self.active_turns.contains_key(session_id) {
-                let _ = self.transport.take_notifications();
+                self.absorb_notifications();
                 return Ok(());
             }
             if let Some(active) = self.active_turns.get(session_id).cloned() {
@@ -132,16 +191,23 @@ impl SessionAdapter for AgySessionAdapter {
     }
 
     fn manifest(&self) -> AdapterManifest {
+        let mut capabilities = vec![
+            "delivery.poll".into(),
+            "session.list".into(),
+            "message.send".into(),
+            "session.observe".into(),
+            "turn.interrupt".into(),
+        ];
+        // Visible right-panel sections only (`surface:<section>`); the helper is
+        // fed by the frozen agy matrix row, so the unverified `todos` section is
+        // never advertised.
+        capabilities.extend(pharos_api::surface_manifest_capabilities(
+            SurfaceAdapterKind::Agy,
+        ));
         AdapterManifest {
             id: "pharos.agy".to_string(),
             kind: AdapterKind::Agy,
-            capabilities: vec![
-                "delivery.poll".into(),
-                "session.list".into(),
-                "message.send".into(),
-                "session.observe".into(),
-                "turn.interrupt".into(),
-            ],
+            capabilities,
         }
     }
 
@@ -154,7 +220,7 @@ impl SessionAdapter for AgySessionAdapter {
             .map_err(|error| AdapterError::new(format!("create workspace: {error}")))?;
 
         let params = json!({
-            "cwd": cwd,
+            "cwd": cwd.clone(),
             "mcpServers": [],
         });
 
@@ -186,6 +252,17 @@ impl SessionAdapter for AgySessionAdapter {
         self.sessions
             .insert(session_id.clone(), vendor_session_id.clone());
         self.turn_history.entry(session_id.clone()).or_default();
+        // Right-panel surface: model/mode (when the result carries them) + cwd.
+        let mut mapper = AgySurfaceMapper::new(&session_id);
+        let mut items = mapper.ingest_session_new(&result, Some(cwd.as_str()));
+        // Host-owned panel chrome from the retained ACP `initialize` capabilities
+        // (the transport keeps the result for exactly this additive consumer).
+        if let Some(initialize) = self.transport.initialize_result().cloned() {
+            let mut chrome = mapper.ingest_initialize_response(&initialize);
+            items.append(&mut chrome);
+        }
+        self.surface_ingest.append(&mut items);
+        self.surface_mappers.insert(session_id.clone(), mapper);
         Ok(StartedSession {
             session_id,
             vendor_thread_id: vendor_session_id,
@@ -216,6 +293,10 @@ impl SessionAdapter for AgySessionAdapter {
                 turn_id: turn_id.clone(),
             },
         );
+        if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
+            let mut items = mapper.ingest_turn_started();
+            self.surface_ingest.append(&mut items);
+        }
         Ok(StartedTurn {
             session_id: session_id.to_owned(),
             turn_id,
@@ -288,7 +369,13 @@ impl SessionAdapter for AgySessionAdapter {
         };
         self.active_turns.remove(session_id);
         self.push_history(session_id, outcome.clone());
-        let _ = self.transport.take_notifications();
+        self.absorb_notifications();
+        self.map_surface_frames();
+        if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
+            let mut items = mapper
+                .ingest_turn_outcome(&outcome.raw_status, outcome.vendor_error.as_deref());
+            self.surface_ingest.append(&mut items);
+        }
         Ok(outcome)
     }
 
@@ -301,10 +388,17 @@ impl SessionAdapter for AgySessionAdapter {
             .unwrap_or_default())
     }
 
+    fn take_surface_ingest(&mut self) -> Vec<SurfaceIngestItem> {
+        self.absorb_notifications();
+        self.map_surface_frames();
+        std::mem::take(&mut self.surface_ingest)
+    }
+
     fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+        self.absorb_notifications();
         let session_id = self.sessions.keys().next().cloned().unwrap_or_default();
-        self.transport
-            .take_notifications()
+        let frames = std::mem::take(&mut self.pending_native_frames);
+        frames
             .iter()
             .filter_map(|message| native_frame_from_message(message, &session_id))
             .collect()
@@ -329,7 +423,19 @@ impl SessionAdapter for AgySessionAdapter {
         self.sessions.clear();
         self.active_turns.clear();
         self.turn_history.clear();
+        self.surface_mappers.clear();
+        self.surface_ingest.clear();
+        self.pending_native_frames.clear();
+        self.pending_surface_frames.clear();
     }
+}
+
+/// True for a JSON-RPC server→client request (the HITL family).
+fn is_native_request(message: &Value) -> bool {
+    message.get("method").is_some()
+        && message.get("id").is_some()
+        && message.get("result").is_none()
+        && message.get("error").is_none()
 }
 
 /// Build a normalized frame from one server→client ACP request.

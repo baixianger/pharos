@@ -10,10 +10,12 @@ pub mod acp;
 pub mod cli;
 pub mod cursor;
 pub mod resolve;
+pub mod surface_ingest;
 
 pub use acp::{CursorAcpSessionAdapter, native_frame};
 pub use cursor::{CursorSessionAdapter, msg_test_root, unsupported_list_chats};
 pub use resolve::resolve_agent_executable;
+pub use surface_ingest::{CursorSurfaceMapper, ingest_cursor_acp_events};
 
 pub use pharos_codex_adapter::{
     AdapterError, DeliveryDispatchResult, DeliveryJob, DeliveryWorker, InterruptOutcome,

@@ -6,6 +6,7 @@ members = [
     "crates/pharos-protocol",
     "crates/pharos-store-schema",
     "crates/pharos-api",
+    "crates/pharos-surface-probe",
     # S3 mesh-iroh
     "crates/pharos-iroh",
     "crates/pharos-replica",
@@ -38,6 +39,7 @@ pharos-agent-core = { path = "crates/agent-core" }
 pharos-protocol = { path = "crates/pharos-protocol" }
 pharos-store-schema = { path = "crates/pharos-store-schema" }
 pharos-api = { path = "crates/pharos-api" }
+pharos-surface-probe = { path = "crates/pharos-surface-probe" }
 pharos-thread = { path = "crates/pharos-thread" }
 pharos-grokbot = { path = "crates/pharos-grokbot" }
 pharos-http = { path = "crates/pharos-http" }

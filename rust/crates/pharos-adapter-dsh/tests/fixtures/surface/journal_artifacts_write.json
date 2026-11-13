@@ -1,0 +1,42 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "tool/call",
+      "seq": 30,
+      "time": 1700000000030,
+      "data": {
+        "turn": 1,
+        "step": 3,
+        "callId": "call_fixture_write_1",
+        "name": "write",
+        "arguments": "{\"file_path\":\"/tmp/dsh-fixture-ws/report.md\",\"content\":\"# Fixture report\\n\\nFake content.\\n\"}"
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "tool/result",
+      "seq": 31,
+      "time": 1700000000031,
+      "data": {
+        "turn": 1,
+        "step": 3,
+        "message": {
+          "role": "tool",
+          "source": { "kind": "tool", "callId": "call_fixture_write_1" },
+          "toolCallId": "call_fixture_write_1",
+          "content": [{ "type": "text", "text": "Created file" }],
+          "isError": false,
+          "id": "msg-fixture-tool-3"
+        },
+        "meta": {
+          "operation": "create",
+          "path": "/tmp/dsh-fixture-ws/report.md",
+          "diffs": []
+        }
+      }
+    }
+  }
+]

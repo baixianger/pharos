@@ -3,16 +3,18 @@
 use crate::history::{ProgressDelta, TurnRecord, parse_turns, progress_delta};
 use crate::host::{DshHost, DshHostConfig};
 use crate::mux::{DshEventMux, MuxEvent};
+use crate::surface_ingest::{self, DshChanges, DshSurfaceFrames};
 use crate::transport::DshHttpTransport;
-use pharos_api::{AdapterManifest, NativeQuestionRequest, SessionProgress};
+use pharos_api::{AdapterManifest, NativeQuestionRequest, SessionProgress, SurfaceIngestItem};
 use pharos_codex_adapter::{
     AdapterError, DeliveryDispatchResult, DeliveryJob, DeliveryWorker, InterruptOutcome,
     PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn, TurnOutcome,
     TurnStatus, format_delivery_prompt,
 };
+use pharos_protocol::session_surface::{GitSection, ProjectTreeSection};
 use pharos_protocol::{AdapterKind, DeliveryState};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,6 +24,39 @@ use std::time::{Duration, Instant};
 /// `delivery.inspect-dsh-bindings`) reports the DSH session as able to receive
 /// and post the correlated reply.
 pub const RUNTIME_DRIVER_CAPABILITIES: &[&str] = &["delivery.poll", "mesh.reply-once-v1"];
+
+/// Bound on the adapter's un-drained right-panel buffer. Oldest items are
+/// dropped first so a consumer that never drains cannot grow memory forever.
+const MAX_PENDING_SURFACE_ITEMS: usize = 4096;
+
+/// Minimum gap between `session/list` projection refreshes (the provider poll
+/// interval is ~350 ms; projections fold the same journal events).
+const SURFACE_PROJECTION_INTERVAL: Duration = Duration::from_millis(900);
+
+/// Minimum gap between host git/tree probes per session (each spawns `git`).
+const SURFACE_PROBE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Bound on the changed-file diffs fetched per `workspace/changes` event.
+const MAX_SURFACE_CHANGE_DIFFS: usize = 32;
+
+/// Cached vendor inputs for one session's right-panel maps.
+///
+/// These are the frames a single poll does *not* re-read every tick
+/// (`session/list` projections, the changed-file summary, host probes); they are
+/// repeated verbatim into every [`DshSurfaceFrames`] batch so the pure mapper
+/// always sees one consistent snapshot.
+#[derive(Default)]
+struct SurfaceSessionCache {
+    /// Workspace this session was created with (may differ from the adapter's
+    /// connect workspace for multi-workspace Hosts).
+    workspace: Option<String>,
+    session_list_item: Option<Value>,
+    changes: Option<DshChanges>,
+    last_changes_seq: Option<i64>,
+    tree: Option<ProjectTreeSection>,
+    git: Option<GitSection>,
+    last_probe: Option<Instant>,
+}
 
 /// `~/personal/pharos-msg-test` root used by live gates.
 pub fn msg_test_root() -> PathBuf {
@@ -61,6 +96,18 @@ pub struct DshSessionAdapter {
     pending_progress: HashMap<String, SessionProgress>,
     /// Sessions whose progress changed since the last `take_progress_updates`.
     dirty_progress: HashSet<String>,
+    /// Right-panel ingestion items awaiting the shared provider poller.
+    pending_surface: VecDeque<SurfaceIngestItem>,
+    /// Digest of every surface item already queued (re-scans replay the same
+    /// journal window; full-replace sections must not bump revisions needlessly).
+    seen_surface_items: HashSet<u64>,
+    /// Cached non-journal vendor inputs per Pharos session id.
+    surface_cache: HashMap<String, SurfaceSessionCache>,
+    /// `account/getBalance` value; account-scoped, fetched once per adapter.
+    surface_balance: Option<Value>,
+    surface_balance_attempted: bool,
+    /// Last `session/list` projection refresh (throttled).
+    last_surface_projection_scan: Option<Instant>,
 }
 
 impl DshSessionAdapter {
@@ -94,6 +141,12 @@ impl DshSessionAdapter {
             withdrawn_native_queue: Vec::new(),
             pending_progress: HashMap::new(),
             dirty_progress: HashSet::new(),
+            pending_surface: VecDeque::new(),
+            seen_surface_items: HashSet::new(),
+            surface_cache: HashMap::new(),
+            surface_balance: None,
+            surface_balance_attempted: false,
+            last_surface_projection_scan: None,
         })
     }
 
@@ -144,6 +197,12 @@ impl DshSessionAdapter {
             withdrawn_native_queue: Vec::new(),
             pending_progress: HashMap::new(),
             dirty_progress: HashSet::new(),
+            pending_surface: VecDeque::new(),
+            seen_surface_items: HashSet::new(),
+            surface_cache: HashMap::new(),
+            surface_balance: None,
+            surface_balance_attempted: false,
+            last_surface_projection_scan: None,
         })
     }
 
@@ -170,6 +229,14 @@ impl DshSessionAdapter {
                         && let Some(session_id) = self.progress_session_id(&value)
                     {
                         self.merge_progress(&session_id, delta);
+                    }
+                    // Right-panel sections also ride the `$events` waterfall
+                    // (`todo/write`, `goal/change`, …). The same frame mapper as
+                    // the journal path is used; the item digests keep the live
+                    // and journal copies from double-emitting.
+                    if let Some(session_id) = self.progress_session_id(&value) {
+                        let items = surface_ingest::ingest_dsh_event_frame(&session_id, &value);
+                        self.queue_surface_items(items);
                     }
                 }
                 MuxEvent::Cancel { event_id } => self.withdraw_native(&event_id),
@@ -284,6 +351,8 @@ impl DshSessionAdapter {
     }
 
     fn scan_journal_progress(&mut self) {
+        self.refresh_surface_projections();
+        self.refresh_surface_balance();
         let sessions: Vec<(String, String)> = self
             .sessions
             .iter()
@@ -298,11 +367,168 @@ impl DshSessionAdapter {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            for record in records {
-                if let Some(delta) = progress_delta(&record) {
+            for record in &records {
+                if let Some(delta) = progress_delta(record) {
                     self.merge_progress(&pharos_id, delta);
                 }
             }
+            // Reuse the same record batch for the right-panel sections (no
+            // second journal parse of unrelated data).
+            self.scan_surface_session(&pharos_id, &vendor, &records);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Right-panel surface ingestion (Phase 2b)
+    // -----------------------------------------------------------------------
+
+    /// Refresh `session/list` projection values (throttled) for the tracked
+    /// sessions. Read-only; failures leave the cached values untouched.
+    fn refresh_surface_projections(&mut self) {
+        let now = Instant::now();
+        if self
+            .last_surface_projection_scan
+            .is_some_and(|at| now.duration_since(at) < SURFACE_PROJECTION_INTERVAL)
+        {
+            return;
+        }
+        self.last_surface_projection_scan = Some(now);
+        let vendor_ids: Vec<String> = self.sessions.values().cloned().collect();
+        if vendor_ids.is_empty() {
+            return;
+        }
+        let Ok(value) = self.transport.session_list() else {
+            return;
+        };
+        let Some(items) = value.get("items").and_then(Value::as_array) else {
+            return;
+        };
+        for item in items {
+            let Some(id) = item.get("sessionId").and_then(Value::as_str) else {
+                continue;
+            };
+            if !vendor_ids.iter().any(|vendor| vendor.as_str() == id) {
+                continue;
+            }
+            self.surface_cache
+                .entry(id.to_owned())
+                .or_default()
+                .session_list_item = Some(item.clone());
+        }
+    }
+
+    /// Fetch the account credit wallets once per adapter lifetime (best effort:
+    /// dsh exposes no per-session USD cost, so absence just leaves `cost` out).
+    fn refresh_surface_balance(&mut self) {
+        if self.surface_balance_attempted {
+            return;
+        }
+        self.surface_balance_attempted = true;
+        if let Ok(value) = self.transport.account_balance() {
+            self.surface_balance = Some(value);
+        }
+    }
+
+    /// Refresh the host git/tree probes for a session cwd (throttled; each git
+    /// probe spawns a process, so this is not on the 350 ms poll path).
+    fn refresh_surface_probe(&mut self, session_id: &str, workspace: &str, force: bool) {
+        let due = force
+            || self
+                .surface_cache
+                .get(session_id)
+                .and_then(|cache| cache.last_probe)
+                .is_none_or(|at| at.elapsed() >= SURFACE_PROBE_INTERVAL);
+        if !due {
+            return;
+        }
+        let root = Path::new(workspace);
+        let tree = pharos_surface_probe::project_tree_section(root);
+        let git = pharos_surface_probe::git_section(root);
+        let cache = self
+            .surface_cache
+            .entry(session_id.to_owned())
+            .or_default();
+        cache.workspace = Some(workspace.to_owned());
+        cache.tree = Some(tree);
+        cache.git = git;
+        cache.last_probe = Some(Instant::now());
+    }
+
+    /// Map one journal record batch for one session, fetching the changed-file
+    /// summary/diffs for a newly observed `workspace/changes` sequence.
+    fn scan_surface_session(&mut self, session_id: &str, vendor_session: &str, records: &[Value]) {
+        if let Some((seq, turn)) = records
+            .iter()
+            .rev()
+            .find_map(surface_ingest::dsh_workspace_changes_marker)
+        {
+            let fetch = self
+                .surface_cache
+                .get(session_id)
+                .and_then(|cache| cache.last_changes_seq)
+                .is_none_or(|last| seq > last);
+            if fetch
+                && let Ok(summary) = self.transport.changes_summary(vendor_session, seq)
+            {
+                let file_count = summary
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let mut diffs: Vec<Value> = Vec::new();
+                for index in 0..file_count.min(MAX_SURFACE_CHANGE_DIFFS) {
+                    if let Ok(diff) = self.transport.changes_diff(vendor_session, seq, index) {
+                        diffs.push(diff);
+                    }
+                }
+                let cache = self
+                    .surface_cache
+                    .entry(session_id.to_owned())
+                    .or_default();
+                cache.changes = Some(DshChanges {
+                    turn,
+                    summary,
+                    diffs,
+                });
+                cache.last_changes_seq = Some(seq);
+            }
+        }
+        let workspace = self
+            .surface_cache
+            .get(session_id)
+            .and_then(|cache| cache.workspace.clone())
+            .or_else(|| self.workspace_path.clone());
+        if let Some(workspace) = workspace.clone() {
+            self.refresh_surface_probe(session_id, &workspace, false);
+        }
+        let frames = {
+            let cache = self.surface_cache.get(session_id);
+            DshSurfaceFrames {
+                workspace: workspace.clone(),
+                journal_records: records.to_vec(),
+                session_list_item: cache.and_then(|cache| cache.session_list_item.clone()),
+                changes: cache.and_then(|cache| cache.changes.clone()),
+                account_balance: self.surface_balance.clone(),
+                tree: cache.and_then(|cache| cache.tree.clone()),
+                git: cache.and_then(|cache| cache.git.clone()),
+            }
+        };
+        let items = surface_ingest::ingest_dsh_surface(session_id, &frames);
+        self.queue_surface_items(items);
+    }
+
+    /// Queue surface items, de-duplicated by content digest (the journal window
+    /// is re-scanned every poll and `$events` may repeat the same todo/goal).
+    fn queue_surface_items(&mut self, items: Vec<SurfaceIngestItem>) {
+        for item in items {
+            let digest = surface_item_digest(&item);
+            if !self.seen_surface_items.insert(digest) {
+                continue;
+            }
+            if self.pending_surface.len() >= MAX_PENDING_SURFACE_ITEMS {
+                self.pending_surface.pop_front();
+            }
+            self.pending_surface.push_back(item);
         }
     }
 
@@ -384,6 +610,11 @@ impl SessionAdapter for DshSessionAdapter {
                     ]
                     .map(str::to_owned),
                 )
+                // Right-panel sections this adapter can ingest (REPORT §8);
+                // only capability-visible sections are advertised.
+                .chain(pharos_api::surface_manifest_capabilities(
+                    pharos_api::SurfaceAdapterKind::Dsh,
+                ))
                 .collect(),
         }
     }
@@ -406,6 +637,20 @@ impl SessionAdapter for DshSessionAdapter {
         self.apply_mode(&vendor, request.mode.as_deref())?;
         // Pharos session id == vendor session id for Host binder parity.
         self.sessions.insert(vendor.clone(), vendor.clone());
+        // Right-panel bootstrap: host git/tree probes + panel chrome + cwd
+        // status. Everything is real captured/host-observed data; sections the
+        // mapper has not proven stay absent.
+        self.refresh_surface_probe(&vendor, &workspace, true);
+        let frames = {
+            let cache = self.surface_cache.get(&vendor);
+            DshSurfaceFrames {
+                workspace: Some(workspace.clone()),
+                tree: cache.and_then(|cache| cache.tree.clone()),
+                git: cache.and_then(|cache| cache.git.clone()),
+                ..DshSurfaceFrames::default()
+            }
+        };
+        self.queue_surface_items(surface_ingest::ingest_dsh_open(&vendor, &frames));
         Ok(StartedSession {
             session_id: vendor.clone(),
             vendor_thread_id: vendor,
@@ -628,6 +873,22 @@ impl SessionAdapter for DshSessionAdapter {
             .collect()
     }
 
+    /// Drain the right-panel ingestion buffer for the shared provider poller.
+    ///
+    /// Mux waterfall frames are drained here as well (they feed HITL *and* the
+    /// surface; both are buffered, so call order never loses an item), and the
+    /// throttled `session/list` projection refresh runs even when no journal page
+    /// was fetched yet. Journal-driven sections are queued by
+    /// [`Self::scan_journal_progress`], which the same poller calls.
+    fn take_surface_ingest(&mut self) -> Vec<SurfaceIngestItem> {
+        self.drain_event_mux();
+        if !self.sessions.is_empty() {
+            self.refresh_surface_projections();
+            self.refresh_surface_balance();
+        }
+        self.pending_surface.drain(..).collect()
+    }
+
     fn close(&mut self) {
         self.sessions.clear();
         self.active_turns.clear();
@@ -637,11 +898,75 @@ impl SessionAdapter for DshSessionAdapter {
         self.withdrawn_native_queue.clear();
         self.pending_progress.clear();
         self.dirty_progress.clear();
+        self.pending_surface.clear();
+        self.seen_surface_items.clear();
+        self.surface_cache.clear();
+        self.surface_balance = None;
+        self.surface_balance_attempted = false;
+        self.last_surface_projection_scan = None;
         self.event_client_id = None;
         // Dropping the mux closes the socket and joins the reader thread.
         self.event_mux = None;
         if let Some(mut host) = self.host.take() {
             host.stop();
+        }
+    }
+}
+
+/// Content digest of one surface item: re-scans of the same journal window and
+/// duplicated journal/`$events` copies of one change must not queue twice.
+fn surface_item_digest(item: &SurfaceIngestItem) -> u64 {
+    match item {
+        SurfaceIngestItem::Event(event) => surface_ingest::digest_parts(&[
+            event.session_id.as_bytes(),
+            b"\0event\0",
+            format!("{:?}", event.kind).as_bytes(),
+        ]),
+        SurfaceIngestItem::TerminalOutput {
+            session_id,
+            stream_id,
+            chunk,
+        } => surface_ingest::digest_parts(&[
+            session_id.as_bytes(),
+            b"\0terminal\0",
+            stream_id.as_bytes(),
+            b"\0",
+            chunk,
+        ]),
+        SurfaceIngestItem::CommandOutput {
+            session_id,
+            command_id,
+            chunk,
+        } => surface_ingest::digest_parts(&[
+            session_id.as_bytes(),
+            b"\0command\0",
+            command_id.as_bytes(),
+            b"\0",
+            chunk,
+        ]),
+        SurfaceIngestItem::Artifact {
+            session_id,
+            artifact,
+        } => {
+            // `content: None` (diff-only) and `Some(empty)` are different storage
+            // outcomes, so the dedupe key includes an explicit presence marker.
+            let present: &[u8] = if artifact.content.is_some() { b"1" } else { b"0" };
+            let content: &[u8] = artifact.content.as_deref().unwrap_or_default();
+            surface_ingest::digest_parts(&[
+                session_id.as_bytes(),
+                b"\0artifact\0",
+                artifact.artifact_id.as_bytes(),
+                b"\0",
+                artifact.path.as_bytes(),
+                b"\0",
+                artifact.change.as_bytes(),
+                b"\0",
+                present,
+                b"\0",
+                content,
+                b"\0",
+                artifact.diff.as_deref().unwrap_or_default().as_bytes(),
+            ])
         }
     }
 }
@@ -780,7 +1105,9 @@ impl Drop for DshSessionAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pharos_api::{SurfaceEvent, SurfaceIngestItem};
     use pharos_protocol::DeliveryState;
+    use pharos_protocol::session_surface::{SurfaceSectionEvent, SurfaceSectionKind, TodosSection};
 
     #[test]
     fn interrupt_dispatch_helper_never_completed() {
@@ -832,6 +1159,48 @@ mod tests {
     fn runtime_contract_capabilities_cover_poll_and_correlated_reply() {
         assert!(RUNTIME_DRIVER_CAPABILITIES.contains(&"delivery.poll"));
         assert!(RUNTIME_DRIVER_CAPABILITIES.contains(&"mesh.reply-once-v1"));
+    }
+
+    #[test]
+    fn manifest_advertises_every_visible_dsh_surface_section() {
+        let (http_port, _http_rx, _http_handle) = mock_http_host();
+        let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript::default());
+        let adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port)
+            .expect("adapter over mock Host");
+        let capabilities = adapter.manifest().capabilities;
+        // The runtime capabilities stay additive; every dsh matrix section is
+        // advertised as `surface:<wire-id>`.
+        for section in pharos_protocol::session_surface::SurfaceSectionKind::all() {
+            let expected = format!("surface:{}", section.as_str());
+            assert!(
+                capabilities.iter().any(|capability| capability == &expected),
+                "missing {expected}"
+            );
+        }
+        assert!(capabilities.contains(&"delivery.poll".to_owned()));
+        assert!(capabilities.len() > SurfaceSectionKind::all().len());
+    }
+
+    #[test]
+    fn surface_buffer_drains_once_and_deduplicates_identical_sections() {
+        let (http_port, _http_rx, _http_handle) = mock_http_host();
+        let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript::default());
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port)
+            .expect("adapter over mock Host");
+        let event = SurfaceEvent::new(
+            "surface-fixture",
+            SurfaceSectionEvent::Todos(TodosSection {
+                full_replace: true,
+                ..TodosSection::default()
+            }),
+        );
+        let item = SurfaceIngestItem::Event(event);
+        adapter.queue_surface_items(vec![item.clone(), item.clone()]);
+        adapter.queue_surface_items(vec![item.clone()]);
+        let drained = adapter.take_surface_ingest();
+        assert_eq!(drained.len(), 1, "identical sections are de-duplicated");
+        assert_eq!(drained[0], item);
+        assert!(adapter.take_surface_ingest().is_empty());
     }
 
     #[test]

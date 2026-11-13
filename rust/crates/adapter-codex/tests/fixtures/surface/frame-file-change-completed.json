@@ -1,0 +1,25 @@
+{
+  "method": "item/completed",
+  "params": {
+    "item": {
+      "type": "fileChange",
+      "id": "exec-ec758d4b-5c1f-4e2d-834a-43522d5e2809",
+      "changes": [
+        {
+          "path": "/repo/notes.md",
+          "kind": {
+            "type": "add"
+          },
+          "diff": "hello\n"
+        }
+      ],
+      "status": "completed",
+      "startedAtMs": 1794525778570,
+      "completedAtMs": 1794525778635
+    },
+    "threadId": "01a1d212-3f12-7360-968a-244a72d293a1",
+    "turnId": "01a1d212-3f4d-7841-8619-16aad5ac093e",
+    "completedAtMs": 1794525778635
+  },
+  "emittedAtMs": 1794525778637
+}

@@ -1,0 +1,14 @@
+{
+  "method": "item/completed",
+  "params": {
+    "item": {
+      "type": "imageView",
+      "id": "img-01a1d212-9f00-7000-8000-000000000002",
+      "path": "/repo/.codex/generated/screenshot.png"
+    },
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "turnId": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+    "completedAtMs": 1794525778637
+  },
+  "emittedAtMs": 1794525778637
+}

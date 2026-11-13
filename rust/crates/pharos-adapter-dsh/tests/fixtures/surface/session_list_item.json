@@ -1,0 +1,51 @@
+{
+  "sessionId": "session-fixture-dsh",
+  "updatedAt": 1700000000000,
+  "agentAvailable": true,
+  "formatStatus": "current",
+  "running": false,
+  "blank": false,
+  "cwd": "/tmp/dsh-fixture-ws",
+  "projections": {
+    "kind": "sequenced",
+    "asOfSeq": 79,
+    "values": {
+      "title": "Fixture session title",
+      "agentPreset": "standard",
+      "goal": null,
+      "modelSelection": {
+        "lastUsed": { "provider": "fixture-provider", "model": "fixture-model" },
+        "next": { "provider": "fixture-provider", "model": "fixture-model" }
+      },
+      "workingDirectory": "/tmp/dsh-fixture-ws",
+      "tokenUsage": {
+        "uncachedInputTokens": 4096,
+        "outputTokens": 512,
+        "cacheReadTokens": 2048,
+        "cacheWriteTokens": 0
+      },
+      "contextPressure": {
+        "pressureTokens": 5000,
+        "projectedTokens": 5200,
+        "contextWindow": 1000000
+      },
+      "contextBreakdown": {
+        "systemTokens": 100,
+        "toolsTokens": 200,
+        "messageTokens": 300
+      },
+      "subagentCatalog": [
+        {
+          "id": "sub-fixture-1",
+          "createdAt": 1700000000000,
+          "mode": "one-shot",
+          "label": "Fixture child"
+        }
+      ],
+      "subagentTiming": { "settledMs": 1200 },
+      "plan": { "active": true, "pending": true },
+      "todos": [{ "content": "Projection todo", "status": "pending" }],
+      "permissions": { "currentValue": "workspace-write" }
+    }
+  }
+}

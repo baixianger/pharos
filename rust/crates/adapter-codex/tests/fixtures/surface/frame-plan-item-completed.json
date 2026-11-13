@@ -1,0 +1,14 @@
+{
+  "method": "item/completed",
+  "params": {
+    "item": {
+      "type": "plan",
+      "id": "plan-01a1d212-9f00-7000-8000-000000000001",
+      "text": "# Plan\n- [x] Inspect the repository\n- [>] Add notes.md\n- [ ] Run the test suite\n"
+    },
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "turnId": "01a1d211-d9bd-77b3-9e92-95c06b379802",
+    "completedAtMs": 1794525778637
+  },
+  "emittedAtMs": 1794525778637
+}

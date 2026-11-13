@@ -1,0 +1,10 @@
+{
+  "method": "thread/status/changed",
+  "params": {
+    "threadId": "01a1d211-d984-7653-8b02-f0a1699dfe07",
+    "status": {
+      "type": "idle"
+    }
+  },
+  "emittedAtMs": 1794525753664
+}

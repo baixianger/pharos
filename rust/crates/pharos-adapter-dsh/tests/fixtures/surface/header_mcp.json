@@ -1,0 +1,35 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "request/header",
+      "seq": 11,
+      "time": 1700000000011,
+      "data": {
+        "header": {
+          "config": {
+            "provider": "fixture-provider",
+            "model": "fixture-model",
+            "mcpServers": [
+              {
+                "serverName": "fixture-stdio",
+                "transport": "stdio",
+                "command": "fixture-mcp",
+                "args": []
+              },
+              {
+                "serverName": "fixture-http",
+                "transport": "http",
+                "url": "http://127.0.0.1:9/mcp"
+              }
+            ]
+          },
+          "tools": [
+            { "name": "mcp__fixture-stdio__ping" },
+            { "name": "mcp__fixture-stdio__echo" }
+          ]
+        }
+      }
+    }
+  }
+]

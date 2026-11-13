@@ -1,0 +1,42 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "turn/start",
+      "seq": 4,
+      "time": 1700000000004,
+      "data": { "turn": 2 }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "step/start",
+      "seq": 6,
+      "time": 1700000000006,
+      "data": { "turn": 2, "step": 3 }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "session/title",
+      "seq": 13,
+      "time": 1700000000013,
+      "data": {
+        "title": "Fixture session title",
+        "messageSeqs": [8],
+        "source": { "kind": "fallback" }
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "turn/end",
+      "seq": 79,
+      "time": 1700000000079,
+      "data": { "turn": 2, "reason": { "kind": "completed" } }
+    }
+  }
+]

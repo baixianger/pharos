@@ -1,0 +1,36 @@
+[
+  {
+    "kind": "text",
+    "path": "report.md",
+    "display": "report.md",
+    "before": false,
+    "after": true,
+    "hunks": [
+      {
+        "oldStart": 1,
+        "oldLines": 0,
+        "newStart": 1,
+        "newLines": 3,
+        "lines": ["+# Fixture report", "+", "+Fake content."]
+      }
+    ],
+    "coarse": false
+  },
+  {
+    "kind": "text",
+    "path": "src/app.py",
+    "display": "src/app.py",
+    "before": true,
+    "after": true,
+    "hunks": [
+      {
+        "oldStart": 1,
+        "oldLines": 1,
+        "newStart": 1,
+        "newLines": 1,
+        "lines": ["-old line", "+new line"]
+      }
+    ],
+    "coarse": false
+  }
+]

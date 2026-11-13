@@ -1,0 +1,9 @@
+{
+  "method": "turn/diff/updated",
+  "params": {
+    "threadId": "01a1d212-3f12-7360-968a-244a72d293a1",
+    "turnId": "01a1d212-3f4d-7841-8619-16aad5ac093e",
+    "diff": "diff --git a/notes.md b/notes.md\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..ce013625030ba8dba906f756967f9e9ca394464a\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+hello\n"
+  },
+  "emittedAtMs": 1794525778637
+}

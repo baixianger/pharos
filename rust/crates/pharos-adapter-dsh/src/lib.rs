@@ -14,6 +14,9 @@ mod adapter;
 mod history;
 mod host;
 mod mux;
+// Pure vendor-frame -> `SurfaceIngestItem` mapper (Phase 2b), public for the
+// same cross-crate replay/tests usage the other adapters expose.
+pub mod surface_ingest;
 #[cfg(test)]
 mod test_support;
 mod transport;
@@ -24,6 +27,10 @@ pub use adapter::{
 pub use history::{TurnRecord, parse_turns};
 pub use host::{DshHost, DshHostConfig, prepare_isolated_home};
 pub use mux::{DshEventMux, MuxEvent, REMOTE_EVENT_STREAM_ENDPOINT, REMOTE_STREAM_MUX_PATH};
+pub use surface_ingest::{
+    DshChanges, DshSurfaceFrames, dsh_workspace_changes_marker, ingest_dsh_event_frame,
+    ingest_dsh_open, ingest_dsh_surface,
+};
 pub use transport::DshHttpTransport;
 
 // Re-export the shared adapter surface S2 will consume (current location).

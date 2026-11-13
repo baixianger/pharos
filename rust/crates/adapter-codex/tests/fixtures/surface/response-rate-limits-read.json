@@ -1,0 +1,27 @@
+{
+  "ordinaryUsageAllowed": false,
+  "rateLimits": {
+    "limitId": "codex",
+    "limitName": null,
+    "normalModelSlug": null,
+    "primary": {
+      "usedPercent": 3.5,
+      "windowDurationMins": 300,
+      "resetsAt": 1794533608
+    },
+    "secondary": {
+      "usedPercent": 100,
+      "windowDurationMins": 10080,
+      "resetsAt": 1794750172
+    },
+    "credits": {
+      "hasCredits": true,
+      "unlimited": false,
+      "balance": "7098.3540785000"
+    },
+    "individualLimit": null,
+    "spendControlReached": null,
+    "planType": "plus",
+    "rateLimitReachedType": null
+  }
+}

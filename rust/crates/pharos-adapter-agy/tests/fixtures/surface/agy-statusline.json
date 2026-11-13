@@ -1,0 +1,62 @@
+{
+  "cwd": "/home/user/project",
+  "session_id": "conv-fake-statusline",
+  "conversation_id": "conv-fake-statusline",
+  "conversation_title": "Fake status line conversation",
+  "model": {
+    "id": "Gemini 4 Argon (Medium)",
+    "display_name": "Gemini 4 Argon (Medium)",
+    "effort": "medium"
+  },
+  "workspace": {
+    "current_dir": "/home/user/project",
+    "project_dir": "/home/user/project"
+  },
+  "context_window": {
+    "total_input_tokens": 88244,
+    "total_output_tokens": 61074,
+    "context_window_size": 1048576,
+    "used_percentage": 14.24,
+    "remaining_percentage": 85.76,
+    "current_usage": {
+      "input_tokens": 63382,
+      "output_tokens": 346,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 20857
+    }
+  },
+  "quota": {
+    "gemini-weekly": {
+      "remaining_fraction": 0.9378,
+      "reset_time": "2026-07-06T07:50:32Z",
+      "reset_in_seconds": 560580
+    }
+  },
+  "agent_state": "idle",
+  "vcs": {
+    "type": "git"
+  },
+  "cycle_mode": "plan",
+  "sandbox": {
+    "enabled": false
+  },
+  "artifact_count": 2,
+  "task_count": 1,
+  "subagents": [
+    {
+      "name": "research",
+      "role": "researcher",
+      "status": "completed"
+    },
+    {
+      "name": "browser",
+      "role": "browser",
+      "status": "running"
+    }
+  ],
+  "cost": {
+    "total_usd": 0.4213,
+    "subagent_usd": 0.0,
+    "estimated": false
+  }
+}

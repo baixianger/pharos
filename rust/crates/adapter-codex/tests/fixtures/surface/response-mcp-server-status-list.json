@@ -1,0 +1,45 @@
+{
+  "data": [
+    {
+      "name": "codex_apps",
+      "runtimeStatus": null,
+      "pluginId": null,
+      "httpOrigin": "https://chatgpt.com",
+      "serverInfo": {
+        "name": "plugin-runtime",
+        "title": null,
+        "version": "0.1.0"
+      },
+      "serverCapabilities": {
+        "resources": {
+          "subscribe": false,
+          "listChanged": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "tools": {
+        "github.create_blob": {
+          "name": "github.create_blob",
+          "title": "create_blob"
+        },
+        "linear.list_milestones": {
+          "name": "linear.list_milestones",
+          "title": "list_milestones"
+        }
+      },
+      "toolsError": null,
+      "resources": [
+        {
+          "description": "Browser connector",
+          "mimeType": "mcp/plugin",
+          "name": "plugin_connector_1p",
+          "uri": "plugin://plugin_connector_1p"
+        }
+      ],
+      "authStatus": "bearerToken"
+    }
+  ],
+  "nextCursor": null
+}

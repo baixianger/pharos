@@ -1,0 +1,47 @@
+[
+  {
+    "type": "event",
+    "event": {
+      "type": "todo/write",
+      "seq": 5,
+      "time": 1700000000005,
+      "data": {
+        "todos": [
+          { "content": "Write the fixture", "status": "completed" },
+          { "content": "Map it", "status": "in_progress" },
+          { "content": "Verify", "status": "pending" }
+        ]
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "todo/write",
+      "seq": 6,
+      "time": 1700000000006,
+      "data": {
+        "todos": [{ "content": "Done", "status": "completed" }]
+      }
+    }
+  },
+  {
+    "type": "event",
+    "event": {
+      "type": "goal/change",
+      "seq": 7,
+      "time": 1700000000007,
+      "data": {
+        "operation": "create",
+        "goal": {
+          "id": "goal-fixture-1",
+          "revision": 1,
+          "objective": "Land the fixture mapper",
+          "phase": "active",
+          "maxGoalRounds": 3
+        },
+        "roundsStarted": 1
+      }
+    }
+  }
+]
