@@ -1,0 +1,19 @@
+{
+  "payload": {
+    "items": [
+      {
+        "contentUrl": "/fake/images/fake-img-1",
+        "height": 480,
+        "id": "fake-img-1",
+        "mime": "image/fake",
+        "name": "fake-screenshot.png",
+        "source": "screenshot",
+        "width": 640
+      }
+    ],
+    "revision": 7,
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "images"
+}

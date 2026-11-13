@@ -1,0 +1,13 @@
+{
+  "payload": {
+    "kind": "document",
+    "path": "/fake/work/preview.md",
+    "revision": 7,
+    "source": "fake-adapter",
+    "status": "available",
+    "title": "Fake preview",
+    "updatedAt": "2026-01-02T03:04:05Z",
+    "url": "https://fake.invalid/preview"
+  },
+  "section": "preview"
+}

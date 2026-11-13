@@ -1,0 +1,27 @@
+{
+  "payload": {
+    "active": "files",
+    "presentations": [
+      "normal",
+      "fullscreen"
+    ],
+    "revision": 7,
+    "source": "fake-adapter",
+    "surface": "tabs",
+    "tabs": [
+      {
+        "address": "fake://workspace",
+        "builtin": true,
+        "kind": "files",
+        "title": "Fake files"
+      },
+      {
+        "builtin": false,
+        "kind": "plugin:fake",
+        "title": "Fake plugin"
+      }
+    ],
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "chrome"
+}

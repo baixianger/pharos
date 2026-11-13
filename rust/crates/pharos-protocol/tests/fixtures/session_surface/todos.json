@@ -1,0 +1,20 @@
+{
+  "payload": {
+    "fullReplace": true,
+    "items": [
+      {
+        "priority": "high",
+        "status": "inProgress",
+        "text": "Fake todo one"
+      },
+      {
+        "status": "pending",
+        "text": "Fake todo two"
+      }
+    ],
+    "revision": 7,
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "todos"
+}

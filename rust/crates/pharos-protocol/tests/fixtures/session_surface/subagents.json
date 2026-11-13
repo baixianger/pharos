@@ -1,0 +1,22 @@
+{
+  "payload": {
+    "revision": 7,
+    "source": "fake-adapter",
+    "tasks": [
+      {
+        "childSessionId": "fake-child-session",
+        "completedAt": "2026-01-02T03:04:05Z",
+        "id": "fake-subagent-1",
+        "name": "Fake subagent",
+        "parentId": "fake-parent",
+        "role": "tester",
+        "startedAt": "2026-01-02T03:04:05Z",
+        "status": "completed",
+        "summary": "fake summary",
+        "transcriptUrl": "/fake/transcripts/fake-subagent-1"
+      }
+    ],
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "subagents"
+}

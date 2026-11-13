@@ -1,0 +1,27 @@
+{
+  "payload": {
+    "breakdown": [
+      {
+        "label": "system",
+        "tokens": 100
+      },
+      {
+        "label": "messages",
+        "tokens": 200
+      }
+    ],
+    "cacheReadTokens": 2000,
+    "cacheWriteTokens": 1000,
+    "cachedInputTokens": 3000,
+    "contextWindow": 200000,
+    "inputTokens": 9000,
+    "outputTokens": 345,
+    "reasoningTokens": 42,
+    "revision": 7,
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z",
+    "usageSource": "vendor",
+    "usedTokens": 12345
+  },
+  "section": "contextUsage"
+}

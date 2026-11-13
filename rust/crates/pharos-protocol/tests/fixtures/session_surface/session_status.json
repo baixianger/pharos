@@ -1,0 +1,23 @@
+{
+  "payload": {
+    "activity": "needsHuman",
+    "agent": "fake-adapter",
+    "attention": "waitingForApproval",
+    "cwd": "/fake/work",
+    "displayTitle": "Fake display title",
+    "host": "fake-host",
+    "lastError": "fake error",
+    "openState": "open",
+    "revision": 7,
+    "running": false,
+    "source": "fake-adapter",
+    "title": "Fake session",
+    "turn": {
+      "status": "needsHuman",
+      "step": 2,
+      "turnNumber": 3
+    },
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "sessionStatus"
+}

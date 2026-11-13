@@ -1,0 +1,14 @@
+{
+  "payload": {
+    "cwd": "/fake/work",
+    "entryCount": 3,
+    "revision": 7,
+    "roots": [
+      "/fake/work"
+    ],
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z",
+    "worktree": "/fake/work/worktree"
+  },
+  "section": "projectTree"
+}

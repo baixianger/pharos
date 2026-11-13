@@ -1,0 +1,27 @@
+{
+  "payload": {
+    "active": true,
+    "document": {
+      "contentUrl": "/fake/content/fake-plan",
+      "path": "/fake/work/plan.md",
+      "title": "Fake plan"
+    },
+    "entries": [
+      {
+        "explanation": "fake explanation",
+        "id": "fake-step-1",
+        "status": "completed",
+        "step": "Fake first step"
+      },
+      {
+        "status": "inProgress",
+        "step": "Fake second step"
+      }
+    ],
+    "pending": false,
+    "revision": 7,
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "plan"
+}

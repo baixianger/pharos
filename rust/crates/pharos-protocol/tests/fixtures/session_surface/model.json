@@ -1,0 +1,20 @@
+{
+  "payload": {
+    "availableModels": [
+      "fake-model-1",
+      "fake-model-2"
+    ],
+    "availableModes": [
+      "agent",
+      "plan"
+    ],
+    "mode": "agent",
+    "model": "fake-model-1",
+    "provider": "fake-provider",
+    "reasoningEffort": "high",
+    "revision": 7,
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "model"
+}

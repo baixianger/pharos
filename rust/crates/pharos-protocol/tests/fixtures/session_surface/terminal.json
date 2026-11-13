@@ -1,0 +1,35 @@
+{
+  "payload": {
+    "recentCommands": [
+      {
+        "command": "fake-command --flag",
+        "completedAt": "2026-01-02T03:04:05Z",
+        "cwd": "/fake/work",
+        "exitCode": 0,
+        "id": "fake-cmd-1",
+        "outputBytes": 19,
+        "outputPreview": "fake output preview",
+        "source": "tool",
+        "startedAt": "2026-01-02T03:04:05Z",
+        "status": "completed",
+        "truncated": false
+      }
+    ],
+    "revision": 7,
+    "sessions": [
+      {
+        "cols": 120,
+        "cwd": "/fake/work",
+        "id": "fake-term-1",
+        "rows": 36,
+        "shell": "/bin/fake-sh",
+        "state": "running",
+        "title": "Fake terminal"
+      }
+    ],
+    "source": "fake-adapter",
+    "truncated": false,
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "terminal"
+}

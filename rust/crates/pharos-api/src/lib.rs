@@ -13,12 +13,21 @@ pub const CONTRACTS_VERSION: &str = "0.1.0";
 /// HTTP API major path prefix.
 pub const API_V1_PREFIX: &str = "/api/v1";
 
+/// Additive re-exports of the union right-panel session-surface contract
+/// (REPORT §5; contract only — the HTTP routes/WS come in Phase 2).
+pub use pharos_protocol::session_surface::{
+    SESSION_SURFACE_CONTRACT_VERSION, SessionSurface, SurfaceAdapterKind, SurfaceAdapterManifest,
+    SurfaceCapability, SurfaceCapabilityEntry, SurfaceEvent, SurfaceSectionEvent,
+    SurfaceSectionKind, SurfaceSections, all_surface_manifests, surface_capability,
+    surface_capability_entries, surface_manifest,
+};
+
 // ---------------------------------------------------------------------------
 // Routes (S4 mounts; S6 calls)
 // ---------------------------------------------------------------------------
 
 pub mod routes {
-    use super::API_V1_PREFIX;
+    use super::{API_V1_PREFIX, SurfaceSectionKind};
 
     pub const HEALTH: &str = "/health";
     pub const OPENAPI: &str = "/openapi.json";
@@ -75,6 +84,45 @@ pub mod routes {
     }
     pub fn inventory() -> String {
         format!("{API_V1_PREFIX}/inventory/sessions")
+    }
+
+    // Additive `sessionSurface` routes (REPORT §5.5) — contract descriptions only,
+    // no HTTP handler/router entry in Phase 0/1 (Phase 2 implements them).
+    /// `GET /api/v1/sessions/{id}/surface` — `SessionSurface` snapshot.
+    pub fn session_surface(id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/surface")
+    }
+    /// `GET /api/v1/sessions/{id}/surface/{section}` — one section.
+    pub fn session_surface_section(id: &str, section: SurfaceSectionKind) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/surface/{}", section.as_str())
+    }
+    /// `GET /api/v1/sessions/{id}/surface/tree?path=&depth=` — lazy file tree.
+    pub fn session_surface_tree(id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/surface/tree")
+    }
+    /// `GET /api/v1/sessions/{id}/surface/content/{artifactId}?as=content|diff`.
+    pub fn session_surface_content(id: &str, artifact_id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/surface/content/{artifact_id}")
+    }
+    /// `GET /api/v1/sessions/{id}/surface/images/{imageId}`.
+    pub fn session_surface_image(id: &str, image_id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/surface/images/{image_id}")
+    }
+    /// `GET /api/v1/sessions/{id}/surface/commands/{commandId}/output`.
+    pub fn session_surface_command_output(id: &str, command_id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/surface/commands/{command_id}/output")
+    }
+    /// `WS /api/v1/sessions/{id}/surface/stream` — surface deltas.
+    pub fn session_surface_stream(id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/surface/stream")
+    }
+    /// `WS /api/v1/sessions/{id}/terminal/{streamId}` — terminal frames.
+    pub fn session_terminal_stream(id: &str, stream_id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/terminal/{stream_id}")
+    }
+    /// `POST /api/v1/sessions/{id}/surface/preview/open`.
+    pub fn session_surface_preview_open(id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/surface/preview/open")
     }
 }
 
@@ -1068,10 +1116,133 @@ pub fn openapi_stub_json() -> Value {
                     "description": "WebSocket upgrade; frames are ClientEvent JSON",
                     "responses": { "101": { "description": "Switching Protocols" } }
                 }
+            },
+            "/api/v1/sessions/{sessionId}/surface": {
+                "get": {
+                    "operationId": "sessionSurface",
+                    "description": "Additive union right-panel snapshot: capability flags + small sections only. Phase 2 implements it; Phase 0/1 are contract only.",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "sections", "in": "query", "required": false, "schema": { "type": "string" }, "description": "comma-separated SurfaceSectionKind filter" },
+                        { "name": "If-None-Match", "in": "header", "required": false, "schema": { "type": "string" }, "description": "last revision token" }
+                    ],
+                    "responses": {
+                        "200": { "description": "SessionSurface" },
+                        "304": { "description": "revision unchanged" },
+                        "404": { "description": "surfaceNotFound" }
+                    }
+                }
+            },
+            "/api/v1/sessions/{sessionId}/surface/{section}": {
+                "get": {
+                    "operationId": "sessionSurfaceSection",
+                    "description": "One section of the union surface (artifacts/images/mcp/subagents/context/cost/...).",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "section", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": {
+                        "200": { "description": "section payload" },
+                        "404": { "description": "surfaceNotFound" },
+                        "409": { "description": "sectionUnsupported" }
+                    }
+                }
+            },
+            "/api/v1/sessions/{sessionId}/surface/tree": {
+                "get": {
+                    "operationId": "sessionSurfaceTree",
+                    "description": "Lazy project file tree page, sorted, capped, truncation flag.",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "path", "in": "query", "required": false, "schema": { "type": "string" } },
+                        { "name": "depth", "in": "query", "required": false, "schema": { "type": "integer" } }
+                    ],
+                    "responses": { "200": { "description": "FileTreeNode[]" } }
+                }
+            },
+            "/api/v1/sessions/{sessionId}/surface/content/{artifactId}": {
+                "get": {
+                    "operationId": "sessionSurfaceContent",
+                    "description": "Artifact bytes / text / unified diff (`as=content|diff`), range-capable.",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "artifactId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "as", "in": "query", "required": false, "schema": { "type": "string", "enum": ["content", "diff"] } }
+                    ],
+                    "responses": {
+                        "200": { "description": "content bytes / text / diff" },
+                        "404": { "description": "artifactNotFound" },
+                        "413": { "description": "contentTooLarge" }
+                    }
+                }
+            },
+            "/api/v1/sessions/{sessionId}/surface/images/{imageId}": {
+                "get": {
+                    "operationId": "sessionSurfaceImage",
+                    "description": "Image bytes with preserved mime.",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "imageId", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "image bytes" } }
+                }
+            },
+            "/api/v1/sessions/{sessionId}/surface/commands/{commandId}/output": {
+                "get": {
+                    "operationId": "sessionSurfaceCommandOutput",
+                    "description": "Paged/lossy command output (offset/limit) with truncation flag.",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "commandId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "offset", "in": "query", "required": false, "schema": { "type": "integer" } },
+                        { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer" } }
+                    ],
+                    "responses": { "200": { "description": "CommandOutputPage" } }
+                }
+            },
+            "/api/v1/sessions/{sessionId}/surface/stream": {
+                "get": {
+                    "operationId": "sessionSurfaceStream",
+                    "description": "WebSocket upgrade; ClientEvent surface deltas, `{sinceRevision}` replay from the store.",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "sinceRevision", "in": "query", "required": false, "schema": { "type": "integer" } }
+                    ],
+                    "responses": { "101": { "description": "Switching Protocols" } }
+                }
+            },
+            "/api/v1/sessions/{sessionId}/terminal/{streamId}": {
+                "get": {
+                    "operationId": "sessionTerminalStream",
+                    "description": "WebSocket upgrade; terminal attach/input/resize frames.",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "streamId", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "101": { "description": "Switching Protocols" } }
+                }
+            },
+            "/api/v1/sessions/{sessionId}/surface/preview/open": {
+                "post": {
+                    "operationId": "sessionSurfacePreviewOpen",
+                    "description": "Open a document/browser preview when the provider supports it.",
+                    "parameters": [
+                        { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": {
+                        "200": { "description": "PreviewSection" },
+                        "409": { "description": "previewUnsupported" }
+                    }
+                }
             }
         },
         "x-pharos-webhook-kinds": ["thread-mention", "hitl-request"],
-        "x-pharos-contracts-version": CONTRACTS_VERSION
+        "x-pharos-contracts-version": CONTRACTS_VERSION,
+        "x-pharos-session-surface-version": SESSION_SURFACE_CONTRACT_VERSION,
+        "x-pharos-surface-error-codes": [
+            "surfaceNotFound", "sectionUnsupported", "artifactNotFound",
+            "contentTooLarge", "previewUnsupported"
+        ]
     })
 }
 
@@ -1348,5 +1519,181 @@ pub fn hitl_capabilities_for(provider: &str) -> Option<ProviderHitlCapabilities>
             ],
         )),
         _ => None,
+    }
+}
+
+/// Conversions from the composer-band progress DTOs (`SessionGoal`/`SessionTodo`,
+/// REPORT §5.2/§5.3) into the additive protocol section payloads. The reverse
+/// direction is not provided: the surface never writes back into goals/todos.
+impl From<SessionGoal> for pharos_protocol::session_surface::SurfaceGoal {
+    fn from(goal: SessionGoal) -> Self {
+        Self {
+            objective: goal.objective,
+            status: goal.status,
+        }
+    }
+}
+
+impl From<SessionTodo> for pharos_protocol::session_surface::SurfaceTodo {
+    fn from(todo: SessionTodo) -> Self {
+        Self {
+            text: todo.text,
+            status: todo.status.into(),
+            priority: todo.priority,
+        }
+    }
+}
+
+impl From<TodoStatus> for pharos_protocol::session_surface::SurfaceTodoStatus {
+    fn from(status: TodoStatus) -> Self {
+        match status {
+            TodoStatus::Pending => Self::Pending,
+            TodoStatus::InProgress => Self::InProgress,
+            TodoStatus::Completed => Self::Completed,
+            TodoStatus::Unknown => Self::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod session_surface_tests {
+    use super::*;
+
+    #[test]
+    fn surface_contract_reexports_are_additive() {
+        assert_eq!(SESSION_SURFACE_CONTRACT_VERSION, 1);
+        // The frozen HTTP contracts version is untouched.
+        assert_eq!(CONTRACTS_VERSION, "0.1.0");
+        assert_eq!(
+            session_surface_capability_entries_for_test(SurfaceAdapterKind::Codex).len(),
+            SurfaceSectionKind::all().len()
+        );
+    }
+
+    fn session_surface_capability_entries_for_test(
+        adapter: SurfaceAdapterKind,
+    ) -> Vec<SurfaceCapabilityEntry> {
+        surface_capability_entries(adapter)
+    }
+
+    #[test]
+    fn progress_conversions_keep_wire_shapes() {
+        let goal = SessionGoal {
+            objective: "fake objective".into(),
+            status: "in_progress".into(),
+        };
+        let section_goal: pharos_protocol::session_surface::SurfaceGoal = goal.into();
+        assert_eq!(section_goal.objective, "fake objective");
+        assert_eq!(section_goal.status, "in_progress");
+
+        for (api_status, section_status) in [
+            (
+                TodoStatus::Pending,
+                pharos_protocol::session_surface::SurfaceTodoStatus::Pending,
+            ),
+            (
+                TodoStatus::InProgress,
+                pharos_protocol::session_surface::SurfaceTodoStatus::InProgress,
+            ),
+            (
+                TodoStatus::Completed,
+                pharos_protocol::session_surface::SurfaceTodoStatus::Completed,
+            ),
+            (
+                TodoStatus::Unknown,
+                pharos_protocol::session_surface::SurfaceTodoStatus::Unknown,
+            ),
+        ] {
+            let todo = SessionTodo {
+                text: "fake todo".into(),
+                status: api_status,
+                priority: None,
+            };
+            let section_todo: pharos_protocol::session_surface::SurfaceTodo = todo.into();
+            assert_eq!(section_todo.status, section_status);
+            assert_eq!(
+                serde_json::to_value(section_todo).unwrap()["status"],
+                serde_json::to_value(api_status).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn openapi_describes_the_additive_surface_routes_without_handlers() {
+        let doc = openapi_stub_json();
+        let expected = [
+            ("/api/v1/sessions/{sessionId}/surface", "sessionSurface"),
+            (
+                "/api/v1/sessions/{sessionId}/surface/{section}",
+                "sessionSurfaceSection",
+            ),
+            (
+                "/api/v1/sessions/{sessionId}/surface/tree",
+                "sessionSurfaceTree",
+            ),
+            (
+                "/api/v1/sessions/{sessionId}/surface/content/{artifactId}",
+                "sessionSurfaceContent",
+            ),
+            (
+                "/api/v1/sessions/{sessionId}/surface/images/{imageId}",
+                "sessionSurfaceImage",
+            ),
+            (
+                "/api/v1/sessions/{sessionId}/surface/commands/{commandId}/output",
+                "sessionSurfaceCommandOutput",
+            ),
+            (
+                "/api/v1/sessions/{sessionId}/surface/stream",
+                "sessionSurfaceStream",
+            ),
+            (
+                "/api/v1/sessions/{sessionId}/terminal/{streamId}",
+                "sessionTerminalStream",
+            ),
+            (
+                "/api/v1/sessions/{sessionId}/surface/preview/open",
+                "sessionSurfacePreviewOpen",
+            ),
+        ];
+        for (path, operation_id) in expected {
+            let operations = doc["paths"]
+                .get(path)
+                .unwrap_or_else(|| panic!("missing OpenAPI path {path}"));
+            let described = operations.as_object().expect("operations object");
+            assert!(
+                described
+                    .values()
+                    .any(|operation| { operation["operationId"].as_str() == Some(operation_id) }),
+                "{path} must describe operation {operation_id}"
+            );
+        }
+        assert_eq!(doc["info"]["version"], CONTRACTS_VERSION);
+        assert_eq!(doc["x-pharos-session-surface-version"], 1);
+        let codes = doc["x-pharos-surface-error-codes"]
+            .as_array()
+            .expect("surface error codes");
+        assert!(codes.iter().any(|code| code == "sectionUnsupported"));
+    }
+
+    #[test]
+    fn surface_route_helpers_match_the_openapi_paths() {
+        let id = "sess-fake";
+        assert_eq!(
+            routes::session_surface(id),
+            "/api/v1/sessions/sess-fake/surface"
+        );
+        assert_eq!(
+            routes::session_surface_section(id, SurfaceSectionKind::Todos),
+            "/api/v1/sessions/sess-fake/surface/todos"
+        );
+        assert_eq!(
+            routes::session_surface_stream(id),
+            "/api/v1/sessions/sess-fake/surface/stream"
+        );
+        assert_eq!(
+            routes::session_terminal_stream(id, "stream-1"),
+            "/api/v1/sessions/sess-fake/terminal/stream-1"
+        );
     }
 }

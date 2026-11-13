@@ -1,0 +1,20 @@
+{
+  "payload": {
+    "items": [
+      {
+        "contentUrl": "/fake/content/fake-doc-1",
+        "createdAt": "2026-01-02T03:04:05Z",
+        "id": "fake-doc-1",
+        "kind": "report",
+        "mime": "text/markdown",
+        "path": "/fake/work/report.md",
+        "title": "Fake report",
+        "url": "https://fake.invalid/report"
+      }
+    ],
+    "revision": 7,
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "documents"
+}

@@ -1,0 +1,33 @@
+{
+  "payload": {
+    "items": [
+      {
+        "additions": 3,
+        "binary": false,
+        "change": "modified",
+        "contentUrl": "/fake/content/fake-art-1",
+        "deletions": 1,
+        "displayPath": "fake.txt",
+        "hasDiff": true,
+        "id": "fake-art-1",
+        "oversized": false,
+        "path": "/fake/work/fake.txt"
+      },
+      {
+        "binary": true,
+        "change": "added",
+        "hasDiff": false,
+        "id": "fake-art-2",
+        "oversized": true,
+        "path": "/fake/work/fake.png"
+      }
+    ],
+    "revision": 7,
+    "source": "fake-adapter",
+    "totalAdditions": 3,
+    "totalDeletions": 1,
+    "truncated": false,
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "artifacts"
+}

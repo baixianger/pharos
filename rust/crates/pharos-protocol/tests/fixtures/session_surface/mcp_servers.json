@@ -1,0 +1,26 @@
+{
+  "payload": {
+    "revision": 7,
+    "servers": [
+      {
+        "name": "fake-mcp",
+        "prompts": [
+          "fake_prompt"
+        ],
+        "resources": [
+          "fake://resource"
+        ],
+        "serverName": "fake-server",
+        "serverVersion": "0.0.0-fake",
+        "status": "connected",
+        "tools": [
+          "fake_tool"
+        ],
+        "transport": "stdio"
+      }
+    ],
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "mcpServers"
+}

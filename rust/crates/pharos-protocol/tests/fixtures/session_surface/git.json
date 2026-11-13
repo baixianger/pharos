@@ -1,0 +1,19 @@
+{
+  "payload": {
+    "ahead": 2,
+    "behind": 1,
+    "branch": "fake-branch",
+    "changed": 1,
+    "derivedFrom": "fake git status in cwd",
+    "isRepo": true,
+    "revision": 7,
+    "source": "fake-adapter",
+    "staged": 0,
+    "statusPorcelain": " M fake.txt\n?? fake-new.txt\n",
+    "untracked": 1,
+    "updatedAt": "2026-01-02T03:04:05Z",
+    "upstream": "origin/fake-branch",
+    "worktree": "/fake/work"
+  },
+  "section": "git"
+}

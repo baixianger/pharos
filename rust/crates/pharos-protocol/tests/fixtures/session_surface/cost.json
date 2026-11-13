@@ -1,0 +1,28 @@
+{
+  "payload": {
+    "costSource": "vendor",
+    "creditsBalance": "fake-123.45",
+    "currency": "USD",
+    "estimated": false,
+    "quota": [
+      {
+        "label": "primary",
+        "resetsAt": "2026-01-02T03:04:05Z",
+        "usedPercent": 12.5,
+        "windowMinutes": 300
+      }
+    ],
+    "revision": 7,
+    "source": "fake-adapter",
+    "totalUsd": 0.0123,
+    "turnCosts": [
+      {
+        "tokens": 1234,
+        "turnId": "fake-turn-1",
+        "usd": 0.001
+      }
+    ],
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "cost"
+}

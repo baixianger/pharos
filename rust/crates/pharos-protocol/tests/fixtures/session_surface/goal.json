@@ -1,0 +1,16 @@
+{
+  "payload": {
+    "blockedReason": "fake blocked reason",
+    "goal": {
+      "objective": "Fake objective",
+      "status": "in_progress"
+    },
+    "maxRounds": 3,
+    "phase": "fake-phase",
+    "revision": 7,
+    "roundsStarted": 1,
+    "source": "fake-adapter",
+    "updatedAt": "2026-01-02T03:04:05Z"
+  },
+  "section": "goal"
+}

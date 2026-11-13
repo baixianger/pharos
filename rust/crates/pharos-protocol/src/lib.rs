@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 /// `host.session.action.v1`). Additive: payloads carry their own version.
 pub mod host_session;
 
+/// Union right-panel session-surface contract (REPORT §5): section kinds,
+/// capability flags, snapshot sections and the additive `SurfaceEvent` domain
+/// event. Additive to the frozen `0.1.0` surface; versioned by
+/// `session_surface::SESSION_SURFACE_CONTRACT_VERSION`.
+pub mod session_surface;
+
+/// Generated provider × section capability manifests — the in-code source of
+/// truth for which right-panel sections each adapter kind can supply.
+pub mod session_surface_capabilities;
+
 /// Frozen contract semver for this Phase 0 tag (`rust-contracts-0.1.0`).
 pub const CONTRACTS_VERSION: &str = "0.1.0";
 
