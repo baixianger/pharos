@@ -27,7 +27,14 @@ let packageTargets: [Target] = {
             ],
             path: "Sources/Pharos",
             resources: [
-                .process("Resources"),
+                // WebCanvas is a static web tree with nested vendor/plugins/assets
+                // directories and repeated file names (one client.js per vendored
+                // dsh package). The copy rule preserves the directory structure and
+                // skips the per-resource naming/processing rules that would reject
+                // those duplicates; SwiftPM loads it via
+                // Bundle.module.url(..., subdirectory: "WebCanvas").
+                .copy("Resources/WebCanvas"),
+                .process("Resources/Avatars"),
             ],
             swiftSettings: [
                 // Phase 0: relax strict concurrency to keep the scaffold building.
