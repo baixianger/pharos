@@ -132,15 +132,116 @@ final class WorkspaceWebViewPortTests: XCTestCase {
         withExtendedLifetime((delegate, bridge)) {}
     }
 
+    /// P12 sidebar grid: assert the rendered geometry from the live DOM in the real
+    /// WKWebView instead of trusting the CSS text. Every number below is a
+    /// `getBoundingClientRect()` / `getComputedStyle()` read of the bundled page.
+    ///
+    /// Deliberately not asserted: the 24×24 row-action hit area. This phase adds no
+    /// session row actions (they are P13/P14), so there is no element to measure —
+    /// the token exists in CSS/Swift but has no rendered instance yet.
+    func testSidebarIconGridGeometry() async throws {
+        let bridge = NoopBridge()
+        let (webView, delegate) = try await loadedWebView(
+            bridge: bridge, size: NSSize(width: 1024, height: 768))
+        let state = workspaceState(rows: [
+            .init(id: "a", title: "Alpha", subtitle: "codex",
+                  identity: .init(shape: "sphere", color: "black")),
+            .init(id: "b", title: "Beta", subtitle: "claude",
+                  identity: .init(shape: "sphere", color: "black")),
+        ])
+        let geometry = try await render(state, in: webView, inspect: """
+            const box = element => {
+              const rect = element.getBoundingClientRect();
+              return { x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+                       cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2 };
+            };
+            const hit = document.querySelector('.gb-side-top .gb-icon');
+            const hitStyle = getComputedStyle(hit);
+            const glyph = hit.querySelector('svg');
+            const rows = [...document.querySelectorAll('.gb-bot-list .gb-bot')];
+            const avatar = rows[0].querySelector('.gb-avatar');
+            const copy = rows[0].querySelector('.gb-bot-copy');
+            const title = copy.querySelector('span');
+            const tab = document.querySelector('.gb-tabs button');
+            const symbol = document.querySelector('#sidebar');
+            return JSON.stringify({
+              viewport: { width: window.innerWidth, height: window.innerHeight },
+              hit: box(hit), hitRadius: hitStyle.borderTopLeftRadius,
+              hitBorder: hitStyle.borderTopWidth, glyph: box(glyph),
+              rows: rows.map(box),
+              rowGap: rows.length > 1
+                ? rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().bottom
+                : -1,
+              avatar: box(avatar), copy: box(copy), title: box(title), tab: box(tab),
+              viewBox: symbol.getAttribute('viewBox'),
+              strokeAttribute: symbol.getAttribute('stroke-width'),
+              strokeComputed: getComputedStyle(glyph).strokeWidth
+            });
+            """)
+
+        let viewport = try XCTUnwrap(geometry["viewport"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(viewport["width"] as? Double), 1024, accuracy: 1,
+                       "the geometry test pins the expanded 280px sidebar layout")
+
+        // Toolbar icon button: 28×28 hit, radius 8, no border, 16px glyph centred on it.
+        let hit = try XCTUnwrap(geometry["hit"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(hit["width"] as? Double), 28, accuracy: 0.5, "toolbar icon hit width")
+        XCTAssertEqual(try XCTUnwrap(hit["height"] as? Double), 28, accuracy: 0.5, "toolbar icon hit height")
+        XCTAssertEqual(geometry["hitRadius"] as? String, "8px", "toolbar hit radius")
+        XCTAssertEqual(geometry["hitBorder"] as? String, "0px", "toolbar hit has no border")
+        let glyph = try XCTUnwrap(geometry["glyph"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(glyph["width"] as? Double), 16, accuracy: 0.5, "default glyph box")
+        XCTAssertEqual(try XCTUnwrap(glyph["height"] as? Double), 16, accuracy: 0.5, "default glyph box")
+        XCTAssertEqual(try XCTUnwrap(glyph["cx"] as? Double),
+                       try XCTUnwrap(hit["cx"] as? Double), accuracy: 0.5, "glyph centres on the hit box")
+        XCTAssertEqual(try XCTUnwrap(glyph["cy"] as? Double),
+                       try XCTUnwrap(hit["cy"] as? Double), accuracy: 0.5, "glyph centres on the hit box")
+
+        // Rows: a 40px two-line track, 2px list gap, 24px avatar, one centred track.
+        let rowRects = try XCTUnwrap(geometry["rows"] as? [[String: Any]])
+        XCTAssertEqual(rowRects.count, 2)
+        for row in rowRects {
+            XCTAssertEqual(try XCTUnwrap(row["height"] as? Double), 40, accuracy: 0.5, "two-line row height")
+        }
+        XCTAssertEqual(try XCTUnwrap(geometry["rowGap"] as? Double), 2, accuracy: 0.5, "list gap")
+        let firstRow = try XCTUnwrap(rowRects.first)
+        let rowCentre = try XCTUnwrap(firstRow["cy"] as? Double)
+        let avatar = try XCTUnwrap(geometry["avatar"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(avatar["width"] as? Double), 24, accuracy: 0.5, "avatar size")
+        XCTAssertEqual(try XCTUnwrap(avatar["height"] as? Double), 24, accuracy: 0.5, "avatar size")
+        XCTAssertEqual(try XCTUnwrap(avatar["cy"] as? Double), rowCentre, accuracy: 0.5,
+                       "avatar centres on the row track")
+        let copy = try XCTUnwrap(geometry["copy"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(copy["cy"] as? Double), rowCentre, accuracy: 0.5,
+                       "title column centres on the row track")
+        let title = try XCTUnwrap(geometry["title"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(title["height"] as? Double), 18, accuracy: 0.5, "title line box 18")
+        XCTAssertEqual(try XCTUnwrap(title["cy"] as? Double), rowCentre - 7, accuracy: 0.5,
+                       "two-line title line sits 7px above the track centre (draft §A.8)")
+
+        // Pill tab hit height joins the 28px toolbar baseline; the pill shape stays.
+        let tab = try XCTUnwrap(geometry["tab"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(tab["height"] as? Double), 28, accuracy: 0.5, "pill tab hit height")
+
+        // One artwork grid: 16×16 viewBox with the uniform 1.25 stroke.
+        XCTAssertEqual(geometry["viewBox"] as? String, "0 0 16 16")
+        XCTAssertEqual(geometry["strokeAttribute"] as? String, "1.25")
+        XCTAssertEqual(geometry["strokeComputed"] as? String, "1.25px")
+        withExtendedLifetime((delegate, bridge)) {}
+    }
+
     // MARK: - Helpers
 
-    private func loadedWebView(bridge: WKScriptMessageHandler? = nil) async throws -> (WKWebView, LoadDelegate) {
+    private func loadedWebView(
+        bridge: WKScriptMessageHandler? = nil,
+        size: NSSize = NSSize(width: 800, height: 600)
+    ) async throws -> (WKWebView, LoadDelegate) {
         let url = try XCTUnwrap(WorkspaceWebView.pageURL)
         let loaded = expectation(description: "workspace loaded")
         let delegate = LoadDelegate(loaded)
         let configuration = WKWebViewConfiguration()
         if let bridge { configuration.userContentController.add(bridge, name: "pharosBridge") }
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600),
+        let webView = WKWebView(frame: NSRect(origin: .zero, size: size),
                                 configuration: configuration)
         webView.navigationDelegate = delegate
         webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
@@ -151,11 +252,13 @@ final class WorkspaceWebViewPortTests: XCTestCase {
     private func workspaceState(
         configurationControls: [WorkspaceWebState.SessionConfigControl] = [],
         capabilities: [String: Bool] = [:],
-        showsProjectsTab: Bool = false
+        showsProjectsTab: Bool = false,
+        rows: [WorkspaceWebState.Row]? = nil
     ) -> WorkspaceWebState {
         WorkspaceWebState(
             tab: "sessions", selection: "s", title: "Native test", theme: "light",
-            rows: [.init(id: "s", title: "Native test", subtitle: "", identity: .init(shape: "sphere", color: "black"))],
+            rows: rows ?? [.init(id: "s", title: "Native test", subtitle: "",
+                                 identity: .init(shape: "sphere", color: "black"))],
             identity: .init(shape: "sphere", color: "black"),
             detail: .init(sessionID: "s", agent: "codex", host: "mini", status: "idle",
                           workspace: "/tmp/project", model: "gpt-5", mode: "safe", models: ["gpt-5"]),

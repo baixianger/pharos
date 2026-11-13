@@ -81,7 +81,7 @@ public struct NavigationRosterView: View {
 
             // Roster List Content
             ScrollView {
-                LazyVStack(spacing: 4) {
+                LazyVStack(spacing: PharosDesignTokens.Layout.sidebarRowGap) {
                     switch selectedTab {
                     case .sessions:
                         sessionsList
@@ -91,8 +91,8 @@ public struct NavigationRosterView: View {
                         projectsList
                     }
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, isCompact ? 6 : 10)
+                .padding(.vertical, PharosDesignTokens.Layout.sidebarLabelGap)
+                .padding(.horizontal, isCompact ? 4 : 8)
             }
 
             Rectangle()
@@ -114,7 +114,8 @@ public struct NavigationRosterView: View {
             Spacer()
                 .frame(width: PharosDesignTokens.Layout.macControlsInset)
 
-            // Custom Grok Bot Pill Tabs (.gb-tabs)
+            // Custom Grok Bot Pill Tabs (.gb-tabs); the pill stays, the hit height joins
+            // the 28px toolbar baseline (P12 grid).
             HStack(spacing: 4) {
                 ForEach(NavigationTab.enabledCases) { tab in
                     Button {
@@ -123,8 +124,8 @@ public struct NavigationRosterView: View {
                         Text(tab.rawValue)
                             .font(.system(size: 12, weight: selectedTab == tab ? .semibold : .medium))
                             .foregroundStyle(selectedTab == tab ? PharosDesignTokens.Colors.inkPrimary : PharosDesignTokens.Colors.inkSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, PharosDesignTokens.Layout.sidebarTabPadding)
+                            .frame(height: PharosDesignTokens.Layout.sidebarTabHeight)
                             .background(
                                 Capsule()
                                     .fill(selectedTab == tab ? PharosDesignTokens.Colors.hoverNeutral : Color.clear)
@@ -137,11 +138,14 @@ public struct NavigationRosterView: View {
             Spacer()
 
             Button(action: onToggleCompact) {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 13, weight: .medium))
+                rosterGlyph("sidebar.left")
                     .foregroundStyle(PharosDesignTokens.Colors.inkSecondary)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(PharosDesignTokens.Colors.hoverNeutral))
+                    .frame(width: PharosDesignTokens.Layout.sidebarHit,
+                           height: PharosDesignTokens.Layout.sidebarHit)
+                    .background(
+                        RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.base)
+                            .fill(PharosDesignTokens.Colors.hoverNeutral)
+                    )
             }
             .buttonStyle(.plain)
             .help("Collapse to 88px icon rail")
@@ -160,15 +164,15 @@ public struct NavigationRosterView: View {
                 Button {
                     selectedTab = tab
                 } label: {
-                    Image(systemName: tab.iconName)
-                        .font(.system(size: 15, weight: selectedTab == tab ? .semibold : .regular))
-                        .frame(width: 44, height: 34)
+                    rosterGlyph(tab.iconName, selected: selectedTab == tab)
+                        .frame(width: PharosDesignTokens.Layout.sidebarHitRail,
+                               height: PharosDesignTokens.Layout.sidebarHitRail)
                         .background(
                             selectedTab == tab
                             ? PharosDesignTokens.Colors.hoverNeutral
                             : Color.clear
                         )
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .clipShape(RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.row))
                         .foregroundStyle(selectedTab == tab ? PharosDesignTokens.Colors.accent : PharosDesignTokens.Colors.inkSecondary)
                 }
                 .buttonStyle(.plain)
@@ -176,6 +180,14 @@ public struct NavigationRosterView: View {
             }
         }
         .padding(.vertical, 8)
+    }
+
+    /// One glyph rule for every tab/rail icon: 14 pt in the 16 px box, `.medium`
+    /// only for the selected state (draft §A.8.3).
+    private func rosterGlyph(_ name: String, selected: Bool = false) -> some View {
+        Image(systemName: name)
+            .font(.system(size: PharosDesignTokens.Layout.sidebarIconPointSize,
+                          weight: selected ? .medium : .regular))
     }
 
     // MARK: - Pinned Main Bot
@@ -273,14 +285,15 @@ public struct NavigationRosterView: View {
             PharosAvatarView(
                 seed: title,
                 status: avatarStatus(from: status),
-                size: 40,
+                size: PharosDesignTokens.Layout.sidebarAvatarSize,
                 showRing: isSelected
             )
 
             // Status indicator dot
             Circle()
                 .fill(statusColor(for: status))
-                .frame(width: 9, height: 9)
+                .frame(width: PharosDesignTokens.Layout.sidebarStatusDotSize,
+                       height: PharosDesignTokens.Layout.sidebarStatusDotSize)
                 .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
         }
         .frame(height: PharosDesignTokens.Layout.sidebarRowHeight)
@@ -288,7 +301,7 @@ public struct NavigationRosterView: View {
     }
 
     private func expandedSessionRow(_ session: ClientSessionSummary, isSelected: Bool) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ZStack(alignment: .bottomTrailing) {
                 PharosAvatarView(
                     seed: session.title,
@@ -299,11 +312,12 @@ public struct NavigationRosterView: View {
 
                 Circle()
                     .fill(statusColor(for: session.status.rawValue))
-                    .frame(width: 8, height: 8)
+                    .frame(width: PharosDesignTokens.Layout.sidebarStatusDotSize,
+                           height: PharosDesignTokens.Layout.sidebarStatusDotSize)
                     .overlay(Circle().stroke(PharosDesignTokens.Colors.sidebar, lineWidth: 1.5))
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(session.title)
                         .font(.system(size: 13, weight: .medium))
@@ -327,19 +341,19 @@ public struct NavigationRosterView: View {
                 }
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.leading, PharosDesignTokens.Layout.sidebarRowPaddingStart)
+        .padding(.trailing, PharosDesignTokens.Layout.sidebarRowPaddingEnd)
         .frame(height: PharosDesignTokens.Layout.sidebarRowHeight)
         .background(
             isSelected
             ? PharosDesignTokens.Colors.selectedNeutral
             : Color.clear
         )
-        .clipShape(RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.xl))
+        .clipShape(RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.row))
     }
 
     private func expandedThreadRow(_ thread: ClientThreadSummary, isSelected: Bool) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             PharosAvatarView(
                 seed: thread.title,
                 status: .idle,
@@ -347,7 +361,7 @@ public struct NavigationRosterView: View {
                 showRing: isSelected
             )
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(thread.title)
                         .font(.system(size: 13, weight: .medium))
@@ -365,15 +379,15 @@ public struct NavigationRosterView: View {
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.leading, PharosDesignTokens.Layout.sidebarRowPaddingStart)
+        .padding(.trailing, PharosDesignTokens.Layout.sidebarRowPaddingEnd)
         .frame(height: PharosDesignTokens.Layout.sidebarRowHeight)
         .background(
             isSelected
             ? PharosDesignTokens.Colors.selectedNeutral
             : Color.clear
         )
-        .clipShape(RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.xl))
+        .clipShape(RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.row))
     }
 
     private func avatarStatus(from str: String) -> AvatarActivityStatus {
@@ -386,17 +400,17 @@ public struct NavigationRosterView: View {
     }
 
     private func expandedProjectRow(_ project: ClientProjectSummary, isSelected: Bool) -> some View {
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 8)
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.base)
                 .fill(PharosDesignTokens.Colors.hoverNeutral)
-                .frame(width: 36, height: 36)
+                .frame(width: PharosDesignTokens.Layout.sidebarAvatarSize,
+                       height: PharosDesignTokens.Layout.sidebarAvatarSize)
                 .overlay(
-                    Image(systemName: "folder")
-                        .font(.system(size: 14))
+                    rosterGlyph("folder")
                         .foregroundStyle(PharosDesignTokens.Colors.inkSecondary)
                 )
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(project.name)
                         .font(.system(size: 13, weight: .medium))
@@ -414,15 +428,15 @@ public struct NavigationRosterView: View {
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.leading, PharosDesignTokens.Layout.sidebarRowPaddingStart)
+        .padding(.trailing, PharosDesignTokens.Layout.sidebarRowPaddingEnd)
         .frame(height: PharosDesignTokens.Layout.sidebarRowHeight)
         .background(
             isSelected
             ? PharosDesignTokens.Colors.selectedNeutral
             : Color.clear
         )
-        .clipShape(RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.xl))
+        .clipShape(RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.row))
     }
 
     private var bottomControls: some View {
@@ -439,9 +453,14 @@ public struct NavigationRosterView: View {
                         )
 
                     Button(action: onToggleCompact) {
-                        Image(systemName: "arrow.right.to.line")
-                            .font(.system(size: 12))
+                        rosterGlyph("arrow.right.to.line")
                             .foregroundStyle(PharosDesignTokens.Colors.inkSecondary)
+                            .frame(width: PharosDesignTokens.Layout.sidebarHitRail,
+                                   height: PharosDesignTokens.Layout.sidebarHitRail)
+                            .background(
+                                RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.row)
+                                    .fill(PharosDesignTokens.Colors.hoverNeutral)
+                            )
                     }
                     .buttonStyle(.plain)
                     .help("Expand sidebar")
@@ -471,18 +490,21 @@ public struct NavigationRosterView: View {
                 Spacer()
 
                 Button(action: onToggleCompact) {
-                    Image(systemName: "arrow.left.to.line")
-                        .font(.system(size: 12))
+                    rosterGlyph("arrow.left.to.line")
                         .foregroundStyle(PharosDesignTokens.Colors.inkSecondary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(PharosDesignTokens.Colors.hoverNeutral))
+                        .frame(width: PharosDesignTokens.Layout.sidebarHit,
+                               height: PharosDesignTokens.Layout.sidebarHit)
+                        .background(
+                            RoundedRectangle(cornerRadius: PharosDesignTokens.Radii.base)
+                                .fill(PharosDesignTokens.Colors.hoverNeutral)
+                        )
                 }
                 .buttonStyle(.plain)
                 .help("Collapse sidebar")
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 48)
+        .frame(minHeight: 48)
     }
 
     private func statusColor(for status: String) -> Color {

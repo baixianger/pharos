@@ -20,8 +20,31 @@ public enum PharosDesignTokens {
         public static let sidebarCompactWidth: CGFloat = 88
         public static let sidebarDragCollapseThreshold: CGFloat = 210
         public static let sidebarDragExpandThreshold: CGFloat = 220
-        public static let sidebarRowHeight: CGFloat = 54
-        public static let sidebarAvatarSize: CGFloat = 36
+
+        // Sidebar grid (P12): one measured rule set from dsh 0.2.2-rc.1
+        // (draft §A.8.2/A.8.3) with the three explicit Pharos deviations
+        // Δdev-1 (40 px two-line row, 24 px avatar), Δdev-2 (13/18 title),
+        // Δdev-3 (88 px compact rail). The webui/ CSS carries the same values
+        // as `--psb-*` custom properties on `.gb-sidebar`.
+        public static let sidebarRowHeight: CGFloat = 40
+        public static let sidebarAvatarSize: CGFloat = 24
+        public static let sidebarStatusDotSize: CGFloat = 6
+        public static let sidebarRowPaddingStart: CGFloat = 12
+        public static let sidebarRowPaddingEnd: CGFloat = 8
+        public static let sidebarRowGap: CGFloat = 2
+        public static let sidebarGroupGap: CGFloat = 4
+        public static let sidebarLabelGap: CGFloat = 6
+        public static let sidebarHit: CGFloat = 28
+        public static let sidebarHitDense: CGFloat = 24
+        public static let sidebarHitRail: CGFloat = 36
+        public static let sidebarTabHeight: CGFloat = 28
+        public static let sidebarTabPadding: CGFloat = 10
+        /// One artwork grid: a 16 px glyph box, 14 px dense, 1.25 stroke in the sprite.
+        public static let sidebarIconSize: CGFloat = 16
+        public static let sidebarIconDenseSize: CGFloat = 14
+        public static let sidebarIconPointSize: CGFloat = 14
+        public static let sidebarIconStroke: CGFloat = 1.25
+
         public static let mainBotAvatarSize: CGFloat = 60
 
         /// Conversation Canvas (Middle Pane)
@@ -61,6 +84,8 @@ public enum PharosDesignTokens {
         public static let sm: CGFloat = 4
         public static let base: CGFloat = 8
         public static let lg: CGFloat = 10
+        /// dsh radius-md (12): sidebar rows, rail/tab hit shapes (P12 grid).
+        public static let row: CGFloat = 12
         public static let xl: CGFloat = 14
         public static let xl2: CGFloat = 16
         public static let xl3: CGFloat = 18
@@ -179,6 +204,13 @@ public enum PharosDesignTokens {
         public static let statusWorking = Color(red: 16/255, green: 171/255, blue: 97/255) // #10ab61
         public static let statusAttention = Color(red: 218/255, green: 131/255, blue: 14/255) // #da830e
         public static let statusDanger = Color(red: 231/255, green: 46/255, blue: 59/255) // #e72e3b
+
+        /// dsh state-error-primary (draft §A.8.2): destructive actions. Not used by the
+        /// sidebar yet — the row actions / confirm dialog land in P13/P14.
+        public static let destructive = PharosDesignTokens.dynamicColor(
+            light: (236, 19, 19, 1.0), // #EC1313
+            dark: (242, 90, 90, 1.0)   // #F25A5A
+        )
     }
 
     // MARK: - Fluid Spring Animations

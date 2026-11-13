@@ -88,6 +88,24 @@ body:has(#grok-ui-mockup[data-theme=dark]) {
 #grok-ui-mockup .gb-icon:hover,#grok-ui-mockup .gb-button:hover {
     background:var(--gb-hover);
 }
+/* P12: every sidebar icon button uses the same square hit areas and radii.
+   `.gb-icon` itself stays the reference rule for the composer and details panel. */
+#grok-ui-mockup .gb-sidebar .gb-icon {
+    width:var(--psb-hit);
+    height:var(--psb-hit);
+    border:0;
+    border-radius:var(--psb-hit-radius);
+    background:transparent;
+    color:var(--psb-icon-color);
+}
+#grok-ui-mockup .gb-sidebar .gb-icon:hover {
+    background:var(--gb-hover);
+}
+#grok-ui-mockup .gb-sidebar .gb-rail-actions .gb-icon {
+    width:var(--psb-hit-rail);
+    height:var(--psb-hit-rail);
+    border-radius:var(--psb-hit-radius-rail);
+}
 #grok-ui-mockup .gb-button {
     padding:7px 12px;
     background:var(--gb-elevated);
@@ -136,25 +154,57 @@ body:has(#grok-ui-mockup[data-theme=dark]) {
     position:relative;
 }
 #grok-ui-mockup .gb-sidebar {
+    /* P12 sidebar grid. One measured rule set: dsh 0.2.2-rc.1 values (draft §A.8.2)
+       with the three explicit Pharos deviations (Δdev-1/2/3). Stated once here. */
+    --psb-rail-pad-y:6px;          /* dsh root padding 6 */
+    --psb-rail-pad-x:8px;          /* dsh root padding 8 */
+    --psb-gap-row:2px;             /* dsh list gap 2 */
+    --psb-gap-group:4px;           /* dsh group section +4 */
+    --psb-gap-label:6px;           /* dsh sidebar label gap 6 */
+    --psb-row-h:40px;              /* Δdev-1: two-line Pharos row (dsh 32 single-line) */
+    --psb-row-pad-start:12px;      /* dsh row padding 12 (− 3 paint = 9 visible) */
+    --psb-row-pad-end:8px;         /* dsh row end padding 8 */
+    --psb-row-radius:12px;         /* dsh radius-md */
+    --psb-avatar:24px;             /* Δdev-1: fits the 40px two-line row */
+    --psb-title:13px;              /* Δdev-2: Pharos title size (dsh 14) */
+    --psb-title-line:18px;         /* Δdev-2: dsh 20px optical rhythm in the 40px row */
+    --psb-subtitle:11px;
+    --psb-subtitle-line:14px;
+    --psb-icon:16px;               /* glyph box (default) */
+    --psb-icon-dense:14px;         /* dense glyph box: row actions, menu items */
+    --psb-icon-chevron:12px;       /* chevrons only */
+    --psb-stroke:1.25px;           /* one artwork stroke at viewBox 16 */
+    --psb-icon-color:light-dark(#61666b,#cfd3d6); /* dsh label-secondary */
+    --psb-hit:28px;                /* toolbar icon button (dsh 28) */
+    --psb-hit-dense:24px;          /* row action button (dsh 24) */
+    --psb-hit-rail:36px;           /* collapsed rail button (dsh 36) */
+    --psb-hit-radius:8px;          /* dsh radius-sm */
+    --psb-hit-radius-dense:4px;    /* dsh radius-xs */
+    --psb-hit-radius-rail:12px;    /* dsh radius-md */
+    --psb-tab-h:28px;              /* pill-tab hit height, aligned to the toolbar */
+    --psb-tab-pad-x:10px;
+    --psb-tab-radius:999px;        /* keep the Pharos pill identity */
     background:var(--gb-sidebar);
     border-right:1px solid var(--gb-border);
-    padding:16px 10px;
+    padding:var(--psb-rail-pad-y) var(--psb-rail-pad-x);
     display:flex;
     flex-direction:column;
-    gap:24px;
+    gap:var(--psb-gap-row);
 }
 #grok-ui-mockup .gb-side-top {
     display:flex;
     align-items:center;
     justify-content:flex-end;
     gap:8px;
+    min-height:34px;
+    margin-bottom:var(--psb-gap-group);
 }
 #grok-ui-mockup .gb-mainbot {
     display:flex;
     align-items:center;
     flex-direction:column;
     gap:4px;
-    padding:0 0 8px;
+    padding:2px 0 6px;
 }
 #grok-ui-mockup .gb-avatar {
     position:relative;
@@ -178,15 +228,23 @@ body:has(#grok-ui-mockup[data-theme=dark]) {
     width:60px;
     height:60px;
 }
+/* P12: one flex track per row — leading box, title column and trailing meta all
+   centre on the same track centre (draft §A.8, alignment rule). */
+#grok-ui-mockup .gb-bot-list {
+    display:flex;
+    flex-direction:column;
+    gap:var(--psb-gap-row);
+}
 #grok-ui-mockup .gb-bot {
     width:100%;
-    min-height:54px;
-    padding:8px;
+    height:var(--psb-row-h);
+    min-height:var(--psb-row-h);
+    padding:4px var(--psb-row-pad-end) 4px var(--psb-row-pad-start);
     display:flex;
     align-items:center;
     gap:8px;
     text-align:left;
-    border-radius:14px;
+    border-radius:var(--psb-row-radius);
 }
 #grok-ui-mockup .gb-bot.selected {
     background:var(--gb-hover);
@@ -195,19 +253,25 @@ body:has(#grok-ui-mockup[data-theme=dark]) {
     background:var(--gb-hover);
 }
 #grok-ui-mockup .gb-bot .gb-avatar {
-    width:36px;
-    height:36px;
+    width:var(--psb-avatar);
+    height:var(--psb-avatar);
 }
 #grok-ui-mockup .gb-bot-copy {
     min-width:0;
     display:flex;
     flex-direction:column;
-    gap:2px;
+    gap:0;
+    font-size:var(--psb-title);
+    line-height:var(--psb-title-line);
 }
 #grok-ui-mockup .gb-bot-copy>span {
     overflow:hidden;
     text-overflow:ellipsis;
     white-space:nowrap;
+}
+#grok-ui-mockup .gb-bot-copy>.gb-small {
+    font-size:var(--psb-subtitle);
+    line-height:var(--psb-subtitle-line);
 }
 #grok-ui-mockup .gb-user {
     display:flex;
@@ -626,8 +690,8 @@ body:has(#grok-ui-mockup[data-theme=dark]) {
     grid-template-columns:72px minmax(0,1fr);
 }
 #grok-ui-mockup .gb-sidebar {
-    padding:12px 6px;
-    gap:18px;
+    padding:8px 6px;
+    gap:var(--psb-gap-row);
 }
 #grok-ui-mockup .gb-bot {
     padding:8px 2px;
@@ -766,7 +830,7 @@ body:has(#grok-ui-mockup[data-theme=dark]) {
     width:min(320px,100% - 88px);
 }
 #grok-ui-mockup .gb-sidebar {
-    padding:12px 6px;
+    padding:8px 6px;
 }
 #grok-ui-mockup .gb-bot {
     justify-content:center;

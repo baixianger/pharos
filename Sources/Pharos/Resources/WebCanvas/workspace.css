@@ -23,19 +23,23 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 #grok-ui-mockup .gb-window-drag { flex: 1; min-width: 72px; height: 34px; }
 #grok-ui-mockup button { cursor: default; }
 #grok-ui-mockup button:focus-visible { outline: 2px solid var(--gb-accent); outline-offset: 2px; }
+/* One 16-grid icon set: 16px default (14px dense, 12px chevrons where a rule opts in);
+   the artwork stroke is the sidebar's single --psb-stroke token. */
 #grok-ui-mockup button > svg, #grok-ui-mockup .gb-avatar-edit-overlay > svg, #grok-ui-mockup .gb-event > svg {
-    width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round;
-    stroke-linejoin: round; fill: none;
+    width: var(--psb-icon, 16px); height: var(--psb-icon, 16px); stroke: currentColor;
+    stroke-width: var(--psb-stroke, 1.25px); stroke-linecap: round; stroke-linejoin: round; fill: none;
 }
-#grok-ui-mockup .pharos-nav { margin: -18px 0 -16px; justify-content: center; flex: none; }
-#grok-ui-mockup .pharos-nav button { font-size: 12px; padding: 4px 8px; }
+#grok-ui-mockup .pharos-nav { margin: 0 0 var(--psb-gap-label); justify-content: center; flex: none; }
+#grok-ui-mockup .pharos-nav button {
+    min-height: var(--psb-tab-h); padding: 0 var(--psb-tab-pad-x);
+    border-radius: var(--psb-tab-radius); font-size: 12px; line-height: 16px;
+}
 #grok-ui-mockup .gb-compact .pharos-nav { display: none; }
 #grok-ui-mockup .gb-sidebar:has([data-action=rail-nav][aria-expanded=true]) .pharos-nav {
     position: absolute; z-index: 7; bottom: 48px; left: 76px; display: flex; width: max-content;
     flex-direction: column; margin: 0; padding: 6px; background: var(--gb-elevated);
-    border: 1px solid var(--gb-border); border-radius: 14px; box-shadow: 0 4px 18px #0002;
+    border: 1px solid var(--gb-border); border-radius: 16px; box-shadow: 0 4px 18px #0002;
 }
-#grok-ui-mockup .gb-bot .gb-avatar { width: 36px; height: 36px; }
 #grok-ui-mockup .gb-composer.is-expanded { height: auto; border-radius: 18px; align-items: flex-end; }
 #grok-ui-mockup .gb-composer-menu { left: 16px; }
 #grok-ui-mockup .gb-message-text { white-space: pre-wrap; }
@@ -65,7 +69,7 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 }
 @media (max-width: 703px) {
     #grok-ui-mockup .pharos-nav { display: none; }
-    #grok-ui-mockup .gb-sidebar { padding-top: 34px; gap: 6px; }
+    #grok-ui-mockup .gb-sidebar { padding-top: 34px; gap: var(--psb-gap-row); }
     #grok-ui-mockup .gb-user { padding-block: 6px; }
 }
 
