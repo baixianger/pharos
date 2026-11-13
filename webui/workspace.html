@@ -3,17 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; connect-src 'self' ws: wss:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; font-src 'self' file: data:; connect-src 'self' ws: wss:">
   <title>Pharos</title>
   <link rel="stylesheet" href="grok-mockup.css">
   <link rel="stylesheet" href="dsh-stream.css">
   <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="app.css">
   <script defer src="grok-avatar.js"></script>
   <script defer src="grok-avatar-mount.js"></script>
   <script defer src="markdown-it.min.js"></script>
   <script defer src="transport.js"></script>
   <script defer src="dsh-stream.js"></script>
   <script defer src="workspace.js"></script>
+  <!-- Vendored DeepSeek Harness 0.2.2-rc.1 web client (MIT; see THIRD_PARTY_NOTICES.md).
+       Classic scripts on purpose: WKWebView cannot load <script type="module"> from file://. -->
+  <script defer src="vendor/dsh/boot-facade.js"></script>
+  <script defer src="vendor/dsh/plugins/dsh-client-modules/client.js"></script>
+  <script defer src="vendor/dsh/boot-graph.js"></script>
+  <script defer src="app.js"></script>
 </head>
 <body>
 <svg class="symbol-bank" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -146,5 +153,7 @@
   </main>
   <aside id="thread-overflow" aria-label="Additional thread members" hidden></aside>
 </div>
+<!-- dsh Sessions-tab center pane root (outside the Pharos mockup DOM so Pharos CSS does not leak into the dsh client). -->
+<div id="dsh-panes" aria-label="Session conversation"></div>
 </body>
 </html>

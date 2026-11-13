@@ -21,4 +21,70 @@ Portions of the user interface architecture, responsive 3-pane layout geometry, 
 
 ### DeepSeek Harness and Markdown-it
 
-The Session transcript adapts DeepSeek Harness 0.2.2-rc.1 design. The bundled Markdown-it 15.0.2 browser build carries its MIT license in `markdown-it.LICENSE.txt`. The workspace also includes the Grok Bot 0.78.5 avatar kernel and related mockup CSS.
+The Session transcript chrome now reuses the DeepSeek Harness web client directly (see the DeepSeek Harness (dsh) frontend section below). The bundled Markdown-it 15.0.2 browser build carries its MIT license in `markdown-it.LICENSE.txt`. The workspace also includes the Grok Bot 0.78.5 avatar kernel and related mockup CSS.
+
+### DeepSeek Harness (dsh) frontend
+
+Portions of the Sessions-tab center pane (and, in later phases, the right pane) are vendored from the
+DeepSeek Harness web client. The left sidebar is Pharos-native and does **not** reuse dsh code or assets.
+
+- **Source Reference**: DeepSeek Harness `0.2.2-rc.1`, https://github.com/deepseek-ai/deepseek-harness
+  (MIT; default branch `master`, release commit `c59d10a`). The vendored client bundles under
+  `webui/vendor/dsh/plugins/` are byte-identical copies of the published npm packages
+  `@deepseek-ai/dsh-client-*`, `@deepseek-ai/dsh-api-*` and `@deepseek-ai/dsh-typert-registry` at
+  `0.2.2-rc.1` (registry: https://registry.npmjs.org). The platform/shell libraries
+  `@deepseek-ai/dsh-client-web`, `-store`, `-ui-slots`, `-ui-primitives`, `-ui-dockkit`,
+  `@deepseek-ai/cordis` 4.1.0, `@deepseek-ai/cordis-plugin-{loader,include,group,timer}` and
+  `@deepseek-ai/cosmokit` are consumed as npm dependencies and compiled into `webui/app.js`/`webui/app.css`
+  by `webui-build/vite.config.ts`. Exact per-file package/version/sha256 manifest:
+  `webui/vendor/dsh/MANIFEST.json`; verbatim per-package MIT texts:
+  `webui/vendor/dsh/LICENSES/<package>/LICENSE`.
+- **Components Ported / Adapted**:
+  - The Sessions center conversation shell (hero/empty state, composer chrome) and — in later phases —
+    the transcript/message-part renderers and right panel; drawn by the unmodified dsh React components
+    and their CSS Modules.
+  - Theme tokens (`--dsw-*` / `--dsh-*`), CSS Modules stylesheets, icons and locale dictionaries.
+  - The `window.__ModuleLoader__` lazy-CJS module table, boot graph format, and Cordis client-plugin
+    composition (`webui/vendor/dsh/boot-facade.js`, `boot-graph.js`).
+  - **Local modifications** (MIT permits; each is marked in the source):
+    - `webui-build/vite.config.ts` replaces the Cordis Loader's `new Function` YAML-`!!js` evaluator with a
+      throwing stub so the shipped page needs no `'unsafe-eval'` CSP (Pharos never sends `!!js` configs).
+    - `webui-build/src/shims/node-builtins.ts` aliases the Node built-ins that the Loader imports for its
+      Node half; the browser half never executes those paths (`loader.internal = modules`).
+    - The boot facade and boot graph are shipped as external classic scripts because `webui/workspace.html`
+      keeps a CSP without `'unsafe-inline'`.
+- **Notices**:
+  - dsh packages: MIT License, Copyright (c) 2026 DeepSeek. Full text below.
+  - The vendored bundles also inline third-party code under its own licenses (kept byte-for-byte, including
+    their `@license` comments): React / React DOM / `use-sync-external-store` (MIT, Meta), Lexical `0.49.0`
+    + `@lexical/*` (MIT), `clsx` (MIT), `mime` (MIT), `diff@9.0.0` (BSD-3-Clause), `dompurify@3.4.16`
+    (MPL-2.0 OR Apache-2.0, only in `dsh-client-ui-sidebar-documentpreview`).
+  - Shell build dependencies compiled into `webui/app.js`/`app.css` retain their own licenses:
+    `shiki`, `katex`, `anser`, `micromark-*`, `mdast-util-*`, `zustand`, `immer` (MIT),
+    `simple-icons` (CC0-1.0), `@tanstack/react-virtual` (MIT), `zod` (MIT).
+  - Not vendored: `dsh-client-ui-brand-official` (DeepSeek trademark assets are not licensed by MIT) and
+    the left-sidebar packages (`dsh-client-ui-sidebar`); Pharos keeps its own sidebar.
+
+```
+MIT License
+
+Copyright (c) 2026 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

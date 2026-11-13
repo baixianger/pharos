@@ -1,0 +1,672 @@
+{
+  "_comment": "Static stand-in fixtures for the Phase 3a visual scaffold. Values are captured from an isolated real dsh 0.2.2-rc.1 host (empty home: no sessions, no workspace). They exist only until Phase 3b replaces this stub with the real Pharos Host wire; they are NOT provider data.",
+  "settings/describe": {
+    "writable": true,
+    "hasDocument": true,
+    "namespaces": [
+      {
+        "ns": "permission",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 4939,
+          "refs": {
+            "4938": {
+              "type": "string",
+              "meta": {}
+            },
+            "4939": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "defaultPreset": 4938
+              }
+            }
+          }
+        },
+        "value": {},
+        "base": {},
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      },
+      {
+        "ns": "ui-theme",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 5186,
+          "refs": {
+            "5176": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "light"
+            },
+            "5177": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "dark"
+            },
+            "5178": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "system"
+            },
+            "5179": {
+              "type": "union",
+              "meta": {
+                "default": "system"
+              },
+              "list": [
+                5176,
+                5177,
+                5178
+              ]
+            },
+            "5180": {
+              "type": "number",
+              "meta": {
+                "step": 1,
+                "min": 10,
+                "max": 22,
+                "default": 14
+              }
+            },
+            "5181": {
+              "type": "number",
+              "meta": {
+                "step": 1,
+                "min": 10,
+                "max": 16,
+                "default": 11
+              }
+            },
+            "5182": {
+              "type": "number",
+              "meta": {
+                "step": 1,
+                "min": 10,
+                "max": 20,
+                "default": 13
+              }
+            },
+            "5183": {
+              "type": "string",
+              "meta": {
+                "default": ""
+              }
+            },
+            "5184": {
+              "type": "string",
+              "meta": {
+                "default": ""
+              }
+            },
+            "5185": {
+              "type": "string",
+              "meta": {
+                "default": ""
+              }
+            },
+            "5186": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "preference": 5179,
+                "fontSize": 5180,
+                "codeFontSize": 5181,
+                "terminalFontSize": 5182,
+                "textFontFamily": 5183,
+                "codeFontFamily": 5184,
+                "terminalFontFamily": 5185
+              }
+            }
+          }
+        },
+        "value": {
+          "preference": "system",
+          "fontSize": 14,
+          "codeFontSize": 11,
+          "terminalFontSize": 13,
+          "textFontFamily": "",
+          "codeFontFamily": "",
+          "terminalFontFamily": ""
+        },
+        "base": {
+          "preference": "system",
+          "fontSize": 14,
+          "codeFontSize": 11,
+          "terminalFontSize": 13,
+          "textFontFamily": "",
+          "codeFontFamily": "",
+          "terminalFontFamily": ""
+        },
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      },
+      {
+        "ns": "locale",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 5195,
+          "refs": {
+            "5194": {
+              "type": "string",
+              "meta": {
+                "pattern": {
+                  "source": "^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$",
+                  "flags": "u"
+                },
+                "required": false
+              }
+            },
+            "5195": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "preference": 5194
+              }
+            }
+          }
+        },
+        "value": {},
+        "base": {},
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      },
+      {
+        "ns": "ui-settings",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 5198,
+          "refs": {
+            "5197": {
+              "type": "boolean",
+              "meta": {
+                "default": true
+              }
+            },
+            "5198": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "enabled": 5197
+              }
+            }
+          }
+        },
+        "value": {
+          "enabled": true
+        },
+        "base": {
+          "enabled": true
+        },
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      },
+      {
+        "ns": "ui-settings-general",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 5201,
+          "refs": {
+            "5200": {
+              "type": "string",
+              "meta": {}
+            },
+            "5201": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "welcomeNoticeVersion": 5200
+              }
+            }
+          }
+        },
+        "value": {},
+        "base": {},
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      },
+      {
+        "ns": "ui-conversation",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 5206,
+          "refs": {
+            "5203": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "queue"
+            },
+            "5204": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "steer"
+            },
+            "5205": {
+              "type": "union",
+              "meta": {
+                "default": "queue"
+              },
+              "list": [
+                5203,
+                5204
+              ]
+            },
+            "5206": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "busyEnter": 5205
+              }
+            }
+          }
+        },
+        "value": {
+          "busyEnter": "queue"
+        },
+        "base": {
+          "busyEnter": "queue"
+        },
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      },
+      {
+        "ns": "ui-chat",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 5227,
+          "refs": {
+            "5208": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "compact"
+            },
+            "5209": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "standard"
+            },
+            "5210": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "detailed"
+            },
+            "5211": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "verbose"
+            },
+            "5212": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "normal"
+            },
+            "5213": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "expanded"
+            },
+            "5214": {
+              "type": "union",
+              "meta": {
+                "loose": true
+              },
+              "list": [
+                5208,
+                5209,
+                5210,
+                5211,
+                5212,
+                5213
+              ]
+            },
+            "5215": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "completion"
+            },
+            "5216": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "next-input"
+            },
+            "5217": {
+              "type": "union",
+              "meta": {
+                "default": "completion"
+              },
+              "list": [
+                5215,
+                5216
+              ]
+            },
+            "5218": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "all"
+            },
+            "5219": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "final"
+            },
+            "5220": {
+              "type": "union",
+              "meta": {
+                "default": "all"
+              },
+              "list": [
+                5218,
+                5219
+              ]
+            },
+            "5221": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "compact"
+            },
+            "5222": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "detailed"
+            },
+            "5223": {
+              "type": "union",
+              "meta": {
+                "default": "detailed"
+              },
+              "list": [
+                5221,
+                5222
+              ]
+            },
+            "5224": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "sidebar"
+            },
+            "5225": {
+              "type": "const",
+              "meta": {
+                "required": true
+              },
+              "value": "new-tab"
+            },
+            "5226": {
+              "type": "union",
+              "meta": {
+                "default": "sidebar"
+              },
+              "list": [
+                5224,
+                5225
+              ]
+            },
+            "5227": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "transcriptView": 5214,
+                "collapseTiming": 5217,
+                "foldedReplies": 5220,
+                "performanceUsage": 5223,
+                "linkOpening": 5226
+              }
+            }
+          }
+        },
+        "value": {
+          "collapseTiming": "completion",
+          "foldedReplies": "all",
+          "performanceUsage": "detailed",
+          "linkOpening": "sidebar"
+        },
+        "base": {
+          "collapseTiming": "completion",
+          "foldedReplies": "all",
+          "performanceUsage": "detailed",
+          "linkOpening": "sidebar"
+        },
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      },
+      {
+        "ns": "agent-preset-registry",
+        "autoGenerate": false,
+        "schema": {
+          "uid": 5234,
+          "refs": {
+            "5233": {
+              "type": "string",
+              "meta": {}
+            },
+            "5234": {
+              "type": "object",
+              "meta": {
+                "default": {}
+              },
+              "dict": {
+                "selectedDefault": 5233
+              }
+            }
+          }
+        },
+        "value": {},
+        "base": {},
+        "user": {},
+        "applies": "live",
+        "secrets": [],
+        "revision": 0
+      }
+    ]
+  },
+  "session/modelCatalog": {
+    "default": {
+      "provider": "deepseek-official",
+      "model": "deepseek-flash"
+    },
+    "routableProviders": [
+      "deepseek-account"
+    ],
+    "groups": [
+      {
+        "id": "deepseek-account",
+        "name": "DeepSeek Account",
+        "models": [
+          {
+            "id": "deepseek-flash",
+            "name": "DeepSeek-V4.1-Flash",
+            "reasoning": {
+              "efforts": [
+                {
+                  "id": "off",
+                  "name": "Off",
+                  "description": "Use for simple tasks that do not need reasoning."
+                },
+                {
+                  "id": "low",
+                  "name": "Low",
+                  "description": "Prefer for routine or latency-sensitive tasks."
+                },
+                {
+                  "id": "high",
+                  "name": "High",
+                  "description": "The default balance for most tasks."
+                },
+                {
+                  "id": "max",
+                  "name": "Max",
+                  "description": "Reserve for the hardest quality-first tasks."
+                }
+              ],
+              "defaultEffort": "high"
+            }
+          },
+          {
+            "id": "deepseek-v4-pro",
+            "name": "DeepSeek-V4-Pro",
+            "description": "Stronger agentic coding, knowledge, and difficult reasoning; suited to complex or quality-critical tasks at higher cost.",
+            "reasoning": {
+              "efforts": [
+                {
+                  "id": "off",
+                  "name": "Off",
+                  "description": "Use for simple tasks that do not need reasoning."
+                },
+                {
+                  "id": "low",
+                  "name": "Low",
+                  "description": "Prefer for routine or latency-sensitive tasks."
+                },
+                {
+                  "id": "high",
+                  "name": "High",
+                  "description": "The default balance for most tasks."
+                },
+                {
+                  "id": "max",
+                  "name": "Max",
+                  "description": "Reserve for the hardest quality-first tasks."
+                }
+              ],
+              "defaultEffort": "high"
+            }
+          }
+        ]
+      }
+    ],
+    "failures": []
+  },
+  "agentPresets/list": {
+    "presets": [
+      {
+        "id": "standard",
+        "order": 1,
+        "isDefault": true
+      },
+      {
+        "id": "ptc",
+        "order": 2,
+        "isDefault": false
+      },
+      {
+        "id": "minimal",
+        "order": 3,
+        "isDefault": false
+      },
+      {
+        "id": "cordis",
+        "order": 4,
+        "isDefault": false
+      }
+    ]
+  },
+  "permissionPresets/catalog": {
+    "options": [
+      {
+        "value": "read-only",
+        "name": "read-only"
+      },
+      {
+        "value": "workspace-write",
+        "name": "workspace-write"
+      },
+      {
+        "value": "danger-full-access",
+        "name": "danger-full-access"
+      }
+    ],
+    "defaultOptions": [
+      {
+        "value": "read-only",
+        "name": "read-only"
+      },
+      {
+        "value": "workspace-write",
+        "name": "workspace-write"
+      },
+      {
+        "value": "danger-full-access",
+        "name": "danger-full-access"
+      }
+    ],
+    "defaultPreset": "workspace-write"
+  },
+  "llm/listProviders": [
+    {
+      "id": "deepseek-official",
+      "name": "DeepSeek"
+    },
+    {
+      "id": "deepseek-account",
+      "name": "DeepSeek Account"
+    }
+  ],
+  "llm/listConfigurableProviders": [],
+  "session/list": {
+    "items": []
+  }
+}

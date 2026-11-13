@@ -39,3 +39,11 @@ human-proxy-webhook.env
 # Logs
 *.log
 /Pharos-*.zip
+
+# Web UI build (webui-build/): npm dependencies, Vite caches, local build output
+node_modules/
+**/node_modules/
+webui-build/.vite/
+webui-build/dist/
+npm-debug.log*
+.npm/
