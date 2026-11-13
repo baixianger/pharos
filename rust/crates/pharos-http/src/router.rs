@@ -16,6 +16,7 @@ use crate::services::{
     ResolveApprovalDecisionRequest,
 };
 use crate::state::AppState;
+use crate::surface;
 use crate::web_routes;
 use crate::ws::events_ws_handler;
 
@@ -96,6 +97,40 @@ pub fn api_router(state: AppState) -> Router {
             get(web_routes::get_member_avatar)
                 .put(web_routes::put_member_avatar)
                 .delete(web_routes::delete_member_avatar),
+        )
+        // --- right-panel session-surface routes (REPORT §5.5, Phase 2a)
+        .route("/api/v1/sessions/{id}/surface", get(surface::get_surface))
+        .route(
+            "/api/v1/sessions/{id}/surface/{section}",
+            get(surface::get_surface_section),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/tree",
+            get(surface::get_surface_tree),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/content/{artifactId}",
+            get(surface::get_surface_content),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/images/{imageId}",
+            get(surface::get_surface_image),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/commands/{commandId}/output",
+            get(surface::get_surface_command_output),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/stream",
+            get(surface::surface_stream_ws),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/preview/open",
+            post(surface::open_surface_preview),
+        )
+        .route(
+            "/api/v1/sessions/{id}/terminal/{streamId}",
+            get(surface::terminal_ws),
         )
         // Base64 JSON uploads need headroom over the 2 MiB axum default; the
         // handlers enforce the real decoded limits (10 MiB attachment / 512 KiB
@@ -735,6 +770,20 @@ mod tests {
             ("/api/v1/members/{memberId}/avatar", "delete"),
             ("/api/v1/projects", "get"),
             ("/api/v1/inventory/sessions", "get"),
+            // Right-panel session-surface routes: the frozen Phase-0 stub
+            // already documents all nine, so they must stay documented.
+            ("/api/v1/sessions/{sessionId}/surface", "get"),
+            ("/api/v1/sessions/{sessionId}/surface/{section}", "get"),
+            ("/api/v1/sessions/{sessionId}/surface/tree", "get"),
+            ("/api/v1/sessions/{sessionId}/surface/content/{artifactId}", "get"),
+            ("/api/v1/sessions/{sessionId}/surface/images/{imageId}", "get"),
+            (
+                "/api/v1/sessions/{sessionId}/surface/commands/{commandId}/output",
+                "get",
+            ),
+            ("/api/v1/sessions/{sessionId}/surface/stream", "get"),
+            ("/api/v1/sessions/{sessionId}/terminal/{streamId}", "get"),
+            ("/api/v1/sessions/{sessionId}/surface/preview/open", "post"),
         ];
         for (path, method) in expected {
             let documented = json["paths"]

@@ -28,8 +28,10 @@ use pharos_hitl::{
     map_approval_outbound, map_inbound, map_outbound,
 };
 use pharos_protocol::AdapterKind;
+use pharos_protocol::session_surface::SurfaceAdapterKind;
 use pharos_session::{
     AdapterSessionService, EventSink, SessionError, SessionService as CoreSessionService,
+    SurfaceHub,
 };
 
 use super::session::{
@@ -69,6 +71,11 @@ pub struct RealSessionService {
     /// `start_session` and updated on a successful config PATCH. `SessionSummary`
     /// has no `mode` field, so this stays a side map and never changes the wire.
     modes: Mutex<HashMap<String, String>>,
+    /// Right-panel surface hub (REPORT §9 Phase 3): adapter ingestion items are
+    /// applied here on the provider poll tick. `None` when the web layer did not
+    /// wire a hub (tests / --fake), in which case the surface routes 404
+    /// honestly instead of inventing data.
+    surfaces: Option<Arc<SurfaceHub>>,
 }
 
 /// One deferred provider interaction tracked for answer delivery.
@@ -150,6 +157,7 @@ impl RealSessionService {
             native_pending: Mutex::new(HashMap::new()),
             native_seen: Mutex::new(HashSet::new()),
             modes: Mutex::new(HashMap::new()),
+            surfaces: None,
         }
     }
 
@@ -177,7 +185,48 @@ impl RealSessionService {
             native_pending: Mutex::new(HashMap::new()),
             native_seen: Mutex::new(HashSet::new()),
             modes: Mutex::new(HashMap::new()),
+            surfaces: None,
         }
+    }
+
+    /// Attach the right-panel surface hub (builder form) so adapter ingestion
+    /// reaches the projection/store (REPORT §9 Phase 2/3).
+    pub fn attach_surface_hub(mut self, hub: Arc<SurfaceHub>) -> Self {
+        self.surfaces = Some(hub);
+        self
+    }
+
+    /// Right-panel capability-matrix adapter kind for the configured vendor
+    /// adapter (`cursor` argv and `none` have no surface manifest).
+    fn surface_adapter(&self) -> Option<SurfaceAdapterKind> {
+        surface_adapter_for_agent(&self.agent_type)
+    }
+
+    /// Register a newly started live session with the surface hub (idempotent;
+    /// a hub failure is logged and never faked).
+    fn open_surface_session(&self, session_id: &str) {
+        let (Some(hub), Some(adapter)) = (self.surfaces.as_ref(), self.surface_adapter()) else {
+            return;
+        };
+        if let Err(error) = hub.open_session(session_id, adapter) {
+            tracing::warn!(?error, session_id, "surface hub could not open session");
+        }
+    }
+
+    /// Drain adapter right-panel ingestion items into the hub. Per-item failures
+    /// are logged, never faked; the count of drained items is returned for tests.
+    pub fn drain_surface_ingest(&self) -> Result<usize, PharosApiError> {
+        let (Some(service), Some(hub)) = (self.live.as_ref(), self.surfaces.as_ref()) else {
+            return Ok(0);
+        };
+        let items = service.take_surface_ingest().map_err(map_session_error)?;
+        let count = items.len();
+        for result in hub.ingest(items) {
+            if let Err(error) = result {
+                tracing::warn!(?error, "surface ingest item rejected");
+            }
+        }
+        Ok(count)
     }
 
     /// Configured vendor adapter label (`"none"` when unconfigured).
@@ -201,6 +250,7 @@ impl RealSessionService {
         // Record the requested mode (`safe` when none was given) so the config
         // view can report a real current mode without a SessionSummary change.
         self.record_mode(&summary.session_id, mode)?;
+        self.open_surface_session(&summary.session_id);
         Ok(summary)
     }
 
@@ -300,6 +350,12 @@ impl RealSessionService {
     /// one as `ApprovalRequired` on the WS bus. The approval tap persists them,
     /// so the web UI sees pending questions and can answer them.
     pub fn drain_native_questions(&self) -> Result<usize, PharosApiError> {
+        // Right-panel ingestion rides the same provider poll tick (REPORT §9
+        // Phase 3): terminal/artifact bytes and section events are drained even
+        // when the provider has no HITL frames pending.
+        if let Err(error) = self.drain_surface_ingest() {
+            tracing::warn!(?error, "surface ingest drain failed");
+        }
         let Some(service) = self.live.as_ref() else {
             return Ok(0);
         };
@@ -564,6 +620,7 @@ impl SessionService for RealSessionService {
             .lock()
             .map_err(|_| Self::lock_error())?
             .insert(summary.session_id.clone(), started_mode);
+        self.open_surface_session(&summary.session_id);
         Ok(summary)
     }
 
@@ -1001,6 +1058,18 @@ fn machine_id() -> String {
 }
 
 /// Map the S2 service error surface onto the frozen HTTP contract errors.
+/// Right-panel capability-matrix adapter kind for a configured agent label.
+fn surface_adapter_for_agent(agent_type: &str) -> Option<SurfaceAdapterKind> {
+    match agent_type {
+        "codex" => Some(SurfaceAdapterKind::Codex),
+        "dsh" => Some(SurfaceAdapterKind::Dsh),
+        "cursor-acp" => Some(SurfaceAdapterKind::CursorAcp),
+        "claude" => Some(SurfaceAdapterKind::Claude),
+        "agy" => Some(SurfaceAdapterKind::Agy),
+        _ => None,
+    }
+}
+
 pub fn map_session_error(error: SessionError) -> PharosApiError {
     match error {
         SessionError::Message(message) => match message.strip_prefix("session not found: ") {

@@ -22,6 +22,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use pharos_session::{SurfaceHub, SurfaceStore};
+
 use crate::services::{
     AttachmentService, EventBus, FileAttachmentService, FileMemberSettingsService,
     FileThreadBindingService, InMemoryApprovalService, InMemoryQuestionService,
@@ -134,16 +136,21 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
 
     let events = EventBus::new(256);
 
+    // Durable right-panel surface store under the same Host data dir. Opening a
+    // corrupt/unwritable store is a hard startup error, never a silent in-memory
+    // fallback (missing store files are simply empty, the store creates on write).
+    let surface_store = SurfaceStore::open(&data_dir)
+        .map_err(|error| RealServiceError::DataDir(format!("open surface store: {error}")))?;
+    let surfaces = Arc::new(SurfaceHub::with_store(surface_store));
+
     let thread_db = mesh_dir.join(pharos_store_schema::paths::REPLICA_DB);
     let store = pharos_thread::SqliteThreadStore::open(&thread_db)?;
     let threads: Arc<dyn ThreadService> =
         Arc::new(RealThreadService::new(Arc::new(store), events.clone()));
 
     let goals = pharos_goals::open_goals_db(&mesh_dir)?;
-    let real_sessions: Arc<RealSessionService> = match options.session_adapter {
-        SessionAdapterChoice::None => {
-            Arc::new(RealSessionService::unconfigured(goals, events.clone()))
-        }
+    let real_sessions: RealSessionService = match options.session_adapter {
+        SessionAdapterChoice::None => RealSessionService::unconfigured(goals, events.clone()),
         SessionAdapterChoice::Codex => {
             // Isolated HITL home: auth is seeded, the user's ~/.codex/config.toml
             // is never copied (it may pin a high-reasoning model that cannot
@@ -153,12 +160,12 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
                 .unwrap_or_else(|| data_dir.join("codex-home"));
             let adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(&home)
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            Arc::new(RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter(
                 Box::new(adapter),
                 goals,
                 events.clone(),
                 "codex",
-            ))
+            )
         }
         SessionAdapterChoice::Dsh => {
             // Isolated managed `dsh web` Host. Vendor absence is a hard startup
@@ -179,63 +186,67 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             let adapter =
                 pharos_adapter_dsh::DshSessionAdapter::connect_isolated(&home, &workspace)
                     .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            Arc::new(RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter(
                 Box::new(adapter),
                 goals,
                 events.clone(),
                 "dsh",
-            ))
+            )
         }
         SessionAdapterChoice::CursorAcp => {
             // Bidirectional `agent acp`; vendor absence is a hard startup error.
             let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect()
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            Arc::new(RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter(
                 Box::new(adapter),
                 goals,
                 events.clone(),
                 "cursor-acp",
-            ))
+            )
         }
         SessionAdapterChoice::Cursor => {
             // argv-only `agent --print`: capabilities are all false, so the UI
             // never shows a HITL card this transport cannot answer.
             let adapter = pharos_adapter_cursor::CursorSessionAdapter::connect()
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            Arc::new(RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter(
                 Box::new(adapter),
                 goals,
                 events.clone(),
                 "cursor",
-            ))
+            )
         }
         SessionAdapterChoice::Claude => {
             // Missing `claude` CLI is an explicit startup error, never a fake
             // session (the mini currently has no Claude CLI installed).
             let adapter = crate::services::ClaudeCliAdapter::connect()
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            Arc::new(RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter(
                 Box::new(adapter),
                 goals,
                 events.clone(),
                 "claude",
-            ))
+            )
         }
         SessionAdapterChoice::Agy => {
             // agy mirrors the S5a trait: forward it through the local shim.
             let adapter = pharos_adapter_agy::AgySessionAdapter::connect()
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            Arc::new(RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter(
                 Box::new(crate::services::AgyAdapterShim(adapter)),
                 goals,
                 events.clone(),
                 "agy",
-            ))
+            )
         }
     };
+    // Attach the right-panel hub so 2b adapter ingestion reaches the same
+    // durable store the HTTP/WS routes read from.
+    let real_sessions = Arc::new(real_sessions.attach_surface_hub(surfaces.clone()));
     // Background poller: provider questions/permission prompts become
     // `ApprovalRequired` events (persisted by the approval tap) and answers are
-    // routed back to the live adapter's real channel.
+    // routed back to the live adapter's real channel; it also drains surface
+    // ingest frames into the hub.
     let _question_poller = real_sessions.spawn_native_question_poller();
     let sessions: Arc<dyn SessionService> = real_sessions;
 
@@ -249,7 +260,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     let attachments: Arc<dyn AttachmentService> =
         Arc::new(FileAttachmentService::open_in(&data_dir)?);
 
-    Ok(AppState::with_extras(
+    Ok(AppState::with_surfaces(
         threads,
         sessions,
         events,
@@ -260,6 +271,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         bindings,
         members,
         attachments,
+        surfaces,
     ))
 }
 

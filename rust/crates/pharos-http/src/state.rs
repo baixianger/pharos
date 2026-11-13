@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use pharos_session::SurfaceHub;
+
 use crate::services::{
     ApprovalService, AttachmentService, EventBus, InMemoryApprovalService,
     InMemoryAttachmentService, InMemoryMemberSettingsService, InMemoryQuestionService,
@@ -26,6 +28,12 @@ pub struct AppState {
     pub members: Arc<dyn MemberSettingsService>,
     /// Durable session attachments (in-memory unless file-backed).
     pub attachments: Arc<dyn AttachmentService>,
+    /// Right-panel session-surface hub (projection + durable store + WS pumps).
+    ///
+    /// In-memory unless [`AppState::with_surfaces`] is given a hub with a
+    /// [`pharos_session::SurfaceStore`]; the fake/test constructors keep an
+    /// empty in-memory hub so every existing call site stays valid.
+    pub surfaces: Arc<SurfaceHub>,
 }
 
 impl AppState {
@@ -76,6 +84,33 @@ impl AppState {
         members: Arc<dyn MemberSettingsService>,
         attachments: Arc<dyn AttachmentService>,
     ) -> Self {
+        Self::with_surfaces(
+            threads,
+            sessions,
+            events,
+            approvals,
+            questions,
+            bindings,
+            members,
+            attachments,
+            Arc::new(SurfaceHub::new()),
+        )
+    }
+
+    /// Build state with every service supplied explicitly, including the
+    /// right-panel [`SurfaceHub`] (durable store + WS broadcasts).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_surfaces(
+        threads: Arc<dyn ThreadService>,
+        sessions: Arc<dyn SessionService>,
+        events: EventBus,
+        approvals: Arc<dyn ApprovalService>,
+        questions: Arc<dyn QuestionService>,
+        bindings: Arc<dyn ThreadBindingService>,
+        members: Arc<dyn MemberSettingsService>,
+        attachments: Arc<dyn AttachmentService>,
+        surfaces: Arc<SurfaceHub>,
+    ) -> Self {
         Self {
             threads,
             sessions,
@@ -85,6 +120,7 @@ impl AppState {
             bindings,
             members,
             attachments,
+            surfaces,
         }
     }
 

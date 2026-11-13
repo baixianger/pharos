@@ -325,7 +325,7 @@ pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<
     // Rebuild with the durable approval service while keeping the real
     // S1/S2 services, the file-backed web-endpoint stores and the shared event
     // bus.
-    Ok(AppState::with_extras(
+    Ok(AppState::with_surfaces(
         state.threads,
         state.sessions,
         state.events,
@@ -334,6 +334,10 @@ pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<
         state.bindings,
         state.members,
         state.attachments,
+        // Preserve the surface hub opened by `build_real_app_state` (durable
+        // `SurfaceStore` under the same Host data dir); rebuilding the state must
+        // never silently swap it for an empty in-memory hub.
+        state.surfaces,
     ))
 }
 

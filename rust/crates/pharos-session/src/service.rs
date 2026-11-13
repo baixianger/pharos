@@ -174,6 +174,19 @@ impl AdapterSessionService {
             .set_mode(session_id, mode)
             .map_err(|error| SessionError::Adapter(error.to_string()))
     }
+
+    /// Drain right-panel surface-ingestion items observed by the adapter
+    /// (REPORT §9 Phase 3). The HTTP layer applies them to its `SurfaceHub`;
+    /// this service stays transport-only and never fabricates section data.
+    pub fn take_surface_ingest(
+        &self,
+    ) -> Result<Vec<pharos_api::SurfaceIngestItem>, SessionError> {
+        let mut adapter = self
+            .adapter
+            .lock()
+            .map_err(|_| SessionError::new("adapter lock"))?;
+        Ok(adapter.take_surface_ingest())
+    }
 }
 
 /// A short-timeout read is the adapters' only "not finished yet" signal; any

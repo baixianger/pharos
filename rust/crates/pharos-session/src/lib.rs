@@ -17,6 +17,7 @@ pub mod remote;
 mod service;
 pub mod surface;
 pub mod surface_sha256;
+pub mod surface_service;
 pub mod surface_store;
 
 pub use error::SessionError;
@@ -32,6 +33,11 @@ pub use service::{AdapterSessionService, SessionService};
 pub use surface::{
     HIGH_FREQUENCY_SECTIONS, MAX_UPDATES_PER_TURN_SECOND, SurfaceProjection,
     SurfaceProjectionError, SurfaceUpdate,
+};
+pub use surface_service::{
+    DEFAULT_COMMAND_PAGE_BYTES, DEFAULT_TREE_DEPTH, MAX_COMMAND_PAGE_BYTES,
+    MAX_INLINE_CONTENT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, SurfaceContent, SurfaceHub,
+    SurfaceImage, SurfaceServiceError, SurfaceUpdateNotice, TerminalNotice,
 };
 pub use surface_store::{
     CommandAppend, CommandOutput, CommandRecord, StoredArtifact, SurfaceArtifactManifest,

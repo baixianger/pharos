@@ -37,3 +37,6 @@ tower = { workspace = true, features = ["util"] }
 http-body-util = { workspace = true }
 tempfile = "3"
 time = { workspace = true }
+# Real WebSocket client for the surface/terminal WS integration tests.
+tokio-tungstenite = { workspace = true, features = ["connect"] }
+futures-util = { workspace = true }

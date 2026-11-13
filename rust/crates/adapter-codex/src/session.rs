@@ -160,6 +160,17 @@ pub trait SessionAdapter: Send {
         Vec::new()
     }
 
+    /// Right-panel surface ingestion items observed since the last poll
+    /// (REPORT §8/§9 Phase 3): normalized `SurfaceEvent`s for section state plus
+    /// raw terminal/command/artifact bytes. The session layer projects events and
+    /// persists the byte payloads; adapters only normalize their own vendor
+    /// frames and must never emit a section their capability manifest hides.
+    ///
+    /// Default: the adapter has no right-panel surface (argv-only transports).
+    fn take_surface_ingest(&mut self) -> Vec<pharos_api::SurfaceIngestItem> {
+        Vec::new()
+    }
+
     /// Whether the adapter can change an existing session's permission mode
     /// mid-session (as opposed to only at `start_session` time).
     ///

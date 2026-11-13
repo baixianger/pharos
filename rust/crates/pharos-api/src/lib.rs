@@ -986,6 +986,210 @@ pub struct AdapterManifest {
     pub capabilities: Vec<String>,
 }
 
+/// Additive manifest entries for the right-panel sections an adapter can supply
+/// (REPORT §8: extend `AdapterManifest.capabilities` with `surface:<section>`).
+///
+/// Only `supported`/`derived` sections are listed: an `unsupported`/`unverified`
+/// section must never be advertised to the UI (capability honesty).
+pub fn surface_manifest_capabilities(adapter: SurfaceAdapterKind) -> Vec<String> {
+    SurfaceSectionKind::all()
+        .iter()
+        .filter(|section| surface_capability(adapter, **section).is_visible())
+        .map(|section| format!("surface:{}", section.as_str()))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Session-surface HTTP/WS contracts (REPORT §5.5, Phase 2)
+// ---------------------------------------------------------------------------
+
+/// One lazy file-tree entry (`GET …/surface/tree`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTreeNode {
+    pub name: String,
+    /// Canonical absolute path, so the client can request the next level.
+    pub path: String,
+    /// `dir | file | symlink`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// One page of the lazy project file tree (`GET …/surface/tree`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTreePage {
+    /// Canonical absolute directory this page lists.
+    pub path: String,
+    pub entries: Vec<FileTreeNode>,
+    /// True when the entry cap cut this page short.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// One page of a retained command log (`GET …/surface/commands/{id}/output`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandOutputPage {
+    pub command_id: String,
+    /// Byte offset of the first returned byte.
+    pub offset: u64,
+    /// Requested/max page size in bytes.
+    pub limit: u64,
+    /// Total bytes ever written to the logical log.
+    pub total_bytes: u64,
+    /// Bytes in this page.
+    pub returned_bytes: u64,
+    /// True when the retention cap dropped part of the logical log.
+    #[serde(default)]
+    pub truncated: bool,
+    /// True when this command's record was evicted (empty page).
+    #[serde(default)]
+    pub evicted: bool,
+    /// True when the returned bytes are not valid UTF-8 (`content` is lossy).
+    #[serde(default)]
+    pub lossy: bool,
+    /// Lossy UTF-8 text of this page.
+    pub content: String,
+    /// Offset for the next page, when `hasMore`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+/// Optional body for `POST …/surface/preview/open`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewOpenRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// One frame on `WS …/surface/stream` (separate endpoint from `/api/v1/events`;
+/// REPORT §5.4 names are preserved as the `eventType` tags).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "eventType", rename_all = "camelCase")]
+pub enum SurfaceStreamFrame {
+    /// First frame: identifies the session and its current revision.
+    #[serde(rename = "session.surface.ready", rename_all = "camelCase")]
+    Ready { session_id: String, revision: u64 },
+    /// Full snapshot used for `{sinceRevision}` replay / first connect.
+    #[serde(rename = "session.surface.snapshot", rename_all = "camelCase")]
+    Snapshot { surface: SessionSurface },
+    /// A section changed and the surface revision advanced; refetch the snapshot
+    /// or the listed sections.
+    #[serde(rename = "session.surface.updated", rename_all = "camelCase")]
+    Updated {
+        session_id: String,
+        revision: u64,
+        sections: Vec<SurfaceSectionKind>,
+    },
+    /// Honest error frame (the socket then closes).
+    #[serde(rename = "session.surface.error", rename_all = "camelCase")]
+    Error { code: String, message: String },
+}
+
+/// One frame on `WS …/terminal/{streamId}` (REPORT §5.4 terminal frames).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "eventType", rename_all = "camelCase")]
+pub enum TerminalStreamFrame {
+    /// Attach acknowledgement with the retained window metadata.
+    #[serde(rename = "terminal.attached", rename_all = "camelCase")]
+    Attached {
+        session_id: String,
+        stream_id: String,
+        /// Logical offset of the first retained byte.
+        window_start: u64,
+        total_bytes: u64,
+        truncated: bool,
+    },
+    /// Retained/live output bytes (base64 keeps arbitrary PTY bytes JSON-safe).
+    #[serde(rename = "terminal.output", rename_all = "camelCase")]
+    Output {
+        session_id: String,
+        stream_id: String,
+        /// Logical byte offset of this chunk.
+        offset: u64,
+        chunk_base64: String,
+    },
+    /// The provider closed the stream.
+    #[serde(rename = "terminal.closed", rename_all = "camelCase")]
+    Closed {
+        session_id: String,
+        stream_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
+    /// The requested terminal control (input/resize) has no provider channel.
+    /// Honest explicit refusal rather than a fake success.
+    #[serde(rename = "terminal.controlUnsupported", rename_all = "camelCase")]
+    ControlUnsupported {
+        session_id: String,
+        stream_id: String,
+        action: String,
+        message: String,
+    },
+    /// Honest error frame (the socket then closes).
+    #[serde(rename = "terminal.error", rename_all = "camelCase")]
+    Error { code: String, message: String },
+}
+
+// ---------------------------------------------------------------------------
+// Session-surface ingestion contract (REPORT §8/§9 Phase 3, Phase 2b)
+//
+// Adapters normalize vendor frames into these items; `pharos-session` applies the
+// events to the projection and writes the byte payloads to the `SurfaceStore`.
+// Internal transport contract only: no serde, no vendor ids beyond opaque ones.
+// ---------------------------------------------------------------------------
+
+/// One ingestion item from an adapter.
+///
+/// The `Event` variant intentionally carries the full section payload (the
+/// projection needs it); boxing would only push an allocation onto every adapter
+/// frame for no runtime benefit.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum SurfaceIngestItem {
+    /// Section metadata/state update (full replace for the addressed section).
+    Event(SurfaceEvent),
+    /// Raw terminal/PTY bytes for a stream (also mirrored to the section preview).
+    TerminalOutput {
+        session_id: String,
+        stream_id: String,
+        chunk: Vec<u8>,
+    },
+    /// Raw retained command-log bytes (addressed by `CommandRun.id`).
+    CommandOutput {
+        session_id: String,
+        command_id: String,
+        chunk: Vec<u8>,
+    },
+    /// Artifact content (deduped by sha256) + optional unified diff.
+    Artifact {
+        session_id: String,
+        artifact: SurfaceArtifactBlob,
+    },
+}
+
+/// Artifact bytes captured by an adapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurfaceArtifactBlob {
+    pub artifact_id: String,
+    pub path: String,
+    /// `added | modified | deleted | renamed | untracked`.
+    pub change: String,
+    /// Full file bytes when the capture carried them. `None` means the adapter
+    /// only captured a diff — the lazy `?as=content` endpoint then answers
+    /// `artifactNotFound` instead of fabricating an empty file.
+    pub content: Option<Vec<u8>>,
+    /// Unified diff text when the capture has it.
+    pub diff: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // WebSocket client events (S4 / S6)
 // ---------------------------------------------------------------------------

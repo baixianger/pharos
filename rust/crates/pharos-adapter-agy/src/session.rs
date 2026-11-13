@@ -130,6 +130,16 @@ pub trait SessionAdapter: Send {
 
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError>;
 
+    /// Right-panel surface ingestion items observed since the last poll
+    /// (REPORT §8/§9 Phase 3): normalized `SurfaceEvent`s for section state plus
+    /// raw terminal/command bytes. Mirrors the S5a trait; the Lead-owned HTTP shim
+    /// forwards this exact method name on the agy trait object.
+    ///
+    /// Default: none.
+    fn take_surface_ingest(&mut self) -> Vec<pharos_api::SurfaceIngestItem> {
+        Vec::new()
+    }
+
     /// Provider-native server requests awaiting a human answer (`session/
     /// request_permission`, elicitation). Default: none.
     fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {

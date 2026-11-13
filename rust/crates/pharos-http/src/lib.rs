@@ -13,6 +13,7 @@ pub mod questions;
 pub mod router;
 pub mod services;
 pub mod state;
+pub mod surface;
 pub mod web_routes;
 pub mod ws;
 

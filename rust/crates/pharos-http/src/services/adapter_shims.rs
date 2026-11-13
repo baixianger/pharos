@@ -122,6 +122,10 @@ impl SessionAdapter for AgyAdapterShim {
         AgySessionAdapterTrait::take_native_questions(&mut self.0)
     }
 
+    fn take_surface_ingest(&mut self) -> Vec<pharos_api::SurfaceIngestItem> {
+        AgySessionAdapterTrait::take_surface_ingest(&mut self.0)
+    }
+
     fn respond_native_question(
         &mut self,
         request: &NativeQuestionRequest,

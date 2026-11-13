@@ -108,6 +108,31 @@ impl SurfaceProjection {
         self
     }
 
+    /// Rebuild a projection from a persisted snapshot, preserving the recorded
+    /// revision/section state so a restart or WS reconnect never rolls the
+    /// surface back (REPORT §5.6 durable store + §5.5 `{sinceRevision}` replay).
+    ///
+    /// Returns `None` when the stored snapshot is not contract-valid or is not
+    /// capability-honest; the caller must never silently reset corrupt data.
+    pub fn from_snapshot(surface: SessionSurface) -> Option<Self> {
+        if surface.schema_version != SESSION_SURFACE_CONTRACT_VERSION {
+            return None;
+        }
+        let adapter = surface.adapter()?;
+        if !surface.satisfies_capability_honesty() {
+            return None;
+        }
+        Some(Self {
+            session_id: surface.session_id,
+            adapter,
+            sections: surface.sections,
+            capabilities: surface.capabilities,
+            revision: surface.revision,
+            generated_at: surface.generated_at,
+            last_emitted: None,
+        })
+    }
+
     /// Session this projection belongs to.
     pub fn session_id(&self) -> &str {
         &self.session_id

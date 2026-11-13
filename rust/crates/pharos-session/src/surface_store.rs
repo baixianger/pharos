@@ -435,8 +435,24 @@ impl SurfaceStore {
     pub fn put_artifact(
         &self,
         session_id: &str,
-        mut record: SurfaceArtifactRecord,
+        record: SurfaceArtifactRecord,
         content: &[u8],
+        diff: Option<&str>,
+    ) -> Result<StoredArtifact, SurfaceStoreError> {
+        self.put_artifact_with_optional_content(session_id, record, Some(content), diff)
+    }
+
+    /// Store an artifact whose content may not have been captured (diff only).
+    ///
+    /// `content: None` records the diff and manifest entry but stores **no blob**
+    /// and leaves `sha256` empty, so `read_blob`-based routes can answer
+    /// `artifactNotFound` instead of serving a fabricated empty file (the same
+    /// honesty rule as the rest of the surface).
+    pub fn put_artifact_with_optional_content(
+        &self,
+        session_id: &str,
+        mut record: SurfaceArtifactRecord,
+        content: Option<&[u8]>,
         diff: Option<&str>,
     ) -> Result<StoredArtifact, SurfaceStoreError> {
         if record.artifact_id.trim().is_empty() {
@@ -454,15 +470,27 @@ impl SurfaceStore {
         }
 
         let session_dir = self.session_dir(session_id)?;
-        record.sha256 = sha256_hex(content);
-        record.bytes = content.len() as u64;
+        match content {
+            Some(content) => {
+                record.sha256 = sha256_hex(content);
+                record.bytes = content.len() as u64;
+            }
+            None => {
+                // Content never captured: keep the manifest honest (empty sha256)
+                // so the content route cannot serve anything.
+                record.sha256.clear();
+                record.bytes = 0;
+            }
+        }
         record.diff_sha256.clear();
         record.diff_bytes = 0;
 
         let mut evicted = Vec::new();
         let mut truncated = false;
 
-        if record.bytes > self.limits.max_artifact_bytes_per_session {
+        if record.oversized {
+            // oversized marker already set by the caller (from the section payload)
+        } else if record.bytes > self.limits.max_artifact_bytes_per_session {
             // Never store (or silently drop) an oversized blob: the record stays
             // visible with oversized/evicted markers and the section is truncated.
             record.oversized = true;
@@ -470,11 +498,13 @@ impl SurfaceStore {
             truncated = true;
         } else {
             record.oversized = false;
-            let blob_path = session_dir
-                .join(surface_store::BLOBS_DIR)
-                .join(&record.sha256);
-            if !blob_path.is_file() {
-                self.write_bytes_atomic(&blob_path, content)?;
+            if let Some(content) = content {
+                let blob_path = session_dir
+                    .join(surface_store::BLOBS_DIR)
+                    .join(&record.sha256);
+                if !blob_path.is_file() {
+                    self.write_bytes_atomic(&blob_path, content)?;
+                }
             }
             if let Some(diff_text) = diff {
                 record.diff_sha256 = sha256_hex(diff_text.as_bytes());
@@ -515,8 +545,8 @@ impl SurfaceStore {
         self.write_json_atomic(&self.artifacts_path(&session_dir), &manifest)?;
 
         Ok(StoredArtifact {
-            sha256: sha256_hex(content),
-            bytes: content.len() as u64,
+            sha256: record.sha256.clone(),
+            bytes: record.bytes,
             evicted,
             truncated,
         })

@@ -10,6 +10,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pharos_api::{CONTRACTS_VERSION, ErrorBody, PharosApiError};
+use pharos_session::SurfaceServiceError;
 use serde_json::json;
 
 /// Axum response wrapper around contract errors and HTTP-layer extensions.
@@ -29,6 +30,44 @@ pub enum ApiError {
 impl From<PharosApiError> for ApiError {
     fn from(value: PharosApiError) -> Self {
         Self::Contract(value)
+    }
+}
+
+/// Map right-panel errors onto the additive HTTP codes.
+///
+/// Capability honesty is preserved end-to-end: a hidden section becomes an
+/// explicit `sectionUnsupported` / `previewUnsupported`, never a fake body, and
+/// store/projection failures become an explicit 500 instead of an empty 200.
+impl From<SurfaceServiceError> for ApiError {
+    fn from(error: SurfaceServiceError) -> Self {
+        match error {
+            SurfaceServiceError::NotFound { session_id } => Self::surface_not_found(&session_id),
+            SurfaceServiceError::SectionUnsupported {
+                session_id,
+                section,
+                capability,
+                reason,
+            } => Self::section_unsupported(&session_id, section.as_str(), &capability, &reason),
+            SurfaceServiceError::ArtifactNotFound { artifact_id } => {
+                Self::artifact_not_found(&artifact_id)
+            }
+            SurfaceServiceError::ContentTooLarge { bytes, limit } => {
+                Self::content_too_large(bytes, limit)
+            }
+            SurfaceServiceError::PreviewUnsupported { session_id, reason } => {
+                Self::preview_unsupported(&session_id, &reason)
+            }
+            SurfaceServiceError::InvalidRequest { message } => {
+                Self::Contract(PharosApiError::InvalidRequest { message })
+            }
+            SurfaceServiceError::Store(error) => {
+                Self::backend_error(format!("surface store: {error}"))
+            }
+            SurfaceServiceError::Projection(error) => {
+                Self::backend_error(format!("surface projection: {error}"))
+            }
+            SurfaceServiceError::Internal { message } => Self::backend_error(message),
+        }
     }
 }
 
@@ -70,6 +109,87 @@ impl ApiError {
             status: StatusCode::NOT_FOUND,
             code: "memberNotFound",
             message: format!("member {member_id} not found"),
+            field: None,
+        }
+    }
+
+    /// A 404 for a session that has no right-panel surface snapshot (never a
+    /// fabricated empty surface).
+    pub fn surface_not_found(session_id: &str) -> Self {
+        Self::Web {
+            status: StatusCode::NOT_FOUND,
+            code: "surfaceNotFound",
+            message: format!("session {session_id} has no right-panel surface"),
+            field: None,
+        }
+    }
+
+    /// A 404 for a section the adapter's verified capability matrix hides.
+    pub fn section_unsupported(
+        session_id: &str,
+        section: &str,
+        capability: &str,
+        reason: &str,
+    ) -> Self {
+        Self::Web {
+            status: StatusCode::NOT_FOUND,
+            code: "sectionUnsupported",
+            message: format!(
+                "session {session_id} section {section} is not available \
+                 (capability {capability}): {reason}"
+            ),
+            field: None,
+        }
+    }
+
+    /// A 404 for a section name that is not part of the contract at all.
+    pub fn unknown_section(name: &str, valid: &str) -> Self {
+        Self::Web {
+            status: StatusCode::NOT_FOUND,
+            code: "sectionUnsupported",
+            message: format!("unknown surface section {name:?}; expected one of: {valid}"),
+            field: None,
+        }
+    }
+
+    /// A 404 for an unknown artifact / image id.
+    pub fn artifact_not_found(artifact_id: &str) -> Self {
+        Self::Web {
+            status: StatusCode::NOT_FOUND,
+            code: "artifactNotFound",
+            message: format!("artifact {artifact_id} not found"),
+            field: None,
+        }
+    }
+
+    /// A 413 for content above the inline HTTP cap (client must not get a
+    /// silently truncated body).
+    pub fn content_too_large(bytes: u64, limit: u64) -> Self {
+        Self::Web {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "contentTooLarge",
+            message: format!("content is {bytes} bytes, above the {limit}-byte inline cap"),
+            field: None,
+        }
+    }
+
+    /// A 404 for a provider without a preview channel (capability honesty).
+    pub fn preview_unsupported(session_id: &str, reason: &str) -> Self {
+        Self::Web {
+            status: StatusCode::NOT_FOUND,
+            code: "previewUnsupported",
+            message: format!("session {session_id} has no preview channel: {reason}"),
+            field: None,
+        }
+    }
+
+    /// A 500 for a durable-store / projection / internal failure. Never a fake
+    /// success: the caller sees the backend error message.
+    pub fn backend_error(message: impl Into<String>) -> Self {
+        Self::Web {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "backendError",
+            message: message.into(),
             field: None,
         }
     }
@@ -179,5 +299,99 @@ mod tests {
         assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
         let error = ApiError::thread_binding_not_found("t1", "grokbot");
         assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn surface_errors_map_to_additive_codes_and_statuses() {
+        use pharos_api::SurfaceSectionKind;
+
+        let error = ApiError::from(SurfaceServiceError::NotFound {
+            session_id: "s1".into(),
+        });
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+        assert!(matches!(
+            error,
+            ApiError::Web {
+                code: "surfaceNotFound",
+                ..
+            }
+        ));
+
+        let error = ApiError::from(SurfaceServiceError::SectionUnsupported {
+            session_id: "s1".into(),
+            section: SurfaceSectionKind::Todos,
+            capability: "unverified".into(),
+            reason: "no todo entity".into(),
+        });
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+        assert!(matches!(
+            error,
+            ApiError::Web {
+                code: "sectionUnsupported",
+                ..
+            }
+        ));
+
+        let error = ApiError::from(SurfaceServiceError::ArtifactNotFound {
+            artifact_id: "a1".into(),
+        });
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+        assert!(matches!(
+            error,
+            ApiError::Web {
+                code: "artifactNotFound",
+                ..
+            }
+        ));
+
+        let error = ApiError::from(SurfaceServiceError::ContentTooLarge {
+            bytes: 9_000_000,
+            limit: 8_388_608,
+        });
+        assert_eq!(error.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(matches!(
+            error,
+            ApiError::Web {
+                code: "contentTooLarge",
+                ..
+            }
+        ));
+
+        let error = ApiError::from(SurfaceServiceError::PreviewUnsupported {
+            session_id: "s1".into(),
+            reason: "no preview".into(),
+        });
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+        assert!(matches!(
+            error,
+            ApiError::Web {
+                code: "previewUnsupported",
+                ..
+            }
+        ));
+
+        // Invalid requests keep the frozen `400 invalidRequest` contract body.
+        let error = ApiError::from(SurfaceServiceError::InvalidRequest {
+            message: "bad path".into(),
+        });
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        assert!(matches!(
+            error,
+            ApiError::Contract(PharosApiError::InvalidRequest { .. })
+        ));
+
+        // Store/projection/internal failures surface as an explicit 500, never a
+        // silent empty 200.
+        let error = ApiError::from(SurfaceServiceError::Internal {
+            message: "lock poisoned".into(),
+        });
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(matches!(
+            error,
+            ApiError::Web {
+                code: "backendError",
+                ..
+            }
+        ));
     }
 }
