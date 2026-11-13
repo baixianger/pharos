@@ -149,10 +149,7 @@ mod tests {
         assert_eq!(section.changed, 3);
         assert_eq!(section.staged, 2);
         assert_eq!(section.untracked, 1);
-        assert_eq!(
-            section.derived_from.as_deref(),
-            Some("git status in /repo")
-        );
+        assert_eq!(section.derived_from.as_deref(), Some("git status in /repo"));
         assert_eq!(section.worktree.as_deref(), Some("/repo"));
         assert!(
             section

@@ -178,9 +178,7 @@ impl AdapterSessionService {
     /// Drain right-panel surface-ingestion items observed by the adapter
     /// (REPORT §9 Phase 3). The HTTP layer applies them to its `SurfaceHub`;
     /// this service stays transport-only and never fabricates section data.
-    pub fn take_surface_ingest(
-        &self,
-    ) -> Result<Vec<pharos_api::SurfaceIngestItem>, SessionError> {
+    pub fn take_surface_ingest(&self) -> Result<Vec<pharos_api::SurfaceIngestItem>, SessionError> {
         let mut adapter = self
             .adapter
             .lock()

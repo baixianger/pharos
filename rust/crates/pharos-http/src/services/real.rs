@@ -160,12 +160,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
                 .unwrap_or_else(|| data_dir.join("codex-home"));
             let adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(&home)
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "codex",
-            )
+            RealSessionService::with_live_adapter(Box::new(adapter), goals, events.clone(), "codex")
         }
         SessionAdapterChoice::Dsh => {
             // Isolated managed `dsh web` Host. Vendor absence is a hard startup
@@ -186,12 +181,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             let adapter =
                 pharos_adapter_dsh::DshSessionAdapter::connect_isolated(&home, &workspace)
                     .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "dsh",
-            )
+            RealSessionService::with_live_adapter(Box::new(adapter), goals, events.clone(), "dsh")
         }
         SessionAdapterChoice::CursorAcp => {
             // Bidirectional `agent acp`; vendor absence is a hard startup error.

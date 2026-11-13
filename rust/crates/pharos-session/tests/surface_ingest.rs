@@ -258,7 +258,10 @@ fn section_reads_are_honest_about_hidden_sections() {
         .expect("open session");
     // Cursor ACP has no git section in the verified matrix.
     let error = hub
-        .section(SESSION, pharos_protocol::session_surface::SurfaceSectionKind::Git)
+        .section(
+            SESSION,
+            pharos_protocol::session_surface::SurfaceSectionKind::Git,
+        )
         .expect_err("git is unsupported for cursor-acp");
     match error {
         SurfaceServiceError::SectionUnsupported { capability, .. } => {
@@ -268,7 +271,10 @@ fn section_reads_are_honest_about_hidden_sections() {
     }
     // Visible but not yet captured -> explicit not-found, never a fake body.
     let error = hub
-        .section(SESSION, pharos_protocol::session_surface::SurfaceSectionKind::Plan)
+        .section(
+            SESSION,
+            pharos_protocol::session_surface::SurfaceSectionKind::Plan,
+        )
         .expect_err("no plan captured yet");
     assert!(matches!(error, SurfaceServiceError::NotFound { .. }));
     let empty: SurfaceSections = SurfaceSections::default();

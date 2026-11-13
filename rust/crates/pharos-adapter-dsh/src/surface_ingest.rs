@@ -103,9 +103,12 @@ pub struct DshSurfaceFrames {
 /// session; later polls use [`ingest_dsh_surface`].
 pub fn ingest_dsh_open(session_id: &str, frames: &DshSurfaceFrames) -> Vec<SurfaceIngestItem> {
     let mut facts = Facts::new(session_id);
-    facts.project_tree = Some(frames.tree.clone().unwrap_or_else(|| {
-        project_tree_from_workspace(frames.workspace.as_deref())
-    }));
+    facts.project_tree = Some(
+        frames
+            .tree
+            .clone()
+            .unwrap_or_else(|| project_tree_from_workspace(frames.workspace.as_deref())),
+    );
     facts.chrome = Some(dsh_chrome_section());
     facts.git = frames.git.clone();
     facts.status.touched = true;
@@ -138,7 +141,9 @@ pub fn ingest_dsh_surface(session_id: &str, frames: &DshSurfaceFrames) -> Vec<Su
         facts.git = Some(git.clone());
     }
     // A workspace with no probe still proves the cwd; the tree stays lazy.
-    if facts.project_tree.is_none() && facts.workspace.is_some() && !frames.journal_records.is_empty()
+    if facts.project_tree.is_none()
+        && facts.workspace.is_some()
+        && !frames.journal_records.is_empty()
     {
         facts.project_tree = Some(project_tree_from_workspace(facts.workspace.as_deref()));
     }
@@ -299,7 +304,11 @@ impl Facts {
         let mut items: Vec<SurfaceIngestItem> = Vec::new();
 
         if let Some(section) = self.chrome {
-            items.push(event_item(&session_id, turn, SurfaceSectionEvent::Chrome(section)));
+            items.push(event_item(
+                &session_id,
+                turn,
+                SurfaceSectionEvent::Chrome(section),
+            ));
         }
         if let Some(section) = self.terminal {
             items.push(event_item(
@@ -316,7 +325,11 @@ impl Facts {
             ));
         }
         if let Some(section) = self.git {
-            items.push(event_item(&session_id, turn, SurfaceSectionEvent::Git(section)));
+            items.push(event_item(
+                &session_id,
+                turn,
+                SurfaceSectionEvent::Git(section),
+            ));
         }
         if let Some(section) = self.artifacts {
             items.push(event_item(
@@ -340,7 +353,11 @@ impl Facts {
             ));
         }
         if let Some(section) = self.plan {
-            items.push(event_item(&session_id, turn, SurfaceSectionEvent::Plan(section)));
+            items.push(event_item(
+                &session_id,
+                turn,
+                SurfaceSectionEvent::Plan(section),
+            ));
         }
         if let Some(section) = self.todos {
             items.push(event_item(
@@ -350,7 +367,11 @@ impl Facts {
             ));
         }
         if let Some(section) = self.goal {
-            items.push(event_item(&session_id, turn, SurfaceSectionEvent::Goal(section)));
+            items.push(event_item(
+                &session_id,
+                turn,
+                SurfaceSectionEvent::Goal(section),
+            ));
         }
         if let Some(section) = self.context {
             items.push(event_item(
@@ -360,10 +381,18 @@ impl Facts {
             ));
         }
         if let Some(section) = self.cost {
-            items.push(event_item(&session_id, turn, SurfaceSectionEvent::Cost(section)));
+            items.push(event_item(
+                &session_id,
+                turn,
+                SurfaceSectionEvent::Cost(section),
+            ));
         }
         if let Some(section) = self.model {
-            items.push(event_item(&session_id, turn, SurfaceSectionEvent::Model(section)));
+            items.push(event_item(
+                &session_id,
+                turn,
+                SurfaceSectionEvent::Model(section),
+            ));
         }
         if let Some(section) = self.mcp {
             items.push(event_item(
@@ -410,11 +439,7 @@ impl Facts {
     }
 }
 
-fn event_item(
-    session_id: &str,
-    turn: Option<u32>,
-    kind: SurfaceSectionEvent,
-) -> SurfaceIngestItem {
+fn event_item(session_id: &str, turn: Option<u32>, kind: SurfaceSectionEvent) -> SurfaceIngestItem {
     let event = match turn {
         Some(turn) => SurfaceEvent::new(session_id, kind).from_turn(turn),
         None => SurfaceEvent::new(session_id, kind),
@@ -468,10 +493,7 @@ impl StatusFacts {
             title: self.title.clone(),
             display_title: self.title.clone(),
             agent: Some(ADAPTER.as_str().to_owned()),
-            cwd: self
-                .cwd
-                .clone()
-                .or_else(|| workspace.map(str::to_owned)),
+            cwd: self.cwd.clone().or_else(|| workspace.map(str::to_owned)),
             running,
             open_state: None,
             last_error: self.last_error.clone(),
@@ -509,7 +531,10 @@ fn event_kind(node: &Value) -> &str {
             .and_then(Value::as_str)
             .unwrap_or_default(),
         Some(other) => other,
-        None => node.get("event").and_then(Value::as_str).unwrap_or_default(),
+        None => node
+            .get("event")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
     }
 }
 
@@ -681,7 +706,10 @@ fn collect_goal_change(facts: &mut Facts, data: &Value) {
         facts.goal = Some(GoalSection::default());
         return;
     }
-    let goal = data.get("goal").filter(|goal| goal.is_object()).unwrap_or(data);
+    let goal = data
+        .get("goal")
+        .filter(|goal| goal.is_object())
+        .unwrap_or(data);
     let Some(objective) = goal
         .get("objective")
         .and_then(Value::as_str)
@@ -720,10 +748,7 @@ fn collect_goal_change(facts: &mut Facts, data: &Value) {
 }
 
 fn collect_plan_mode(facts: &mut Facts, data: &Value) {
-    let active = data
-        .get("active")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
     let pending = data
         .get("pending")
         .and_then(Value::as_bool)
@@ -873,7 +898,10 @@ fn new_context_usage() -> ContextUsageSection {
 }
 
 fn collect_assistant_message(facts: &mut Facts, data: &Value) {
-    if let Some(source) = data.pointer("/message/source").filter(|value| value.is_object()) {
+    if let Some(source) = data
+        .pointer("/message/source")
+        .filter(|value| value.is_object())
+    {
         let model = source.get("model").and_then(Value::as_str);
         let provider = source.get("provider").and_then(Value::as_str);
         if model.is_some() || provider.is_some() {
@@ -899,31 +927,19 @@ fn merge_token_usage(section: &mut ContextUsageSection, usage: &Value) {
     if let Some(value) = usage.get("inputTokens").and_then(Value::as_u64) {
         section.input_tokens = Some(value);
     }
-    if let Some(value) = usage
-        .get("uncachedInputTokens")
-        .and_then(Value::as_u64)
-    {
+    if let Some(value) = usage.get("uncachedInputTokens").and_then(Value::as_u64) {
         section.input_tokens = Some(value);
     }
     if let Some(value) = usage.get("outputTokens").and_then(Value::as_u64) {
         section.output_tokens = Some(value);
     }
-    if let Some(value) = usage
-        .get("cacheReadTokens")
-        .and_then(Value::as_u64)
-    {
+    if let Some(value) = usage.get("cacheReadTokens").and_then(Value::as_u64) {
         section.cache_read_tokens = Some(value);
     }
-    if let Some(value) = usage
-        .get("cacheWriteTokens")
-        .and_then(Value::as_u64)
-    {
+    if let Some(value) = usage.get("cacheWriteTokens").and_then(Value::as_u64) {
         section.cache_write_tokens = Some(value);
     }
-    if let Some(value) = usage
-        .get("reasoningTokens")
-        .and_then(Value::as_u64)
-    {
+    if let Some(value) = usage.get("reasoningTokens").and_then(Value::as_u64) {
         section.reasoning_tokens = Some(value);
     }
     section.usage_source = "vendor".to_owned();
@@ -1028,9 +1044,7 @@ fn parse_exit_code(detail: &str) -> Option<i32> {
 /// `incoming` wins for every field it proves; this is how the job roster frames,
 /// the tool call and the tool result of the same bash invocation combine.
 fn upsert_command(facts: &mut Facts, incoming: CommandRun) {
-    let section = facts
-        .terminal
-        .get_or_insert_with(TerminalSection::default);
+    let section = facts.terminal.get_or_insert_with(TerminalSection::default);
     if let Some(existing) = section
         .recent_commands
         .iter_mut()
@@ -1155,7 +1169,12 @@ fn collect_bash_result(
         .get("cwd")
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .or_else(|| call.arguments.get("workdir").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| {
+            call.arguments
+                .get("workdir")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .or_else(|| facts.workspace.clone());
     let run = CommandRun {
         id: format!("cmd-{call_id}"),
@@ -1325,7 +1344,9 @@ fn collect_message_images(facts: &mut Facts, data: &Value) {
         if block.get("type").and_then(Value::as_str) != Some("image") {
             continue;
         }
-        let Some(attachment) = block.get("attachment").filter(|attachment| attachment.is_object())
+        let Some(attachment) = block
+            .get("attachment")
+            .filter(|attachment| attachment.is_object())
         else {
             continue;
         };
@@ -1512,7 +1533,10 @@ fn collect_projection_plan(facts: &mut Facts, values: &Value) {
 }
 
 fn collect_projection_model(facts: &mut Facts, values: &Value) {
-    if let Some(selection) = values.get("modelSelection").filter(|value| value.is_object()) {
+    if let Some(selection) = values
+        .get("modelSelection")
+        .filter(|value| value.is_object())
+    {
         let chosen = selection
             .get("next")
             .filter(|next| next.is_object() && next.get("model").is_some())
@@ -1601,10 +1625,7 @@ fn collect_projection_subagents(facts: &mut Facts, values: &Value) {
         .get("active")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let settled = timing
-        .get("settledMs")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let settled = timing.get("settledMs").and_then(Value::as_u64).unwrap_or(0);
     let status = if any_active {
         "running"
     } else if settled > 0 {
@@ -1926,10 +1947,7 @@ fn wallet_label(wallet: &Value, suffix: &str) -> Option<String> {
 
 fn tool_result_text(data: &Value) -> String {
     let mut text = String::new();
-    if let Some(content) = data
-        .pointer("/message/content")
-        .and_then(Value::as_array)
-    {
+    if let Some(content) = data.pointer("/message/content").and_then(Value::as_array) {
         for item in content {
             if item.get("type").and_then(Value::as_str) == Some("text")
                 && let Some(part) = item.get("text").and_then(Value::as_str)
@@ -1986,11 +2004,7 @@ pub(crate) fn digest_parts(parts: &[&[u8]]) -> u64 {
 }
 
 fn artifact_id(turn: Option<u32>, path: &str) -> String {
-    format!(
-        "art-{}-{:016x}",
-        turn.unwrap_or(0),
-        digest(path.as_bytes())
-    )
+    format!("art-{}-{:016x}", turn.unwrap_or(0), digest(path.as_bytes()))
 }
 
 fn content_url(session_id: &str, artifact_id: &str) -> String {
@@ -2094,8 +2108,8 @@ mod tests {
             ..DshSurfaceFrames::default()
         };
         let items = ingest_dsh_open("session-fixture", &frames);
-        let chrome = section_of!(&items, SurfaceSectionKind::Chrome, Chrome)
-        .expect("chrome section");
+        let chrome =
+            section_of!(&items, SurfaceSectionKind::Chrome, Chrome).expect("chrome section");
         assert_eq!(chrome.surface, "tabs");
         assert_eq!(chrome.tabs.len(), 8);
         for kind in [
@@ -2112,11 +2126,11 @@ mod tests {
             );
         }
         let tree = section_of!(&items, SurfaceSectionKind::ProjectTree, ProjectTree)
-        .expect("project tree section");
+            .expect("project tree section");
         assert_eq!(tree.cwd.as_deref(), Some("/tmp/dsh-fixture-ws"));
         assert_eq!(tree.roots, vec!["/tmp/dsh-fixture-ws"]);
         let status = section_of!(&items, SurfaceSectionKind::SessionStatus, SessionStatus)
-        .expect("status section");
+            .expect("status section");
         assert_eq!(status.activity, "unknown");
         assert_eq!(status.cwd.as_deref(), Some("/tmp/dsh-fixture-ws"));
     }
@@ -2129,16 +2143,14 @@ mod tests {
                 "../tests/fixtures/surface/journal_todos_goal.json"
             ))),
         );
-        let todos = section_of!(&items, SurfaceSectionKind::Todos, Todos)
-        .expect("todos section");
+        let todos = section_of!(&items, SurfaceSectionKind::Todos, Todos).expect("todos section");
         // The second todo/write replaces the first list entirely.
         assert_eq!(todos.items.len(), 1);
         assert_eq!(todos.items[0].text, "Done");
         assert_eq!(todos.items[0].status, SurfaceTodoStatus::Completed);
         assert!(todos.full_replace);
 
-        let goal = section_of!(&items, SurfaceSectionKind::Goal, Goal)
-        .expect("goal section");
+        let goal = section_of!(&items, SurfaceSectionKind::Goal, Goal).expect("goal section");
         assert_eq!(
             goal.goal.as_ref().map(|goal| goal.objective.as_str()),
             Some("Land the fixture mapper")
@@ -2156,21 +2168,20 @@ mod tests {
                 "../tests/fixtures/surface/journal_model_context.json"
             ))),
         );
-        let model = section_of!(&items, SurfaceSectionKind::Model, Model)
-        .expect("model section");
+        let model = section_of!(&items, SurfaceSectionKind::Model, Model).expect("model section");
         assert_eq!(model.model.as_deref(), Some("fixture-model"));
         assert_eq!(model.provider.as_deref(), Some("fixture-provider"));
 
         let context = section_of!(&items, SurfaceSectionKind::ContextUsage, ContextUsage)
-        .expect("context section");
+            .expect("context section");
         assert_eq!(context.context_window, Some(1_000_000));
         assert_eq!(context.input_tokens, Some(1024));
         assert_eq!(context.output_tokens, Some(64));
         assert_eq!(context.cache_read_tokens, Some(256));
         assert_eq!(context.usage_source, "vendor");
 
-        let mcp = section_of!(&items, SurfaceSectionKind::McpServers, McpServers)
-        .expect("mcp section");
+        let mcp =
+            section_of!(&items, SurfaceSectionKind::McpServers, McpServers).expect("mcp section");
         assert_eq!(mcp.servers.len(), 1);
         assert_eq!(mcp.servers[0].name, "fixture-server");
         assert_eq!(mcp.servers[0].status, "connected");
@@ -2185,8 +2196,8 @@ mod tests {
                 "../tests/fixtures/surface/journal_terminal.json"
             ))),
         );
-        let terminal = section_of!(&items, SurfaceSectionKind::Terminal, Terminal)
-        .expect("terminal section");
+        let terminal =
+            section_of!(&items, SurfaceSectionKind::Terminal, Terminal).expect("terminal section");
         assert_eq!(terminal.recent_commands.len(), 2);
         let first = terminal
             .recent_commands
@@ -2220,7 +2231,7 @@ mod tests {
         )));
         let items = ingest_dsh_surface("session-fixture", &frames);
         let artifacts = section_of!(&items, SurfaceSectionKind::Artifacts, Artifacts)
-        .expect("artifacts section");
+            .expect("artifacts section");
         assert_eq!(artifacts.items.len(), 1);
         let item = &artifacts.items[0];
         assert_eq!(item.path, "/tmp/dsh-fixture-ws/report.md");
@@ -2256,15 +2267,13 @@ mod tests {
                 summary: value(include_str!(
                     "../tests/fixtures/surface/changes_summary.json"
                 )),
-                diffs: records(include_str!(
-                    "../tests/fixtures/surface/changes_diff.json"
-                )),
+                diffs: records(include_str!("../tests/fixtures/surface/changes_diff.json")),
             }),
             ..DshSurfaceFrames::default()
         };
         let items = ingest_dsh_surface("session-fixture", &frames);
         let artifacts = section_of!(&items, SurfaceSectionKind::Artifacts, Artifacts)
-        .expect("artifacts section");
+            .expect("artifacts section");
         assert_eq!(artifacts.items.len(), 2);
         assert_eq!(artifacts.total_additions, 4);
         assert_eq!(artifacts.total_deletions, 1);
@@ -2299,8 +2308,7 @@ mod tests {
                 "../tests/fixtures/surface/journal_plan.json"
             ))),
         );
-        let plan = section_of!(&items, SurfaceSectionKind::Plan, Plan)
-        .expect("plan section");
+        let plan = section_of!(&items, SurfaceSectionKind::Plan, Plan).expect("plan section");
         assert!(plan.active);
         assert!(!plan.pending);
 
@@ -2309,8 +2317,8 @@ mod tests {
             "../tests/fixtures/surface/session_list_item.json"
         )));
         let items = ingest_dsh_surface("session-fixture", &frames);
-        let plan = section_of!(&items, SurfaceSectionKind::Plan, Plan)
-        .expect("projection plan section");
+        let plan =
+            section_of!(&items, SurfaceSectionKind::Plan, Plan).expect("projection plan section");
         assert!(plan.active);
         assert!(plan.pending);
     }
@@ -2324,7 +2332,7 @@ mod tests {
         let items = ingest_dsh_surface("session-fixture", &frames);
 
         let context = section_of!(&items, SurfaceSectionKind::ContextUsage, ContextUsage)
-        .expect("context section");
+            .expect("context section");
         assert_eq!(context.context_window, Some(1_000_000));
         assert_eq!(context.used_tokens, Some(5200));
         assert_eq!(context.input_tokens, Some(4096));
@@ -2332,25 +2340,24 @@ mod tests {
         assert_eq!(context.cache_read_tokens, Some(2048));
         assert_eq!(context.breakdown.len(), 3);
 
-        let model = section_of!(&items, SurfaceSectionKind::Model, Model)
-        .expect("model section");
+        let model = section_of!(&items, SurfaceSectionKind::Model, Model).expect("model section");
         assert_eq!(model.model.as_deref(), Some("fixture-model"));
         assert_eq!(model.mode.as_deref(), Some("workspace-write"));
 
         let status = section_of!(&items, SurfaceSectionKind::SessionStatus, SessionStatus)
-        .expect("status section");
+            .expect("status section");
         assert_eq!(status.title.as_deref(), Some("Fixture session title"));
         assert_eq!(status.activity, "idle");
         assert!(!status.running);
         assert_eq!(status.cwd.as_deref(), Some("/tmp/dsh-fixture-ws"));
 
-        let todos = section_of!(&items, SurfaceSectionKind::Todos, Todos)
-        .expect("projection todos");
+        let todos =
+            section_of!(&items, SurfaceSectionKind::Todos, Todos).expect("projection todos");
         assert_eq!(todos.items.len(), 1);
         assert_eq!(todos.items[0].text, "Projection todo");
 
         let subagents = section_of!(&items, SurfaceSectionKind::Subagents, Subagents)
-        .expect("subagents section");
+            .expect("subagents section");
         assert_eq!(subagents.tasks.len(), 1);
         assert_eq!(subagents.tasks[0].id, "sub-fixture-1");
         assert_eq!(subagents.tasks[0].name.as_deref(), Some("Fixture child"));
@@ -2365,8 +2372,7 @@ mod tests {
             "../tests/fixtures/surface/account_balance.json"
         )));
         let items = ingest_dsh_surface("session-fixture", &frames);
-        let cost = section_of!(&items, SurfaceSectionKind::Cost, Cost)
-        .expect("cost section");
+        let cost = section_of!(&items, SurfaceSectionKind::Cost, Cost).expect("cost section");
         assert_eq!(cost.total_usd, None, "never synthesize USD");
         assert_eq!(cost.currency, None);
         assert_eq!(cost.estimated, None);
@@ -2387,8 +2393,8 @@ mod tests {
                 "../tests/fixtures/surface/header_mcp.json"
             ))),
         );
-        let mcp = section_of!(&items, SurfaceSectionKind::McpServers, McpServers)
-        .expect("mcp section");
+        let mcp =
+            section_of!(&items, SurfaceSectionKind::McpServers, McpServers).expect("mcp section");
         assert_eq!(mcp.servers.len(), 2);
         let stdio = mcp
             .servers
@@ -2416,13 +2422,13 @@ mod tests {
             ))),
         );
         let documents = section_of!(&items, SurfaceSectionKind::Documents, Documents)
-        .expect("documents section");
+            .expect("documents section");
         assert_eq!(documents.items.len(), 1);
         assert_eq!(documents.items[0].title, "Fixture deliverable");
         assert_eq!(documents.items[0].kind, "file");
         assert_eq!(documents.items[0].path.as_deref(), Some("report.md"));
-        let preview = section_of!(&items, SurfaceSectionKind::Preview, Preview)
-        .expect("preview section");
+        let preview =
+            section_of!(&items, SurfaceSectionKind::Preview, Preview).expect("preview section");
         assert_eq!(preview.kind, "document");
         assert_eq!(preview.path.as_deref(), Some("report.md"));
         assert_eq!(preview.status, "available");
@@ -2436,8 +2442,8 @@ mod tests {
                 "../tests/fixtures/surface/images_attachment.json"
             ))),
         );
-        let images = section_of!(&items, SurfaceSectionKind::Images, Images)
-        .expect("images section");
+        let images =
+            section_of!(&items, SurfaceSectionKind::Images, Images).expect("images section");
         assert_eq!(images.items.len(), 1);
         let image = &images.items[0];
         assert_eq!(image.id, "img-att-fixture-1");
@@ -2462,14 +2468,16 @@ mod tests {
             "../tests/fixtures/surface/worktree_forge.json"
         )));
         let items = ingest_dsh_surface("session-fixture", &frames);
-        let git = section_of!(&items, SurfaceSectionKind::Git, Git)
-        .expect("git section");
+        let git = section_of!(&items, SurfaceSectionKind::Git, Git).expect("git section");
         assert!(git.is_repo);
         assert_eq!(git.worktree.as_deref(), Some("/tmp/dsh-fixture-wt"));
         assert_eq!(git.branch.as_deref(), Some("dsh-fixture1234"));
-        assert_eq!(git.derived_from, None, "vendor forge data is not host-derived");
+        assert_eq!(
+            git.derived_from, None,
+            "vendor forge data is not host-derived"
+        );
         let tree = section_of!(&items, SurfaceSectionKind::ProjectTree, ProjectTree)
-        .expect("project tree");
+            .expect("project tree");
         assert_eq!(tree.cwd.as_deref(), Some("/tmp/dsh-fixture-wt"));
         assert_eq!(tree.worktree.as_deref(), Some("/tmp/dsh-fixture-wt"));
     }
@@ -2491,8 +2499,7 @@ mod tests {
             ..DshSurfaceFrames::default()
         };
         let items = ingest_dsh_surface("session-fixture", &frames);
-        let emitted = section_of!(&items, SurfaceSectionKind::Git, Git)
-        .expect("git section");
+        let emitted = section_of!(&items, SurfaceSectionKind::Git, Git).expect("git section");
         assert_eq!(emitted, &git);
         assert_eq!(
             emitted.derived_from.as_deref(),
@@ -2509,7 +2516,7 @@ mod tests {
             ))),
         );
         let status = section_of!(&items, SurfaceSectionKind::SessionStatus, SessionStatus)
-        .expect("status section");
+            .expect("status section");
         assert_eq!(status.title.as_deref(), Some("Fixture session title"));
         assert_eq!(status.activity, "idle");
         let turn = status.turn.as_ref().expect("turn ref");
@@ -2593,9 +2600,13 @@ mod tests {
             value(r#"{"type":"event"}"#),
             value(r#"{"type":"event","event":null}"#),
             value(r#"{"type":"event","event":{"type":""}}"#),
-            value(r#"{"type":"event","event":{"type":"todo/write","data":{"todos":"not-an-array"}}}"#),
+            value(
+                r#"{"type":"event","event":{"type":"todo/write","data":{"todos":"not-an-array"}}}"#,
+            ),
             value(r#"{"type":"event","event":{"type":"tool/result","data":{"message":{}}}}"#),
-            value(r#"{"type":"event","event":{"type":"tool/call","data":{"callId":"c","name":"bash","arguments":"not json"}}}"#),
+            value(
+                r#"{"type":"event","event":{"type":"tool/call","data":{"callId":"c","name":"bash","arguments":"not json"}}}"#,
+            ),
             value(r#"{"type":"event","event":{"type":"goal/change","data":{}}}"#),
             value(r#"{"type":"event","event":{"type":"assistant/message","data":{"usage":[]}}}"#),
             value(r#"{"type":"waterfall","event":"todo/write"}"#),
@@ -2630,8 +2641,7 @@ mod tests {
             .map(|event| event.kind.kind())
             .collect();
         assert_eq!(kinds, vec![SurfaceSectionKind::Todos]);
-        let todos = section_of!(&items, SurfaceSectionKind::Todos, Todos)
-        .expect("todos section");
+        let todos = section_of!(&items, SurfaceSectionKind::Todos, Todos).expect("todos section");
         assert_eq!(todos.items.len(), 1);
         assert_eq!(todos.items[0].text, "Mux todo");
     }

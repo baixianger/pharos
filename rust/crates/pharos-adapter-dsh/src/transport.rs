@@ -261,11 +261,7 @@ impl DshHttpTransport {
     ///
     /// The `workspace/changes` journal event only carries the turn number; the
     /// changed-file summary lives on this plain HTTP route.
-    pub fn changes_summary(
-        &mut self,
-        session_id: &str,
-        seq: i64,
-    ) -> Result<Value, AdapterError> {
+    pub fn changes_summary(&mut self, session_id: &str, seq: i64) -> Result<Value, AdapterError> {
         self.side_route(&format!(
             "/api/changes.summary?sessionId={session_id}&seq={seq}"
         ))
@@ -302,9 +298,9 @@ impl DshHttpTransport {
                     response.status()
                 )));
             }
-            response
-                .json()
-                .map_err(|error| AdapterError::new(format!("dsh side route {path} decode: {error}")))
+            response.json().map_err(|error| {
+                AdapterError::new(format!("dsh side route {path} decode: {error}"))
+            })
         })
     }
 

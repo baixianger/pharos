@@ -17,9 +17,7 @@
 
 use crate::resolve::resolve_agent_executable;
 use crate::surface_ingest::CursorSurfaceMapper;
-use pharos_api::{
-    AdapterManifest, NativeQuestionRequest, SurfaceAdapterKind, SurfaceIngestItem,
-};
+use pharos_api::{AdapterManifest, NativeQuestionRequest, SurfaceAdapterKind, SurfaceIngestItem};
 use pharos_codex_adapter::{
     AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
     StartedSession, StartedTurn, TurnOutcome, TurnStatus,

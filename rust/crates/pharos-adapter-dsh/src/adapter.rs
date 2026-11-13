@@ -444,10 +444,7 @@ impl DshSessionAdapter {
         let root = Path::new(workspace);
         let tree = pharos_surface_probe::project_tree_section(root);
         let git = pharos_surface_probe::git_section(root);
-        let cache = self
-            .surface_cache
-            .entry(session_id.to_owned())
-            .or_default();
+        let cache = self.surface_cache.entry(session_id.to_owned()).or_default();
         cache.workspace = Some(workspace.to_owned());
         cache.tree = Some(tree);
         cache.git = git;
@@ -467,9 +464,7 @@ impl DshSessionAdapter {
                 .get(session_id)
                 .and_then(|cache| cache.last_changes_seq)
                 .is_none_or(|last| seq > last);
-            if fetch
-                && let Ok(summary) = self.transport.changes_summary(vendor_session, seq)
-            {
+            if fetch && let Ok(summary) = self.transport.changes_summary(vendor_session, seq) {
                 let file_count = summary
                     .get("files")
                     .and_then(Value::as_array)
@@ -481,10 +476,7 @@ impl DshSessionAdapter {
                         diffs.push(diff);
                     }
                 }
-                let cache = self
-                    .surface_cache
-                    .entry(session_id.to_owned())
-                    .or_default();
+                let cache = self.surface_cache.entry(session_id.to_owned()).or_default();
                 cache.changes = Some(DshChanges {
                     turn,
                     summary,
@@ -950,7 +942,11 @@ fn surface_item_digest(item: &SurfaceIngestItem) -> u64 {
         } => {
             // `content: None` (diff-only) and `Some(empty)` are different storage
             // outcomes, so the dedupe key includes an explicit presence marker.
-            let present: &[u8] = if artifact.content.is_some() { b"1" } else { b"0" };
+            let present: &[u8] = if artifact.content.is_some() {
+                b"1"
+            } else {
+                b"0"
+            };
             let content: &[u8] = artifact.content.as_deref().unwrap_or_default();
             surface_ingest::digest_parts(&[
                 session_id.as_bytes(),
@@ -1173,7 +1169,9 @@ mod tests {
         for section in pharos_protocol::session_surface::SurfaceSectionKind::all() {
             let expected = format!("surface:{}", section.as_str());
             assert!(
-                capabilities.iter().any(|capability| capability == &expected),
+                capabilities
+                    .iter()
+                    .any(|capability| capability == &expected),
                 "missing {expected}"
             );
         }

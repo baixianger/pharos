@@ -105,24 +105,32 @@ pub async fn get_surface(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let requested = parse_sections_query(query.sections.as_deref())?;
-    let Some(mut surface) = state.surfaces.snapshot(&session_id).map_err(ApiError::from)? else {
+    let Some(mut surface) = state
+        .surfaces
+        .snapshot(&session_id)
+        .map_err(ApiError::from)?
+    else {
         return Err(ApiError::surface_not_found(&session_id));
     };
     let etag = etag_for(surface.revision);
     if if_none_match_matches(&headers, surface.revision, &etag) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
-        response
-            .headers_mut()
-            .insert(ETAG, etag.parse::<HeaderValue>().unwrap_or_else(|_| fallback_etag()));
+        response.headers_mut().insert(
+            ETAG,
+            etag.parse::<HeaderValue>()
+                .unwrap_or_else(|_| fallback_etag()),
+        );
         return Ok(response);
     }
     if let Some(requested) = requested {
         retain_requested_sections(&mut surface.sections, &requested);
     }
     let mut response = Json(surface).into_response();
-    response
-        .headers_mut()
-        .insert(ETAG, etag.parse::<HeaderValue>().unwrap_or_else(|_| fallback_etag()));
+    response.headers_mut().insert(
+        ETAG,
+        etag.parse::<HeaderValue>()
+            .unwrap_or_else(|_| fallback_etag()),
+    );
     Ok(response)
 }
 
@@ -246,9 +254,7 @@ pub async fn surface_stream_ws(
     Query(query): Query<SurfaceStreamQuery>,
 ) -> ApiResult<Response> {
     let since_revision = parse_u64_param(query.since_revision.as_deref(), "sinceRevision")?;
-    Ok(ws.on_upgrade(move |socket| {
-        surface_stream_loop(socket, state, session_id, since_revision)
-    }))
+    Ok(ws.on_upgrade(move |socket| surface_stream_loop(socket, state, session_id, since_revision)))
 }
 
 async fn surface_stream_loop(
@@ -359,12 +365,7 @@ pub async fn terminal_ws(
     ws.on_upgrade(move |socket| terminal_loop(socket, state, session_id, stream_id))
 }
 
-async fn terminal_loop(
-    socket: WebSocket,
-    state: AppState,
-    session_id: String,
-    stream_id: String,
-) {
+async fn terminal_loop(socket: WebSocket, state: AppState, session_id: String, stream_id: String) {
     let (mut sink, mut stream) = socket.split();
     let snapshot = match state.surfaces.snapshot(&session_id) {
         Ok(Some(snapshot)) => snapshot,
@@ -404,11 +405,12 @@ async fn terminal_loop(
         },
         None => None,
     };
-    let listed_in_section = snapshot
-        .sections
-        .terminal
-        .as_ref()
-        .is_some_and(|terminal| terminal.sessions.iter().any(|session| session.id == stream_id));
+    let listed_in_section = snapshot.sections.terminal.as_ref().is_some_and(|terminal| {
+        terminal
+            .sessions
+            .iter()
+            .any(|session| session.id == stream_id)
+    });
     if stored.is_none() && !listed_in_section {
         send_terminal_error(
             &mut sink,
@@ -703,7 +705,10 @@ fn fallback_etag() -> HeaderValue {
 }
 
 fn if_none_match_matches(headers: &HeaderMap, revision: u64, etag: &str) -> bool {
-    let Some(raw) = headers.get(IF_NONE_MATCH).and_then(|value| value.to_str().ok()) else {
+    let Some(raw) = headers
+        .get(IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+    else {
         return false;
     };
     let bare = revision.to_string();
@@ -770,7 +775,10 @@ mod tests {
             section_kind_by_name("projectTree"),
             Some(SurfaceSectionKind::ProjectTree)
         );
-        assert_eq!(section_kind_by_name("sessionStatus"), Some(SurfaceSectionKind::SessionStatus));
+        assert_eq!(
+            section_kind_by_name("sessionStatus"),
+            Some(SurfaceSectionKind::SessionStatus)
+        );
         assert_eq!(section_kind_by_name("notASection"), None);
     }
 
@@ -778,7 +786,9 @@ mod tests {
     fn sections_query_is_all_by_default_and_rejects_unknown_names() {
         assert!(parse_sections_query(None).unwrap().is_none());
         assert!(parse_sections_query(Some("  ")).unwrap().is_none());
-        let parsed = parse_sections_query(Some("terminal, plan")).unwrap().unwrap();
+        let parsed = parse_sections_query(Some("terminal, plan"))
+            .unwrap()
+            .unwrap();
         assert_eq!(parsed.len(), 2);
         assert!(parsed.contains(&SurfaceSectionKind::Terminal));
         assert!(parsed.contains(&SurfaceSectionKind::Plan));

@@ -9,9 +9,7 @@ use crate::session::{
 };
 use crate::surface_ingest::AgySurfaceMapper;
 use crate::transport::{AcpSpawnOptions, AcpTransport};
-use pharos_api::{
-    AdapterManifest, NativeQuestionRequest, SurfaceAdapterKind, SurfaceIngestItem,
-};
+use pharos_api::{AdapterManifest, NativeQuestionRequest, SurfaceAdapterKind, SurfaceIngestItem};
 use pharos_protocol::AdapterKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -372,8 +370,8 @@ impl SessionAdapter for AgySessionAdapter {
         self.absorb_notifications();
         self.map_surface_frames();
         if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
-            let mut items = mapper
-                .ingest_turn_outcome(&outcome.raw_status, outcome.vendor_error.as_deref());
+            let mut items =
+                mapper.ingest_turn_outcome(&outcome.raw_status, outcome.vendor_error.as_deref());
             self.surface_ingest.append(&mut items);
         }
         Ok(outcome)

@@ -117,7 +117,10 @@ fn is_usd_currency(currency: &str) -> bool {
 
 /// First `max_chars` characters of captured text (char-boundary safe).
 fn preview_chars(bytes: &[u8], max_chars: usize) -> String {
-    String::from_utf8_lossy(bytes).chars().take(max_chars).collect()
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 /// One mapped section payload wrapped as an ingest event.
@@ -546,11 +549,8 @@ impl CursorSurfaceMapper {
                     return;
                 };
                 let id = stable_id("cmd-", tool_call_id);
-                let status = command_status(
-                    update
-                        .get("status")
-                        .and_then(serde_json::Value::as_str),
-                );
+                let status =
+                    command_status(update.get("status").and_then(serde_json::Value::as_str));
                 let cwd = update
                     .pointer("/rawInput/workingDirectory")
                     .and_then(serde_json::Value::as_str)
@@ -592,11 +592,7 @@ impl CursorSurfaceMapper {
             .and_then(serde_json::Value::as_str)
             .filter(|id| !id.is_empty())
             .map(str::to_string);
-        let status = command_status(
-            update
-                .get("status")
-                .and_then(serde_json::Value::as_str),
-        );
+        let status = command_status(update.get("status").and_then(serde_json::Value::as_str));
 
         // A subagent started earlier: refresh its status.
         if let Some(tool_call_id) = tool_call_id.as_deref()
@@ -614,9 +610,7 @@ impl CursorSurfaceMapper {
 
         let mut terminal_touched = false;
         if let Some(raw_output) = update.get("rawOutput") {
-            let command_id = tool_call_id
-                .as_deref()
-                .map(|id| stable_id("cmd-", id));
+            let command_id = tool_call_id.as_deref().map(|id| stable_id("cmd-", id));
             if let Some(command_id) = command_id
                 && let Some(index) = self
                     .commands
@@ -643,8 +637,7 @@ impl CursorSurfaceMapper {
                     self.captured_outputs.insert(command_id.clone(), ());
                     if let Some(command) = self.commands.get_mut(index) {
                         command.output_bytes = combined.len() as u64;
-                        command.output_preview =
-                            preview_chars(&combined, MAX_OUTPUT_PREVIEW_CHARS);
+                        command.output_preview = preview_chars(&combined, MAX_OUTPUT_PREVIEW_CHARS);
                     }
                     items.push(SurfaceIngestItem::CommandOutput {
                         session_id: self.session_id.clone(),
@@ -759,12 +752,8 @@ impl CursorSurfaceMapper {
     }
 
     fn on_usage(&mut self, update: &serde_json::Value, items: &mut Vec<SurfaceIngestItem>) {
-        let used = update
-            .get("used")
-            .and_then(serde_json::Value::as_u64);
-        let size = update
-            .get("size")
-            .and_then(serde_json::Value::as_u64);
+        let used = update.get("used").and_then(serde_json::Value::as_u64);
+        let size = update.get("size").and_then(serde_json::Value::as_u64);
         if used.is_some() || size.is_some() {
             let usage = ContextUsageSection {
                 context_window: size,
@@ -782,12 +771,8 @@ impl CursorSurfaceMapper {
         let Some(cost) = update.get("cost").filter(|cost| !cost.is_null()) else {
             return;
         };
-        let amount = cost
-            .get("amount")
-            .and_then(serde_json::Value::as_f64);
-        let currency = cost
-            .get("currency")
-            .and_then(serde_json::Value::as_str);
+        let amount = cost.get("amount").and_then(serde_json::Value::as_f64);
+        let currency = cost.get("currency").and_then(serde_json::Value::as_str);
         if let (Some(amount), Some(currency)) = (amount, currency)
             && is_usd_currency(currency)
         {
@@ -938,13 +923,7 @@ impl CursorSurfaceMapper {
         touched
     }
 
-    fn upsert_command(
-        &mut self,
-        id: String,
-        command: String,
-        cwd: Option<String>,
-        status: String,
-    ) {
+    fn upsert_command(&mut self, id: String, command: String, cwd: Option<String>, status: String) {
         if let Some(existing) = self.commands.iter_mut().find(|item| item.id == id) {
             existing.command = command;
             existing.cwd = cwd;
@@ -967,12 +946,7 @@ impl CursorSurfaceMapper {
     }
 
     fn upsert_artifact(&mut self, id: String, path: String, change: String, has_diff: bool) {
-        if let Some(existing) = self
-            .artifacts
-            .items
-            .iter_mut()
-            .find(|item| item.id == id)
-        {
+        if let Some(existing) = self.artifacts.items.iter_mut().find(|item| item.id == id) {
             existing.change = change;
             existing.has_diff |= has_diff;
             return;
@@ -1034,10 +1008,7 @@ impl CursorSurfaceMapper {
 /// cursor-acp-surfaces.md` §2) but no live frame was captured, so this requires
 /// an explicit subagent-shaped input: a `subagent_type`/`agent`/`role` field plus
 /// a task-ish title. Anything else is not emitted (no guessed subagent list).
-fn subagent_from_tool_call(
-    update: &serde_json::Value,
-    tool_call_id: &str,
-) -> Option<SubagentTask> {
+fn subagent_from_tool_call(update: &serde_json::Value, tool_call_id: &str) -> Option<SubagentTask> {
     let title = update
         .get("title")
         .and_then(serde_json::Value::as_str)
@@ -1056,15 +1027,12 @@ fn subagent_from_tool_call(
         .or_else(|| input.get("name"))
         .and_then(serde_json::Value::as_str)
         .filter(|description| !description.is_empty());
-    let task_shaped = lower.contains("task") || lower.contains("subagent") || lower.contains("agent");
+    let task_shaped =
+        lower.contains("task") || lower.contains("subagent") || lower.contains("agent");
     if role.is_none() || !task_shaped {
         return None;
     }
-    let status = subagent_status(
-        update
-            .get("status")
-            .and_then(serde_json::Value::as_str),
-    );
+    let status = subagent_status(update.get("status").and_then(serde_json::Value::as_str));
     Some(SubagentTask {
         id: stable_id("sub-", tool_call_id),
         name: description.map(str::to_string),
@@ -1132,7 +1100,8 @@ mod tests {
 
     fn replay() -> (Vec<serde_json::Value>, Vec<SurfaceIngestItem>) {
         let frames = fixture_frames();
-        let items = ingest_cursor_acp_events("sess-cursor-acp-fake", Some("/home/user/project"), &frames);
+        let items =
+            ingest_cursor_acp_events("sess-cursor-acp-fake", Some("/home/user/project"), &frames);
         (frames, items)
     }
 
@@ -1210,11 +1179,9 @@ mod tests {
         let output_chunks: Vec<&Vec<u8>> = items
             .iter()
             .filter_map(|item| match item {
-                SurfaceIngestItem::CommandOutput { command_id, chunk, .. }
-                    if command_id == &command.id =>
-                {
-                    Some(chunk)
-                }
+                SurfaceIngestItem::CommandOutput {
+                    command_id, chunk, ..
+                } if command_id == &command.id => Some(chunk),
                 _ => None,
             })
             .collect();
@@ -1263,12 +1230,13 @@ mod tests {
         assert!(blob.content.is_none());
         let diff = blob.diff.as_deref().expect("rendered diff");
         assert!(
-            diff.starts_with(
-                "--- /dev/null\n+++ /home/user/project/hello.txt\n@@ -0,0 +1,2 @@\n"
-            ),
+            diff.starts_with("--- /dev/null\n+++ /home/user/project/hello.txt\n@@ -0,0 +1,2 @@\n"),
             "unexpected rendered diff: {diff:?}"
         );
-        assert!(diff.contains("+hi"), "rendered diff misses captured new text");
+        assert!(
+            diff.contains("+hi"),
+            "rendered diff misses captured new text"
+        );
         // Honesty: no ACP artifact blob in the whole replay invents content bytes.
         assert!(items.iter().all(|item| match item {
             SurfaceIngestItem::Artifact { artifact, .. } => artifact.content.is_none(),
@@ -1307,7 +1275,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(titles.first().cloned().flatten().as_deref(), Some("File Status Pwd"));
+        assert_eq!(
+            titles.first().cloned().flatten().as_deref(),
+            Some("File Status Pwd")
+        );
         let status = last_status(&items);
         // Full replace keeps the earlier title when the stopReason frame arrives.
         assert_eq!(status.title.as_deref(), Some("File Status Pwd"));
@@ -1330,7 +1301,12 @@ mod tests {
                 assert_eq!(section.servers[0].transport, "stdio");
                 assert_eq!(section.servers[1].transport, "http");
                 // Client-supplied config is never claimed as connected.
-                assert!(section.servers.iter().all(|server| server.status == "pending"));
+                assert!(
+                    section
+                        .servers
+                        .iter()
+                        .all(|server| server.status == "pending")
+                );
             }
             _ => panic!("no mcp section emitted"),
         }
@@ -1377,11 +1353,8 @@ mod tests {
                 "kind": "read", "rawInput": {"path": "/home/user/project/read.txt"}
             }}
         }));
-        let items = ingest_cursor_acp_events(
-            "sess-cursor-acp-fake",
-            Some("/home/user/project"),
-            &frames,
-        );
+        let items =
+            ingest_cursor_acp_events("sess-cursor-acp-fake", Some("/home/user/project"), &frames);
         for kind in kinds(&items) {
             assert!(
                 surface_capability(SurfaceAdapterKind::CursorAcp, kind).is_visible(),
@@ -1468,7 +1441,9 @@ mod tests {
             "sessionUpdate": "current_mode_update", "currentModeId": "plan"
         }));
         match last_section(&mode, SurfaceSectionKind::Model) {
-            Some(SurfaceSectionEvent::Model(model)) => assert_eq!(model.mode.as_deref(), Some("plan")),
+            Some(SurfaceSectionEvent::Model(model)) => {
+                assert_eq!(model.mode.as_deref(), Some("plan"))
+            }
             _ => panic!("no model emitted"),
         }
     }
@@ -1552,12 +1527,12 @@ mod tests {
                         }
                         _ => None,
                     },
-                    SurfaceIngestItem::CommandOutput { command_id, chunk, .. } => {
-                        Some({
+                    SurfaceIngestItem::CommandOutput {
+                        command_id, chunk, ..
+                    } => Some({
                         let len = chunk.len();
                         format!("{command_id}:{len}")
-                    })
-                    }
+                    }),
                     _ => None,
                 })
                 .collect()

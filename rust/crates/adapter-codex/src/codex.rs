@@ -7,8 +7,8 @@ use crate::session::{
     InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn,
     TurnOutcome, TurnStatus,
 };
-use crate::transport::{AppServerTransport, CodexTransport, DaemonProxyAppServer, StdioAppServer};
 use crate::surface_ingest::CodexSurfaceAccumulator;
+use crate::transport::{AppServerTransport, CodexTransport, DaemonProxyAppServer, StdioAppServer};
 use pharos_api::{AdapterManifest, SurfaceAdapterKind, SurfaceIngestItem};
 use pharos_protocol::AdapterKind;
 use pharos_protocol::session_surface::{SurfaceEvent, SurfaceSectionEvent};
@@ -250,11 +250,7 @@ impl CodexSessionAdapter {
             let thread_id = frame
                 .pointer("/params/threadId")
                 .and_then(Value::as_str)
-                .or_else(|| {
-                    frame
-                        .pointer("/params/thread/id")
-                        .and_then(Value::as_str)
-                });
+                .or_else(|| frame.pointer("/params/thread/id").and_then(Value::as_str));
             let session_id = match thread_id {
                 Some(thread_id) => thread_to_session
                     .get(thread_id)
@@ -315,9 +311,7 @@ impl CodexSessionAdapter {
         let vendor_git = thread
             .get("gitInfo")
             .is_some_and(|git_info| !git_info.is_null());
-        if !vendor_git
-            && let Some(section) = pharos_surface_probe::git_section(Path::new(&cwd))
-        {
+        if !vendor_git && let Some(section) = pharos_surface_probe::git_section(Path::new(&cwd)) {
             self.push_surface_item(SurfaceIngestItem::Event(SurfaceEvent::new(
                 session_id,
                 SurfaceSectionEvent::Git(section),
@@ -451,9 +445,9 @@ impl SessionAdapter for CodexSessionAdapter {
                     "turn.interrupt".into(),
                 ];
                 // Visible right-panel sections only (REPORT §8; capability honesty).
-                capabilities.extend(
-                    pharos_api::surface_manifest_capabilities(SurfaceAdapterKind::Codex),
-                );
+                capabilities.extend(pharos_api::surface_manifest_capabilities(
+                    SurfaceAdapterKind::Codex,
+                ));
                 capabilities
             },
         }
@@ -949,13 +943,25 @@ mod tests {
             "surface:documents",
             "surface:preview",
         ] {
-            assert!(!manifest.capabilities.contains(&hidden.to_string()), "{hidden}");
+            assert!(
+                !manifest.capabilities.contains(&hidden.to_string()),
+                "{hidden}"
+            );
         }
         // Existing capabilities stay untouched (additive manifest extension only).
         assert!(manifest.capabilities.contains(&"message.send".to_string()));
-        assert!(manifest.capabilities.contains(&"turn.interrupt".to_string()));
+        assert!(
+            manifest
+                .capabilities
+                .contains(&"turn.interrupt".to_string())
+        );
         // Contracts the mapper never emits are also never advertised.
-        for hidden in ["surface:todos", "surface:chrome", "surface:documents", "surface:preview"] {
+        for hidden in [
+            "surface:todos",
+            "surface:chrome",
+            "surface:documents",
+            "surface:preview",
+        ] {
             assert!(
                 !pharos_api::surface_manifest_capabilities(SurfaceAdapterKind::Codex)
                     .contains(&hidden.to_string()),

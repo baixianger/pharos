@@ -53,9 +53,8 @@ const WS_TIMEOUT: Duration = Duration::from_secs(5);
 type WsMessage = tokio_tungstenite::tungstenite::Message;
 type WsError = tokio_tungstenite::tungstenite::Error;
 /// Concrete client stream returned by `connect_async` (plain `ws://`, no TLS).
-type WsClient = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type WsClient =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 const TERMINAL_BYTES: &[u8] = b"hello terminal";
 const COMMAND_BYTES: &[u8] = b"line one\nline two\n";
@@ -81,8 +80,11 @@ fn fixture() -> Fixture {
     std::fs::create_dir_all(project.join("sub").join("nested")).expect("create project tree");
     std::fs::write(project.join("alpha.txt"), b"alpha").expect("alpha");
     std::fs::write(project.join("sub").join("beta.txt"), b"beta").expect("beta");
-    std::fs::write(project.join("sub").join("nested").join("gamma.txt"), b"gamma")
-        .expect("gamma");
+    std::fs::write(
+        project.join("sub").join("nested").join("gamma.txt"),
+        b"gamma",
+    )
+    .expect("gamma");
 
     let store = SurfaceStore::open(dir.path()).expect("surface store");
     let hub = Arc::new(SurfaceHub::with_store(store));
@@ -202,9 +204,7 @@ fn seed_sections(hub: &SurfaceHub, project: &Path) {
                 id: IMAGE.to_string(),
                 mime: "image/png".to_string(),
                 source: "generated".to_string(),
-                content_url: format!(
-                    "/api/v1/sessions/{TEST_SESSION}/surface/images/{IMAGE}"
-                ),
+                content_url: format!("/api/v1/sessions/{TEST_SESSION}/surface/images/{IMAGE}"),
                 ..ImageItem::default()
             }],
             ..ImagesSection::default()
@@ -426,8 +426,7 @@ async fn snapshot_shape_etag_304_and_section_filter() {
     assert!(bytes.is_empty());
 
     // `?sections=` filters payloads only; capabilities stay complete.
-    let (status, _headers, bytes) =
-        get_full(app, &format!("{uri}?sections=terminal"), &[]).await;
+    let (status, _headers, bytes) = get_full(app, &format!("{uri}?sections=terminal"), &[]).await;
     assert_eq!(status, StatusCode::OK);
     let filtered: Value = serde_json::from_slice(&bytes).expect("filtered json");
     assert!(filtered["sections"]["terminal"].is_object());
@@ -448,11 +447,7 @@ async fn snapshot_shape_etag_304_and_section_filter() {
     assert_eq!(body["contractsVersion"], "0.1.0");
 
     // Unknown session -> 404 surfaceNotFound, never a fabricated empty surface.
-    let (status, body) = get_json(
-        app,
-        "/api/v1/sessions/ghost/surface",
-    )
-    .await;
+    let (status, body) = get_json(app, "/api/v1/sessions/ghost/surface").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"]["code"], "surfaceNotFound");
     assert_eq!(body["contractsVersion"], "0.1.0");
@@ -521,10 +516,7 @@ async fn tree_page_entries_depth_escape_and_truncation() {
     let fixture = fixture();
     let app = &fixture.app;
     let canonical_project = std::fs::canonicalize(&fixture.project).expect("canonical project");
-    let query = format!(
-        "?path={}",
-        canonical_project.display()
-    );
+    let query = format!("?path={}", canonical_project.display());
 
     let (status, body) = get_json(app, &surface_uri(&format!("/tree{query}"))).await;
     assert_eq!(status, StatusCode::OK);
@@ -546,11 +538,7 @@ async fn tree_page_entries_depth_escape_and_truncation() {
     );
 
     // Depth 2 includes one nested level (nested dir + beta.txt).
-    let (status, body) = get_json(
-        app,
-        &surface_uri(&format!("/tree{query}&depth=2")),
-    )
-    .await;
+    let (status, body) = get_json(app, &surface_uri(&format!("/tree{query}&depth=2"))).await;
     assert_eq!(status, StatusCode::OK);
     let entries = body["entries"].as_array().expect("entries");
     let names: Vec<&str> = entries
@@ -560,11 +548,7 @@ async fn tree_page_entries_depth_escape_and_truncation() {
     assert_eq!(names, vec!["sub", "nested", "beta.txt", "alpha.txt"]);
 
     // Depth 0 clamps up to the default (1).
-    let (status, body) = get_json(
-        app,
-        &surface_uri(&format!("/tree{query}&depth=0")),
-    )
-    .await;
+    let (status, body) = get_json(app, &surface_uri(&format!("/tree{query}&depth=0"))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["entries"].as_array().expect("entries").len(), 2);
 
@@ -664,11 +648,7 @@ async fn content_content_diff_headers_and_errors() {
             },
         )
         .expect("big artifact content");
-    let (status, body) = get_json(
-        app,
-        &surface_uri(&format!("/content/{big_artifact}")),
-    )
-    .await;
+    let (status, body) = get_json(app, &surface_uri(&format!("/content/{big_artifact}"))).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body["error"]["code"], "contentTooLarge");
 }
@@ -739,7 +719,12 @@ async fn command_output_paging_offsets_and_lossy() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["lossy"], true);
     assert_eq!(body["returnedBytes"], 2);
-    assert!(body["content"].as_str().expect("content").contains('\u{fffd}'));
+    assert!(
+        body["content"]
+            .as_str()
+            .expect("content")
+            .contains('\u{fffd}')
+    );
 
     // Malformed page params -> 400 invalidRequest (frozen envelope).
     let (status, body) = get_json(app, &format!("{uri}?offset=abc")).await;
@@ -747,11 +732,7 @@ async fn command_output_paging_offsets_and_lossy() {
     assert_eq!(body["error"]["code"], "invalidRequest");
 
     // Unknown command -> surfaceNotFound.
-    let (status, body) = get_json(
-        app,
-        &surface_uri("/commands/missing/output"),
-    )
-    .await;
+    let (status, body) = get_json(app, &surface_uri("/commands/missing/output")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"]["code"], "surfaceNotFound");
 }
@@ -1005,9 +986,11 @@ async fn terminal_ws_attach_replay_live_and_control_unsupported() {
     {
         use futures_util::SinkExt;
         use tokio_tungstenite::tungstenite::Message;
-        ws.send(Message::text(r#"{"action":"input","data":"ls\r"}"#.to_string()))
-            .await
-            .expect("send input");
+        ws.send(Message::text(
+            r#"{"action":"input","data":"ls\r"}"#.to_string(),
+        ))
+        .await
+        .expect("send input");
     }
     let control = next_json(&mut ws).await;
     assert_eq!(control["eventType"], "terminal.controlUnsupported");
@@ -1025,9 +1008,11 @@ async fn terminal_ws_attach_replay_live_and_control_unsupported() {
     {
         use futures_util::SinkExt;
         use tokio_tungstenite::tungstenite::Message;
-        ws.send(Message::text(r#"{"action":"resize","cols":80,"rows":24}"#.to_string()))
-            .await
-            .expect("send resize");
+        ws.send(Message::text(
+            r#"{"action":"resize","cols":80,"rows":24}"#.to_string(),
+        ))
+        .await
+        .expect("send resize");
     }
     let control = next_json(&mut ws).await;
     assert_eq!(control["eventType"], "terminal.controlUnsupported");

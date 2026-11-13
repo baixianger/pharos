@@ -98,12 +98,9 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     for index in 16..64 {
         let previous_15 = schedule[index - 15];
         let previous_2 = schedule[index - 2];
-        let sigma0 = previous_15.rotate_right(7)
-            ^ previous_15.rotate_right(18)
-            ^ (previous_15 >> 3);
-        let sigma1 = previous_2.rotate_right(17)
-            ^ previous_2.rotate_right(19)
-            ^ (previous_2 >> 10);
+        let sigma0 =
+            previous_15.rotate_right(7) ^ previous_15.rotate_right(18) ^ (previous_15 >> 3);
+        let sigma1 = previous_2.rotate_right(17) ^ previous_2.rotate_right(19) ^ (previous_2 >> 10);
         schedule[index] = schedule[index - 16]
             .wrapping_add(sigma0)
             .wrapping_add(schedule[index - 7])

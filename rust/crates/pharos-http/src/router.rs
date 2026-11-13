@@ -775,8 +775,14 @@ mod tests {
             ("/api/v1/sessions/{sessionId}/surface", "get"),
             ("/api/v1/sessions/{sessionId}/surface/{section}", "get"),
             ("/api/v1/sessions/{sessionId}/surface/tree", "get"),
-            ("/api/v1/sessions/{sessionId}/surface/content/{artifactId}", "get"),
-            ("/api/v1/sessions/{sessionId}/surface/images/{imageId}", "get"),
+            (
+                "/api/v1/sessions/{sessionId}/surface/content/{artifactId}",
+                "get",
+            ),
+            (
+                "/api/v1/sessions/{sessionId}/surface/images/{imageId}",
+                "get",
+            ),
             (
                 "/api/v1/sessions/{sessionId}/surface/commands/{commandId}/output",
                 "get",

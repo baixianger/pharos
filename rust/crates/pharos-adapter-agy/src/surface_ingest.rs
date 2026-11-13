@@ -127,7 +127,10 @@ fn activity_from_stop_reason(raw: &str) -> &'static str {
 
 /// First `max_chars` characters of captured text (char-boundary safe).
 fn preview_chars(bytes: &[u8], max_chars: usize) -> String {
-    String::from_utf8_lossy(bytes).chars().take(max_chars).collect()
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 /// One mapped section payload wrapped as an ingest event.
@@ -574,7 +577,10 @@ impl AgySurfaceMapper {
                 is_repo: true,
                 ..GitSection::default()
             };
-            items.push(section_event(&self.session_id, SurfaceSectionEvent::Git(git)));
+            items.push(section_event(
+                &self.session_id,
+                SurfaceSectionEvent::Git(git),
+            ));
         }
 
         // subagents [{name, role, status}].
@@ -591,10 +597,7 @@ impl AgySurfaceMapper {
                 let Some(name) = name else {
                     continue;
                 };
-                let id = stable_id(
-                    "sub-agy-statusline-",
-                    &format!("{index}-{name}"),
-                );
+                let id = stable_id("sub-agy-statusline-", &format!("{index}-{name}"));
                 let entry = SubagentTask {
                     id: id.clone(),
                     name: Some(name.to_string()),
@@ -602,9 +605,7 @@ impl AgySurfaceMapper {
                         .get("role")
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_string),
-                    status: subagent_status(
-                        task.get("status").and_then(serde_json::Value::as_str),
-                    ),
+                    status: subagent_status(task.get("status").and_then(serde_json::Value::as_str)),
                     started_at: None,
                     completed_at: None,
                     summary: None,
@@ -636,7 +637,9 @@ impl AgySurfaceMapper {
             status.title = Some(title.to_string());
             status.display_title = Some(title.to_string());
         }
-        if let Some(agent_state) = payload.get("agent_state").and_then(serde_json::Value::as_str)
+        if let Some(agent_state) = payload
+            .get("agent_state")
+            .and_then(serde_json::Value::as_str)
         {
             status.activity = activity_from_agent_state(agent_state).to_string();
         }
@@ -787,11 +790,8 @@ impl AgySurfaceMapper {
                     return;
                 };
                 let id = stable_id("cmd-", tool_call_id);
-                let status = command_status(
-                    update
-                        .get("status")
-                        .and_then(serde_json::Value::as_str),
-                );
+                let status =
+                    command_status(update.get("status").and_then(serde_json::Value::as_str));
                 let cwd = update
                     .pointer("/rawInput/workingDirectory")
                     .and_then(serde_json::Value::as_str)
@@ -831,16 +831,10 @@ impl AgySurfaceMapper {
             .and_then(serde_json::Value::as_str)
             .filter(|id| !id.is_empty())
             .map(str::to_string);
-        let status = command_status(
-            update
-                .get("status")
-                .and_then(serde_json::Value::as_str),
-        );
+        let status = command_status(update.get("status").and_then(serde_json::Value::as_str));
         let mut terminal_touched = false;
         if let Some(raw_output) = update.get("rawOutput") {
-            let command_id = tool_call_id
-                .as_deref()
-                .map(|id| stable_id("cmd-", id));
+            let command_id = tool_call_id.as_deref().map(|id| stable_id("cmd-", id));
             if let Some(command_id) = command_id
                 && let Some(index) = self
                     .commands
@@ -867,8 +861,7 @@ impl AgySurfaceMapper {
                     self.captured_outputs.insert(command_id.clone(), ());
                     if let Some(command) = self.commands.get_mut(index) {
                         command.output_bytes = combined.len() as u64;
-                        command.output_preview =
-                            preview_chars(&combined, MAX_OUTPUT_PREVIEW_CHARS);
+                        command.output_preview = preview_chars(&combined, MAX_OUTPUT_PREVIEW_CHARS);
                     }
                     items.push(SurfaceIngestItem::CommandOutput {
                         session_id: self.session_id.clone(),
@@ -976,7 +969,10 @@ impl AgySurfaceMapper {
             document: None,
             ..PlanSection::default()
         };
-        items.push(section_event(&self.session_id, SurfaceSectionEvent::Plan(plan)));
+        items.push(section_event(
+            &self.session_id,
+            SurfaceSectionEvent::Plan(plan),
+        ));
     }
 
     fn on_acp_usage(&mut self, update: &serde_json::Value, items: &mut Vec<SurfaceIngestItem>) {
@@ -1112,46 +1108,46 @@ impl AgySurfaceMapper {
             .and_then(|info| info.get("subagents"))
             .and_then(serde_json::Value::as_array)
         {
-                let mut touched = false;
-                for (index, subagent) in subagents.iter().enumerate() {
-                    let type_name = subagent
-                        .get("type_name")
+            let mut touched = false;
+            for (index, subagent) in subagents.iter().enumerate() {
+                let type_name = subagent
+                    .get("type_name")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|name| !name.is_empty());
+                let conversation = subagent
+                    .get("conversation_id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.is_empty());
+                let key = conversation
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{step_key}-{index}"));
+                let task = SubagentTask {
+                    id: stable_id("sub-agy-", &key),
+                    name: type_name.map(str::to_string),
+                    role: subagent
+                        .get("role")
                         .and_then(serde_json::Value::as_str)
-                        .filter(|name| !name.is_empty());
-                    let conversation = subagent
-                        .get("conversation_id")
+                        .map(str::to_string),
+                    status: subagent_status(state),
+                    started_at: None,
+                    completed_at: None,
+                    summary: None,
+                    parent_id: None,
+                    child_session_id: conversation.map(str::to_string),
+                    transcript_url: subagent
+                        .get("log_uri")
                         .and_then(serde_json::Value::as_str)
-                        .filter(|id| !id.is_empty());
-                    let key = conversation
-                        .map(str::to_string)
-                        .unwrap_or_else(|| format!("{step_key}-{index}"));
-                    let task = SubagentTask {
-                        id: stable_id("sub-agy-", &key),
-                        name: type_name.map(str::to_string),
-                        role: subagent
-                            .get("role")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_string),
-                        status: subagent_status(state),
-                        started_at: None,
-                        completed_at: None,
-                        summary: None,
-                        parent_id: None,
-                        child_session_id: conversation.map(str::to_string),
-                        transcript_url: subagent
-                            .get("log_uri")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_string),
-                    };
-                    self.upsert_subagent(task);
-                    touched = true;
-                }
-                if touched {
-                    items.push(section_event(
-                        &self.session_id,
-                        SurfaceSectionEvent::Subagents(self.subagents_section()),
-                    ));
-                }
+                        .map(str::to_string),
+                };
+                self.upsert_subagent(task);
+                touched = true;
+            }
+            if touched {
+                items.push(section_event(
+                    &self.session_id,
+                    SurfaceSectionEvent::Subagents(self.subagents_section()),
+                ));
+            }
         }
     }
 
@@ -1326,13 +1322,7 @@ impl AgySurfaceMapper {
         touched
     }
 
-    fn upsert_command(
-        &mut self,
-        id: String,
-        command: String,
-        cwd: Option<String>,
-        status: String,
-    ) {
+    fn upsert_command(&mut self, id: String, command: String, cwd: Option<String>, status: String) {
         if let Some(existing) = self.commands.iter_mut().find(|item| item.id == id) {
             existing.command = command;
             existing.cwd = cwd;
@@ -1355,12 +1345,7 @@ impl AgySurfaceMapper {
     }
 
     fn upsert_artifact(&mut self, id: String, path: String, change: String, has_diff: bool) {
-        if let Some(existing) = self
-            .artifacts
-            .items
-            .iter_mut()
-            .find(|item| item.id == id)
-        {
+        if let Some(existing) = self.artifacts.items.iter_mut().find(|item| item.id == id) {
             existing.change = change;
             existing.has_diff |= has_diff;
             return;
@@ -1556,7 +1541,8 @@ mod tests {
 
     #[test]
     fn acp_execute_plan_and_usage_map() {
-        let items = ingest_agy_acp_events("sess-agy-fake", Some("/home/user/project"), &acp_frames());
+        let items =
+            ingest_agy_acp_events("sess-agy-fake", Some("/home/user/project"), &acp_frames());
         let terminal = last_terminal(&items);
         assert_eq!(terminal.recent_commands.len(), 1);
         assert_eq!(terminal.recent_commands[0].command, "git status && pwd");
@@ -1716,11 +1702,7 @@ mod tests {
 
     #[test]
     fn initialize_capabilities_maps_host_chrome_without_invented_tabs() {
-        let items = ingest_agy_acp_events(
-            "sess-agy-fake",
-            None,
-            &[initialize_response()],
-        );
+        let items = ingest_agy_acp_events("sess-agy-fake", None, &[initialize_response()]);
         match last_section(&items, SurfaceSectionKind::Chrome) {
             Some(SurfaceSectionEvent::Chrome(chrome)) => {
                 assert_eq!(chrome.surface, "host");
@@ -1755,7 +1737,10 @@ mod tests {
             Some("/home/user/project"),
             &acp_frames(),
         ));
-        all.extend(ingest_agy_headless_events("sess-agy-fake", &headless_events()));
+        all.extend(ingest_agy_headless_events(
+            "sess-agy-fake",
+            &headless_events(),
+        ));
         all.extend(ingest_agy_statusline("sess-agy-fake", &statusline()));
         all.extend(ingest_agy_acp_events(
             "sess-agy-fake",
@@ -1811,7 +1796,10 @@ mod tests {
 
         // A cost object without a vendor total_usd is not turned into one.
         let mut no_total = statusline();
-        if let Some(cost) = no_total.get_mut("cost").and_then(|cost| cost.as_object_mut()) {
+        if let Some(cost) = no_total
+            .get_mut("cost")
+            .and_then(|cost| cost.as_object_mut())
+        {
             cost.remove("total_usd");
         }
         let items = ingest_agy_statusline("sess-agy-fake", &no_total);
@@ -1851,9 +1839,7 @@ mod tests {
             items
                 .iter()
                 .filter_map(|item| match item {
-                    SurfaceIngestItem::CommandOutput { command_id, .. } => {
-                        Some(command_id.clone())
-                    }
+                    SurfaceIngestItem::CommandOutput { command_id, .. } => Some(command_id.clone()),
                     SurfaceIngestItem::Event(event) => match &event.kind {
                         SurfaceSectionEvent::Subagents(section) => {
                             section.tasks.first().map(|task| task.id.clone())

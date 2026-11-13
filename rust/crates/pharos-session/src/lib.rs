@@ -16,8 +16,8 @@ pub mod host_bridge;
 pub mod remote;
 mod service;
 pub mod surface;
-pub mod surface_sha256;
 pub mod surface_service;
+pub mod surface_sha256;
 pub mod surface_store;
 
 pub use error::SessionError;

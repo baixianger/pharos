@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use pharos_api::{
-    CommandOutputPage, FileTreePage, FileTreeNode, SurfaceArtifactBlob, SurfaceIngestItem,
+    CommandOutputPage, FileTreeNode, FileTreePage, SurfaceArtifactBlob, SurfaceIngestItem,
 };
 use pharos_protocol::session_surface::{
     ArtifactItem, PreviewSection, SessionSurface, SurfaceAdapterKind, SurfaceEvent,
@@ -35,9 +35,7 @@ use pharos_protocol::session_surface::{
 use thiserror::Error;
 use tokio::sync::broadcast;
 
-use crate::surface::{
-    SurfaceProjection, SurfaceProjectionError, SurfaceUpdate, now_rfc3339,
-};
+use crate::surface::{SurfaceProjection, SurfaceProjectionError, SurfaceUpdate, now_rfc3339};
 use crate::surface_store::{
     StoredArtifact, SurfaceArtifactRecord, SurfaceStore, SurfaceStoreError,
 };
@@ -199,9 +197,11 @@ impl SurfaceHub {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, HubInner>, SurfaceServiceError> {
-        self.inner.lock().map_err(|_| SurfaceServiceError::Internal {
-            message: "surface hub lock poisoned".to_string(),
-        })
+        self.inner
+            .lock()
+            .map_err(|_| SurfaceServiceError::Internal {
+                message: "surface hub lock poisoned".to_string(),
+            })
     }
 
     /// Register a session's adapter kind (idempotent). Restores the projection
@@ -220,16 +220,14 @@ impl SurfaceHub {
             None => None,
         };
         let projection = match stored {
-            Some(surface) => {
-                SurfaceProjection::from_snapshot(surface).ok_or_else(|| {
-                    SurfaceServiceError::Internal {
-                        message: format!(
-                            "stored surface for {session_id} is not contract-valid; \
+            Some(surface) => SurfaceProjection::from_snapshot(surface).ok_or_else(|| {
+                SurfaceServiceError::Internal {
+                    message: format!(
+                        "stored surface for {session_id} is not contract-valid; \
                              refusing to silently reset it"
-                        ),
-                    }
-                })?
-            }
+                    ),
+                }
+            })?,
             None => SurfaceProjection::new(session_id, adapter),
         };
         inner.projections.insert(session_id.to_string(), projection);
@@ -317,13 +315,11 @@ impl SurfaceHub {
                 reason: capability_reason(&snapshot, SurfaceSectionKind::ProjectTree),
             });
         }
-        let section = snapshot
-            .sections
-            .project_tree
-            .as_ref()
-            .ok_or_else(|| SurfaceServiceError::NotFound {
+        let section = snapshot.sections.project_tree.as_ref().ok_or_else(|| {
+            SurfaceServiceError::NotFound {
                 session_id: session_id.to_string(),
-            })?;
+            }
+        })?;
         let mut roots: Vec<String> = Vec::new();
         if let Some(cwd) = section.cwd.as_ref().filter(|cwd| !cwd.trim().is_empty()) {
             roots.push(cwd.clone());
@@ -395,23 +391,25 @@ impl SurfaceHub {
                 reason: capability_reason(&snapshot, SurfaceSectionKind::Artifacts),
             });
         }
-        let artifacts = snapshot
-            .sections
-            .artifacts
-            .as_ref()
-            .ok_or_else(|| SurfaceServiceError::NotFound {
-                session_id: session_id.to_string(),
-            })?;
+        let artifacts =
+            snapshot
+                .sections
+                .artifacts
+                .as_ref()
+                .ok_or_else(|| SurfaceServiceError::NotFound {
+                    session_id: session_id.to_string(),
+                })?;
         let item = find_artifact(&artifacts.items, artifact_id).ok_or_else(|| {
             SurfaceServiceError::ArtifactNotFound {
                 artifact_id: artifact_id.to_string(),
             }
         })?;
-        let store = self.store.as_ref().ok_or_else(|| {
-            SurfaceServiceError::ArtifactNotFound {
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| SurfaceServiceError::ArtifactNotFound {
                 artifact_id: artifact_id.to_string(),
-            }
-        })?;
+            })?;
         let manifest = store.artifact_manifest(session_id)?;
         let record = manifest
             .items
@@ -484,13 +482,14 @@ impl SurfaceHub {
                 reason: capability_reason(&snapshot, SurfaceSectionKind::Images),
             });
         }
-        let images = snapshot
-            .sections
-            .images
-            .as_ref()
-            .ok_or_else(|| SurfaceServiceError::NotFound {
-                session_id: session_id.to_string(),
-            })?;
+        let images =
+            snapshot
+                .sections
+                .images
+                .as_ref()
+                .ok_or_else(|| SurfaceServiceError::NotFound {
+                    session_id: session_id.to_string(),
+                })?;
         let item = images
             .items
             .iter()
@@ -498,11 +497,12 @@ impl SurfaceHub {
             .ok_or_else(|| SurfaceServiceError::ArtifactNotFound {
                 artifact_id: image_id.to_string(),
             })?;
-        let store = self.store.as_ref().ok_or_else(|| {
-            SurfaceServiceError::ArtifactNotFound {
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| SurfaceServiceError::ArtifactNotFound {
                 artifact_id: image_id.to_string(),
-            }
-        })?;
+            })?;
         let manifest = store.artifact_manifest(session_id)?;
         let record = manifest
             .items
@@ -555,13 +555,14 @@ impl SurfaceHub {
                 reason: capability_reason(&snapshot, SurfaceSectionKind::Terminal),
             });
         }
-        let terminal = snapshot
-            .sections
-            .terminal
-            .as_ref()
-            .ok_or_else(|| SurfaceServiceError::NotFound {
-                session_id: session_id.to_string(),
-            })?;
+        let terminal =
+            snapshot
+                .sections
+                .terminal
+                .as_ref()
+                .ok_or_else(|| SurfaceServiceError::NotFound {
+                    session_id: session_id.to_string(),
+                })?;
         let command = terminal
             .recent_commands
             .iter()
@@ -569,11 +570,12 @@ impl SurfaceHub {
             .ok_or_else(|| SurfaceServiceError::NotFound {
                 session_id: session_id.to_string(),
             })?;
-        let store = self.store.as_ref().ok_or_else(|| {
-            SurfaceServiceError::NotFound {
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| SurfaceServiceError::NotFound {
                 session_id: session_id.to_string(),
-            }
-        })?;
+            })?;
         let output = store
             .read_command_output(session_id, command_id)?
             .ok_or_else(|| SurfaceServiceError::NotFound {
@@ -638,12 +640,16 @@ impl SurfaceHub {
     }
 
     /// Subscribe to surface revision notices (WS pump).
-    pub fn subscribe_updates(&self) -> Result<broadcast::Receiver<SurfaceUpdateNotice>, SurfaceServiceError> {
+    pub fn subscribe_updates(
+        &self,
+    ) -> Result<broadcast::Receiver<SurfaceUpdateNotice>, SurfaceServiceError> {
         Ok(self.lock()?.updates.subscribe())
     }
 
     /// Subscribe to terminal output notices (terminal WS pump).
-    pub fn subscribe_terminal(&self) -> Result<broadcast::Receiver<TerminalNotice>, SurfaceServiceError> {
+    pub fn subscribe_terminal(
+        &self,
+    ) -> Result<broadcast::Receiver<TerminalNotice>, SurfaceServiceError> {
         Ok(self.lock()?.terminal.subscribe())
     }
 
@@ -652,19 +658,15 @@ impl SurfaceHub {
     // -----------------------------------------------------------------------
 
     /// Apply one section event: project, persist, broadcast.
-    pub fn apply_event(
-        &self,
-        event: SurfaceEvent,
-    ) -> Result<SurfaceUpdate, SurfaceServiceError> {
+    pub fn apply_event(&self, event: SurfaceEvent) -> Result<SurfaceUpdate, SurfaceServiceError> {
         let session_id = event.session_id.clone();
         let mut inner = self.lock()?;
         let update = {
-            let projection = inner
-                .projections
-                .get_mut(&session_id)
-                .ok_or_else(|| SurfaceServiceError::NotFound {
+            let projection = inner.projections.get_mut(&session_id).ok_or_else(|| {
+                SurfaceServiceError::NotFound {
                     session_id: session_id.clone(),
-                })?;
+                }
+            })?;
             projection.apply(event)?
         };
         let snapshot = inner
@@ -689,10 +691,7 @@ impl SurfaceHub {
 
     /// Apply a batch of adapter ingest items, collecting per-item results so one
     /// bad frame never drops the rest of the batch.
-    pub fn ingest(
-        &self,
-        items: Vec<SurfaceIngestItem>,
-    ) -> Vec<Result<(), SurfaceServiceError>> {
+    pub fn ingest(&self, items: Vec<SurfaceIngestItem>) -> Vec<Result<(), SurfaceServiceError>> {
         let mut results = Vec::with_capacity(items.len());
         for item in items {
             let result = match item {
@@ -762,11 +761,7 @@ impl SurfaceHub {
         blob: SurfaceArtifactBlob,
     ) -> Result<StoredArtifact, SurfaceServiceError> {
         let store = self.require_store()?;
-        let record = SurfaceArtifactRecord::new(
-            blob.artifact_id,
-            blob.path,
-            blob.change,
-        );
+        let record = SurfaceArtifactRecord::new(blob.artifact_id, blob.path, blob.change);
         Ok(store.put_artifact_with_optional_content(
             session_id,
             record,
@@ -779,10 +774,7 @@ impl SurfaceHub {
     // Internals
     // -----------------------------------------------------------------------
 
-    fn require_snapshot(
-        &self,
-        session_id: &str,
-    ) -> Result<SessionSurface, SurfaceServiceError> {
+    fn require_snapshot(&self, session_id: &str) -> Result<SessionSurface, SurfaceServiceError> {
         self.snapshot(session_id)?
             .ok_or_else(|| SurfaceServiceError::NotFound {
                 session_id: session_id.to_string(),
@@ -790,9 +782,11 @@ impl SurfaceHub {
     }
 
     fn require_store(&self) -> Result<&SurfaceStore, SurfaceServiceError> {
-        self.store.as_ref().ok_or_else(|| SurfaceServiceError::Internal {
-            message: "surface store is not configured for this hub".to_string(),
-        })
+        self.store
+            .as_ref()
+            .ok_or_else(|| SurfaceServiceError::Internal {
+                message: "surface store is not configured for this hub".to_string(),
+            })
     }
 }
 
@@ -945,8 +939,8 @@ pub fn present_sections(sections: &SurfaceSections) -> Vec<SurfaceSectionKind> {
 mod tests {
     use super::*;
     use pharos_protocol::session_surface::{
-        ArtifactsSection, ImagesSection, ImageItem, PlanEntry, PlanSection, SurfaceSectionEvent,
-        TerminalSection, CommandRun,
+        ArtifactsSection, CommandRun, ImageItem, ImagesSection, PlanEntry, PlanSection,
+        SurfaceSectionEvent, TerminalSection,
     };
     use tempfile::TempDir;
 
@@ -982,18 +976,18 @@ mod tests {
     #[test]
     fn unknown_session_is_not_found() {
         let hub = SurfaceHub::new();
-        assert!(matches!(
-            hub.snapshot("missing"),
-            Ok(None)
-        ));
-        let error = hub.section("missing", SurfaceSectionKind::Plan).unwrap_err();
+        assert!(matches!(hub.snapshot("missing"), Ok(None)));
+        let error = hub
+            .section("missing", SurfaceSectionKind::Plan)
+            .unwrap_err();
         assert!(matches!(error, SurfaceServiceError::NotFound { .. }));
     }
 
     #[test]
     fn opens_session_and_serves_section_honesty() {
         let (_dir, hub) = hub_with_store();
-        hub.open_session("sess-1", SurfaceAdapterKind::CursorAcp).expect("open");
+        hub.open_session("sess-1", SurfaceAdapterKind::CursorAcp)
+            .expect("open");
         hub.apply_event(SurfaceEvent::new(
             "sess-1",
             SurfaceSectionEvent::Plan(PlanSection {
@@ -1007,7 +1001,9 @@ mod tests {
             }),
         ))
         .expect("apply");
-        let plan = hub.section("sess-1", SurfaceSectionKind::Plan).expect("plan");
+        let plan = hub
+            .section("sess-1", SurfaceSectionKind::Plan)
+            .expect("plan");
         assert_eq!(plan["entries"][0]["step"], "one");
         // Cursor ACP has no git section in the verified matrix.
         let error = hub.section("sess-1", SurfaceSectionKind::Git).unwrap_err();
@@ -1027,7 +1023,8 @@ mod tests {
     #[test]
     fn artifact_content_and_diff_are_stored_and_served() {
         let (_dir, hub) = hub_with_store();
-        hub.open_session("sess-1", SurfaceAdapterKind::Codex).expect("open");
+        hub.open_session("sess-1", SurfaceAdapterKind::Codex)
+            .expect("open");
         hub.apply_event(artifacts_event("sess-1", artifact("art-1")))
             .expect("apply");
         hub.put_artifact_content(
@@ -1052,7 +1049,8 @@ mod tests {
     #[test]
     fn terminal_output_round_trips_through_the_store_and_broadcast() {
         let (_dir, hub) = hub_with_store();
-        hub.open_session("sess-1", SurfaceAdapterKind::Dsh).expect("open");
+        hub.open_session("sess-1", SurfaceAdapterKind::Dsh)
+            .expect("open");
         hub.apply_event(SurfaceEvent::new(
             "sess-1",
             SurfaceSectionEvent::Terminal(TerminalSection {
@@ -1126,7 +1124,8 @@ mod tests {
     #[test]
     fn images_resolve_through_the_artifact_manifest() {
         let (_dir, hub) = hub_with_store();
-        hub.open_session("sess-1", SurfaceAdapterKind::Codex).expect("open");
+        hub.open_session("sess-1", SurfaceAdapterKind::Codex)
+            .expect("open");
         hub.apply_event(SurfaceEvent::new(
             "sess-1",
             SurfaceSectionEvent::Images(ImagesSection {

@@ -255,24 +255,24 @@ impl CodexSurfaceAccumulator {
             if roots.is_empty() {
                 roots.push(cwd.clone());
             }
-            items.push(self.event(SurfaceSectionEvent::ProjectTree(
-                ProjectTreeSection {
+            items.push(
+                self.event(SurfaceSectionEvent::ProjectTree(ProjectTreeSection {
                     roots,
                     cwd: Some(cwd),
                     worktree: None,
                     entry_count: None,
                     ..ProjectTreeSection::default()
-                },
-            )));
+                })),
+            );
         } else if !roots.is_empty() {
-            items.push(self.event(SurfaceSectionEvent::ProjectTree(
-                ProjectTreeSection {
+            items.push(
+                self.event(SurfaceSectionEvent::ProjectTree(ProjectTreeSection {
                     roots,
                     worktree: None,
                     entry_count: None,
                     ..ProjectTreeSection::default()
-                },
-            )));
+                })),
+            );
         }
 
         if let Some(git_info) = thread.get("gitInfo").filter(|value| !value.is_null())
@@ -327,11 +327,7 @@ impl CodexSurfaceAccumulator {
         let aggregated = item.get("aggregatedOutput").and_then(Value::as_str);
         let output: Vec<u8> = match aggregated {
             Some(text) => text.as_bytes().to_vec(),
-            None => self
-                .live_output
-                .get(vendor_id)
-                .cloned()
-                .unwrap_or_default(),
+            None => self.live_output.get(vendor_id).cloned().unwrap_or_default(),
         };
         let run = CommandRun {
             id: command_id.clone(),
@@ -383,10 +379,7 @@ impl CodexSurfaceAccumulator {
             }
             // No `outputDelta` frames were observed for this command: seed the
             // retained terminal stream with the captured aggregated output.
-            if self
-                .streamed_terminal_output
-                .insert(vendor_id.to_owned())
-            {
+            if self.streamed_terminal_output.insert(vendor_id.to_owned()) {
                 items.push(SurfaceIngestItem::TerminalOutput {
                     session_id: self.session_id.clone(),
                     stream_id: format!("cmd-{}", safe_id_segment(vendor_id)),
@@ -439,7 +432,10 @@ impl CodexSurfaceAccumulator {
                 continue;
             };
             let kind = change.get("kind");
-            let change_kind = match kind.and_then(|kind| kind.get("type")).and_then(Value::as_str) {
+            let change_kind = match kind
+                .and_then(|kind| kind.get("type"))
+                .and_then(Value::as_str)
+            {
                 Some("add") => "added",
                 Some("delete") => "deleted",
                 Some("update")
@@ -453,7 +449,10 @@ impl CodexSurfaceAccumulator {
                 Some("update") => "modified",
                 _ => "modified",
             };
-            let diff_text = change.get("diff").and_then(Value::as_str).unwrap_or_default();
+            let diff_text = change
+                .get("diff")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let path = self.resolve_path(path);
             let state = self.artifact_state_mut(&path);
             state.change = change_kind.to_owned();
@@ -482,8 +481,7 @@ impl CodexSurfaceAccumulator {
                 continue;
             };
             let (additions, deletions) = count_diff_lines(&segment);
-            let binary =
-                segment.contains("Binary files") || segment.contains("GIT binary patch");
+            let binary = segment.contains("Binary files") || segment.contains("GIT binary patch");
             let path = self.resolve_path(&path);
             let id = artifact_id_for_path(&path);
             let state = self.artifact_state_mut(&path);
@@ -538,10 +536,7 @@ impl CodexSurfaceAccumulator {
                 binary: state.binary,
                 oversized: state.content.len() > MAX_ARTIFACT_BYTES,
                 has_diff: state.diff.is_some(),
-                content_url: Some(routes::session_surface_content(
-                    &self.session_id,
-                    &state.id,
-                )),
+                content_url: Some(routes::session_surface_content(&self.session_id, &state.id)),
             });
         }
         self.event(SurfaceSectionEvent::Artifacts(ArtifactsSection {
@@ -1202,7 +1197,10 @@ impl CodexSurfaceAccumulator {
             section.cwd = Some(cwd);
         }
         if let Some(status) = status {
-            let kind = status.get("type").and_then(Value::as_str).unwrap_or_default();
+            let kind = status
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let (activity, running, attention) = thread_activity(status, kind);
             section.activity = activity;
             section.running = running;
@@ -1398,10 +1396,7 @@ fn plan_step_status(raw: Option<&str>) -> &'static str {
     }
 }
 
-fn thread_activity(
-    status: &Value,
-    kind: &str,
-) -> (String, bool, Option<String>) {
+fn thread_activity(status: &Value, kind: &str) -> (String, bool, Option<String>) {
     match kind {
         "idle" => ("idle".to_owned(), false, None),
         "active" => {
@@ -1625,7 +1620,9 @@ fn parse_plan_text(text: &str) -> (Vec<PlanEntry>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pharos_protocol::session_surface::{SurfaceAdapterKind, SurfaceSectionKind, surface_capability};
+    use pharos_protocol::session_surface::{
+        SurfaceAdapterKind, SurfaceSectionKind, surface_capability,
+    };
     use serde_json::{Value, json};
 
     const SESSION: &str = "sess-codex-surface";
@@ -1880,7 +1877,10 @@ mod tests {
                 _ => None,
             })
             .expect("diff-only artifact item");
-        assert_eq!(blob.content, None, "diff-only capture must not fake file bytes");
+        assert_eq!(
+            blob.content, None,
+            "diff-only capture must not fake file bytes"
+        );
         assert!(
             blob.diff
                 .as_deref()
@@ -1909,7 +1909,9 @@ mod tests {
         assert!(plan.active);
         assert!(plan.pending);
         assert_eq!(
-            plan.document.as_ref().map(|document| document.title.as_str()),
+            plan.document
+                .as_ref()
+                .map(|document| document.title.as_str()),
             Some("Plan")
         );
         assert!(section_event(&items, SurfaceSectionKind::Todos).is_none());
@@ -2070,7 +2072,8 @@ mod tests {
         let mut accumulator = CodexSurfaceAccumulator::new(SESSION);
         accumulator.ingest_thread(&fixture!("thread-read.json"));
 
-        let waiting = accumulator.ingest_frame(&fixture!("frame-thread-status-active-approval.json"));
+        let waiting =
+            accumulator.ingest_frame(&fixture!("frame-thread-status-active-approval.json"));
         let waiting = match section_event(&waiting, SurfaceSectionKind::SessionStatus) {
             Some(SurfaceSectionEvent::SessionStatus(section)) => section,
             _ => panic!("expected a status section"),
@@ -2086,7 +2089,10 @@ mod tests {
         };
         assert_eq!(started.activity, "working");
         assert_eq!(
-            started.turn.as_ref().map(|turn| (turn.turn_number, turn.status.as_str())),
+            started
+                .turn
+                .as_ref()
+                .map(|turn| (turn.turn_number, turn.status.as_str())),
             Some((1, "inProgress"))
         );
 
@@ -2097,10 +2103,7 @@ mod tests {
         };
         assert_eq!(completed.activity, "idle");
         assert_eq!(
-            completed
-                .turn
-                .as_ref()
-                .map(|turn| turn.status.as_str()),
+            completed.turn.as_ref().map(|turn| turn.status.as_str()),
             Some("completed")
         );
         assert_eq!(completed.last_error, None);
@@ -2151,8 +2154,7 @@ mod tests {
 
         let mut accumulator = CodexSurfaceAccumulator::new(SESSION);
         accumulator.ingest_frame(&fixture!("frame-command-execution-started.json"));
-        let repeated =
-            accumulator.ingest_frame(&fixture!("frame-command-execution-started.json"));
+        let repeated = accumulator.ingest_frame(&fixture!("frame-command-execution-started.json"));
         let section = terminal(&repeated);
         assert_eq!(section.recent_commands.len(), 1);
         assert_eq!(
