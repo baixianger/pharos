@@ -692,6 +692,12 @@
     }
     renderAttachments();
     root.dataset.theme = state.theme;
+    // R4.1: the Projects surface is behind the default-off `projectsUI` flag the
+    // shell publishes as `showsProjectsTab`. Hiding the tab and its entry points
+    // is presentation only — the project routes and stored data stay untouched.
+    const projectsTab = $('[data-tab="projects"]');
+    if (projectsTab) projectsTab.hidden = !state.showsProjectsTab;
+    for (const button of $$('[data-action="addProject"]')) button.hidden = !state.showsProjectsTab;
     if (reset || changed("rows") || changed("theme")) renderSidebar();
     if (reset || changed("sessionConfiguration") || changed("configurationInFlight")) renderSessionConfiguration();
     if (reset || changed("inventoryIssues")) {
@@ -788,7 +794,7 @@
       return;
     }
     const { action, tab, select, detail, mention, shape, color } = button.dataset;
-    if (tab) command("selectTab", { tab });
+    if (tab && (tab !== "projects" || state.showsProjectsTab)) command("selectTab", { tab });
     if (select) command("selectRow", { id: select, tab: state.tab });
     if (detail) {
       detailTab = detail;
@@ -858,6 +864,8 @@
       case "revive":
       case "dismissError": command(action, { id: state.selection, tab: state.tab }); break;
       case "addProject":
+        if (state.showsProjectsTab) command(action);
+        break;
       case "settings": command(action); break;
     }
   });

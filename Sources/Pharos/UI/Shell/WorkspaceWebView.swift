@@ -101,6 +101,10 @@ struct WorkspaceWebState: Encodable, Equatable {
     var projectInventoryLoaded = false
     var projectHosts: [String] = []
     var projectCheckoutUnavailableHosts: [String] = []
+    /// R4.1: the Projects UI sits behind the default-off `projectsUI` flag. When
+    /// false the page hides the Projects tab and its add-project entry points;
+    /// the project routes and stored data stay untouched.
+    var showsProjectsTab = false
     var canBindThreadSession = false
     var threadBindingInFlight = false
     var threadBindingCandidates: [ProjectSession] = []
@@ -116,8 +120,13 @@ struct WorkspaceWebView: NSViewRepresentable {
     var onAction: (String, [String: Any]) -> Void
 
     static var pageURL: URL? {
+        // Packaged app: the packaging script copies `Sources/Pharos/Resources/`
+        // into `Contents/Resources/`, so `Bundle.main` finds it. Under
+        // `swift test` there is no app bundle; SwiftPM keeps the copied
+        // resource directory in `Pharos_Pharos.bundle`, still under
+        // `WebCanvas/` — keep the subdirectory or the fallback silently misses.
         Bundle.main.url(forResource: "workspace", withExtension: "html", subdirectory: "WebCanvas")
-            ?? Bundle.module.url(forResource: "workspace", withExtension: "html")
+            ?? Bundle.module.url(forResource: "workspace", withExtension: "html", subdirectory: "WebCanvas")
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(view: self) }

@@ -215,6 +215,7 @@ public struct PharosMainShellView: View {
             projectInventoryLoaded: selectedProject?.relatedSessionIds != nil,
             projectHosts: selectedProject?.trackedDevices ?? [],
             projectCheckoutUnavailableHosts: selectedProject?.checkoutUnavailableHosts ?? [],
+            showsProjectsTab: PharosFeatureFlags.projectsUI,
             canBindThreadSession: selectedTab == .threads && canBindThreadSession,
             threadBindingInFlight: threadBindingInFlight,
             // Every Session is a valid PUT target for a Thread binding.
@@ -254,9 +255,14 @@ public struct PharosMainShellView: View {
     private func handleAction(_ action: String, _ payload: [String: Any]) {
         switch action {
         case "settings": openSettings()
-        case "addProject": onAddProject()
+        case "addProject":
+            // R4.1: the entry points are hidden while the Projects UI is off;
+            // the action stays wired so turning the flag back on needs no code.
+            if PharosFeatureFlags.projectsUI { onAddProject() }
         case "selectTab":
-            if let tab = NavigationTab.allCases.first(where: { $0.rawValue.lowercased() == payload["tab"] as? String }) {
+            // `enabledCases` excludes the flag-hidden Projects tab, so a stale
+            // click or a restored tab can never open a hidden surface.
+            if let tab = NavigationTab.enabledCases.first(where: { $0.rawValue.lowercased() == payload["tab"] as? String }) {
                 selectedTab = tab
                 actionError = nil
             }

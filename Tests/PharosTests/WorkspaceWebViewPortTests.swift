@@ -93,8 +93,8 @@ final class WorkspaceWebViewPortTests: XCTestCase {
               hidden: container.hidden,
               selects,
               menu: document.querySelector('.gb-composer-menu').textContent,
-              stopDisabled: document.querySelector('[data-action=stop]')?.disabled ?? null,
-              reviveDisabled: document.querySelector('[data-action=revive]')?.disabled ?? null
+              stopDisabled: document.querySelector('.gb-detail-content [data-action=stop]')?.disabled ?? null,
+              reviveDisabled: document.querySelector('.gb-detail-content [data-action=revive]')?.disabled ?? null
             });
             """)
         XCTAssertFalse(first["hidden"] as? Bool ?? true, "selected session configuration is visible")
@@ -149,8 +149,9 @@ final class WorkspaceWebViewPortTests: XCTestCase {
     }
 
     private func workspaceState(
-        configurationControls: [WorkspaceWebState.SessionConfigControl],
-        capabilities: [String: Bool]
+        configurationControls: [WorkspaceWebState.SessionConfigControl] = [],
+        capabilities: [String: Bool] = [:],
+        showsProjectsTab: Bool = false
     ) -> WorkspaceWebState {
         WorkspaceWebState(
             tab: "sessions", selection: "s", title: "Native test", theme: "light",
@@ -161,8 +162,38 @@ final class WorkspaceWebViewPortTests: XCTestCase {
             turns: [], streamingText: "", reasoningText: "", tools: [], approval: nil,
             sessionConfiguration: configurationControls,
             capabilities: capabilities,
+            showsProjectsTab: showsProjectsTab,
             messages: [], members: [], error: nil
         )
+    }
+
+    /// R4.1: the Projects tab and both add-project entry points are hidden while
+    /// `PharosFeatureFlags.projectsUI` is off, and come back together when it is
+    /// on — the markup and the project routes are untouched either way.
+    func testProjectsSurfaceFollowsTheDefaultOffFlag() async throws {
+        let bridge = NoopBridge()
+        let (webView, delegate) = try await loadedWebView(bridge: bridge)
+        let inspect = """
+            return JSON.stringify({
+              tabHidden: document.querySelector('[data-tab="projects"]').hidden,
+              buttons: [...document.querySelectorAll('[data-action="addProject"]')].map(button => button.hidden),
+              visibleTabs: [...document.querySelectorAll('[data-tab]')].filter(tab => !tab.hidden).map(tab => tab.dataset.tab)
+            });
+            """
+
+        let off = try await render(workspaceState(), in: webView, inspect: inspect)
+        XCTAssertEqual(off["tabHidden"] as? Bool, true, "Projects tab hidden while the flag is off")
+        XCTAssertEqual(off["visibleTabs"] as? [String], ["sessions", "threads"])
+        let hiddenButtons = try XCTUnwrap(off["buttons"] as? [Bool])
+        XCTAssertFalse(hiddenButtons.isEmpty, "the page still ships its add-project entry points")
+        XCTAssertTrue(hiddenButtons.allSatisfy { $0 }, "every add-project entry point is hidden: \(hiddenButtons)")
+
+        let on = try await render(workspaceState(showsProjectsTab: true), in: webView, inspect: inspect)
+        XCTAssertEqual(on["tabHidden"] as? Bool, false, "Projects tab returns when the flag is on")
+        XCTAssertEqual(on["visibleTabs"] as? [String], ["sessions", "threads", "projects"])
+        let shownButtons = try XCTUnwrap(on["buttons"] as? [Bool])
+        XCTAssertTrue(shownButtons.allSatisfy { !$0 }, "add-project entry points return with the flag: \(shownButtons)")
+        withExtendedLifetime((delegate, bridge)) {}
     }
 
     /// Mirrors `WorkspaceWebView.Coordinator.sync()`: encode the state, then

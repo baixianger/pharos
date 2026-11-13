@@ -16,6 +16,12 @@ public enum NavigationTab: String, CaseIterable, Identifiable {
         case .projects: return "folder"
         }
     }
+
+    /// Tabs the UI may show. `projects` is hidden by the default-off
+    /// `projectsUI` flag (R4.1) while its backend, routes and data stay.
+    public static var enabledCases: [NavigationTab] {
+        allCases.filter { $0 != .projects || PharosFeatureFlags.projectsUI }
+    }
 }
 
 /// The left roster pane supporting full expanded mode (240-400px) and 88px compact icon rail.
@@ -110,7 +116,7 @@ public struct NavigationRosterView: View {
 
             // Custom Grok Bot Pill Tabs (.gb-tabs)
             HStack(spacing: 4) {
-                ForEach(NavigationTab.allCases) { tab in
+                ForEach(NavigationTab.enabledCases) { tab in
                     Button {
                         selectedTab = tab
                     } label: {
@@ -150,7 +156,7 @@ public struct NavigationRosterView: View {
             Spacer()
                 .frame(height: 36)
 
-            ForEach(NavigationTab.allCases) { tab in
+            ForEach(NavigationTab.enabledCases) { tab in
                 Button {
                     selectedTab = tab
                 } label: {

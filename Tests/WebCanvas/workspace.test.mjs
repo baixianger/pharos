@@ -248,3 +248,14 @@ test('webui and packaged WebCanvas assets stay byte-identical (asset_sync)', asy
     assert.ok(webui.equals(packaged), `${name} must be identical in webui/ and Sources/.../WebCanvas/`);
   }
 });
+
+test('Projects tab is hidden until the shell enables it', () => {
+  const harness = boot();
+  const tab = harness.root.querySelector('[data-tab="projects"]');
+  // The markup still ships the Projects tab; the flag alone decides whether it shows.
+  assert.match(html, /data-tab="projects"/);
+  harness.update(state());
+  assert.equal(tab.hidden, true, 'hidden while the flag is off');
+  harness.update(state({ showsProjectsTab: true }));
+  assert.equal(tab.hidden, false, 'visible when the shell enables it');
+});
