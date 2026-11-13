@@ -138,7 +138,7 @@ pub fn ingest_dsh_surface(session_id: &str, frames: &DshSurfaceFrames) -> Vec<Su
         facts.git = Some(git.clone());
     }
     // A workspace with no probe still proves the cwd; the tree stays lazy.
-    if facts.project_tree.is_none() && facts.workspace.is_some() && !facts.journal_records.is_empty()
+    if facts.project_tree.is_none() && facts.workspace.is_some() && !frames.journal_records.is_empty()
     {
         facts.project_tree = Some(project_tree_from_workspace(facts.workspace.as_deref()));
     }
@@ -1780,7 +1780,7 @@ fn collect_changes(facts: &mut Facts, changes: &DshChanges) {
         blobs.push(SurfaceArtifactBlob {
             artifact_id,
             path: path.to_owned(),
-            change,
+            change: change.to_owned(),
             // The changed-file summary proves the diff, not the full file bytes:
             // `None` makes `?as=content` answer artifactNotFound instead of
             // fabricating an empty file, while `?as=diff` keeps working.
@@ -1946,7 +1946,7 @@ fn output_preview(output: &str) -> String {
 }
 
 fn file_name(path: &str) -> String {
-    path.rsplit(|character| character == '/' || character == '\\')
+    path.rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or(path)
@@ -2193,7 +2193,7 @@ mod tests {
             .iter()
             .find(|command| command.id == "cmd-call_fixture_bash_1")
             .expect("stable command id");
-        assert_eq!(first.command, "printf 'hello\\n'");
+        assert_eq!(first.command, "printf 'hello\n'");
         assert_eq!(first.status, "completed");
         assert_eq!(first.exit_code, Some(0));
         assert_eq!(first.output_preview, "hello\n");

@@ -925,8 +925,8 @@ mod tests {
                     "status": "completed",
                     "aggregatedOutput": "/tmp/pharos-codex-surface\n",
                     "exitCode": 0,
-                    "startedAtMs": 1794525752236,
-                    "completedAtMs": 1794525752237
+                    "startedAtMs": 1794525752236i64,
+                    "completedAtMs": 1794525752237i64
                 }
             }
         })

@@ -514,6 +514,10 @@ impl SurfaceStore {
             }
         }
 
+        // Capture the stored digest/size before the record is moved into the
+        // manifest (the caller learns what was durable even if eviction follows).
+        let stored_sha256 = record.sha256.clone();
+        let stored_bytes = record.bytes;
         let mut manifest = self.artifact_manifest(session_id)?;
         // Full replace for the same artifact id (re-captured diff/content).
         manifest
@@ -545,8 +549,8 @@ impl SurfaceStore {
         self.write_json_atomic(&self.artifacts_path(&session_dir), &manifest)?;
 
         Ok(StoredArtifact {
-            sha256: record.sha256.clone(),
-            bytes: record.bytes,
+            sha256: stored_sha256,
+            bytes: stored_bytes,
             evicted,
             truncated,
         })

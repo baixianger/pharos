@@ -275,10 +275,10 @@ impl CodexSurfaceAccumulator {
             )));
         }
 
-        if let Some(git_info) = thread.get("gitInfo").filter(|value| !value.is_null()) {
-            if let Some(section) = git_section_from_vendor(git_info) {
-                items.push(self.event(SurfaceSectionEvent::Git(section)));
-            }
+        if let Some(git_info) = thread.get("gitInfo").filter(|value| !value.is_null())
+            && let Some(section) = git_section_from_vendor(git_info)
+        {
+            items.push(self.event(SurfaceSectionEvent::Git(section)));
         }
 
         if let Some(model) = thread.get("model").and_then(Value::as_str) {
@@ -442,17 +442,15 @@ impl CodexSurfaceAccumulator {
             let change_kind = match kind.and_then(|kind| kind.get("type")).and_then(Value::as_str) {
                 Some("add") => "added",
                 Some("delete") => "deleted",
-                Some("update") => {
+                Some("update")
                     if kind
                         .and_then(|kind| kind.get("move_path"))
                         .and_then(Value::as_str)
-                        .is_some()
-                    {
-                        "renamed"
-                    } else {
-                        "modified"
-                    }
+                        .is_some() =>
+                {
+                    "renamed"
                 }
+                Some("update") => "modified",
                 _ => "modified",
             };
             let diff_text = change.get("diff").and_then(Value::as_str).unwrap_or_default();
@@ -1025,6 +1023,7 @@ impl CodexSurfaceAccumulator {
     fn mcp_event(&self) -> SurfaceIngestItem {
         self.event(SurfaceSectionEvent::McpServers(McpSection {
             servers: self.mcp_servers.clone(),
+            ..McpSection::default()
         }))
     }
 
@@ -1115,6 +1114,7 @@ impl CodexSurfaceAccumulator {
     fn subagents_event(&self) -> SurfaceIngestItem {
         self.event(SurfaceSectionEvent::Subagents(SubagentsSection {
             tasks: self.subagents.clone(),
+            ..SubagentsSection::default()
         }))
     }
 
@@ -1164,6 +1164,7 @@ impl CodexSurfaceAccumulator {
     fn images_event(&self) -> SurfaceIngestItem {
         self.event(SurfaceSectionEvent::Images(ImagesSection {
             items: self.images.clone(),
+            ..ImagesSection::default()
         }))
     }
 
@@ -1812,14 +1813,13 @@ mod tests {
 
     #[test]
     fn maps_file_change_and_turn_diff_to_artifacts() {
-        let items = ingest_codex_frames(
-            SESSION,
-            &[
-                fixture!("thread-read.json"),
-                fixture!("frame-file-change-completed.json"),
-                fixture!("frame-turn-diff-updated.json"),
-            ],
-        );
+        // One accumulator for the whole replay: `thread-read.json` is a JSON-RPC
+        // result body (it proves the cwd), the rest are notification frames; the
+        // accumulator state is what resolves `turn/diff`'s relative paths.
+        let mut accumulator = CodexSurfaceAccumulator::new(SESSION);
+        let mut items = accumulator.ingest_thread(&fixture!("thread-read.json"));
+        items.extend(accumulator.ingest_frame(&fixture!("frame-file-change-completed.json")));
+        items.extend(accumulator.ingest_frame(&fixture!("frame-turn-diff-updated.json")));
         let artifacts = match section_event(&items, SurfaceSectionKind::Artifacts) {
             Some(SurfaceSectionEvent::Artifacts(section)) => section,
             _ => panic!("expected an artifacts section"),

@@ -464,10 +464,9 @@ async fn terminal_loop(
                             &session_id,
                             &stream_id,
                             text.as_str(),
-                        ) {
-                            if !send_frame(&mut sink, &frame).await {
-                                break;
-                            }
+                        ) && !send_frame(&mut sink, &frame).await
+                        {
+                            break;
                         }
                     }
                     Some(Ok(_)) => {}

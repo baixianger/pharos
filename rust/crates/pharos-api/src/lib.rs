@@ -1071,6 +1071,9 @@ pub struct PreviewOpenRequest {
 
 /// One frame on `WS …/surface/stream` (separate endpoint from `/api/v1/events`;
 /// REPORT §5.4 names are preserved as the `eventType` tags).
+// The `Snapshot` replay frame intentionally carries the full surface once on
+// connect; boxing it would only add an allocation to the reconnect path.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "eventType", rename_all = "camelCase")]
 pub enum SurfaceStreamFrame {

@@ -1137,6 +1137,7 @@ mod tests {
                     content_url: "/api/v1/sessions/sess-1/surface/images/img-1".to_string(),
                     ..ImageItem::default()
                 }],
+                ..ImagesSection::default()
             }),
         ))
         .expect("apply");
