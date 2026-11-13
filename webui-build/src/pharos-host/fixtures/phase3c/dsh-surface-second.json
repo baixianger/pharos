@@ -1,0 +1,544 @@
+{
+  "name": "dsh-surface-second",
+  "home": "/home/box",
+  "sessions": [
+    {
+      "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6",
+      "machineId": "pharos",
+      "agentType": "dsh",
+      "workspacePath": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+      "title": "Create hello.txt and check git status",
+      "status": "idle",
+      "updatedAt": "2026-11-12T23:21:41.501Z",
+      "avatarSeed": "Create hello.txt and check git status"
+    }
+  ],
+  "history": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": [
+      {
+        "turnId": "turn-1",
+        "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6",
+        "turnNumber": 1,
+        "status": "completed",
+        "createdAt": "2026-11-12T23:21:36.714Z",
+        "completedAt": "2026-11-12T23:21:41.501Z",
+        "assistantText": [
+          "I'll create the file and check git status.",
+          "done"
+        ],
+        "parts": [
+          {
+            "type": "userText",
+            "text": "Create a file hello.txt containing the word hi. Then run git status --short. Then reply with the single word done."
+          },
+          {
+            "type": "step",
+            "step": 1
+          },
+          {
+            "type": "text",
+            "text": "I'll create the file and check git status."
+          },
+          {
+            "type": "usage",
+            "inputTokens": 5113,
+            "outputTokens": 96,
+            "cachedInputTokens": 384,
+            "contextWindow": 1000000,
+            "provider": "opencode-go",
+            "model": "deepseek-v4.1-flash"
+          },
+          {
+            "type": "toolCall",
+            "callId": "call_00384d267fdd49cba94cb3bb",
+            "name": "write",
+            "status": "completed",
+            "input": "{\"file_path\":\"/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt\",\"content\":\"hi\\n\"}",
+            "output": "<path>/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>",
+            "meta": {
+              "operation": "create",
+              "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt",
+              "diffs": []
+            }
+          },
+          {
+            "type": "step",
+            "step": 2
+          },
+          {
+            "type": "usage",
+            "inputTokens": 279,
+            "outputTokens": 60,
+            "cachedInputTokens": 5376,
+            "contextWindow": 1000000,
+            "provider": "opencode-go",
+            "model": "deepseek-v4.1-flash"
+          },
+          {
+            "type": "toolCall",
+            "callId": "call_095b626c435f497e9844f20e",
+            "name": "bash",
+            "status": "completed",
+            "input": "{\"description\":\"Show short git status\",\"command\":\"git status --short\"}",
+            "output": " M src/app.py\n?? hello.txt\n?? scratch-untracked.txt\n",
+            "exitCode": 0,
+            "meta": {
+              "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws"
+            }
+          },
+          {
+            "type": "step",
+            "step": 3
+          },
+          {
+            "type": "text",
+            "text": "done"
+          },
+          {
+            "type": "usage",
+            "inputTokens": 111,
+            "outputTokens": 3,
+            "cachedInputTokens": 5632,
+            "contextWindow": 1000000,
+            "provider": "opencode-go",
+            "model": "deepseek-v4.1-flash"
+          }
+        ]
+      }
+    ]
+  },
+  "progress": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+      "goal": null,
+      "todos": []
+    }
+  },
+  "config": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+      "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6",
+      "supported": true,
+      "model": null,
+      "mode": "safe",
+      "modes": [
+        {
+          "value": "safe",
+          "name": "Safe"
+        },
+        {
+          "value": "yolo",
+          "name": "YOLO"
+        }
+      ],
+      "capabilities": {
+        "attachments": false,
+        "commands": false,
+        "stop": true,
+        "revive": false
+      },
+      "readonly": false
+    }
+  },
+  "interactions": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+      "approvals": [],
+      "questions": []
+    }
+  },
+  "events": [],
+  "provenance": {
+    "source": "live/phase-3b-wire/wire-interrupted.json",
+    "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6",
+    "mappedBy": "work/phase-3b/dsh-wire-to-parts.mjs",
+    "note": "Every field is copied from the captured real dsh session/follow snapshot; injected context/system-prompt/request-header rows are not part of the transcript part union (Pharos parts do not carry them).",
+    "surface": "rust/crates/pharos-session/tests/fixtures/surface/dsh-02949117.expected.json",
+    "trees": "real os.scandir() listings of live/dsh-web/scratch/ws (root, .git, src)",
+    "contents": {
+      "call_00384d267fdd49cba94cb3bb": "live/dsh-web/scratch/ws/hello.txt"
+    },
+    "commandOutputs": {
+      "bash-fec1bd7d6b744067": "live/dsh-web/sessions/session-02949117-b7ce-4266-9c5e-f18e9295c4f6.jsonl tool/result toolCallId=call_095b626c435f497e9844f20e (full output bytes; totals match the contract outputBytes)"
+    },
+    "terminalOutput": "same real captured command output bytes as commandOutputs",
+    "images": "empty: no image bytes captured for this session",
+    "surfaceEvents": "empty: no live pharos-web surface stream was captured",
+    "derivation": "base sessions/history/progress/config/interactions are the committed 3b replay fixture (built from the real dsh session/follow capture); surface contract snapshot is used verbatim except the documented host-derived `git` addition",
+    "git": {
+      "command": "git -C /workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws status --porcelain=v2 --branch",
+      "capturedAt": "2026-11-13T11:27:17Z",
+      "exitCode": 0,
+      "stdout": "# branch.oid 087044575058a158653d801147f71b8bba0f931f\n# branch.head master\n1 .M N... 100644 100644 100644 99150da674a01097ae4686b152cd35c99577c88d 99150da674a01097ae4686b152cd35c99577c88d notes.txt\n1 .M N... 100644 100644 100644 4693ad3cf8b0903b98497fb89b8b524fbf1b93f4 4693ad3cf8b0903b98497fb89b8b524fbf1b93f4 src/app.py\n? hello.txt\n? report.md\n? scratch-untracked.txt\n",
+      "stderr": "",
+      "workspace": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+      "parsedBy": "work/phase-3c/fixtures/build-fixtures.py parse_git_status_v2 (mirrors rust/crates/pharos-surface-probe/src/git.rs)",
+      "note": "host-derived section, not vendor-reported: capability is `derived` and the payload carries derivedFrom; no ahead/behind/upstream when the real probe has none"
+    },
+    "surfaceAdditions": [
+      "git"
+    ],
+    "capabilityOverrides": [
+      {
+        "section": "git",
+        "from": "supported",
+        "to": "derived",
+        "reason": "host-derived: git -C /workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws status --porcelain=v2 --branch (not vendor-reported by dsh)"
+      }
+    ]
+  },
+  "surface": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+      "adapterKind": "dsh",
+      "capabilities": [
+        {
+          "capability": "supported",
+          "section": "chrome",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "terminal",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "projectTree",
+          "source": "dsh"
+        },
+        {
+          "capability": "derived",
+          "reason": "host-derived: git -C /workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws status --porcelain=v2 --branch (not vendor-reported by dsh)",
+          "section": "git",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "artifacts",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "images",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "documents",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "plan",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "todos",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "goal",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "contextUsage",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "cost",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "model",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "mcpServers",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "subagents",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "preview",
+          "source": "dsh"
+        },
+        {
+          "capability": "supported",
+          "section": "sessionStatus",
+          "source": "dsh"
+        }
+      ],
+      "generatedAt": "2027-01-15T08:00:07Z",
+      "revision": 8,
+      "schemaVersion": 1,
+      "sections": {
+        "artifacts": {
+          "items": [
+            {
+              "additions": 0,
+              "binary": false,
+              "change": "added",
+              "deletions": 0,
+              "hasDiff": false,
+              "id": "call_00384d267fdd49cba94cb3bb",
+              "oversized": false,
+              "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt"
+            }
+          ],
+          "revision": 1,
+          "source": "dsh",
+          "totalAdditions": 0,
+          "totalDeletions": 0,
+          "truncated": false,
+          "updatedAt": "2027-01-15T08:00:05Z"
+        },
+        "contextUsage": {
+          "breakdown": [],
+          "contextWindow": 1000000,
+          "revision": 1,
+          "source": "dsh",
+          "updatedAt": "2027-01-15T08:00:02Z",
+          "usageSource": "vendor"
+        },
+        "model": {
+          "availableModels": [],
+          "availableModes": [],
+          "model": "deepseek-v4.1-flash",
+          "provider": "opencode-go",
+          "revision": 1,
+          "source": "dsh",
+          "updatedAt": "2027-01-15T08:00:01Z"
+        },
+        "projectTree": {
+          "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "revision": 1,
+          "roots": [
+            "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws"
+          ],
+          "source": "dsh",
+          "updatedAt": "2027-01-15T08:00:00Z"
+        },
+        "sessionStatus": {
+          "activity": "idle",
+          "agent": "dsh",
+          "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "revision": 3,
+          "running": false,
+          "source": "dsh",
+          "title": "Create hello.txt and check git status",
+          "turn": {
+            "status": "completed",
+            "turnNumber": 1
+          },
+          "updatedAt": "2027-01-15T08:00:07Z"
+        },
+        "terminal": {
+          "recentCommands": [
+            {
+              "command": "git status --short",
+              "completedAt": "2026-11-12T23:21:40.552Z",
+              "cwd": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+              "exitCode": 0,
+              "id": "bash-fec1bd7d6b744067",
+              "outputBytes": 52,
+              "outputPreview": " M src/app.py\n?? hello.txt\n?? scratch-untracked.txt\n",
+              "startedAt": "2026-11-12T23:21:40.502Z",
+              "status": "completed",
+              "truncated": false
+            }
+          ],
+          "revision": 1,
+          "sessions": [],
+          "source": "dsh",
+          "truncated": false,
+          "updatedAt": "2027-01-15T08:00:06Z"
+        },
+        "git": {
+          "isRepo": true,
+          "worktree": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "changed": 2,
+          "staged": 0,
+          "untracked": 3,
+          "derivedFrom": "git status in /workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+          "branch": "master",
+          "statusPorcelain": "# branch.oid 087044575058a158653d801147f71b8bba0f931f\n# branch.head master\n1 .M N... 100644 100644 100644 99150da674a01097ae4686b152cd35c99577c88d 99150da674a01097ae4686b152cd35c99577c88d notes.txt\n1 .M N... 100644 100644 100644 4693ad3cf8b0903b98497fb89b8b524fbf1b93f4 4693ad3cf8b0903b98497fb89b8b524fbf1b93f4 src/app.py\n? hello.txt\n? report.md\n? scratch-untracked.txt",
+          "revision": 1,
+          "updatedAt": "2026-11-13T11:27:17Z"
+        }
+      },
+      "sessionId": "session-02949117-b7ce-4266-9c5e-f18e9295c4f6"
+    }
+  },
+  "trees": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+      "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws": {
+        "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws",
+        "entries": [
+          {
+            "name": ".git",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git",
+            "kind": "dir"
+          },
+          {
+            "name": "src",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/src",
+            "kind": "dir"
+          },
+          {
+            "name": "hello.txt",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/hello.txt",
+            "kind": "file",
+            "size": 3
+          },
+          {
+            "name": "notes.txt",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/notes.txt",
+            "kind": "file",
+            "size": 43
+          },
+          {
+            "name": "README.md",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/README.md",
+            "kind": "file",
+            "size": 48
+          },
+          {
+            "name": "report.md",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/report.md",
+            "kind": "file",
+            "size": 815
+          },
+          {
+            "name": "scratch-untracked.txt",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/scratch-untracked.txt",
+            "kind": "file",
+            "size": 27
+          }
+        ],
+        "truncated": false
+      },
+      "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git": {
+        "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git",
+        "entries": [
+          {
+            "name": "branches",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/branches",
+            "kind": "dir"
+          },
+          {
+            "name": "hooks",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/hooks",
+            "kind": "dir"
+          },
+          {
+            "name": "info",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/info",
+            "kind": "dir"
+          },
+          {
+            "name": "logs",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/logs",
+            "kind": "dir"
+          },
+          {
+            "name": "objects",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/objects",
+            "kind": "dir"
+          },
+          {
+            "name": "refs",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/refs",
+            "kind": "dir"
+          },
+          {
+            "name": "COMMIT_EDITMSG",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/COMMIT_EDITMSG",
+            "kind": "file",
+            "size": 8
+          },
+          {
+            "name": "config",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/config",
+            "kind": "file",
+            "size": 154
+          },
+          {
+            "name": "description",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/description",
+            "kind": "file",
+            "size": 73
+          },
+          {
+            "name": "HEAD",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/HEAD",
+            "kind": "file",
+            "size": 23
+          },
+          {
+            "name": "index",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/.git/index",
+            "kind": "file",
+            "size": 317
+          }
+        ],
+        "truncated": false
+      },
+      "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/src": {
+        "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/src",
+        "entries": [
+          {
+            "name": "app.py",
+            "path": "/workspace/tmp/pharos-dsh-right-panel-2026-11-13/live/dsh-web/scratch/ws/src/app.py",
+            "kind": "file",
+            "size": 56
+          }
+        ],
+        "truncated": false
+      }
+    }
+  },
+  "contents": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+      "call_00384d267fdd49cba94cb3bb": {
+        "content": {
+          "text": "hi\n",
+          "contentType": "text/plain"
+        }
+      }
+    }
+  },
+  "images": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {}
+  },
+  "commandOutputs": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+      "bash-fec1bd7d6b744067": {
+        "commandId": "bash-fec1bd7d6b744067",
+        "offset": 0,
+        "limit": 52,
+        "totalBytes": 52,
+        "returnedBytes": 52,
+        "truncated": false,
+        "evicted": false,
+        "lossy": false,
+        "content": " M src/app.py\n?? hello.txt\n?? scratch-untracked.txt\n",
+        "hasMore": false
+      }
+    }
+  },
+  "terminalOutput": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": {
+      "bash-fec1bd7d6b744067": " M src/app.py\n?? hello.txt\n?? scratch-untracked.txt\n"
+    }
+  },
+  "surfaceEvents": {
+    "session-02949117-b7ce-4266-9c5e-f18e9295c4f6": []
+  }
+}

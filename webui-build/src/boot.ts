@@ -10,6 +10,7 @@
  */
 import './pharos-override.css'
 import { attachPharosBridge, installPharosHostTransport } from './pharos-host'
+import { installPharosRightPanel } from './pharos-host/pharos-right-panel.js'
 import {
   applyBootTheme,
   currentThemePreference,
@@ -112,6 +113,10 @@ async function boot(): Promise<void> {
   }
   if (failed) return
   attachPharosBridge(app)
+  // Phase 3c: install the capability-gated right panel (Pharos extension tab
+  // types + the R2.5 priority auto-open) on the stock dsh right-sidebar
+  // registry/slot services. Data-only glue: the docking chrome stays stock.
+  installPharosRightPanel(app)
   reportBootState(mountNode, app)
   mountNode.setAttribute('data-boot-ready', '')
 }

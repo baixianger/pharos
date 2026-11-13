@@ -3,9 +3,12 @@
  *
  * The pane itself is drawn by the unmodified dsh React client and its own CSS
  * Modules (REPORT §16.5 mount strategy A). These rules only (1) seat the React
- * root inside the Pharos center column, (2) show it for the Sessions tab, and
+ * root inside the Pharos center column, (2) show it for the Sessions tab,
  * (3) hide the dsh AppFrame's left sidebar column because the left rail stays
- * Pharos-native (SCOPE-VISUAL-PARITY.md).
+ * Pharos-native (SCOPE-VISUAL-PARITY.md), and (4) style the Pharos extension tab
+ * bodies registered by `pharos-right-panel.js` with the client's own dsw tokens.
+ * The stock docking chrome (tab strip, split/fullscreen controls, guide) is
+ * untouched.
  */
 
 /* The mount node fills Pharos's center column, which already owns the width. */
@@ -42,13 +45,268 @@ body.pharos-dsh-sessions #grok-ui-mockup .gb-chat > :not(#dsh-panes) {
  * at the container's left edge. The hashed class names come from the pinned
  * dsh-client-ui-layout@0.2.2-rc.1 bundle (…_frame / …_sidebarCol / …_handle)
  * and are re-checked whenever the pinned dsh version changes.
+ *
+ * The right (rightbar) track is the stock right-panel track, so it must NOT be
+ * pinned to 0: the stock client's `layout.openRightbar` gives the panel a real
+ * width and the push presentation needs that width to shrink the conversation.
+ * `pharos-right-panel.js` publishes the panel's own runtime width (including
+ * drag-resizing) as `--pharos-rightbar-width` on the mount node; the collapsed
+ * and fullscreen states keep the track at 0 (fullscreen overlays the viewport
+ * and keeps its underlying columns; the stock rule restores them itself).
  */
 #dsh-panes [class*="_frame"][style*="grid-template-columns"] {
   grid-template-columns: 0 minmax(0, 1fr) minmax(0, 0px) !important;
+}
+#dsh-panes [class*="_frame"][style*="grid-template-columns"]:not([data-rightbar-collapsed]):not([data-rightbar-fullscreen]) {
+  grid-template-columns: 0 minmax(0, 1fr) var(--pharos-rightbar-width, 480px) !important;
 }
 #dsh-panes [class*="_sidebarCol"] {
   display: none !important;
 }
 #dsh-panes [class*="_handle"] {
   display: none !important;
+}
+
+/* ---------------------------------------------------------------------------------- *
+ * Pharos extension tab bodies (git / artifacts / plan / todos / goal / usage /
+ * cost / model / mcp / subagents / status / images / preview).
+ *
+ * Plain markup, styled only with the dsh client's own design tokens so the
+ * bodies read as native right-panel content in light and dark.
+ * ---------------------------------------------------------------------------------- */
+
+#dsh-panes .pharos-rp-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 18px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.45;
+}
+
+#dsh-panes .pharos-rp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 2px;
+}
+
+#dsh-panes .pharos-rp-heading {
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size, 14px);
+  font-weight: 600;
+}
+
+#dsh-panes .pharos-rp-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+#dsh-panes .pharos-rp-label {
+  flex: 0 0 auto;
+  min-width: 72px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+#dsh-panes .pharos-rp-value {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+#dsh-panes .pharos-rp-path {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  overflow-wrap: anywhere;
+}
+
+#dsh-panes .pharos-rp-counts {
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#dsh-panes .pharos-rp-note {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  overflow-wrap: anywhere;
+}
+
+#dsh-panes .pharos-rp-note.is-error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+#dsh-panes .pharos-rp-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#dsh-panes .pharos-rp-badge.is-success {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+#dsh-panes .pharos-rp-badge.is-warn {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent);
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary));
+}
+
+#dsh-panes .pharos-rp-badge.is-error {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+#dsh-panes .pharos-rp-badge.is-muted {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+#dsh-panes .pharos-rp-badge.is-derived {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary));
+}
+
+#dsh-panes .pharos-rp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#dsh-panes .pharos-rp-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+#dsh-panes .pharos-rp-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+#dsh-panes .pharos-rp-step {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+#dsh-panes .pharos-rp-pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#dsh-panes .pharos-rp-pre.is-document {
+  white-space: pre-wrap;
+}
+
+#dsh-panes .pharos-rp-diff {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-markdown-code-block);
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  line-height: 1.5;
+}
+
+#dsh-panes .pharos-rp-diff-line {
+  padding: 0 10px;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#dsh-panes .pharos-rp-diff-line.is-added {
+  background: var(--dsw-alias-file-diff-added-bg);
+}
+
+#dsh-panes .pharos-rp-diff-line.is-deleted {
+  background: var(--dsw-alias-file-diff-deleted-bg);
+}
+
+#dsh-panes .pharos-rp-diff-line.is-hunk {
+  color: var(--dsw-alias-label-secondary);
+}
+
+#dsh-panes .pharos-rp-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#dsh-panes .pharos-rp-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+#dsh-panes .pharos-rp-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--dsw-alias-brand-primary-new-colorprimary-new-color, var(--dsw-alias-brand-primary));
+}
+
+#dsh-panes .pharos-rp-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+#dsh-panes .pharos-rp-image-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#dsh-panes .pharos-rp-image {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
 }

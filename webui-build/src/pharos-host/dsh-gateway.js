@@ -25,15 +25,37 @@ import {
   controlBaseline,
   epochMs,
   followSnapshot,
+  projectionValues,
   sessionListValue,
   workspaceBaseline,
 } from './map-session.js'
+import {
+  artifactForPath,
+  fileListing,
+  fileStat,
+  fileText,
+  hasData,
+  mergeProjectionValues,
+  projectRoot,
+  resolveWorkspacePath,
+  rightPanelTabs,
+  sectionOf,
+  surfaceProjections,
+  terminalEnvironment,
+  terminalInfos,
+  terminalDisplayText,
+  terminalRetainedStreams,
+  terminalSnapshotFrames,
+  visibleSections,
+  WORKSPACE_READ_MAX_BYTES,
+} from './map-surface.js'
 import {
   approvalRequest,
   pharosApprovalDecision,
   pharosQuestionResolution,
   questionRequest,
 } from './map-hitl.js'
+import { decodeBase64 } from './pharos-api.js'
 
 const REMOTE_MUX_PATH = '/api/remote.mux'
 const EVENTS_RESULT_PATH = '/api/$events/result'
@@ -47,6 +69,115 @@ function isRecord(value) {
 
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+}
+
+/**
+ * One unary result together with an optional out-of-band byte attachment.
+ * dsh carries `Uint8Array` result fields in a `multipart/form-data` response:
+ * the JSON envelope keeps `null` at `path` and the bytes travel beside it.
+ */
+class BinaryResult {
+  constructor(value, bytes, path) {
+    this.value = value
+    this.bytes = bytes
+    this.path = path
+  }
+}
+
+/** Honest Host Remote failure; the browser client rebuilds a typed RemoteError. */
+function hostError(code, message, details = {}) {
+  const error = new Error(message)
+  error.code = code
+  error.details = details
+  return error
+}
+
+function normalizePath(value) {
+  return typeof value === 'string' ? value.replace(/\\/g, '/') : ''
+}
+
+const strictDecoder = new TextDecoder('utf-8', { fatal: true })
+
+/** Strict UTF-8 decode; null when the real bytes are not text (honest refusal). */
+function decodeUtf8(bytes) {
+  try {
+    return strictDecoder.decode(bytes)
+  } catch {
+    return null
+  }
+}
+
+/** Browser `setTimeout`, bounded surface fetch for latency-sensitive streams. */
+function withTimeout(promise, ms, fallback = null) {
+  let timer = null
+  const timeout = new Promise((resolve) => {
+    timer = globalThis.setTimeout(() => resolve(fallback), ms)
+  })
+  return Promise.race([promise.catch(() => fallback), timeout]).finally(() => {
+    if (timer !== null) globalThis.clearTimeout(timer)
+  })
+}
+
+/**
+ * Map dsh's Host bundle URL forms onto the byte-vendored per-package tree.
+ *
+ * The stock dsh web Host serves one-resource combo URLs
+ * (`vendor/dsh/plugins/??@scope/pkg/client.js&rev=<rev>`) and the module system
+ * derives lazily-loaded chunks from them as
+ * `vendor/dsh/plugins/@scope/pkg/client.<chunk>.js?rev=<rev>`. Pharos vendors one
+ * directory per package named after the unscoped package (`…/pkg/client.js`), so
+ * both forms are rewritten onto that tree; URLs already in the vendored form are
+ * returned untouched.
+ *
+ * @param raw - a boot-graph row URL or a chunk URL derived from one.
+ * @returns the byte-vendored asset URL.
+ */
+export function rewriteVendoredBundleUrl(raw) {
+  const url = String(raw)
+  // The combo form embeds its own `??` marker, so only look for the query
+  // separator after that marker (chunk URLs use the plain `?rev=` form).
+  const comboAt = url.indexOf('/??')
+  const queryAt = url.indexOf('?', comboAt === -1 ? 0 : comboAt + 3)
+  const path = queryAt === -1 ? url : url.slice(0, queryAt)
+  const query = queryAt === -1 ? '' : url.slice(queryAt)
+  let head
+  let resource
+  const combo = path.indexOf('/??')
+  if (combo !== -1) {
+    head = path.slice(0, combo)
+    resource = path.slice(combo + 3)
+  } else {
+    const scoped = path.indexOf('/@')
+    if (scoped === -1) return url
+    head = path.slice(0, scoped)
+    resource = path.slice(scoped + 1)
+  }
+  const firstSlash = resource.indexOf('/')
+  if (firstSlash === -1) return url
+  let packageId
+  let file
+  if (resource.startsWith('@')) {
+    // Scoped package ids carry one slash themselves (`@scope/name`).
+    const nameSlash = resource.indexOf('/', firstSlash + 1)
+    if (nameSlash === -1) return url
+    packageId = resource.slice(0, nameSlash)
+    file = resource.slice(nameSlash + 1)
+  } else {
+    packageId = resource.slice(0, firstSlash)
+    file = resource.slice(firstSlash + 1)
+  }
+  // The byte-vendored tree names each package directory after the unscoped name.
+  const short = packageId.includes('/') ? packageId.slice(packageId.indexOf('/') + 1) : packageId
+  // A combo resource joins its query members with `&` (`client.js&rev=r`); the
+  // fallback is a single real file, so re-spell that member as a normal query.
+  let fileName = file
+  let effectiveQuery = query
+  const amp = file.indexOf('&')
+  if (amp !== -1) {
+    fileName = file.slice(0, amp)
+    effectiveQuery = `?${file.slice(amp + 1)}`
+  }
+  return `${head}/${short}/${fileName}${effectiveQuery}`
 }
 
 function argsSummary(args) {
@@ -114,6 +245,19 @@ export function createHostGateway(options) {
     settingsOverrides: { theme: themePreference(), defaultPreset: 'safe' },
     unhandled: new Set(),
     disposed: false,
+    /** Phase-2 session surface cache: sessionId → SessionSurface | null. */
+    surfaces: new Map(),
+    surfacePending: new Map(),
+    surfaceStreams: new Map(),
+    surfaceListeners: new Set(),
+    /** One live `workspaceFiles/changes` watcher per logical mux stream. */
+    workspaceWatches: new Map(),
+    /** One `session/observeProjections` observer per logical mux stream. */
+    projectionObservers: new Map(),
+    /** Real retained surface stream claimed by each `terminal/create` request. */
+    terminalClaims: new Map(),
+    terminalTitles: new Map(),
+    terminalClosed: new Set(),
   }
 
   const ensureLoaded = () => {
@@ -145,6 +289,220 @@ export function createHostGateway(options) {
     return state.turns.get(id)
   }
 
+  const sessionFor = (sessionId) => state.sessions.find((entry) => entry.sessionId === sessionId)
+
+  const progressFor = (sessionId) => state.progress.get(sessionId) ?? { goal: null, todos: [] }
+
+  const configFor = (sessionId) => state.configs.get(sessionId) ?? { mode: 'safe' }
+
+  // -------------------------------------------------------------------------
+  // Phase-2 session surface cache (right-panel data source)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Publish one surface (or honest `null`) for a session: refresh the cache and
+   * notify every consumer — `gateway.onSurface` listeners, real
+   * `workspaceFiles/changes` watchers (artifact paths only) and
+   * `session.observeProjections` observers.
+   */
+  const publishSurface = (sessionId, surface) => {
+    state.surfaces.set(sessionId, surface ?? null)
+    for (const listener of state.surfaceListeners) {
+      try {
+        listener(sessionId, surface ?? null)
+      } catch (error) {
+        log('surface listener failed', error instanceof Error ? error.message : error)
+      }
+    }
+    notifyWorkspaceWatches(sessionId, surface ?? null)
+    notifyProjectionObservers(sessionId, surface ?? null)
+  }
+
+  /** True for the honest "this session has no surface snapshot" HTTP error. */
+  const isSurfaceAbsent = (error) =>
+    error?.code === 'sessionSurfaceNotFound' ||
+    error?.code === 'sessionNotFound' ||
+    error?.code === 'http_404' ||
+    error?.status === 404
+
+  /**
+   * Open (once) the Phase-2 surface change stream for one session. The stream is
+   * the authoritative live source: a `snapshot` frame replaces the cache, an
+   * `updated` frame refetches it.
+   */
+  const ensureSurfaceStream = (sessionId) => {
+    if (state.surfaceStreams.has(sessionId)) return
+    if (typeof api.openSurfaceStream !== 'function') return
+    let dispose = null
+    try {
+      dispose = api.openSurfaceStream(sessionId, null, {
+        onFrame: (frame) => {
+          const type = frame?.eventType ?? frame?.type
+          if (type === 'session.surface.snapshot') {
+            if (isRecord(frame.surface)) publishSurface(sessionId, frame.surface)
+            return
+          }
+          if (type === 'session.surface.updated') {
+            void refreshSurface(sessionId).catch((error) => {
+              log('surface refresh after update failed', error instanceof Error ? error.message : error)
+            })
+            return
+          }
+          if (type === 'session.surface.error') {
+            log('surface stream error frame', frame.code, frame.message)
+          }
+        },
+        onError: (error) => log('surface stream failed', error instanceof Error ? error.message : error),
+        onClose: () => log('surface stream closed', sessionId),
+      })
+    } catch (error) {
+      log('surface stream could not open', error instanceof Error ? error.message : error)
+      return
+    }
+    state.surfaceStreams.set(sessionId, dispose ?? (() => {}))
+  }
+
+  /**
+   * The cached surface for one session; fetched once on demand from the real
+   * Phase-2 route. `null` is cached too (a session without a surface never gets
+   * an invented one).
+   */
+  const surfaceFor = async (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return null
+    if (state.surfaces.has(sessionId)) return state.surfaces.get(sessionId)
+    const pending = state.surfacePending.get(sessionId)
+    if (pending !== undefined) return pending
+    if (typeof api.surface !== 'function') return null
+    ensureSurfaceStream(sessionId)
+    // A replay/injected stream snapshot may already have landed synchronously.
+    if (state.surfaces.has(sessionId)) return state.surfaces.get(sessionId)
+    const task = (async () => {
+      let surface = null
+      try {
+        surface = await api.surface(sessionId)
+      } catch (error) {
+        if (!isSurfaceAbsent(error)) {
+          log('surface fetch failed', sessionId, error instanceof Error ? error.message : error)
+        }
+      }
+      // The change stream wins a race with the one-shot snapshot read.
+      if (state.surfaces.has(sessionId)) return state.surfaces.get(sessionId)
+      publishSurface(sessionId, surface ?? null)
+      return surface ?? null
+    })()
+    state.surfacePending.set(sessionId, task)
+    try {
+      return await task
+    } finally {
+      state.surfacePending.delete(sessionId)
+    }
+  }
+
+  /** Force a refetch of one session's surface (surface `updated` frames). */
+  const refreshSurface = async (sessionId) => {
+    state.surfaces.delete(sessionId)
+    return surfaceFor(sessionId)
+  }
+
+  /** Register a surface listener; called with `(sessionId, surface|null)`. */
+  const onSurface = (listener) => {
+    if (typeof listener !== 'function') return () => {}
+    state.surfaceListeners.add(listener)
+    return () => state.surfaceListeners.delete(listener)
+  }
+
+  /** R2.5 ordered tab plan for one session (async: ensures the surface is loaded). */
+  const rightPanelPlan = async (sessionId) => rightPanelTabs(await surfaceFor(sessionId))
+
+  /** `session/projections`-shaped values: 3b usage-derived values + real surface wins. */
+  const projectionsFor = async (sessionId) => {
+    const session = sessionFor(sessionId)
+    if (session === undefined) return null
+    const turns = await turnsFor(sessionId)
+    const base = projectionValues(session, turns, progressFor(sessionId), configFor(sessionId))
+    const surface = state.surfaces.get(sessionId) ?? null
+    const values = mergeProjectionValues(base, surface === null ? {} : surfaceProjections(surface, session))
+    return { asOfSeq: snapshotCursor(turns), values, surfaceRevision: surface?.revision ?? null }
+  }
+
+  /**
+   * `workspaceFiles/changes` frames for a surface update. Pharos exposes no
+   * generic filesystem watcher (the Phase-2 surface is the only source), so only
+   * real artifact paths under the watched target are reported; everything else
+   * stays honestly silent.
+   */
+  const notifyWorkspaceWatches = (sessionId, surface) => {
+    for (const [streamId, watch] of state.workspaceWatches) {
+      if (watch.sessionId !== sessionId) continue
+      const revision = typeof surface?.revision === 'number' ? surface.revision : null
+      if (revision !== null && watch.revision !== null && revision === watch.revision) continue
+      watch.revision = revision
+      if (surface === null) continue
+      const artifacts = sectionOf(surface, 'artifacts')
+      const items = Array.isArray(artifacts?.items) ? artifacts.items : []
+      const target = normalizePath(watch.path).replace(/\/+$/, '')
+      const changes = []
+      for (const item of items) {
+        if (!isRecord(item) || typeof item.path !== 'string') continue
+        const artifactPath = normalizePath(item.path)
+        if (artifactPath === target || artifactPath.startsWith(`${target}/`)) {
+          changes.push({
+            absolutePath: item.path,
+            version: `pharos-surface-${typeof surface.revision === 'number' ? surface.revision : 0}-${String(item.id ?? '')}`,
+          })
+        }
+      }
+      for (const change of changes) deliver(streamId, { kind: 'change', change })
+    }
+  }
+
+  /** Deliver one projection delta per surface update to `observeProjections` clients. */
+  const notifyProjectionObservers = (sessionId, surface) => {
+    for (const [streamId, observer] of state.projectionObservers) {
+      if (observer.sessionId !== sessionId) continue
+      void (async () => {
+        const projection = await projectionsFor(sessionId)
+        if (projection === null) return
+        const changes = []
+        for (const [key, value] of Object.entries(projection.values)) {
+          if (JSON.stringify(observer.values[key]) === JSON.stringify(value)) continue
+          changes.push({ key, val: value })
+        }
+        observer.values = projection.values
+        if (changes.length === 0) return
+        deliver(streamId, {
+          type: 'projection',
+          seq: typeof surface?.revision === 'number' ? surface.revision : projection.asOfSeq,
+          changes,
+        })
+      })().catch((error) => log('projection observer failed', error instanceof Error ? error.message : error))
+    }
+  }
+
+  /** Terminal title remembered in this Host lifetime (dsh rename is UI state). */
+  const titledInfo = (info) => {
+    const override = state.terminalTitles.get(info.id)
+    return typeof override === 'string' && override !== '' ? { ...info, title: override } : info
+  }
+
+  /** `session.observeProjections` frame delivery bookkeeping. */
+  const observeProjections = async (streamId, sessionId) => {
+    await withTimeout(surfaceFor(sessionId), 1500)
+    const projection = await projectionsFor(sessionId)
+    if (projection === null) {
+      for (const target of state.sockets) {
+        target.deliver({
+          type: 'error',
+          streamId,
+          error: { code: 'session/not-found', message: `unknown session ${String(sessionId)}`, details: {} },
+        })
+      }
+      return
+    }
+    state.projectionObservers.set(streamId, { sessionId, values: projection.values })
+    deliver(streamId, { type: 'ready' })
+  }
+
   /** Mutable status the browser may change (settings mutations). */
   const chromeFor = () => ({
     ...clone(chrome),
@@ -159,6 +517,24 @@ export function createHostGateway(options) {
 
   const json = (value) =>
     new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } })
+
+  /**
+   * dsh's binary unary response: a `multipart/form-data` body carrying the JSON
+   * envelope plus the real `Uint8Array` result fields. The envelope keeps `null`
+   * at each attachment path and the client splices the bytes back in.
+   */
+  const binaryEnvelopeResponse = (rpcId, result) => {
+    const metadata = {
+      type: 'server-response',
+      rpcId,
+      result: { ok: true, value: result.value },
+      attachments: [{ codec: 'bytes', part: 'bytes-0', path: result.path }],
+    }
+    const form = new FormData()
+    form.append('metadata', JSON.stringify(metadata))
+    form.append('bytes-0', new Blob([result.bytes]))
+    return new Response(form, { status: 200 })
+  }
 
   /** Pending HITL: push any approval/question not yet delivered to the browser. */
   const pushPendingHitl = async () => {
@@ -280,7 +656,16 @@ export function createHostGateway(options) {
             config: state.configs.get(session.sessionId) ?? { mode: 'safe' },
           })
         }
-        deliver(streamId, controlBaseline(entries))
+        const baseline = controlBaseline(entries)
+        // Real surface projection values win over the usage-derived baseline
+        // (plan/todos/goal/model/usage/subagents...) whenever one is cached.
+        for (const entry of entries) {
+          const surface = state.surfaces.get(entry.session.sessionId)
+          const projection = baseline.value.projections[entry.session.sessionId]
+          if (projection === undefined || !isRecord(surface)) continue
+          projection.values = mergeProjectionValues(projection.values, surfaceProjections(surface, entry.session))
+        }
+        deliver(streamId, baseline)
         return
       }
       case 'session/follow': {
@@ -298,16 +683,152 @@ export function createHostGateway(options) {
           return
         }
         const turns = await turnsFor(sessionId)
-        deliver(
-          streamId,
-          followSnapshot({
-            session,
-            turns,
-            progress: state.progress.get(sessionId) ?? { goal: null, todos: [] },
-            config: state.configs.get(sessionId) ?? { mode: 'safe' },
-          }),
-        )
+        const surface = await withTimeout(surfaceFor(sessionId), 1000)
+        const snapshot = followSnapshot({
+          session,
+          turns,
+          progress: state.progress.get(sessionId) ?? { goal: null, todos: [] },
+          config: state.configs.get(sessionId) ?? { mode: 'safe' },
+        })
+        // Surface-derived projections ride the same dsh projection wire views;
+        // values the surface cannot prove keep the 3b usage-derived result.
+        if (surface !== null) {
+          snapshot.projections.values = mergeProjectionValues(
+            snapshot.projections.values,
+            surfaceProjections(surface, session),
+          )
+        }
+        deliver(streamId, snapshot)
         state.streams.set(streamId, { endpoint, args, sessionId, cursor: snapshotCursor(turns) })
+        return
+      }
+      case 'workspaceFiles/changes': {
+        const sessionId = args?.workspaceFileScopeId
+        const path = normalizePath(args?.path)
+        const surface = await withTimeout(surfaceFor(sessionId), 1500)
+        if (surface === null || !hasData(surface, 'projectTree')) {
+          // Pharos only observes the Phase-2 surface; a generic filesystem watch
+          // is an honest unsupported capability (the stock tree keeps its
+          // initial listing and refreshes manually).
+          for (const target of state.sockets) {
+            target.deliver({
+              type: 'error',
+              streamId,
+              error: {
+                code: 'workspace-file/watch-unsupported',
+                message: 'Pharos can only watch session-surface artifact paths, not arbitrary workspace targets',
+                details: { path },
+              },
+            })
+          }
+          return
+        }
+        state.workspaceWatches.set(streamId, {
+          sessionId,
+          path: resolveWorkspacePath(surface, path),
+          revision: typeof surface.revision === 'number' ? surface.revision : null,
+        })
+        deliver(streamId, { kind: 'ready' })
+        return
+      }
+      case 'terminal/attach': {
+        const sessionId = args?.agentId
+        const terminalId = args?.id
+        const surface = await withTimeout(surfaceFor(sessionId), 1500)
+        const frames = terminalSnapshotFrames(surface, terminalId, '')
+        if (frames.length === 0) {
+          for (const target of state.sockets) {
+            target.deliver({
+              type: 'error',
+              streamId,
+              error: {
+                code: 'terminal/unavailable',
+                message: 'Pharos has no retained terminal output for this identity (no PTY control)',
+                details: {},
+              },
+            })
+          }
+          return
+        }
+        const info = titledInfo(frames[0].info)
+        deliver(streamId, { ...frames[0], info })
+        let sequence = 1
+        let exitCode = info.exitCode
+        const onFrame = (frame) => {
+          const type = frame?.eventType ?? frame?.type
+          if (type === 'terminal.output') {
+            const bytes = decodeBase64(frame.chunkBase64 ?? frame.chunk_base64 ?? '')
+            const text = decodeUtf8(bytes)
+            if (text === null) {
+              for (const target of state.sockets) {
+                target.deliver({
+                  type: 'error',
+                  streamId,
+                  error: { code: 'terminal/unavailable', message: 'retained output is not UTF-8 text', details: {} },
+                })
+              }
+              return
+            }
+            sequence += 1
+            // Presentation normalization only: a captured LF becomes the CRLF a
+            // real PTY emits; no other byte of the retained output changes.
+            deliver(streamId, { type: 'output', sequence, data: terminalDisplayText(text) })
+            return
+          }
+          if (type === 'terminal.closed') {
+            exitCode = typeof frame.exitCode === 'number' ? frame.exitCode : exitCode
+            deliver(streamId, {
+              type: 'state',
+              info: { ...info, state: 'exited', exitCode: exitCode ?? null },
+              writable: false,
+            })
+          }
+        }
+        let dispose = null
+        try {
+          dispose = api.openTerminalStream(sessionId, terminalId, {
+            onFrame,
+            onError: (error) => {
+              for (const target of state.sockets) {
+                target.deliver({
+                  type: 'error',
+                  streamId,
+                  error: {
+                    code: error?.code ?? 'terminal/unavailable',
+                    message: error instanceof Error ? error.message : String(error?.message ?? 'terminal stream failed'),
+                    details: {},
+                  },
+                })
+              }
+            },
+          })
+        } catch (error) {
+          for (const target of state.sockets) {
+            target.deliver({
+              type: 'error',
+              streamId,
+              error: {
+                code: 'terminal/unavailable',
+                message: error instanceof Error ? error.message : String(error),
+                details: {},
+              },
+            })
+          }
+          return
+        }
+        state.streams.set(streamId, { endpoint, args, sessionId, terminalId, dispose })
+        return
+      }
+      case 'terminal/retain': {
+        // A window hold: the browser keeps the tab open. Pharos holds no process,
+        // so the acknowledgement is real client bookkeeping, not a PTY.
+        deliver(streamId, { type: 'retained' })
+        return
+      }
+      case 'session/observeProjections': {
+        const sessionId = args?.request?.sessionId
+        await observeProjections(streamId, sessionId)
+        state.streams.set(streamId, { endpoint, args, sessionId })
         return
       }
       case 'job/list':
@@ -368,10 +889,183 @@ export function createHostGateway(options) {
   }
 
   const cancelStream = (streamId) => {
+    const stream = state.streams.get(streamId)
     state.streams.delete(streamId)
+    state.workspaceWatches.delete(streamId)
+    state.projectionObservers.delete(streamId)
+    if (isRecord(stream) && typeof stream.dispose === 'function') {
+      try {
+        stream.dispose()
+      } catch {
+        // ignore shutdown races
+      }
+    }
   }
 
-  /** Unary Host RPC dispatch. Returns the `result` object or NO_VALUE. */
+  // -------------------------------------------------------------------------
+  // workspaceFiles/* handlers: real artifact paths only (no generic FS route)
+  // -------------------------------------------------------------------------
+
+  const FILE_ABSENT_CODES = new Set(['artifactNotFound', 'sectionUnsupported', 'sessionSurfaceNotFound', 'http_404'])
+
+  const fileAbsent = (error) => FILE_ABSENT_CODES.has(error?.code)
+
+  /** Session surface or an honest `sectionUnsupported` failure. */
+  const requireSurface = async (sessionId) => {
+    const surface = await surfaceFor(sessionId)
+    if (surface === null) {
+      throw hostError('sectionUnsupported', `session ${String(sessionId)} exposes no session-surface snapshot`, {
+        sessionId,
+      })
+    }
+    return surface
+  }
+
+  /** Resolve dsh's file path against the tree root and load artifact content. */
+  const artifactContentFor = async (sessionId, surface, path) => {
+    const absolute = resolveWorkspacePath(surface, path)
+    const artifact = artifactForPath(surface, absolute)
+    if (artifact === null) {
+      throw hostError('workspace-file/not-found', `not a session artifact path: ${absolute}`, { path: absolute })
+    }
+    let content = null
+    try {
+      content = await api.content(sessionId, artifact.id, 'content')
+    } catch (error) {
+      if (!fileAbsent(error)) throw error
+    }
+    return { absolute, artifact, content }
+  }
+
+  /** `workspaceFiles/list` → dsh `WorkspaceDirectoryListing` from a real tree page. */
+  const listWorkspaceFiles = async (args) => {
+    const sessionId = args?.workspaceFileScopeId
+    const surface = await requireSurface(sessionId)
+    if (!hasData(surface, 'projectTree')) {
+      throw hostError('sectionUnsupported', 'session surface has no projectTree data', { section: 'projectTree' })
+    }
+    const absolute = resolveWorkspacePath(surface, args?.path) || projectRoot(surface)
+    let page = null
+    try {
+      page = await api.tree(sessionId, absolute)
+    } catch (error) {
+      if (error?.code === 'invalidRequest') {
+        throw hostError('workspace-file/outside-workspace', error.message, { path: absolute })
+      }
+      if (error?.code === 'sectionUnsupported' || fileAbsent(error)) {
+        throw hostError('workspace-file/not-found', `no directory listing for ${absolute}`, { path: absolute })
+      }
+      throw error
+    }
+    if (page === null) {
+      throw hostError('workspace-file/not-found', `no directory listing for ${absolute}`, { path: absolute })
+    }
+    return fileListing(surface, absolute, page)
+  }
+
+  /** `workspaceFiles/stat` → real artifact stat (size only when bytes are served). */
+  const statWorkspaceFile = async (args) => {
+    const sessionId = args?.workspaceFileScopeId
+    const surface = await requireSurface(sessionId)
+    const { absolute, artifact, content } = await artifactContentFor(sessionId, surface, args?.path)
+    const stat = fileStat(surface, absolute, artifact, content?.bytes?.byteLength)
+    if (stat === null) throw hostError('workspace-file/not-found', `no artifact metadata for ${absolute}`, { path: absolute })
+    return stat
+  }
+
+  /** `workspaceFiles/read` → real UTF-8 artifact page (no fake bytes for diff-only). */
+  const readWorkspaceFile = async (args) => {
+    const sessionId = args?.workspaceFileScopeId
+    const surface = await requireSurface(sessionId)
+    const { absolute, artifact, content } = await artifactContentFor(sessionId, surface, args?.path)
+    const bytes = content?.bytes
+    if (!(bytes instanceof Uint8Array)) {
+      throw hostError('workspace-file/not-found', `artifact ${artifact.path} has no content bytes`, { path: absolute })
+    }
+    const text = decodeUtf8(bytes)
+    if (text === null) {
+      throw hostError('workspace-file/not-text', `artifact ${artifact.path} is not UTF-8 text`, { path: absolute })
+    }
+    const range = isRecord(args?.range) ? args.range : {}
+    return fileText(surface, absolute, text, range.offset, range.limit)
+  }
+
+  /** `workspaceFiles/readBytes` → real artifact byte window (binary attachment). */
+  const readWorkspaceFileBytes = async (args) => {
+    const sessionId = args?.workspaceFileScopeId
+    const surface = await requireSurface(sessionId)
+    const { absolute, artifact, content } = await artifactContentFor(sessionId, surface, args?.path)
+    const bytes = content?.bytes
+    if (!(bytes instanceof Uint8Array)) {
+      throw hostError('workspace-file/not-found', `artifact ${artifact.path} has no content bytes`, { path: absolute })
+    }
+    const options = isRecord(args?.options) ? args.options : {}
+    const range = isRecord(options.range) ? options.range : {}
+    const requestedOffset = Number.isFinite(range.offset) ? Math.max(0, Math.trunc(range.offset)) : 0
+    const offset = Math.min(requestedOffset, bytes.byteLength)
+    const requestedLength = Number.isFinite(range.length)
+      ? Math.max(0, Math.trunc(range.length))
+      : WORKSPACE_READ_MAX_BYTES
+    const window = bytes.subarray(offset, offset + Math.min(requestedLength, WORKSPACE_READ_MAX_BYTES))
+    const stat = fileStat(surface, absolute, artifact, bytes.byteLength)
+    if (stat === null) throw hostError('workspace-file/not-found', `no artifact metadata for ${absolute}`, { path: absolute })
+    return new BinaryResult(
+      {
+        ...stat,
+        offset,
+        // dsh's binary transport replaces this placeholder with the real bytes.
+        data: null,
+        eof: offset + window.byteLength >= bytes.byteLength,
+      },
+      window,
+      ['data'],
+    )
+  }
+
+  /** `terminal/shells`: only real shells the surface carries; `[]` otherwise. */
+  const terminalShells = (surface) => {
+    const terminal = sectionOf(surface, 'terminal')
+    const shells = []
+    const seen = new Set()
+    for (const session of Array.isArray(terminal?.sessions) ? terminal.sessions : []) {
+      const shellPath = typeof session?.shell === 'string' ? session.shell : ''
+      if (shellPath === '' || seen.has(shellPath)) continue
+      seen.add(shellPath)
+      const name = shellPath.slice(shellPath.lastIndexOf('/') + 1)
+      shells.push({ path: shellPath, args: [], name })
+    }
+    return shells
+  }
+
+  /** `terminal/create`: read-only attachment to the newest unclaimed retained stream. */
+  const createTerminal = async (sessionId, request) => {
+    const requestId = typeof request?.id === 'string' ? request.id : ''
+    let claims = state.terminalClaims.get(sessionId)
+    if (claims === undefined) {
+      claims = { byRequest: new Map(), claimed: new Set() }
+      state.terminalClaims.set(sessionId, claims)
+    }
+    if (requestId !== '' && claims.byRequest.has(requestId)) return claims.byRequest.get(requestId)
+    const surface = await surfaceFor(sessionId)
+    const candidates = terminalRetainedStreams(surface)
+      .filter((stream) => !claims.claimed.has(stream.info.id) && !state.terminalClosed.has(stream.info.id))
+      .sort((left, right) => right.freshness - left.freshness)
+    const chosen = candidates[0]
+    if (chosen === undefined) {
+      // Pharos has no PTY control channel; a session without retained surface
+      // terminal/command output has no honest terminal to offer.
+      throw hostError('terminal/unavailable', 'Pharos has no retained terminal/command stream for this session', {
+        sessionId,
+      })
+    }
+    const info = titledInfo(chosen.info)
+    claims.claimed.add(info.id)
+    if (requestId !== '') claims.byRequest.set(requestId, info)
+    log('terminal/create attached read-only', info.id, 'for', sessionId)
+    return info
+  }
+
+  /** Unary Host RPC dispatch. Returns the `result` object, a `BinaryResult`, or NO_VALUE. */
   const handleUnary = async (method, args) => {
     switch (method) {
       case 'settings/describe':
@@ -428,6 +1122,64 @@ export function createHostGateway(options) {
       case 'session/cancel':
         await api.stopSession(args?.sessionId)
         return { accepted: true }
+      case 'workspaceFiles/list':
+        return listWorkspaceFiles(args)
+      case 'workspaceFiles/stat':
+        return statWorkspaceFile(args)
+      case 'workspaceFiles/read':
+        return readWorkspaceFile(args)
+      case 'workspaceFiles/readBytes':
+        return readWorkspaceFileBytes(args)
+      case 'terminal/environment': {
+        const sessionId = args?.agentId
+        const surface = await surfaceFor(sessionId)
+        const environment = terminalEnvironment(surface)
+        if (environment.cwd === '') environment.cwd = sessionFor(sessionId)?.workspacePath ?? ''
+        return environment
+      }
+      case 'terminal/shells':
+        return terminalShells(await surfaceFor(args?.agentId))
+      case 'terminal/list': {
+        const infos = terminalInfos(await surfaceFor(args?.sessionId)).map(titledInfo)
+        return infos
+      }
+      case 'terminal/create':
+        return createTerminal(args?.agentId, isRecord(args?.request) ? args.request : {})
+      case 'terminal/rename': {
+        const id = args?.id
+        const title = typeof args?.title === 'string' ? args.title.trim() : ''
+        if (typeof id === 'string' && id !== '' && title !== '') state.terminalTitles.set(id, title)
+        // No PTY to rename: the Host acknowledges the UI-local title only; the
+        // real retained stream keeps its captured title on the next refetch.
+        return NO_VALUE
+      }
+      case 'terminal/close': {
+        const sessionId = args?.agentId
+        const id = args?.id
+        if (typeof id === 'string') {
+          state.terminalClosed.add(id)
+          const claims = state.terminalClaims.get(sessionId)
+          if (claims !== undefined) {
+            const info = claims.byRequest.get(id)
+            if (info !== undefined) {
+              claims.byRequest.delete(id)
+              claims.claimed.delete(info.id)
+            }
+          }
+        }
+        return NO_VALUE
+      }
+      case 'session/projections': {
+        const sessionId = args?.request?.sessionId
+        const session = sessionFor(sessionId)
+        if (session === undefined) {
+          throw hostError('session/not-found', `unknown session ${String(sessionId)}`, { sessionId })
+        }
+        await withTimeout(surfaceFor(sessionId), 1500)
+        const projection = await projectionsFor(sessionId)
+        if (projection === null) return null
+        return { kind: 'sequenced', asOfSeq: projection.asOfSeq, values: projection.values }
+      }
       default:
         if (!state.unhandled.has(method)) {
           state.unhandled.add(method)
@@ -475,7 +1227,61 @@ export function createHostGateway(options) {
     }
   }
 
+  /**
+   * Give the vendored dsh module system a usable one-resource boot URL.
+   *
+   * dsh's bundle loader derives lazily-loaded package chunks (`require.async`)
+   * from `__DSH_BOOT__` entry URLs and requires that URL to be the Host's
+   * one-resource combo form (`…/??<id>/client.js&rev=<rev>`). Pharos's vendor
+   * script emits plain per-package URLs, which the non-lazy boot path accepts but
+   * `chunkUrl` rejects ("bundle URL … has no revision"). The stock terminal and
+   * document-preview bodies are lazy chunks, so Phase 3c must fix the row URL —
+   * and supply the transport seam that maps the combo form (and the per-package
+   * chunk URL it derives) back onto this checkout's byte-vendored files.
+   *
+   * This only rewrites boot metadata in memory; no vendored asset is touched.
+   */
+  const patchDshBundleTransport = () => {
+    const g = globalThis
+    const graph = g.__DSH_BOOT__
+    if (isRecord(graph) && Array.isArray(graph.entries)) {
+      for (const row of graph.entries) {
+        if (!isRecord(row) || typeof row.id !== 'string' || typeof row.url !== 'string') continue
+        if (row.url.includes('/??')) continue
+        row.url = `vendor/dsh/plugins/??${row.id}/client.js&rev=${encodeURIComponent(String(row.rev ?? ''))}`
+      }
+    }
+    const transport = isRecord(g.__DSH_TRANSPORT__) ? g.__DSH_TRANSPORT__ : {}
+    if (typeof transport.loadBundle === 'function') return
+    transport.loadBundle = (url) =>
+      new Promise((resolve, reject) => {
+        const element = document.createElement('script')
+        element.async = true
+        element.src = rewriteVendoredBundleUrl(url)
+        element.addEventListener(
+          'load',
+          () => {
+            element.remove()
+            resolve()
+          },
+          { once: true },
+        )
+        element.addEventListener(
+          'error',
+          () => {
+            element.remove()
+            reject(new Error(`client-modules: bundle script ${element.src} failed to load`))
+          },
+          { once: true },
+        )
+        document.head.append(element)
+      })
+    g.__DSH_TRANSPORT__ = transport
+    log('dsh bundle transport patched (lazy chunks resolve to the vendored tree)')
+  }
+
   const install = () => {
+    patchDshBundleTransport()
     const RealFetch = globalThis.fetch?.bind(globalThis)
     const RealWebSocket = globalThis.WebSocket
     globalThis.fetch = async (input, init) => {
@@ -530,7 +1336,9 @@ export function createHostGateway(options) {
       const rpcId = typeof envelope.rpcId === 'string' ? envelope.rpcId : ''
       const method = `${remote[1]}/${remote[2]}`
       try {
-        const value = await handleUnary(method, envelope.payload?.args ?? {})
+        const result = await handleUnary(method, envelope.payload?.args ?? {})
+        if (result instanceof BinaryResult) return binaryEnvelopeResponse(rpcId, result)
+        const value = result
         return json(
           sendEnvelope(rpcId, value === NO_VALUE ? { ok: true } : { ok: true, value: value === undefined ? null : value }),
         )
@@ -629,7 +1437,24 @@ export function createHostGateway(options) {
         }
         if (frame.type === 'cancel' && typeof frame.streamId === 'string') {
           cancelStream(frame.streamId)
+          return
         }
+        if (frame.type === 'item' && typeof frame.streamId === 'string') {
+          const stream = state.streams.get(frame.streamId)
+          if (isRecord(stream) && stream.endpoint === 'terminal/attach') {
+            // Pharos has no PTY control: every write/resize command is refused
+            // explicitly (the read-only attachment stays intact).
+            const command = isRecord(frame.value) ? frame.value : {}
+            const sequence = Number.isFinite(command.sequence) ? command.sequence : 0
+            this.deliver({
+              type: 'item',
+              streamId: frame.streamId,
+              value: { type: 'ack', sequence, refusal: 'read-only' },
+            })
+          }
+          return
+        }
+        // `end` closes only the caller's uplink; the downlink stays open.
       }
 
       deliver(frame) {
@@ -661,17 +1486,80 @@ export function createHostGateway(options) {
     api,
     chromeFor,
     install,
+    /** Real Phase-2 session surface (cached lazily; `null` = honest absence). */
+    surfaceFor,
+    /** Force a refetch of one session's surface. */
+    refreshSurface,
+    /** Subscribe to surface updates: `(sessionId, surface|null)`. */
+    onSurface,
+    /** R2.5 ordered right-panel tab plan for one session (loads its surface). */
+    rightPanelPlan,
+    /** Visible section names for one session's surface (pure, for DOM evidence). */
+    visibleSectionsFor: async (sessionId) => visibleSections(await surfaceFor(sessionId)),
     /** Refresh loaded state (used by replay screenshots after fixtures change). */
     async reload() {
       state.loaded = null
       state.turns.clear()
       await ensureLoaded()
     },
-    handleUnaryForTest: handleUnary,
+    /**
+     * Open one logical mux stream against this gateway without a browser socket
+     * (node tests and evidence scripts). Returns the frames delivered so far; a
+     * `{keep:true}` socket stays registered so later surface updates append.
+     */
+    openStreamForTest: async (streamId, endpoint, args, options = {}) => {
+      const frames = []
+      const fakeSocket = {
+        readyState: 1,
+        eventsStreamId: null,
+        deliver(frame) {
+          frames.push(frame)
+        },
+      }
+      state.sockets.add(fakeSocket)
+      try {
+        await openStream(fakeSocket, streamId, endpoint, args ?? {})
+      } finally {
+        if (options.keep !== true) state.sockets.delete(fakeSocket)
+      }
+      return frames
+    },
+    /** Remove the sockets kept by `openStreamForTest({keep:true})`. */
+    disposeTestSockets: () => {
+      state.sockets.clear()
+    },
+    /** Deliver one mux uplink item (terminal write/resize) and return its answer frames. */
+    sendUplinkForTest: (streamId, value) => {
+      const frames = []
+      const stream = state.streams.get(streamId)
+      if (isRecord(stream) && stream.endpoint === 'terminal/attach') {
+        const sequence = Number.isFinite(value?.sequence) ? value.sequence : 0
+        frames.push({ type: 'ack', sequence, refusal: 'read-only' })
+      }
+      return frames
+    },
+    /** Unary result value, unwrapping dsh's binary attachment for node tests. */
+    handleUnaryForTest: async (method, args) => {
+      const result = await handleUnary(method, args)
+      return result instanceof BinaryResult ? result.value : result
+    },
+    /** Full unary result: `{value, bytes?, path?}` for `workspaceFiles/readBytes`. */
+    handleUnaryBinaryForTest: async (method, args) => {
+      const result = await handleUnary(method, args)
+      if (result instanceof BinaryResult) return { value: result.value, bytes: result.bytes, path: result.path }
+      return { value: result }
+    },
     handleEventResultForTest: handleEventResult,
     dispose() {
       state.disposed = true
       for (const disposer of state.disposers ?? []) {
+        try {
+          disposer()
+        } catch {
+          // ignore shutdown races
+        }
+      }
+      for (const disposer of state.surfaceStreams.values()) {
         try {
           disposer()
         } catch {
