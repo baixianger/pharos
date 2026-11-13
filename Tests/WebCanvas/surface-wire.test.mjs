@@ -956,3 +956,58 @@ test('boot bundle transport resolves dsh lazy chunks onto the byte-vendored tree
     globalThis.WebSocket = savedWebSocket
   }
 })
+
+test('only the dsh Host Remote wire is intercepted; the live Pharos API passes through', async () => {
+  // The Pharos data client runs through the same patched fetch as the dsh Host
+  // Remote wire (live mode). `/api/v1/...` is the real Pharos API and must reach
+  // the real network stack; only `/api/<namespace>/<method>` is Host wire.
+  const { isHostRemotePath } = await import(
+    '../../webui-build/src/pharos-host/dsh-gateway.js'
+  )
+  assert.equal(isHostRemotePath('/api/session/list'), true)
+  assert.equal(isHostRemotePath('/api/workspaceFiles/list'), true)
+  assert.equal(isHostRemotePath('/api/remote.mux'), false)
+  assert.equal(isHostRemotePath('/api/v1/sessions'), false)
+  assert.equal(isHostRemotePath('/api/v1/sessions/abc/history'), false)
+  assert.equal(isHostRemotePath('/api/v1/sessions/abc/surface/content/x'), false)
+  assert.equal(isHostRemotePath('/workspace.html'), false)
+
+  // Through install(): a live Pharos API call must hit the real fetch, while an
+  // unknown two-segment Host call still answers the wire's `undefined`.
+  const calls = []
+  const savedFetch = globalThis.fetch
+  const savedWebSocket = globalThis.WebSocket
+  const savedBoot = globalThis.__DSH_BOOT__
+  const savedTransport = globalThis.__DSH_TRANSPORT__
+  delete globalThis.__DSH_BOOT__
+  delete globalThis.__DSH_TRANSPORT__
+  globalThis.fetch = async (input) => {
+    calls.push(String(typeof input === 'string' ? input : input?.url ?? input))
+    return new Response(JSON.stringify([{ sessionId: 'live-session' }]), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  globalThis.WebSocket = class {
+    constructor() {
+      this.readyState = 0
+    }
+    close() {}
+  }
+  try {
+    const { gateway } = await makeGateway()
+    gateway.install()
+    const forwarded = await globalThis.fetch('/api/v1/sessions')
+    assert.equal(forwarded.status, 200)
+    assert.deepEqual(await forwarded.json(), [{ sessionId: 'live-session' }])
+    assert.deepEqual(calls, ['/api/v1/sessions'])
+    gateway.dispose()
+  } finally {
+    globalThis.fetch = savedFetch
+    globalThis.WebSocket = savedWebSocket
+    if (savedBoot === undefined) delete globalThis.__DSH_BOOT__
+    else globalThis.__DSH_BOOT__ = savedBoot
+    if (savedTransport === undefined) delete globalThis.__DSH_TRANSPORT__
+    else globalThis.__DSH_TRANSPORT__ = savedTransport
+  }
+})

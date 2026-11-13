@@ -60,6 +60,21 @@ import { decodeBase64 } from './pharos-api.js'
 const REMOTE_MUX_PATH = '/api/remote.mux'
 const EVENTS_RESULT_PATH = '/api/$events/result'
 
+/**
+ * Whether a path is one dsh Host Remote unary call (`/api/<namespace>/<method>`).
+ *
+ * This is the *only* URL shape the gateway owns. The real Pharos API lives under
+ * `/api/v1/...` (three or more segments) and must reach the real network stack,
+ * because the Pharos data client itself runs through the same patched `fetch`
+ * in live mode; treating it as Host wire would 404 every live Pharos request.
+ */
+export function isHostRemotePath(pathname) {
+  if (typeof pathname !== 'string' || !/^\/api\/[^/]+\/[^/]+$/.test(pathname)) return false
+  // The real Pharos API is versioned (`/api/v1/...`); its 'v1' is not a Host
+  // Remote namespace, so those paths always belong to the real network stack.
+  return !pathname.startsWith('/api/v1/')
+}
+
 /** Wire's `undefined` result: an ok response with no `value` member. */
 const NO_VALUE = Symbol('pharos-host-no-value')
 
@@ -1316,17 +1331,15 @@ export function createHostGateway(options) {
           )
         }
       }
-      const remote = /\/api\/([^/]+)\/([^/]+)$/.exec(url.pathname)
-      if (remote === null) {
-        if (url.pathname.startsWith('/api/')) {
-          if (!state.unhandled.has(url.pathname)) {
-            state.unhandled.add(url.pathname)
-            log('unhandled route', url.pathname)
-          }
-          return new Response('pharos host: route not wired', { status: 404 })
-        }
-        return RealFetch ? RealFetch(input, init) : new Response('', { status: 404 })
-      }
+      // Only the dsh Host Remote wire is ours: unary calls are exactly two
+      // path segments (`/api/<namespace>/<method>`). Everything else is the
+      // real Pharos API (`/api/v1/...`) or a static asset and must reach the
+      // real network stack untouched — the Pharos data client itself runs
+      // through this same patched fetch.
+      const remote = isHostRemotePath(url.pathname)
+        ? /\/api\/([^/]+)\/([^/]+)$/.exec(url.pathname)
+        : null
+      if (remote === null) return RealFetch ? RealFetch(input, init) : new Response('', { status: 404 })
       let envelope = {}
       try {
         envelope = JSON.parse(String(init?.body ?? '{}'))
