@@ -15,8 +15,8 @@ summary: 右栏(dsh 视觉对齐)已合入 main；P7 隐藏 Projects、P12 侧�
 |---|---|
 | 项目 | Pharos：个人 macOS 应用（SwiftUI + WKWebView），一个"项目管理 + 编码 agent 启动器" |
 | 仓库 | `~/personal/pharos`（主 checkout），worktree 在 `~/personal/pharos-wt/<名字>/` |
-| `main` | `2aaa0c0`，比 `origin/main`（`dece319`）**领先 54 个提交**，**没有推送** |
-| 待合并分支 | `rust/sidebar-p7-p12`，`6aeea02`：P7 隐藏 Projects（`27f35e1`）+ P12 侧栏图标网格（`6aeea02`） |
+| `main` | `55c7c4d`（含本文档），比 `origin/main`（`dece319`）**领先 55 个提交**，**没有推送** |
+| 待合并分支 | `rust/sidebar-p7-p12`，`6aeea02`（在 `2aaa0c0` 之上 +2）：P7 隐藏 Projects（`27f35e1`）+ P12 侧栏图标网格（`6aeea02`） |
 | 证据目录 | `~/personal/pharos-evidence/2026-11-13_dsh-right-panel/`（166 MB，报告/需求/截图/日志全在这） |
 | 磁盘 | 47 GB 可用（92% → 76%，今天清掉 34 GB cargo 缓存） |
 | 已完成 | 右栏后端 P0–P2、前端 3a/3b/3c（消息渲染 + 右栏）、P7、P12 |
@@ -51,7 +51,7 @@ summary: 右栏(dsh 视觉对齐)已合入 main；P7 隐藏 Projects、P12 侧�
 ## 2. 开工前先验证现状（约 1 分钟）
 
 ```bash
-cd ~/personal/pharos && git log --oneline -1 && git status -s      # 应显示 2aaa0c0，工作区干净
+cd ~/personal/pharos && git log --oneline -1 && git status -s      # 应显示 55c7c4d（或其后继），工作区干净
 git -C ~/personal/pharos-wt/sidebar-p7-p12 log --oneline -2        # 应显示 6aeea02 / 27f35e1
 du -sh ~/personal/pharos-evidence/2026-11-13_dsh-right-panel       # 应为 166M
 ```
@@ -82,7 +82,7 @@ du -sh ~/personal/pharos-evidence/2026-11-13_dsh-right-panel       # 应为 166M
 | P7 隐藏 Projects | `27f35e1` | 默认关的 `PharosFeatureFlags.projectsUI`；web + Swift 都隐藏页签与入口，后端/路由/数据不动 |
 | P12 侧栏图标网格 | `6aeea02` | 16×16 图标库、1.25 描边、28/24/36 点击区、40 px 行高、24 px 头像、2 px 间距；WKWebView 里实测 DOM 的几何测试 |
 
-`main` = 右栏全部工作，`rust/sidebar-p7-p12` = 再加 P7/P12 两个提交（**等合并**）。
+`main` = 右栏全部工作 + 本文档，`rust/sidebar-p7-p12` = 再加 P7/P12 两个提交（**等合并**）。
 
 ---
 
@@ -281,7 +281,7 @@ cd rust
 
 ## 10. 需要人拍板的两件事（agent 不要自己决定）
 
-1. **要不要把 `main`（领先 54 个提交）和 `rust/sidebar-p7-p12`（再 2 个）推到 GitHub？** 目前只在本地。
+1. **要不要把 `main`（领先 55 个提交）和 `rust/sidebar-p7-p12`（再 2 个）推到 GitHub？** 目前只在本地。
 2. **`main` 与 `rust/sidebar-p7-p12` 何时合并？** 建议 P13 开工前先合，避免分支越拉越远。
 
 ---
