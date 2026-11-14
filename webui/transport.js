@@ -64,8 +64,69 @@
     const hash = stableHash(String(seed ?? ''));
     return { shape: avatars.shapes[hash % avatars.shapes.length], color: colors[(hash >>> 8) % colors.length] };
   }
-  function row(item, tab) {
+  function normalizeThreadMemberIds(raw) {
+    const out = ['human'];
+    for (const entry of Array.isArray(raw) ? raw : []) {
+      const trimmed = String(entry ?? '').trim();
+      if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+    }
+    return out;
+  }
+  function normalizeThreadMembersList(rawMembers) {
+    const out = [];
+    const seen = new Set();
+    let human = null;
+    for (const member of Array.isArray(rawMembers) ? rawMembers : []) {
+      if (!member?.id) continue;
+      if (member.id === 'human') {
+        human = { ...member, agent: member.agent || 'human', machine: member.machine || 'local', status: member.status || 'online', identity: { ...identity, ...(member.identity || {}) } };
+      } else if (!seen.has(member.id)) {
+        seen.add(member.id);
+        out.push(member);
+      }
+    }
+    return [
+      human ?? { id: 'human', name: 'Human', agent: 'human', machine: 'local', status: 'online', sessionId: null, avatarSeed: 'human', identity: { ...identity }, settings: null },
+      ...out
+    ];
+  }
+  function threadKindForIds(memberIds) {
+    const agentCount = normalizeThreadMemberIds(memberIds).filter(id => id !== 'human').length;
+    return agentCount <= 1 ? 'direct' : 'group';
+  }
+  function visibleThreads(threads, filter) {
+    const mode = ['all', 'direct', 'group'].includes(filter) ? filter : 'all';
+    if (mode === 'all') return threads;
+    return threads.filter(item => threadKindForIds(item?.memberIds) === mode);
+  }
+  function threadRowMembers(item, activeMembers) {
+    const ids = normalizeThreadMemberIds(item?.memberIds);
+    const activeById = new Map((Array.isArray(activeMembers) ? activeMembers : []).map(m => [m.id, m]));
+    return ids.map(memberId => {
+      if (memberId === 'human') {
+        const existing = activeById.get('human');
+        return {
+          id: 'human',
+          name: existing?.name || 'Human',
+          agent: 'human',
+          machine: 'local',
+          identity: existing?.identity ?? { ...identity }
+        };
+      }
+      const existing = activeById.get(memberId);
+      if (existing) return existing;
+      return { id: memberId, name: memberId, identity: seededIdentity(memberId) };
+    });
+  }
+  function row(item, tab, activeMembers = null) {
     const id = tab === 'sessions' ? item.sessionId : tab === 'threads' ? item.threadId : item.machineId;
+    if (tab === 'threads') {
+      const members = threadRowMembers(item, state?.selection === id ? activeMembers : null);
+      const threadKind = threadKindForIds(members.map(member => member.id));
+      const count = members.length;
+      const subtitle = `${threadKind === 'direct' ? '1-on-1' : 'Group'} · ${count} ${count === 1 ? 'member' : 'members'}`;
+      return { id, title: item.title || item.name || id, subtitle, identity: { ...identity }, members, threadKind };
+    }
     const subtitle = tab === 'sessions' ? item.agentType : tab === 'machines' ? `${item.sessionCount} ${item.sessionCount === 1 ? 'session' : 'sessions'}` : '';
     const extra = tab === 'sessions'
       ? { archived: Boolean(item.archived), archivedAt: item.archivedAt ?? null, status: item.status ?? null, machineId: item.machineId ?? null }
@@ -270,7 +331,16 @@
     if (typeof member.avatarColor === 'string' && member.avatarColor && member.avatarColor !== identity.color) { identity.color = member.avatarColor; changed = true; }
     if (!changed) return false;
     state.identity = { ...identity };
-    state.rows = (state.rows ?? []).map(item => ({ ...item, identity: { ...identity } }));
+    state.rows = (state.rows ?? []).map(item => ({
+      ...item,
+      identity: { ...identity },
+      members: Array.isArray(item.members)
+        ? item.members.map(m => m.id === 'human' ? { ...m, identity: { ...identity } } : m)
+        : item.members
+    }));
+    if (Array.isArray(state.members)) {
+      state.members = state.members.map(m => m.id === 'human' ? { ...m, identity: { ...identity } } : m);
+    }
     return true;
   }
   async function loadIdentity() {
@@ -297,7 +367,10 @@
       machineId, title: machineId, sessionCount
     }));
     collections = { sessions, threads, machines };
-    const rows = collections[tab].map(x => row(x, tab));
+    const visibleItems = tab === 'threads'
+      ? visibleThreads(collections.threads, state.threadKindFilter)
+      : collections[tab];
+    let rows = visibleItems.map(x => row(x, tab));
     let selection = state.selection;
     if (!rows.some(x => x.id === selection)) selection = rows[0]?.id ?? null;
     let turns = [], messages = [], progress = { goal: null, todos: [] };
@@ -321,8 +394,9 @@
     } else if (selection && tab === 'threads') {
       messages = ((await request(`/api/v1/threads/${enc(selection)}/messages`)) ?? []).map(m => ({ ...m, attachments: [] }));
       try {
-        members = ((await request(`/api/v1/threads/${enc(selection)}/members`))?.members ?? []).map(memberView);
+        members = normalizeThreadMembersList(((await request(`/api/v1/threads/${enc(selection)}/members`))?.members ?? []).map(memberView));
       } catch (error) {
+        members = normalizeThreadMembersList([]);
         viewError = error.message || String(error);
       }
       try {
@@ -330,11 +404,20 @@
       } catch (error) {
         viewError ??= error.message || String(error);
       }
+      rows = visibleItems.map(x => row(x, tab, x.threadId === selection ? members : null));
     }
     if (current !== generation) return;
-    const selected = collections[tab].find(x => row(x, tab).id === selection);
+    const selected = visibleItems.find(x => row(x, tab).id === selection);
     const bound = new Set(members.map(member => member.sessionId).filter(Boolean));
     const candidates = tab === 'threads' ? sessions.filter(item => !bound.has(item.sessionId)) : [];
+    const availableThreadSessions = sessions.map(item => ({
+      sessionId: item.sessionId,
+      title: item.title || item.sessionId,
+      agentType: item.agentType || 'agent',
+      machineId: item.machineId || 'local',
+      status: item.status || 'idle',
+      identity: seededIdentity(item.sessionId)
+    }));
     if (viewError) state.error = viewError;
     Object.assign(state, { rows, selection, title: selected?.title || selected?.name || 'Pharos', turns, messages,
       goal: progress?.goal ?? null, todos: progress?.todos ?? [],
@@ -355,6 +438,7 @@
       members: tab === 'threads' ? members : [],
       threadBindings: tab === 'threads' ? bindings : [],
       threadBindingCandidates: candidates,
+      availableThreadSessions,
       canBindThreadSession: tab === 'threads',
       projectInventoryLoaded: true,
       projectSessions: tab === 'machines' && selection ? sessions.filter(s => (s.machineId || 'local') === selection) : [] });
@@ -391,10 +475,41 @@
     }
     return result;
   }
+  function extractThreadMentionTargets(text, members) {
+    const list = Array.isArray(members) ? members : [];
+    const tokens = [];
+    for (const word of String(text ?? '').split(/\s+/)) {
+      const cleaned = word.replace(/^[[({'"`]+/, '');
+      if (!cleaned.startsWith('@')) continue;
+      const token = cleaned.slice(1).replace(/[,.:;!?\])}'"`]+$/, '');
+      if (token) tokens.push(token);
+    }
+    if (!tokens.length) return [];
+    const lowerTokens = tokens.map(t => t.toLowerCase());
+    if (lowerTokens.includes('all') || lowerTokens.includes('everyone')) {
+      return list.map(m => m.id).filter(id => id && id !== 'human');
+    }
+    const targets = [];
+    for (const token of lowerTokens) {
+      for (const member of list) {
+        if (!member?.id || member.id === 'human') continue;
+        const id = String(member.id).toLowerCase();
+        const name = String(member.name ?? '').toLowerCase();
+        const exact = id === token || name === token;
+        const base = !token.includes('@') && (id.split('@')[0] === token || name.split('@')[0] === token);
+        if ((exact || base) && !targets.includes(member.id)) targets.push(member.id);
+      }
+    }
+    return targets;
+  }
   async function sendMessage(payload) {
     if (payload.tab === 'sessions' && !payload.steer && String(payload.text ?? '').trimStart().startsWith('/')) unavailable('Session commands');
     const files = Array.isArray(payload.files) ? payload.files : [];
     const body = { text: payload.text };
+    if (payload.tab === 'threads') {
+      const targetMemberIds = extractThreadMentionTargets(payload.text, state.members);
+      if (targetMemberIds.length) body.targetMemberIds = targetMemberIds;
+    }
     if (payload.requestID && !payload.steer && payload.tab === 'sessions') body.requestId = payload.requestID;
     if (files.length) {
       if (payload.tab !== 'sessions' || payload.steer) unavailable('Session attachments');
@@ -712,6 +827,84 @@
       publish();
     }
   }
+  async function openNewThreadModal() {
+    let sessions = Array.isArray(collections.sessions) ? collections.sessions : [];
+    if (!sessions.length) {
+      try { sessions = (await request('/api/v1/sessions')) ?? []; } catch { sessions = []; }
+    }
+    const availableSessions = sessions.map(item => ({
+      sessionId: item.sessionId,
+      title: item.title || item.sessionId,
+      agentType: item.agentType || 'agent',
+      machineId: item.machineId || 'local',
+      status: item.status || 'idle',
+      identity: seededIdentity(item.sessionId)
+    }));
+    state.newThreadModal = {
+      open: true,
+      title: '',
+      selectedSessionIds: [],
+      availableSessions,
+      submitting: false,
+      error: null
+    };
+    publish();
+  }
+  function deriveThreadMemberBindings(selectedSessionIds, availableSessions) {
+    const byId = new Map((availableSessions ?? []).map(item => [item.sessionId, item]));
+    const used = new Set(['human']);
+    const bindings = [];
+    for (const sessionId of selectedSessionIds) {
+      const session = byId.get(sessionId);
+      const rawAgent = String(session?.agentType || 'agent').toLowerCase().replace(/[^A-Za-z0-9_-]+/g, '-');
+      const rawMachine = String(session?.machineId || 'local').toLowerCase().replace(/[^A-Za-z0-9_-]+/g, '-');
+      let candidate = `${rawAgent || 'agent'}@${rawMachine || 'local'}`.slice(0, 34);
+      if (used.has(candidate)) {
+        let index = 2;
+        while (used.has(`${candidate}-${index}`.slice(0, 40))) index += 1;
+        candidate = `${candidate}-${index}`.slice(0, 40);
+      }
+      used.add(candidate);
+      bindings.push({ member: candidate, sessionId });
+    }
+    return bindings;
+  }
+  async function createNewThread(payload = {}) {
+    const modal = state.newThreadModal;
+    const availableSessions = modal?.availableSessions ?? state.availableThreadSessions ?? collections.sessions ?? [];
+    const selectedSessionIds = Array.isArray(payload.sessionIds)
+      ? payload.sessionIds
+      : (modal?.selectedSessionIds ?? []);
+    const bindings = deriveThreadMemberBindings(selectedSessionIds, availableSessions);
+    const memberIds = normalizeThreadMemberIds(bindings.map(item => item.member));
+    const rawTitle = String(payload.title ?? modal?.title ?? '').trim();
+    const fallbackSlug = bindings.length <= 1
+      ? `dm-${bindings[0]?.member || 'chat'}`
+      : `group-${bindings.slice(0, 2).map(b => b.member).join('-')}`;
+    const threadId = (rawTitle || fallbackSlug).replace(/[\s/]+/g, '-').slice(0, 120);
+    if (!threadId) return;
+    if (state.newThreadModal) {
+      state.newThreadModal = { ...state.newThreadModal, submitting: true, error: null };
+      publish();
+    }
+    try {
+      const created = await request('/api/v1/threads', { threadId, memberIds }, 'POST');
+      const targetThreadId = created?.threadId || threadId;
+      for (const binding of bindings) {
+        await request(`/api/v1/threads/${enc(targetThreadId)}/bindings/${enc(binding.member)}`, { sessionId: binding.sessionId }, 'PUT');
+      }
+      state.newThreadModal = null;
+      state.tab = 'threads';
+      state.threadKindFilter = 'all';
+      state.selection = targetThreadId;
+      await refresh();
+    } catch (error) {
+      if (state.newThreadModal) {
+        state.newThreadModal = { ...state.newThreadModal, submitting: false, error: error.message || String(error) };
+      }
+      publish();
+    }
+  }
   async function lifecycle(action, payload) {
     state.error = null;
     await request(`/api/v1/sessions/${enc(payload.id)}/${action}`, undefined, 'POST');
@@ -725,6 +918,24 @@
       else if (action === 'openProjectSession') { state.tab = 'sessions'; state.selection = payload.sessionId; await refresh(); }
       else if (action === 'dismissError') { state.error = null; publish(); }
       else if (action === 'setSessionArchiveFilter') { state.error = null; state.sessionArchiveFilter = ['active', 'archived', 'all'].includes(payload.filter) ? payload.filter : 'active'; await refresh(); }
+      else if (action === 'setThreadKindFilter') { state.error = null; state.threadKindFilter = ['all', 'direct', 'group'].includes(payload.filter) ? payload.filter : 'all'; await refresh(); }
+      else if (action === 'openNewThreadModal') await openNewThreadModal();
+      else if (action === 'closeNewThreadModal') { state.newThreadModal = null; publish(); }
+      else if (action === 'toggleNewThreadSession') {
+        if (state.newThreadModal && payload.sessionId) {
+          const current = new Set(state.newThreadModal.selectedSessionIds ?? []);
+          if (current.has(payload.sessionId)) current.delete(payload.sessionId);
+          else current.add(payload.sessionId);
+          state.newThreadModal = {
+            ...state.newThreadModal,
+            title: payload.title !== undefined ? String(payload.title) : state.newThreadModal.title,
+            selectedSessionIds: [...current],
+            error: null
+          };
+          publish();
+        }
+      }
+      else if (action === 'createNewThread') await createNewThread(payload);
       else if (action === 'archiveSession') await archiveSession(payload);
       else if (action === 'restoreSession' || action === 'undoArchiveSession') await restoreSession(payload);
       else if (action === 'dismissArchivedToast') { clearArchivedToast(); publish(); }
@@ -824,7 +1035,7 @@
   }
   function start() {
     if (bridge || !document.getElementById('grok-ui-mockup')) return;
-    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, error: null, submissionResults: {} };
+    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], availableThreadSessions: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', threadKindFilter: 'all', archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, newThreadModal: null, error: null, submissionResults: {} };
     publish();
     loadApprovals().catch(error => { state.error = error.message || String(error); publish(); });
     loadQuestions().catch(error => { state.error = error.message || String(error); publish(); });

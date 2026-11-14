@@ -12,7 +12,10 @@ mod store;
 pub use error::ThreadError;
 pub use reply::{REPLY_ONCE_SCOPE_LOCAL, reply_once_id};
 pub use service::{SenderIdentity, ThreadService};
-pub use store::{SqliteThreadStore, StoredMessage, open_thread_db, resolve_db_path};
+pub use store::{
+    DEFAULT_HUMAN_MEMBER_ID, DEFAULT_HUMAN_NICK, SqliteThreadStore, StoredMessage, open_thread_db,
+    resolve_db_path,
+};
 
 /// CLI-facing thread read payload (parity with Swift `pharos-mesh thread read`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

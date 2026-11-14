@@ -46,6 +46,23 @@ public final class ThreadConversationViewModel {
         return summary.memberIds.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
+    /// Returns all participants in a thread, always seeding `implicitHumanId` (`"human"`) first
+    /// and deduplicating explicit human/agent entries while preserving order.
+    public static func allParticipantIDs(
+        in summary: ClientThreadSummary,
+        implicitHumanId: String = "human"
+    ) -> [String] {
+        var participants: [String] = [implicitHumanId]
+        var seen: Set<String> = [implicitHumanId]
+        for raw in summary.memberIds {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && seen.insert(trimmed).inserted {
+                participants.append(trimmed)
+            }
+        }
+        return participants
+    }
+
     public func loadThreadData() async {
         startListeningToEvents()
         do {

@@ -427,3 +427,49 @@ test('Sessions render 3-way filter, Archived badge, overflow menu (Delete last a
   assert.equal(agentSelect.children[1].disabled, true);
   assert.match(agentSelect.children[1].textContent, /not installed/);
 });
+
+test('Threads sidebar filter controls (All / 1-on-1 / Group) and New Thread modal render participants including Human', () => {
+  const harness = boot();
+  harness.update(state({
+    tab: 'threads',
+    selection: 'group-room',
+    threadKindFilter: 'group',
+    rows: [
+      {
+        id: 'group-room',
+        title: 'Group Room',
+        subtitle: 'Group · 3 members',
+        identity: { shape: 'sphere', color: 'black' },
+        members: [
+          { id: 'human', name: 'Human', identity: { shape: 'sphere', color: 'black' } },
+          { id: 'codex@mini', name: 'codex@mini', identity: { shape: 'egg', color: 'blue' } },
+          { id: 'claude@air', name: 'claude@air', identity: { shape: 'rounded', color: 'orange' } }
+        ]
+      }
+    ],
+    newThreadModal: {
+      open: true,
+      title: 'release-squad',
+      selectedSessionIds: ['s1', 's2'],
+      availableSessions: [
+        { sessionId: 's1', title: 'Codex Mini', agentType: 'codex', machineId: 'mini', identity: { shape: 'egg', color: 'blue' } },
+        { sessionId: 's2', title: 'Claude Air', agentType: 'claude', machineId: 'air', identity: { shape: 'rounded', color: 'orange' } }
+      ]
+    }
+  }));
+
+  assert.equal(harness.root.querySelector('#session-sidebar-controls').hidden, true);
+  assert.equal(harness.root.querySelector('#thread-sidebar-controls').hidden, false);
+  assert.equal(harness.root.querySelector('#thread-kind-filter [data-filter=group]').getAttribute('aria-pressed'), 'true');
+  assert.equal(harness.root.querySelector('#thread-kind-filter [data-filter=all]').getAttribute('aria-pressed'), 'false');
+
+  const modal = harness.root.querySelector('#new-thread-modal');
+  assert.equal(modal.hidden, false);
+  const body = harness.root.querySelector('#new-thread-body');
+  assert.equal(body.children[0].textContent, 'Group Chat · 3 members');
+  const participantsList = body.children[3];
+  assert.equal(participantsList.children.length, 3);
+  assert.match(participantsList.children[0].children[1].textContent, /Human \(You\)/);
+  assert.equal(participantsList.children[1].getAttribute('aria-pressed'), 'true');
+  assert.equal(participantsList.children[2].getAttribute('aria-pressed'), 'true');
+});

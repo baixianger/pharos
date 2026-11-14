@@ -158,8 +158,9 @@ impl ThreadService for RealThreadService {
         self.store
             .ensure_room(thread_id)
             .map_err(map_thread_error)?;
-        self.join_member(thread_id, &self.sender.member_id)?;
-        for member_id in members {
+        let normalized_members =
+            normalize_thread_member_ids(members.into_iter().map(str::to_string));
+        for member_id in &normalized_members {
             self.join_member(thread_id, member_id)?;
         }
         self.store
@@ -204,7 +205,21 @@ pub fn normalize_timestamp(raw: &str) -> String {
         .unwrap_or_else(|_| raw.to_string())
 }
 
+/// Normalize a thread's member list so `human` is always seeded first and
+/// trimmed non-empty member IDs are deduplicated in order.
+pub fn normalize_thread_member_ids(raw: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut member_ids = vec![DEFAULT_SENDER_ID.to_string()];
+    for entry in raw {
+        let trimmed = entry.trim();
+        if !trimmed.is_empty() && !member_ids.iter().any(|existing| existing == trimmed) {
+            member_ids.push(trimmed.to_string());
+        }
+    }
+    member_ids
+}
+
 fn normalize_summary(mut summary: ThreadSummary) -> ThreadSummary {
+    summary.member_ids = normalize_thread_member_ids(summary.member_ids);
     summary.last_activity_at = normalize_timestamp(&summary.last_activity_at);
     summary
 }
@@ -236,7 +251,13 @@ fn validate_member_id(raw: &str) -> Result<&str, PharosApiError> {
 
 /// Resolve the nick / kind recorded for a member id.
 fn member_identity(member_id: &str) -> (String, String, Option<&'static str>) {
-    if member_id == grokbot::MEMBER_ID {
+    if member_id == DEFAULT_SENDER_ID {
+        (
+            DEFAULT_SENDER_ID.to_string(),
+            DEFAULT_SENDER_NICK.to_string(),
+            Some("human"),
+        )
+    } else if member_id == grokbot::MEMBER_ID {
         (
             grokbot::MEMBER_ID.to_string(),
             grokbot::DISPLAY_NICK.to_string(),
@@ -528,5 +549,32 @@ mod tests {
             service.list_threads().await.unwrap().is_empty(),
             "a rejected member list must not leave a half-created room"
         );
+    }
+
+    #[tokio::test]
+    async fn create_thread_seeds_and_deduplicates_human_for_direct_and_group_chats() {
+        let service = service();
+        let dm = service
+            .create_thread(CreateThreadRequest {
+                thread_id: "dm-codex".into(),
+                member_ids: vec!["codex@mini".into()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(dm.member_ids, vec!["human", "codex@mini"]);
+
+        let group = service
+            .create_thread(CreateThreadRequest {
+                thread_id: "group-chat".into(),
+                member_ids: vec![
+                    "human".into(),
+                    "codex@mini".into(),
+                    "human".into(),
+                    "claude@air".into(),
+                ],
+            })
+            .await
+            .unwrap();
+        assert_eq!(group.member_ids, vec!["human", "claude@air", "codex@mini"]);
     }
 }

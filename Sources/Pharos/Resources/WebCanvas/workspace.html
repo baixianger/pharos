@@ -63,6 +63,14 @@
         </div>
         <button type="button" class="gb-icon session-new-button" data-action="openNewSessionModal" aria-label="New session">+</button>
       </div>
+      <div id="thread-sidebar-controls" class="session-sidebar-controls" aria-label="Thread filters and creation" hidden>
+        <div id="thread-kind-filter" class="session-archive-filter" role="group" aria-label="Filter threads">
+          <button type="button" data-action="setThreadKindFilter" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" data-action="setThreadKindFilter" data-filter="direct" aria-pressed="false">1-on-1</button>
+          <button type="button" data-action="setThreadKindFilter" data-filter="group" aria-pressed="false">Group</button>
+        </div>
+        <button type="button" class="gb-icon session-new-button" data-action="openNewThreadModal" aria-label="New thread">+</button>
+      </div>
       <div id="session-inventory-issues" role="status" hidden></div>
       <div class="gb-bot-list" aria-label="Conversations"></div>
       <div class="gb-rail-actions">
@@ -173,6 +181,16 @@
       <div class="gb-permission-confirm-actions">
         <button type="button" class="gb-button" data-action="closeNewSessionModal">Cancel</button>
         <button type="button" class="gb-button" data-action="createNewSession">Start Session</button>
+      </div>
+    </div>
+  </div>
+  <div id="new-thread-modal" class="gb-permission-confirm" role="dialog" aria-modal="true" aria-labelledby="new-thread-title" hidden>
+    <div class="gb-permission-confirm-card new-session-card">
+      <strong id="new-thread-title">New thread</strong>
+      <div id="new-thread-body" class="new-session-body"></div>
+      <div class="gb-permission-confirm-actions">
+        <button type="button" class="gb-button" data-action="closeNewThreadModal">Cancel</button>
+        <button type="button" class="gb-button" data-action="createNewThread">Create Thread</button>
       </div>
     </div>
   </div>

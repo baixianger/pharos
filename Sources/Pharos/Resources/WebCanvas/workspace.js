@@ -34,13 +34,14 @@
   let baseBranchInput = null;
   let branchNameInput = null;
   let permissionPresetSelect = null;
+  let newThreadTitleInput = null;
 
   function refreshThreadBindingButton() {
     const button = $('[data-action=bindThreadSession]');
     if (!button) return;
     const name = threadBindingDraft.nickname.trim();
     button.disabled = !!state.threadBindingInFlight || !(state.threadBindingCandidates ?? []).some(item => item.sessionId === threadBindingDraft.sessionId) ||
-      !/^[A-Za-z0-9_-]{1,40}$/.test(name) || name === "human" || name === "tester";
+      !/^[A-Za-z0-9_@.-]{1,40}$/.test(name) || name === "human" || name === "tester";
   }
 
   function el(tag, className = "", text) {
@@ -281,6 +282,12 @@
       const filterBtn = $("#session-archive-filter [data-filter=" + filterValue + "]");
       if (filterBtn) filterBtn.setAttribute("aria-pressed", String((state.sessionArchiveFilter ?? "active") === filterValue));
     }
+    const threadControls = $("#thread-sidebar-controls");
+    if (threadControls) threadControls.hidden = state.tab !== "threads";
+    for (const kindValue of ["all", "direct", "group"]) {
+      const kindBtn = $("#thread-kind-filter [data-filter=" + kindValue + "]");
+      if (kindBtn) kindBtn.setAttribute("aria-pressed", String((state.threadKindFilter ?? "all") === kindValue));
+    }
     const list = $(".gb-bot-list");
     hideOverflow();
     hideSessionRowMenu();
@@ -384,9 +391,9 @@
       if (!isUser) {
         const author = el("div", "gb-message-author");
         const host = el("span", "gb-avatar");
-        const member = state.members.find(member => member.name === message.senderName || member.name === message.senderId);
+        const member = state.members.find(member => member.name === message.senderName || member.name === message.senderId || member.id === message.senderId);
         author.append(host, el("span", "", message.senderName));
-        if (member) author.append(el("span", "gb-inline-code", member.agent.toUpperCase()));
+        if (member?.agent) author.append(el("span", "gb-inline-code", member.agent.toUpperCase()));
         bubble.append(author);
         const seed = message.senderAvatarSeed ?? member?.sessionId ?? member?.avatarSeed ?? message.senderId;
         mount(host, member?.identity ?? identity(seed), 22, seed);
@@ -462,18 +469,33 @@
       return;
     }
     if (state.tab === "threads") {
+      const agentCount = (state.members ?? []).filter(member => member.id !== "human").length;
+      const threadTypeLabel = agentCount <= 1 ? "1-on-1 Thread" : "Group Thread · " + state.members.length + " members";
+      const summaryGroup = el("div", "gb-settings-group");
+      summaryGroup.append(settingsRow("Type", threadTypeLabel));
       const members = el("div", "gb-settings-group");
       for (const member of state.members) {
-        const status = (member.status || "unknown").replaceAll("_", " ");
-        members.append(settingsRow(member.name, member.agent.toUpperCase() + " · " + member.machine + " · " + status));
+        const status = (member.status || (member.id === "human" ? "online" : "unknown")).replaceAll("_", " ");
+        const labelNode = el("span", "gb-thread-member-row");
+        labelNode.append(memberAvatar({
+          id: member.id,
+          name: member.name || member.id,
+          identity: member.id === "human" ? state.identity : (member.identity ?? identity(member.avatarSeed || member.id))
+        }, 20), el("span", "", member.name || member.id));
+        const row = el("div", "gb-setting-row");
+        const roleLabel = member.agent ? member.agent.toUpperCase() : "MEMBER";
+        const hostLabel = member.machine || (member.id === "human" ? "local" : "unbound");
+        row.append(labelNode, el("span", "gb-muted gb-small", roleLabel + " · " + hostLabel + " · " + status));
+        members.append(row);
       }
-      content.append(el("div", "gb-settings-label", "Members"),
+      content.append(el("div", "gb-settings-label", "Thread"), summaryGroup,
+        el("div", "gb-settings-label", "Members"),
         state.members.length ? members : el("div", "gb-muted gb-small", "No thread members"));
       if (state.canBindThreadSession) {
-        content.append(el("div", "gb-settings-label gb-thread-binding-label", "Add existing local Session"));
+        content.append(el("div", "gb-settings-label gb-thread-binding-label", "Add Session to Thread"));
         const candidates = state.threadBindingCandidates ?? [];
         if (!candidates.length) {
-          content.append(el("div", "gb-muted gb-small", "No available local Sessions"));
+          content.append(el("div", "gb-muted gb-small", "No available Sessions"));
         } else {
           const group = el("div", "gb-settings-group gb-thread-binding");
           const select = el("select", "gb-select");
@@ -482,13 +504,13 @@
           const placeholder = el("option", "", "Choose a Session…");
           placeholder.value = ""; select.append(placeholder);
           for (const candidate of candidates) {
-            const option = el("option", "", candidate.agentType.toUpperCase() + " · " + candidate.title + " · " + candidate.machineId + " · " + candidate.sessionId);
+            const option = el("option", "", candidate.agentType.toUpperCase() + " · " + candidate.title + " · @" + (candidate.machineId || "local") + " · " + candidate.sessionId);
             option.value = candidate.sessionId; select.append(option);
           }
           select.value = threadBindingDraft.sessionId;
           const name = el("input", "gb-select");
           name.type = "text"; name.dataset.action = "threadBindingNickname";
-          name.placeholder = "Member name"; name.setAttribute("aria-label", "Member name"); name.maxLength = 40;
+          name.placeholder = "Member name (e.g. coder@mini)"; name.setAttribute("aria-label", "Member name"); name.maxLength = 40;
           name.value = threadBindingDraft.nickname;
           const add = el("button", "gb-button", state.threadBindingInFlight ? "Adding…" : "Add to Thread");
           add.type = "button"; add.dataset.action = "bindThreadSession";
@@ -919,6 +941,73 @@
     modalEl.hidden = false;
   }
 
+  function renderNewThreadModal() {
+    const modalEl = $("#new-thread-modal");
+    const body = $("#new-thread-body");
+    if (!modalEl || !body) return;
+    const modal = state?.newThreadModal;
+    if (!modal || !modal.open) {
+      modalEl.hidden = true;
+      detachChildren(body);
+      body.replaceChildren();
+      newThreadTitleInput = null;
+      return;
+    }
+    detachChildren(body);
+    body.replaceChildren();
+
+    const selectedIds = Array.isArray(modal.selectedSessionIds) ? modal.selectedSessionIds : [];
+    const kindLabel = selectedIds.length <= 1
+      ? "1-on-1 Chat"
+      : "Group Chat · " + (selectedIds.length + 1) + " members";
+    body.append(el("span", "new-thread-kind-badge", kindLabel));
+
+    const titleField = el("label", "new-session-field");
+    titleField.append(el("span", "", "Thread title (optional)"));
+    newThreadTitleInput = el("input", "gb-select");
+    newThreadTitleInput.type = "text";
+    newThreadTitleInput.placeholder = selectedIds.length <= 1 ? "e.g. dm-codex-mini" : "e.g. release-squad";
+    newThreadTitleInput.value = modal.title || "";
+    titleField.append(newThreadTitleInput);
+    body.append(titleField);
+
+    body.append(el("div", "new-session-field", "Participants (you + 1 or more agent sessions)"));
+    const list = el("div", "new-thread-participant-list");
+
+    const humanRow = el("div", "gb-button new-thread-participant is-locked");
+    humanRow.append(
+      memberAvatar({ id: "human", name: "Human", identity: state.identity }, 20),
+      el("span", "", "Human (You)"),
+      el("span", "new-thread-participant-meta", "Default member")
+    );
+    list.append(humanRow);
+
+    const sessions = modal.availableSessions ?? state.availableThreadSessions ?? [];
+    for (const session of sessions) {
+      const selected = selectedIds.includes(session.sessionId);
+      const item = el("button", "gb-button new-thread-participant");
+      item.type = "button";
+      item.dataset.action = "toggleNewThreadSession";
+      item.dataset.sessionId = session.sessionId;
+      item.setAttribute("aria-pressed", String(selected));
+      item.append(
+        memberAvatar({ id: session.sessionId, name: session.title || session.sessionId, identity: session.identity ?? identity(session.sessionId) }, 20),
+        el("span", "", session.title || session.sessionId),
+        el("span", "new-thread-participant-meta", (session.agentType || "agent").toUpperCase() + " @" + (session.machineId || "local"))
+      );
+      list.append(item);
+    }
+    if (!sessions.length) {
+      list.append(el("div", "gb-muted gb-small", "No sessions running yet — you can still create a thread and bind a session later."));
+    }
+    body.append(list);
+
+    if (modal.error) body.append(el("div", "gb-attachment-error", modal.error));
+    const createBtn = $("#new-thread-modal [data-action=createNewThread]");
+    if (createBtn) createBtn.disabled = Boolean(modal.submitting);
+    modalEl.hidden = false;
+  }
+
   function update(next) {
     const previous = state;
     const changed = key => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]);
@@ -955,10 +1044,11 @@
     }
     renderAttachments();
     root.dataset.theme = state.theme;
-    if (reset || changed("rows") || changed("theme") || changed("sessionArchiveFilter") || changed("capabilities")) renderSidebar();
+    if (reset || changed("rows") || changed("theme") || changed("sessionArchiveFilter") || changed("threadKindFilter") || changed("capabilities")) renderSidebar();
     if (reset || changed("lifecycleConfirmModal")) renderLifecycleConfirmModal();
     if (reset || changed("archivedToast")) renderArchivedToast();
     if (reset || changed("newSessionModal")) renderNewSessionModal();
+    if (reset || changed("newThreadModal") || changed("availableThreadSessions") || changed("identity")) renderNewThreadModal();
     if (reset || changed("sessionConfiguration") || changed("configurationInFlight")) renderSessionConfiguration();
     if (reset || changed("inventoryIssues")) {
       const issues = $("#session-inventory-issues");
@@ -1087,6 +1177,27 @@
       }
       case "setSessionArchiveFilter":
         command("setSessionArchiveFilter", { filter: button.dataset.filter });
+        break;
+      case "setThreadKindFilter":
+        command("setThreadKindFilter", { filter: button.dataset.filter });
+        break;
+      case "openNewThreadModal":
+        command("openNewThreadModal");
+        break;
+      case "closeNewThreadModal":
+        command("closeNewThreadModal");
+        break;
+      case "toggleNewThreadSession":
+        command("toggleNewThreadSession", {
+          sessionId: button.dataset.sessionId,
+          title: newThreadTitleInput?.value ?? ""
+        });
+        break;
+      case "createNewThread":
+        command("createNewThread", {
+          title: newThreadTitleInput?.value?.trim() || state.newThreadModal?.title || "",
+          sessionIds: state.newThreadModal?.selectedSessionIds ?? []
+        });
         break;
       case "sessionRowMenu": {
         const targetRow = (state.rows ?? []).find(r => r.id === button.dataset.sessionId);
@@ -1300,6 +1411,7 @@
     if (event.key !== "Escape") return;
     if (state?.lifecycleConfirmModal) { command("dismissLifecycleModal"); event.preventDefault(); return; }
     if (state?.newSessionModal?.open) { command("closeNewSessionModal"); event.preventDefault(); return; }
+    if (state?.newThreadModal?.open) { command("closeNewThreadModal"); event.preventDefault(); return; }
     if (openSessionMenuId) { hideSessionRowMenu(); event.preventDefault(); return; }
     if (pendingPermission) { pendingPermission = null; $("#permission-confirm").hidden = true; input.focus(); event.preventDefault(); return; }
     if (overflowAnchor) {

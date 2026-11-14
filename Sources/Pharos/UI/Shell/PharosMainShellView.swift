@@ -110,14 +110,26 @@ public struct PharosMainShellView: View {
             }
         case .threads:
             return threads.map { thread in
-                let members = ThreadConversationViewModel.visibleAgentIDs(in: thread).map { id in
+                let members = ThreadConversationViewModel.allParticipantIDs(in: thread).map { id in
+                    if id == "human" {
+                        let humanAvatar = fallbackIdentity
+                            ?? rosterIdentity(for: rosterMembers[id], seed: "human")
+                        return WorkspaceWebState.RosterAvatar(
+                            id: id,
+                            name: rosterMembers[id]?.displayName ?? "Human",
+                            identity: humanAvatar
+                        )
+                    }
                     let member = rosterMembers[id]
                     let memberSeed = member?.sessionId ?? member?.avatarSeed ?? id
                     return WorkspaceWebState.RosterAvatar(id: id, name: member?.displayName ?? member?.name ?? id,
                                                           identity: rosterIdentity(for: member, seed: memberSeed))
                 }
+                let agentCount = members.filter { $0.id != "human" }.count
+                let kindLabel = agentCount <= 1 ? "1-on-1" : "Group"
                 var result = row(id: thread.id, title: thread.title,
-                                 subtitle: "\(members.count) \(members.count == 1 ? "member" : "members")", seed: thread.id)
+                                 subtitle: "\(kindLabel) · \(members.count) \(members.count == 1 ? "member" : "members")",
+                                 seed: thread.id)
                 result.members = members
                 return result
             }

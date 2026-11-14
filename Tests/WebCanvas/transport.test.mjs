@@ -703,3 +703,98 @@ test('web transport newSessionModal drives hosts, agents, fs, mkdir, worktrees, 
   });
   assert.equal(snapshots.at(-1).newSessionModal, null);
 });
+
+test('web transport seeds human in thread rows, filters 1-on-1 vs group threads, resolves @mentions, and creates threads with bindings', async () => {
+  const threads = [
+    { threadId: 'dm-codex', title: 'dm-codex', memberIds: ['codex@mini'] },
+    { threadId: 'group-squad', title: 'group-squad', memberIds: ['human', 'codex@mini', 'claude@air'] }
+  ];
+  const data = webData({
+    '/api/v1/sessions': [
+      session('s-mini', { title: 'Mini Codex', agentType: 'codex', machineId: 'mini' }),
+      session('s-air', { title: 'Air Claude', agentType: 'claude', machineId: 'air' })
+    ],
+    '/api/v1/sessions/s-mini/history': [],
+    '/api/v1/sessions/s-mini/progress': { goal: null, todos: [] },
+    '/api/v1/sessions/s-mini/config': config({ sessionId: 's-mini' }),
+    '/api/v1/threads': threads,
+    '/api/v1/threads/dm-codex/messages': [],
+    '/api/v1/threads/dm-codex/members': { members: [{ memberId: 'codex@mini', nick: 'codex@mini', agentType: 'codex', machineId: 'mini', status: 'idle', sessionId: 's-mini' }] },
+    '/api/v1/threads/dm-codex/bindings': { bindings: [{ threadId: 'dm-codex', member: 'codex@mini', sessionId: 's-mini' }] },
+    '/api/v1/threads/group-squad/messages': [],
+    '/api/v1/threads/group-squad/members': {
+      members: [
+        { memberId: 'human', nick: 'Human' },
+        { memberId: 'codex@mini', nick: 'codex@mini', agentType: 'codex', machineId: 'mini', status: 'idle', sessionId: 's-mini' },
+        { memberId: 'claude@air', nick: 'claude@air', agentType: 'claude', machineId: 'air', status: 'idle', sessionId: 's-air' }
+      ]
+    },
+    '/api/v1/threads/group-squad/bindings': { bindings: [] },
+    '/api/v1/threads/release-room/messages': [],
+    '/api/v1/threads/release-room/members': { members: [{ memberId: 'human', nick: 'Human' }, { memberId: 'codex@mini', nick: 'codex@mini', sessionId: 's-mini' }, { memberId: 'claude@air', nick: 'claude@air', sessionId: 's-air' }] },
+    '/api/v1/threads/release-room/bindings': { bindings: [] }
+  });
+  const respond = call => {
+    if (call.path === '/api/v1/threads' && call.method === 'POST') {
+      const body = jsonBody(call);
+      const created = { threadId: body.threadId, title: body.threadId, memberIds: body.memberIds };
+      threads.push(created);
+      return ok(created);
+    }
+    if (call.path.startsWith('/api/v1/threads/') && call.path.includes('/bindings/') && call.method === 'PUT') {
+      return ok({ ok: true });
+    }
+    if (call.path.startsWith('/api/v1/threads/') && call.path.endsWith('/messages') && call.method === 'POST') {
+      return ok({ id: 'msg-new', threadId: 'group-squad', text: jsonBody(call).text });
+    }
+  };
+  const { window, calls, snapshots } = boot({ data, respond });
+  window.pharosTransport.start();
+  await settle();
+
+  await window.pharosTransport.dispatch('selectTab', { tab: 'threads' });
+  await settle();
+  const initialState = snapshots.at(-1);
+  assert.equal(initialState.rows.length, 2);
+  assert.deepEqual(plain(initialState.rows[0].members.map(m => m.id)), ['human', 'codex@mini']);
+  assert.equal(initialState.rows[0].threadKind, 'direct');
+  assert.equal(initialState.rows[1].threadKind, 'group');
+  assert.ok(initialState.members[0].id === 'human');
+
+  // Filter 1-on-1 vs Group threads.
+  await window.pharosTransport.dispatch('setThreadKindFilter', { filter: 'group' });
+  await settle();
+  assert.deepEqual(plain(snapshots.at(-1).rows.map(r => r.id)), ['group-squad']);
+
+  await window.pharosTransport.dispatch('setThreadKindFilter', { filter: 'direct' });
+  await settle();
+  assert.deepEqual(plain(snapshots.at(-1).rows.map(r => r.id)), ['dm-codex']);
+
+  await window.pharosTransport.dispatch('setThreadKindFilter', { filter: 'group' });
+  await settle();
+  await window.pharosTransport.dispatch('send', { id: 'group-squad', tab: 'threads', text: 'hey @claude@air check tests' });
+  await settle();
+  const singleMentionPost = calls.filter(c => c.path === '/api/v1/threads/group-squad/messages' && c.method === 'POST').at(-1);
+  assert.deepEqual(jsonBody(singleMentionPost).targetMemberIds, ['claude@air']);
+
+  await window.pharosTransport.dispatch('send', { id: 'group-squad', tab: 'threads', text: '@all sync now' });
+  await settle();
+  const broadcastPost = calls.filter(c => c.path === '/api/v1/threads/group-squad/messages' && c.method === 'POST').at(-1);
+  assert.deepEqual(jsonBody(broadcastPost).targetMemberIds, ['codex@mini', 'claude@air']);
+
+  // Create new group thread via modal actions and bind selected cross-machine sessions.
+  await window.pharosTransport.dispatch('openNewThreadModal');
+  await window.pharosTransport.dispatch('toggleNewThreadSession', { sessionId: 's-mini', title: 'release room' });
+  await window.pharosTransport.dispatch('toggleNewThreadSession', { sessionId: 's-air', title: 'release room' });
+  await window.pharosTransport.dispatch('createNewThread', {});
+  await settle();
+  const createCall = calls.find(c => c.path === '/api/v1/threads' && c.method === 'POST');
+  assert.deepEqual(jsonBody(createCall), {
+    threadId: 'release-room',
+    memberIds: ['human', 'codex@mini', 'claude@air']
+  });
+  assert.ok(calls.some(c => c.path === '/api/v1/threads/release-room/bindings/codex%40mini' && c.method === 'PUT'));
+  assert.ok(calls.some(c => c.path === '/api/v1/threads/release-room/bindings/claude%40air' && c.method === 'PUT'));
+  assert.equal(snapshots.at(-1).newThreadModal, null);
+  assert.equal(snapshots.at(-1).selection, 'release-room');
+});

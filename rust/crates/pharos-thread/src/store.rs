@@ -18,6 +18,11 @@ use crate::reply::{REPLY_ONCE_SCOPE_LOCAL, reply_once_id};
 use crate::service::{SenderIdentity, ThreadService};
 use crate::{CliReplyTo, CliThreadMessage, ThreadReadPayload, ThreadReplyPayload};
 
+/// Default human member ID automatically seeded in every thread.
+pub const DEFAULT_HUMAN_MEMBER_ID: &str = "human";
+/// Default display nick for the human participant when none is already stored.
+pub const DEFAULT_HUMAN_NICK: &str = "Human";
+
 /// Resolve the replica DB path for a Host or mesh `--data-dir`.
 ///
 /// CLI convention (Swift parity): `--data-dir` points at the mesh directory
@@ -122,6 +127,34 @@ impl SqliteThreadStore {
         Ok(())
     }
 
+    fn ensure_human_in_room(conn: &Connection, room_id: &str) -> Result<(), ThreadError> {
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT id, deleted FROM memberships WHERE room_id = ?1 AND member_id = ?2",
+                params![room_id, DEFAULT_HUMAN_MEMBER_ID],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match existing {
+            Some((id, deleted)) if deleted != 0 => {
+                conn.execute(
+                    "UPDATE memberships SET deleted = 0, kind = COALESCE(kind, 'human') WHERE id = ?1",
+                    params![id],
+                )?;
+            }
+            Some(_) => {}
+            None => {
+                let id = Uuid::new_v4().to_string();
+                conn.execute(
+                    "INSERT INTO memberships (id, room_id, member_id, nick, kind, deleted)
+                     VALUES (?1, ?2, ?3, ?4, 'human', 0)",
+                    params![id, room_id, DEFAULT_HUMAN_MEMBER_ID, DEFAULT_HUMAN_NICK],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Create a room by name (or return existing). Returns room id.
     pub fn ensure_room(&self, name: &str) -> Result<String, ThreadError> {
         let name = name.trim();
@@ -130,6 +163,7 @@ impl SqliteThreadStore {
         }
         let conn = self.lock()?;
         if let Some(id) = Self::room_id_by_name(&conn, name)? {
+            Self::ensure_human_in_room(&conn, &id)?;
             return Ok(id);
         }
         let id = Uuid::new_v4().to_string();
@@ -138,6 +172,7 @@ impl SqliteThreadStore {
             "INSERT INTO rooms (id, name, created_at, deleted) VALUES (?1, ?2, ?3, 0)",
             params![id, name, now],
         )?;
+        Self::ensure_human_in_room(&conn, &id)?;
         Ok(id)
     }
 
@@ -374,6 +409,120 @@ impl SqliteThreadStore {
         }
     }
 
+    fn resolve_target_members(
+        conn: &Connection,
+        room_id: &str,
+        sender_id: &str,
+        text: &str,
+        explicit: &[String],
+    ) -> Result<Vec<String>, ThreadError> {
+        if !explicit.is_empty() {
+            let mut deduped = Vec::new();
+            for raw in explicit {
+                let id = raw.trim();
+                if !id.is_empty() && !deduped.iter().any(|existing| existing == id) {
+                    deduped.push(id.to_string());
+                }
+            }
+            return Ok(deduped);
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT member_id, nick FROM memberships
+             WHERE room_id = ?1 AND deleted = 0
+             ORDER BY nick ASC, member_id ASC",
+        )?;
+        let members: Vec<(String, String)> = stmt
+            .query_map(params![room_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+
+        let mut tokens = Vec::new();
+        for word in text.split_whitespace() {
+            let trimmed = word.trim_start_matches(['(', '[', '{', '"', '\'']);
+            if let Some(rest) = trimmed.strip_prefix('@') {
+                let token =
+                    rest.trim_end_matches([',', '.', ':', ';', '!', '?', ')', ']', '}', '"', '\'']);
+                if !token.is_empty() {
+                    tokens.push(token);
+                }
+            }
+        }
+        if tokens.is_empty() {
+            return Ok(vec![]);
+        }
+
+        if tokens
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case("all") || t.eq_ignore_ascii_case("everyone"))
+        {
+            return Ok(members
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| id != sender_id && id != DEFAULT_HUMAN_MEMBER_ID)
+                .collect());
+        }
+
+        let mut resolved = Vec::new();
+        for token in tokens {
+            for (member_id, nick) in &members {
+                if member_id == sender_id {
+                    continue;
+                }
+                let exact_match =
+                    member_id.eq_ignore_ascii_case(token) || nick.eq_ignore_ascii_case(token);
+                let base_match = !token.contains('@')
+                    && (member_id
+                        .split('@')
+                        .next()
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(token))
+                        || nick
+                            .split('@')
+                            .next()
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(token)));
+                if (exact_match || base_match) && !resolved.iter().any(|id| id == member_id) {
+                    resolved.push(member_id.clone());
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    fn is_one_on_one_agent_room(
+        conn: &Connection,
+        room_id: &str,
+        member_id: &str,
+    ) -> Result<bool, ThreadError> {
+        if member_id == DEFAULT_HUMAN_MEMBER_ID {
+            return Ok(false);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT member_id FROM memberships WHERE room_id = ?1 AND deleted = 0 AND member_id != ?2",
+        )?;
+        let non_human: Vec<String> = stmt
+            .query_map(params![room_id, DEFAULT_HUMAN_MEMBER_ID], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(non_human.len() == 1 && non_human[0] == member_id)
+    }
+
+    fn can_member_reply_to_targets(
+        conn: &Connection,
+        room_id: &str,
+        member_id: &str,
+        orig_author_id: Option<&str>,
+        targets: &[String],
+    ) -> Result<bool, ThreadError> {
+        if orig_author_id == Some(member_id) {
+            return Ok(false);
+        }
+        if targets.iter().any(|t| t == member_id) {
+            return Ok(true);
+        }
+        if targets.is_empty() {
+            return Self::is_one_on_one_agent_room(conn, room_id, member_id);
+        }
+        Ok(false)
+    }
+
     fn reply_once_inner(
         &self,
         thread: &str,
@@ -401,8 +550,13 @@ impl SqliteThreadStore {
             return Err(ThreadError::ReplyTargetMismatch);
         };
         let targets: Vec<String> = serde_json::from_str(&targets_json)?;
-        if !targets.contains(&member_id.to_string()) || orig_author_id.as_deref() == Some(member_id)
-        {
+        if !Self::can_member_reply_to_targets(
+            &conn,
+            &room_id,
+            member_id,
+            orig_author_id.as_deref(),
+            &targets,
+        )? {
             return Err(ThreadError::ReplyTargetMismatch);
         }
 
@@ -524,12 +678,20 @@ impl ThreadService for SqliteThreadStore {
             .collect::<Result<_, _>>()?;
         let mut out = Vec::new();
         for (room_id, name) in rooms {
+            Self::ensure_human_in_room(&conn, &room_id)?;
             let mut mstmt = conn.prepare(
-                "SELECT member_id FROM memberships WHERE room_id = ?1 AND deleted = 0 ORDER BY nick ASC",
+                "SELECT member_id FROM memberships WHERE room_id = ?1 AND deleted = 0 ORDER BY nick ASC, member_id ASC",
             )?;
-            let member_ids: Vec<String> = mstmt
+            let raw_member_ids: Vec<String> = mstmt
                 .query_map(params![room_id], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
+            let mut member_ids = vec![DEFAULT_HUMAN_MEMBER_ID.to_string()];
+            for id in raw_member_ids {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() && !member_ids.iter().any(|existing| existing == trimmed) {
+                    member_ids.push(trimmed.to_string());
+                }
+            }
             let last: f64 = conn
                 .query_row(
                     "SELECT COALESCE(MAX(ts), 0) FROM messages WHERE room_id = ?1",
@@ -581,8 +743,36 @@ impl ThreadService for SqliteThreadStore {
         }
         let conn = self.lock()?;
         let (room_id, room_name) = Self::resolve_room(&conn, thread)?;
+        Self::ensure_human_in_room(&conn, &room_id)?;
+        let sender_existing: Option<String> = conn
+            .query_row(
+                "SELECT id FROM memberships WHERE room_id = ?1 AND member_id = ?2 AND deleted = 0",
+                params![room_id, sender.member_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if sender_existing.is_none() {
+            let kind = if sender.member_id == DEFAULT_HUMAN_MEMBER_ID {
+                "human"
+            } else {
+                "agent"
+            };
+            let membership_id = Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO memberships (id, room_id, member_id, nick, kind, deleted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                params![membership_id, room_id, sender.member_id, sender.nick, kind],
+            )?;
+        }
         let nick = Self::member_nick(&conn, &room_id, &sender.member_id)
             .unwrap_or_else(|_| sender.nick.clone());
+        let target_member_ids = Self::resolve_target_members(
+            &conn,
+            &room_id,
+            &sender.member_id,
+            text,
+            &req.target_member_ids,
+        )?;
         let id = Uuid::new_v4().to_string();
         let ts = unix_secs();
         Self::insert_message(
@@ -594,7 +784,7 @@ impl ThreadService for SqliteThreadStore {
             text,
             ts,
             req.reply_to_message_id.as_deref(),
-            &req.target_member_ids,
+            &target_member_ids,
         )?;
         drop(conn);
         let stored = self
@@ -614,9 +804,18 @@ impl ThreadService for SqliteThreadStore {
         let original = match req.message_id.as_deref() {
             Some(id) if !id.is_empty() => id.to_string(),
             _ => {
+                let is_one_on_one = {
+                    let conn = self.lock()?;
+                    let (room_id, _) = Self::resolve_room(&conn, thread)?;
+                    Self::is_one_on_one_agent_room(&conn, &room_id, &req.as_member)?
+                };
                 let history = self.load_messages(thread, Some(80), None)?;
                 let unreplied = history.iter().rev().find(|m| {
-                    m.target_member_ids.contains(&req.as_member)
+                    let targeted = m.target_member_ids.contains(&req.as_member)
+                        || (is_one_on_one
+                            && m.target_member_ids.is_empty()
+                            && m.author_member_id.as_deref() != Some(req.as_member.as_str()));
+                    targeted
                         && !history.iter().any(|r| {
                             r.author_member_id.as_deref() == Some(req.as_member.as_str())
                                 && r.reply_to_message_id.as_deref() == Some(m.id.as_str())
@@ -665,9 +864,18 @@ impl ThreadService for SqliteThreadStore {
         text: &str,
         message_id: Option<&str>,
     ) -> Result<ThreadReplyPayload, ThreadError> {
-        if as_member != grokbot::MEMBER_ID {
+        let allowed = if as_member == grokbot::MEMBER_ID {
+            true
+        } else if as_member == DEFAULT_HUMAN_MEMBER_ID {
+            false
+        } else {
+            let conn = self.lock()?;
+            let (room_id, _) = Self::resolve_room(&conn, thread)?;
+            Self::member_nick(&conn, &room_id, as_member).is_ok()
+        };
+        if !allowed {
             return Err(ThreadError::InvalidRequest(format!(
-                "thread reply --as currently supports only {}",
+                "thread reply --as supports {} or an active agent member in the thread",
                 grokbot::MEMBER_ID
             )));
         }
@@ -833,5 +1041,95 @@ mod tests {
             .cli_reply("t1", grokbot::MEMBER_ID, "pong", None)
             .unwrap();
         assert_eq!(reply.reply_to, msg.id);
+    }
+
+    #[test]
+    fn room_auto_seeds_human_and_deduplicates_explicit_human_join() {
+        let store = SqliteThreadStore::open_in_memory().unwrap();
+        store.ensure_room("dm-codex").unwrap();
+        store
+            .join("dm-codex", "codex@mini", "codex@mini", Some("codex"))
+            .unwrap();
+        store
+            .join("dm-codex", "human", "Human", Some("human"))
+            .unwrap();
+        let threads = store.list_threads().unwrap();
+        let dm = threads.iter().find(|t| t.thread_id == "dm-codex").unwrap();
+        assert_eq!(dm.member_ids, vec!["human", "codex@mini"]);
+    }
+
+    #[test]
+    fn one_on_one_thread_allows_sole_agent_to_reply_to_undirected_human_message() {
+        let store = SqliteThreadStore::open_in_memory().unwrap();
+        store
+            .join("dm-codex", "codex@mini", "codex@mini", Some("codex"))
+            .unwrap();
+        let msg = store
+            .send_message(
+                "dm-codex",
+                &SenderIdentity {
+                    member_id: "human".into(),
+                    nick: "Human".into(),
+                },
+                SendThreadMessageRequest {
+                    text: "please check the failing build".into(),
+                    target_member_ids: vec![],
+                    reply_to_message_id: None,
+                },
+            )
+            .unwrap();
+        assert!(msg.target_member_ids.is_empty());
+
+        let reply = store
+            .cli_reply("dm-codex", "codex@mini", "on it", None)
+            .unwrap();
+        assert_eq!(reply.as_member, "codex@mini");
+        assert_eq!(reply.reply_to, msg.id);
+    }
+
+    #[test]
+    fn group_thread_resolves_at_mentions_and_at_all_targets() {
+        let store = SqliteThreadStore::open_in_memory().unwrap();
+        store
+            .join("group-room", "codex@mini", "Codex Mini", Some("codex"))
+            .unwrap();
+        store
+            .join("group-room", "claude@air", "Claude Air", Some("claude"))
+            .unwrap();
+
+        let single = store
+            .send_message(
+                "group-room",
+                &SenderIdentity {
+                    member_id: "human".into(),
+                    nick: "Human".into(),
+                },
+                SendThreadMessageRequest {
+                    text: "hey @codex@mini review the API".into(),
+                    target_member_ids: vec![],
+                    reply_to_message_id: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(single.target_member_ids, vec!["codex@mini"]);
+
+        let broadcast = store
+            .send_message(
+                "group-room",
+                &SenderIdentity {
+                    member_id: "human".into(),
+                    nick: "Human".into(),
+                },
+                SendThreadMessageRequest {
+                    text: "@all sync up on the release".into(),
+                    target_member_ids: vec![],
+                    reply_to_message_id: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            broadcast.target_member_ids,
+            vec!["claude@air", "codex@mini"]
+        );
     }
 }

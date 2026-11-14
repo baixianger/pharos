@@ -630,8 +630,30 @@ async fn session_progress(
     Ok(Json(serde_json::to_value(progress).expect("serialize")))
 }
 
+async fn enrich_thread_summary(
+    state: &AppState,
+    mut summary: pharos_api::ThreadSummary,
+) -> pharos_api::ThreadSummary {
+    let bindings = state
+        .bindings
+        .list(&summary.thread_id)
+        .await
+        .unwrap_or_default();
+    summary.member_ids = crate::services::normalize_thread_member_ids(
+        summary
+            .member_ids
+            .into_iter()
+            .chain(bindings.into_iter().map(|binding| binding.member)),
+    );
+    summary
+}
+
 async fn list_threads(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    let threads = state.threads.list_threads().await?;
+    let raw = state.threads.list_threads().await?;
+    let mut threads = Vec::with_capacity(raw.len());
+    for summary in raw {
+        threads.push(enrich_thread_summary(&state, summary).await);
+    }
     Ok(Json(serde_json::to_value(threads).expect("serialize")))
 }
 
@@ -639,7 +661,7 @@ async fn create_thread(
     State(state): State<AppState>,
     Json(body): Json<CreateThreadRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let thread = state.threads.create_thread(body).await?;
+    let thread = enrich_thread_summary(&state, state.threads.create_thread(body).await?).await;
     Ok(Json(serde_json::to_value(thread).expect("serialize")))
 }
 
@@ -647,7 +669,7 @@ async fn get_thread(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let thread = state.threads.get_thread(&id).await?;
+    let thread = enrich_thread_summary(&state, state.threads.get_thread(&id).await?).await;
     Ok(Json(serde_json::to_value(thread).expect("serialize")))
 }
 
@@ -1751,5 +1773,67 @@ mod tests {
         assert_eq!(questions.len(), 1);
         assert_eq!(questions[0]["state"], "pending");
         assert_eq!(questions[0]["answerable"], true);
+    }
+
+    #[tokio::test]
+    async fn threads_create_direct_and_group_seed_human_and_merge_bound_members() {
+        let app = test_app();
+
+        let (status, dm) = post(
+            &app,
+            "/api/v1/threads",
+            json!({"threadId": "dm-codex", "memberIds": ["codex@mini"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "got {dm}");
+        assert_eq!(dm["memberIds"], json!(["human", "codex@mini"]));
+
+        let (status, group) = post(
+            &app,
+            "/api/v1/threads",
+            json!({
+                "threadId": "group-team",
+                "memberIds": ["human", "codex@mini", "claude@air", "human"]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "got {group}");
+        assert_eq!(
+            group["memberIds"],
+            json!(["human", "codex@mini", "claude@air"])
+        );
+
+        let put_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/threads/dm-codex/bindings/reviewer@air")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"sessionId": "fake-session-1"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_response.status(), StatusCode::OK);
+
+        let (status, refreshed) = get(&app, "/api/v1/threads/dm-codex").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            refreshed["memberIds"],
+            json!(["human", "codex@mini", "reviewer@air"])
+        );
+
+        let (status, members_json) = get(&app, "/api/v1/threads/dm-codex/members").await;
+        assert_eq!(status, StatusCode::OK);
+        let member_ids: Vec<&str> = members_json["members"]
+            .as_array()
+            .expect("members array")
+            .iter()
+            .filter_map(|m| m["memberId"].as_str())
+            .collect();
+        assert_eq!(member_ids, vec!["human", "codex@mini", "reviewer@air"]);
     }
 }

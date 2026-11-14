@@ -53,7 +53,7 @@ pub use question::{
 };
 pub use real::{RealOptions, RealServiceError, SessionAdapterChoice, build_real_app_state};
 pub use real_session::RealSessionService;
-pub use real_thread::RealThreadService;
+pub use real_thread::{RealThreadService, normalize_thread_member_ids};
 pub use remote_session::RemoteSessionMergedService;
 pub use session::{
     ConfigModeOption, CreateSessionRequest, DIRECTORY_UNREADABLE_PREFIX,

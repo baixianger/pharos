@@ -9,7 +9,9 @@
 //! [`crate::services`] under the Host data dir.
 
 use crate::error::{ApiError, ApiResult};
-use crate::services::{MemberSettingsPatch, MemberSettingsView, StoreError, ThreadBinding};
+use crate::services::{
+    MemberSettingsPatch, MemberSettingsView, StoreError, ThreadBinding, normalize_thread_member_ids,
+};
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -141,12 +143,12 @@ fn validate_member_name(member: &str) -> Result<(), ApiError> {
         && member.chars().count() <= 40
         && member
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '@' | '.'));
     if valid {
         Ok(())
     } else {
         Err(PharosApiError::InvalidRequest {
-            message: format!("member name {member:?} must be 1..=40 chars of [A-Za-z0-9_-]"),
+            message: format!("member name {member:?} must be 1..=40 chars of [A-Za-z0-9_@.-]"),
         }
         .into())
     }
@@ -241,12 +243,12 @@ pub async fn thread_members(
     let thread = thread_summary(&state, &thread_id).await?;
     let bindings = state.bindings.list(&thread_id).await.map_err(store_error)?;
     let sessions = state.sessions.list_sessions().await?;
-    let mut member_ids: Vec<String> = thread.member_ids.clone();
-    for binding in &bindings {
-        if !member_ids.contains(&binding.member) {
-            member_ids.push(binding.member.clone());
-        }
-    }
+    let member_ids = normalize_thread_member_ids(
+        thread
+            .member_ids
+            .into_iter()
+            .chain(bindings.iter().map(|binding| binding.member.clone())),
+    );
     let mut members = Vec::with_capacity(member_ids.len());
     for member_id in member_ids {
         let binding = bindings.iter().find(|binding| binding.member == member_id);

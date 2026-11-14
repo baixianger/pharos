@@ -234,3 +234,21 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 }
 #grok-ui-mockup .new-session-dir-entry { justify-content: flex-start; text-align: left; }
 #grok-ui-mockup .new-session-mkdir-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+#grok-ui-mockup .new-thread-kind-badge {
+    display: inline-flex; align-items: center; width: max-content; padding: 2px 8px;
+    border-radius: 999px; font-size: 11px; line-height: 15px;
+    background: var(--gb-hover); color: var(--gb-text); border: 0.5px solid var(--gb-border);
+}
+#grok-ui-mockup .new-thread-participant-list {
+    max-height: 180px; overflow-y: auto; display: grid; gap: 4px;
+    padding: 4px; border: 0.5px solid var(--gb-border); border-radius: 10px;
+}
+#grok-ui-mockup .new-thread-participant {
+    display: flex; align-items: center; gap: 8px; width: 100%; justify-content: flex-start; text-align: left;
+}
+#grok-ui-mockup .new-thread-participant[aria-pressed="true"] {
+    background: var(--gb-hover); border-color: var(--gb-accent);
+}
+#grok-ui-mockup .new-thread-participant.is-locked { opacity: 0.92; cursor: default; }
+#grok-ui-mockup .new-thread-participant-meta { margin-left: auto; font-size: 11px; color: var(--gb-muted); }
+#grok-ui-mockup .gb-thread-member-row { display: flex; align-items: center; gap: 8px; }

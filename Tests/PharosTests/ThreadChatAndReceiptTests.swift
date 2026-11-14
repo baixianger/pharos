@@ -212,4 +212,28 @@ final class ThreadChatAndReceiptTests: XCTestCase {
         vm.dismissError()
         XCTAssertNil(vm.activeError)
     }
+
+    // MARK: - 6. All Participant IDs Auto-Seeding for 1-on-1 & Group Threads
+
+    func testAllParticipantIDsSeedsAndDeduplicatesHumanForOneOnOneAndGroupThreads() {
+        let direct = ClientThreadSummary(
+            threadId: "dm-codex",
+            title: "DM Codex",
+            memberIds: ["codex@mini"]
+        )
+        XCTAssertEqual(
+            ThreadConversationViewModel.allParticipantIDs(in: direct),
+            ["human", "codex@mini"]
+        )
+
+        let group = ClientThreadSummary(
+            threadId: "group-team",
+            title: "Group Team",
+            memberIds: ["human", "codex@mini", "claude@air", "human", " "]
+        )
+        XCTAssertEqual(
+            ThreadConversationViewModel.allParticipantIDs(in: group),
+            ["human", "codex@mini", "claude@air"]
+        )
+    }
 }

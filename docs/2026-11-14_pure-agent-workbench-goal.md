@@ -1,5 +1,5 @@
 ---
-summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): G1, G2, and G3 DONE (legacy cleanup, MIT blob-avatar + Thread stack, Sessions multi-machine routing + P13/P14 lifecycle + P8/P9 New-Session flow); next G4 (Threads 1-on-1 & group chats with human auto-seeded) and G5.
+summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): G1, G2, G3, and G4 DONE (legacy cleanup, MIT blob-avatar + Thread stack, Sessions multi-machine routing + P13/P14 lifecycle + P8/P9 New-Session flow, Threads 1-on-1 & group chats with human auto-seeded); next G5 (Machines + Magpie discovery + native usage + PharosWidget).
 ---
 
 # Pharos Pure Remote Agent Workbench Goal (`G1`–`G5`)
@@ -118,7 +118,7 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
 
 ---
 
-### Batch G4 — `Threads`: 1-on-1 & Group Chats with Human as Default Member
+### Batch G4 — `Threads`: 1-on-1 & Group Chats with Human as Default Member (`DONE`)
 
 **Objective**: Upgrade Threads so users can run both 1-on-1 agent chats and multi-agent group threads across machines, with the human identity (`human`) automatically included as a default member of every thread.
 

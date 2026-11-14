@@ -20,6 +20,7 @@ use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
 use pharos_protocol::ThreadReceiptState;
 use tokio::sync::RwLock;
 
+use super::real_thread::normalize_thread_member_ids;
 use super::session::{
     CreateSessionRequest, SessionCapabilities, SessionConfigPatch, SessionConfigView,
     SessionLifecycleResponse, idempotency_conflict_error, session_active_error, standard_modes,
@@ -90,7 +91,15 @@ impl FakeThreadService {
 impl ThreadService for FakeThreadService {
     async fn list_threads(&self) -> Result<Vec<ThreadSummary>, PharosApiError> {
         let guard = self.inner.read().await;
-        Ok(guard.threads.values().cloned().collect())
+        Ok(guard
+            .threads
+            .values()
+            .cloned()
+            .map(|mut summary| {
+                summary.member_ids = normalize_thread_member_ids(summary.member_ids);
+                summary
+            })
+            .collect())
     }
 
     async fn get_thread(&self, thread_id: &str) -> Result<ThreadSummary, PharosApiError> {
@@ -99,6 +108,10 @@ impl ThreadService for FakeThreadService {
             .threads
             .get(thread_id)
             .cloned()
+            .map(|mut summary| {
+                summary.member_ids = normalize_thread_member_ids(summary.member_ids);
+                summary
+            })
             .ok_or_else(|| PharosApiError::ThreadNotFound {
                 id: thread_id.to_string(),
             })
@@ -216,7 +229,7 @@ impl ThreadService for FakeThreadService {
             member_ids: if request.member_ids.is_empty() {
                 vec!["human".into(), "grokbot".into()]
             } else {
-                request.member_ids
+                normalize_thread_member_ids(request.member_ids)
             },
             unread_count: 0,
             last_activity_at: "2026-11-10T00:00:00Z".into(),
