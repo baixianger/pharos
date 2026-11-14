@@ -213,6 +213,15 @@ impl RealSessionService {
         }
     }
 
+    fn ingest_item_session_id(item: &pharos_api::SurfaceIngestItem) -> &str {
+        match item {
+            pharos_api::SurfaceIngestItem::Event(event) => &event.session_id,
+            pharos_api::SurfaceIngestItem::TerminalOutput { session_id, .. }
+            | pharos_api::SurfaceIngestItem::CommandOutput { session_id, .. }
+            | pharos_api::SurfaceIngestItem::Artifact { session_id, .. } => session_id,
+        }
+    }
+
     /// Drain adapter right-panel ingestion items into the hub. Per-item failures
     /// are logged, never faked; the count of drained items is returned for tests.
     pub fn drain_surface_ingest(&self) -> Result<usize, PharosApiError> {
@@ -220,6 +229,15 @@ impl RealSessionService {
             return Ok(0);
         };
         let items = service.take_surface_ingest().map_err(map_session_error)?;
+        // Close the startup race where the 350ms poller drains initial items
+        // after `AdapterSessionService::start_session` registers the session
+        // but before `create_session` / `start_session` finishes `open_surface_session`.
+        for item in &items {
+            let sid = Self::ingest_item_session_id(item);
+            if CoreSessionService::get_session(service.as_ref(), sid).is_ok() {
+                self.open_surface_session(sid);
+            }
+        }
         let count = items.len();
         for result in hub.ingest(items) {
             if let Err(error) = result {
@@ -251,6 +269,7 @@ impl RealSessionService {
         // view can report a real current mode without a SessionSummary change.
         self.record_mode(&summary.session_id, mode)?;
         self.open_surface_session(&summary.session_id);
+        let _ = self.drain_surface_ingest();
         Ok(summary)
     }
 
@@ -621,6 +640,7 @@ impl SessionService for RealSessionService {
             .map_err(|_| Self::lock_error())?
             .insert(summary.session_id.clone(), started_mode);
         self.open_surface_session(&summary.session_id);
+        let _ = self.drain_surface_ingest();
         Ok(summary)
     }
 
@@ -2143,5 +2163,131 @@ mod tests {
         }
         let turn = send.await.expect("slow turn");
         assert_eq!(turn.assistant_text, vec!["SLOW_OK".to_string()]);
+    }
+
+    #[test]
+    fn drain_surface_ingest_opens_known_session_before_ingesting() {
+        use pharos_api::SurfaceIngestItem;
+        use pharos_protocol::session_surface::{ModelSection, SurfaceEvent, SurfaceSectionEvent};
+
+        struct SurfaceRaceAdapter {
+            pending: Vec<SurfaceIngestItem>,
+        }
+
+        impl SessionAdapter for SurfaceRaceAdapter {
+            fn kind(&self) -> AdapterKind {
+                AdapterKind::Codex
+            }
+
+            fn manifest(&self) -> AdapterManifest {
+                AdapterManifest {
+                    id: "pharos.race".into(),
+                    kind: AdapterKind::Codex,
+                    capabilities: Vec::new(),
+                }
+            }
+
+            fn start_session(
+                &mut self,
+                _request: StartSessionRequest,
+            ) -> Result<StartedSession, AdapterError> {
+                self.pending
+                    .push(SurfaceIngestItem::Event(SurfaceEvent::new(
+                        "race-session-1",
+                        SurfaceSectionEvent::Model(ModelSection {
+                            model: Some("gpt-5".into()),
+                            ..Default::default()
+                        }),
+                    )));
+                Ok(StartedSession {
+                    session_id: "race-session-1".into(),
+                    vendor_thread_id: "race-vendor-1".into(),
+                })
+            }
+
+            fn send_prompt(
+                &mut self,
+                session_id: &str,
+                _prompt: &str,
+                _mode: PromptMode,
+            ) -> Result<StartedTurn, AdapterError> {
+                Ok(StartedTurn {
+                    session_id: session_id.to_owned(),
+                    turn_id: "race-turn-1".into(),
+                })
+            }
+
+            fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+                Ok(InterruptOutcome {
+                    session_id: session_id.to_owned(),
+                    turn_id: None,
+                    turn_status: None,
+                })
+            }
+
+            fn wait_turn(
+                &mut self,
+                _session_id: &str,
+                turn_id: &str,
+                _timeout: Duration,
+            ) -> Result<TurnOutcome, AdapterError> {
+                Ok(TurnOutcome {
+                    turn_id: turn_id.to_owned(),
+                    status: AdapterTurnStatus::Completed,
+                    raw_status: "completed".into(),
+                    assistant_text: "RACE_OK".into(),
+                    vendor_error: None,
+                    parts: Vec::new(),
+                })
+            }
+
+            fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+                Ok(Vec::new())
+            }
+
+            fn take_surface_ingest(&mut self) -> Vec<SurfaceIngestItem> {
+                std::mem::take(&mut self.pending)
+            }
+
+            fn close(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(SurfaceHub::new());
+        let service = RealSessionService::with_live_adapter(
+            Box::new(SurfaceRaceAdapter {
+                pending: Vec::new(),
+            }),
+            goals(dir.path()),
+            EventBus::new(16),
+            "codex",
+        )
+        .attach_surface_hub(Arc::clone(&hub));
+
+        // Simulate the race window where `AdapterSessionService::start_session`
+        // has finished inside `spawn_blocking` before `RealSessionService`
+        // calls `open_surface_session`.
+        service
+            .live
+            .as_ref()
+            .expect("live service")
+            .start_session("/tmp/pharos-race-ws", None)
+            .expect("start");
+        assert!(hub.snapshot("race-session-1").unwrap().is_none());
+
+        let drained = service.drain_surface_ingest().expect("drain");
+        assert_eq!(drained, 1);
+        let snapshot = hub
+            .snapshot("race-session-1")
+            .unwrap()
+            .expect("surface snapshot should be opened and populated");
+        assert_eq!(
+            snapshot
+                .sections
+                .model
+                .as_ref()
+                .and_then(|model| model.model.as_deref()),
+            Some("gpt-5")
+        );
     }
 }
