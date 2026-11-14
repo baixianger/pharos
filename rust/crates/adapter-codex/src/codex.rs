@@ -1144,6 +1144,54 @@ impl SessionAdapter for CodexSessionAdapter {
         })
     }
 
+    fn supports_resume(&self) -> bool {
+        true
+    }
+
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        let approval_policy = approval_policy_for_mode(request.mode.as_deref());
+        let mut params = json!({
+            "threadId": vendor_session_id,
+            "approvalPolicy": approval_policy,
+            "approvalsReviewer": "user",
+        });
+        if !request.workspace_path.trim().is_empty() {
+            params["cwd"] = Value::from(request.workspace_path);
+        }
+        if approval_policy == "on-request" {
+            params["sandbox"] = Value::from("read-only");
+        }
+        if let Some(model) = request
+            .model
+            .as_ref()
+            .filter(|m| !m.is_empty() && *m != "default")
+        {
+            params["model"] = Value::from(model.clone());
+        }
+        let result =
+            self.transport
+                .request(Value::from("thread-resume"), "thread/resume", params)?;
+        let thread = result.get("thread").cloned().unwrap_or(result);
+        let vendor_thread_id = thread
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(vendor_session_id)
+            .to_owned();
+        let session_id = vendor_thread_id.clone();
+        self.sessions
+            .insert(session_id.clone(), vendor_thread_id.clone());
+        self.ingest_thread_for_surface(&session_id, &thread);
+        self.drain_notifications_for_surface();
+        Ok(StartedSession {
+            session_id,
+            vendor_thread_id,
+        })
+    }
+
     fn send_prompt(
         &mut self,
         session_id: &str,

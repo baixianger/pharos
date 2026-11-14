@@ -36,9 +36,11 @@ use pharos_session::{
 };
 
 use super::session::{
-    CreateSessionRequest, SessionCapabilities, SessionConfigPatch, SessionConfigView,
-    SessionLifecycleResponse, directory_unreadable_error, idempotency_conflict_error,
-    session_active_error, standard_modes, unsupported_field, unsupported_operation,
+    CreateSessionRequest, EnqueueSessionPromptRequest, PatchSessionQueueItemRequest,
+    SessionCapabilities, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
+    SessionQueueItemView, SessionQueueListResponse, directory_unreadable_error,
+    idempotency_conflict_error, session_active_error, standard_modes, unsupported_field,
+    unsupported_operation,
 };
 use super::{EventBus, SessionService};
 
@@ -78,6 +80,7 @@ pub struct RealSessionService {
     /// wire a hub (tests / --fake), in which case the surface routes 404
     /// honestly instead of inventing data.
     surfaces: Option<Arc<SurfaceHub>>,
+    lifecycle: Option<Arc<LifecycleStore>>,
 }
 
 /// One deferred provider interaction tracked for answer delivery.
@@ -160,6 +163,7 @@ impl RealSessionService {
             native_seen: Mutex::new(HashSet::new()),
             modes: Mutex::new(HashMap::new()),
             surfaces: None,
+            lifecycle: None,
         }
     }
 
@@ -176,6 +180,7 @@ impl RealSessionService {
         });
         let service =
             AdapterSessionService::new(adapter, goals, sink, machine_id(), agent_type.clone());
+        let lifecycle = Arc::clone(service.lifecycle_store());
         let supported_agents = vec![agent_type.clone()];
         Self {
             live: Some(Arc::new(service)),
@@ -188,6 +193,7 @@ impl RealSessionService {
             native_seen: Mutex::new(HashSet::new()),
             modes: Mutex::new(HashMap::new()),
             surfaces: None,
+            lifecycle: Some(lifecycle),
         }
     }
 
@@ -199,10 +205,63 @@ impl RealSessionService {
     }
 
     pub fn with_lifecycle_store(mut self, store: Arc<LifecycleStore>) -> Self {
+        self.lifecycle = Some(Arc::clone(&store));
         if let Some(live) = self.live.as_mut().and_then(Arc::get_mut) {
             live.set_lifecycle_store(store);
         }
         self
+    }
+
+    fn queue_store(&self) -> Result<&Arc<LifecycleStore>, PharosApiError> {
+        self.live
+            .as_ref()
+            .map(|live| live.lifecycle_store())
+            .or(self.lifecycle.as_ref())
+            .ok_or_else(|| {
+                unsupported_operation(
+                    "queue",
+                    "no lifecycle store is configured for queued prompts",
+                )
+            })
+    }
+
+    async fn ensure_session_known_or_discovered(
+        &self,
+        session_id: &str,
+    ) -> Result<(), PharosApiError> {
+        if self.get_session(session_id).await.is_ok() {
+            return Ok(());
+        }
+        if let Ok(store) = self.queue_store() {
+            if store
+                .get_session_metadata(session_id)
+                .map_err(|e| PharosApiError::OperationFailed {
+                    message: e.to_string(),
+                })?
+                .is_some()
+            {
+                return Ok(());
+            }
+            if store
+                .list_discovered_sessions(None)
+                .map_err(|e| PharosApiError::OperationFailed {
+                    message: e.to_string(),
+                })?
+                .into_iter()
+                .any(|rec| {
+                    rec.native_id == session_id
+                        || format!(
+                            "discovered:{}:{}:{}",
+                            rec.agent, rec.machine_id, rec.native_id
+                        ) == session_id
+                })
+            {
+                return Ok(());
+            }
+        }
+        Err(PharosApiError::SessionNotFound {
+            id: session_id.to_owned(),
+        })
     }
 
     /// Right-panel capability-matrix adapter kind for the configured vendor
@@ -309,6 +368,13 @@ impl RealSessionService {
             .await
     }
 
+    async fn supports_resume(&self) -> Result<bool, PharosApiError> {
+        if self.live.is_none() {
+            return Ok(false);
+        }
+        self.on_live(|service| Ok(service.supports_resume())).await
+    }
+
     /// The config view for an existing live session: a real mode control plus
     /// read-only capabilities. The model is omitted because no adapter exposes
     /// a model list here — never invent one.
@@ -317,6 +383,7 @@ impl RealSessionService {
         session_id: &str,
     ) -> Result<SessionConfigView, PharosApiError> {
         let readonly = !self.supports_mode_update().await?;
+        let revive = self.supports_resume().await.unwrap_or(false);
         let lifecycle = self
             .on_live(|service| Ok(service.lifecycle_capabilities()))
             .await
@@ -330,6 +397,7 @@ impl RealSessionService {
             models: Vec::new(),
             modes: standard_modes(),
             capabilities: SessionCapabilities {
+                revive,
                 lifecycle,
                 ..Default::default()
             },
@@ -833,14 +901,22 @@ impl SessionService for RealSessionService {
         &self,
         session_id: &str,
     ) -> Result<SessionLifecycleResponse, PharosApiError> {
-        let _ = self.get_session(session_id).await?;
-        Err(unsupported_operation(
-            "revive",
-            format!(
-                "the {} session adapter does not support reviving sessions",
-                self.agent_type
-            ),
-        ))
+        self.ensure_session_known_or_discovered(session_id).await?;
+        let target = session_id.to_owned();
+        let summary = self
+            .on_live(move |service| {
+                service
+                    .revive_existing_session(&target, None)
+                    .map_err(map_session_error)
+            })
+            .await?;
+        self.open_surface_session(&summary.session_id);
+        let _ = self.drain_surface_ingest();
+        Ok(SessionLifecycleResponse {
+            ok: true,
+            session_id: summary.session_id,
+            status: "idle".to_string(),
+        })
     }
 
     async fn send_message_with_attachments(
@@ -1120,6 +1196,111 @@ impl SessionService for RealSessionService {
         });
         Ok(())
     }
+
+    async fn list_session_queue(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        self.ensure_session_known_or_discovered(session_id).await?;
+        let store = self.queue_store()?;
+        let items = store
+            .list_session_queue(session_id)
+            .map_err(map_session_error)?
+            .into_iter()
+            .map(queue_item_view)
+            .collect();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items,
+        })
+    }
+
+    async fn enqueue_session_prompt(
+        &self,
+        session_id: &str,
+        request: EnqueueSessionPromptRequest,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        self.ensure_session_known_or_discovered(session_id).await?;
+        let store = self.queue_store()?;
+        let _ = store
+            .enqueue_session_prompt(session_id, &request.text)
+            .map_err(map_session_error)?;
+        let items = store
+            .list_session_queue(session_id)
+            .map_err(map_session_error)?
+            .into_iter()
+            .map(queue_item_view)
+            .collect();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items,
+        })
+    }
+
+    async fn update_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        request: PatchSessionQueueItemRequest,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        self.ensure_session_known_or_discovered(session_id).await?;
+        let store = self.queue_store()?;
+        let updated = store
+            .update_session_queue_item(
+                session_id,
+                item_id,
+                request.text.as_deref(),
+                request.action.as_deref(),
+            )
+            .map_err(map_session_error)?;
+        let Some(records) = updated else {
+            return Err(PharosApiError::SessionNotFound {
+                id: item_id.to_owned(),
+            });
+        };
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items: records.into_iter().map(queue_item_view).collect(),
+        })
+    }
+
+    async fn delete_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        self.ensure_session_known_or_discovered(session_id).await?;
+        let store = self.queue_store()?;
+        let deleted = store
+            .delete_session_queue_item(session_id, item_id)
+            .map_err(map_session_error)?;
+        if !deleted {
+            return Err(PharosApiError::SessionNotFound {
+                id: item_id.to_owned(),
+            });
+        }
+        let items = store
+            .list_session_queue(session_id)
+            .map_err(map_session_error)?
+            .into_iter()
+            .map(queue_item_view)
+            .collect();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items,
+        })
+    }
+}
+
+fn queue_item_view(record: pharos_session::SessionQueueRecord) -> SessionQueueItemView {
+    SessionQueueItemView {
+        item_id: record.item_id,
+        session_id: record.session_id,
+        text: record.text,
+        position: record.position,
+        created_at_ms: record.created_at_ms,
+        updated_at_ms: record.updated_at_ms,
+    }
 }
 
 /// Rebuild the adapter-facing native request from a durable [`NativeRef`].
@@ -1171,6 +1352,8 @@ fn known_agent_names(supported: &[String]) -> Vec<String> {
         AdapterKind::Cursor,
         AdapterKind::Grokbot,
         AdapterKind::Claude,
+        AdapterKind::OpenCode,
+        AdapterKind::Gemini,
     ]
     .iter()
     .map(|kind| kind.as_str().to_string())
@@ -1195,6 +1378,7 @@ fn surface_adapter_for_agent(agent_type: &str) -> Option<SurfaceAdapterKind> {
         "cursor-acp" => Some(SurfaceAdapterKind::CursorAcp),
         "claude" => Some(SurfaceAdapterKind::Claude),
         "agy" => Some(SurfaceAdapterKind::Agy),
+        "opencode" => Some(SurfaceAdapterKind::OpenCode),
         _ => None,
     }
 }

@@ -185,6 +185,30 @@ public protocol PharosClientService: Sendable {
     func steerSession(sessionId: String, text: String) async throws
     func stopSession(sessionId: String) async throws
     func reviveSession(sessionId: String) async throws
+    func fetchSessionQueue(sessionId: String) async throws -> [ClientSessionQueueItem]
+    func enqueueSessionPrompt(sessionId: String, text: String) async throws -> [ClientSessionQueueItem]
+    func updateSessionQueueItem(
+        sessionId: String,
+        itemId: String,
+        text: String?,
+        action: ClientSessionQueueReorderAction?
+    ) async throws -> [ClientSessionQueueItem]
+    func deleteSessionQueueItem(sessionId: String, itemId: String) async throws -> [ClientSessionQueueItem]
+    func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus
+    func commitSessionGit(sessionId: String, message: String, stageAll: Bool) async throws -> ClientSessionGitCommitResult
+    func pushSessionGit(sessionId: String, remote: String?, setUpstream: Bool) async throws -> ClientSessionGitPushResult
+    func createSessionPullRequest(
+        sessionId: String,
+        title: String?,
+        body: String?,
+        baseBranch: String?,
+        draft: Bool
+    ) async throws -> ClientSessionGitPrResult
+    func removeSessionWorktree(
+        sessionId: String,
+        force: Bool,
+        deleteBranch: Bool
+    ) async throws -> ClientSessionWorktreeRemoveResult
     func fetchSessionAttachments(sessionId: String) async throws -> [ClientAttachment]
     func fetchAttachment(attachmentId: String) async throws -> ClientAttachment
     func fetchAttachmentContent(attachmentId: String) async throws -> Data
@@ -232,6 +256,54 @@ public extension PharosClientService {
     }
     func reviveSession(sessionId: String) async throws {
         throw PharosClientError.operationFailed("Reviving this Session is unavailable")
+    }
+    func fetchSessionQueue(sessionId: String) async throws -> [ClientSessionQueueItem] { [] }
+    func enqueueSessionPrompt(sessionId: String, text: String) async throws -> [ClientSessionQueueItem] {
+        throw PharosClientError.operationFailed("Session queue is unavailable")
+    }
+    func updateSessionQueueItem(
+        sessionId: String,
+        itemId: String,
+        text: String? = nil,
+        action: ClientSessionQueueReorderAction? = nil
+    ) async throws -> [ClientSessionQueueItem] {
+        throw PharosClientError.operationFailed("Session queue is unavailable")
+    }
+    func deleteSessionQueueItem(sessionId: String, itemId: String) async throws -> [ClientSessionQueueItem] {
+        throw PharosClientError.operationFailed("Session queue is unavailable")
+    }
+    func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus {
+        throw PharosClientError.operationFailed("Session git status is unavailable")
+    }
+    func commitSessionGit(
+        sessionId: String,
+        message: String,
+        stageAll: Bool = true
+    ) async throws -> ClientSessionGitCommitResult {
+        throw PharosClientError.operationFailed("Session git commit is unavailable")
+    }
+    func pushSessionGit(
+        sessionId: String,
+        remote: String? = nil,
+        setUpstream: Bool = true
+    ) async throws -> ClientSessionGitPushResult {
+        throw PharosClientError.operationFailed("Session git push is unavailable")
+    }
+    func createSessionPullRequest(
+        sessionId: String,
+        title: String? = nil,
+        body: String? = nil,
+        baseBranch: String? = nil,
+        draft: Bool = false
+    ) async throws -> ClientSessionGitPrResult {
+        throw PharosClientError.operationFailed("Session pull requests are unavailable")
+    }
+    func removeSessionWorktree(
+        sessionId: String,
+        force: Bool = false,
+        deleteBranch: Bool = false
+    ) async throws -> ClientSessionWorktreeRemoveResult {
+        throw PharosClientError.operationFailed("Worktree cleanup is unavailable")
     }
     func fetchSessionAttachments(sessionId: String) async throws -> [ClientAttachment] {
         throw PharosClientError.operationFailed("Session attachments are unavailable")

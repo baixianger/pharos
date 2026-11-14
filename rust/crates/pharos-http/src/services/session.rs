@@ -206,6 +206,44 @@ pub struct SessionLifecycleResponse {
     pub status: String,
 }
 
+/// One queued follow-up prompt attached to a session (`G6`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionQueueItemView {
+    pub item_id: String,
+    pub session_id: String,
+    pub text: String,
+    pub position: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Response from `GET/POST/PATCH/DELETE /api/v1/sessions/{id}/queue*`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionQueueListResponse {
+    pub session_id: String,
+    pub items: Vec<SessionQueueItemView>,
+}
+
+/// Request body for `POST /api/v1/sessions/{id}/queue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueSessionPromptRequest {
+    pub text: String,
+}
+
+/// Request body for `PATCH /api/v1/sessions/{id}/queue/{itemId}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchSessionQueueItemRequest {
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Optional reorder action: `moveUp` | `moveDown`.
+    #[serde(default)]
+    pub action: Option<String>,
+}
+
 /// `POST /api/v1/sessions` body — start a live vendor session.
 ///
 /// Only usable when the server was started with a live session adapter
@@ -531,6 +569,54 @@ pub trait SessionService: Send + Sync {
         Err(unsupported_operation(
             "delete",
             "the configured session service does not support deleting sessions",
+        ))
+    }
+
+    /// List durable queued follow-up prompts for a session.
+    async fn list_session_queue(
+        &self,
+        _session_id: &str,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "queue",
+            "the configured session service does not support queued prompts",
+        ))
+    }
+
+    /// Append a follow-up prompt to the session's durable queue.
+    async fn enqueue_session_prompt(
+        &self,
+        _session_id: &str,
+        _request: EnqueueSessionPromptRequest,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "queue",
+            "the configured session service does not support queued prompts",
+        ))
+    }
+
+    /// Edit or reorder (`moveUp` / `moveDown`) a queued follow-up prompt.
+    async fn update_session_queue_item(
+        &self,
+        _session_id: &str,
+        _item_id: &str,
+        _request: PatchSessionQueueItemRequest,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "queue",
+            "the configured session service does not support queued prompts",
+        ))
+    }
+
+    /// Remove a queued follow-up prompt by id.
+    async fn delete_session_queue_item(
+        &self,
+        _session_id: &str,
+        _item_id: &str,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "queue",
+            "the configured session service does not support queued prompts",
         ))
     }
 }

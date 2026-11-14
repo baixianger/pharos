@@ -655,6 +655,10 @@ impl SessionAdapter for DshSessionAdapter {
         true
     }
 
+    fn supports_resume(&self) -> bool {
+        true
+    }
+
     fn set_mode(&mut self, session_id: &str, mode: &str) -> Result<(), AdapterError> {
         // Reuse the start-session path so safe/yolo map onto the same dsh
         // permission presets in one place.

@@ -866,3 +866,76 @@ test('web transport loads /api/v1/hosts, /api/v1/machines/{id}/usage, and /api/v
   assert.equal(snapshots.at(-1).tab, 'sessions');
   assert.equal(snapshots.at(-1).selection, 'live-s1');
 });
+
+test('web transport syncs session queue reorder/delete and worktree git commit/push/pr/cleanup', async () => {
+  const data = webData({
+    '/api/v1/sessions/s/queue': {
+      sessionId: 's',
+      items: [
+        { itemId: 'q-1', sessionId: 's', text: 'first queued', position: 0 },
+        { itemId: 'q-2', sessionId: 's', text: 'second queued', position: 1 }
+      ]
+    },
+    '/api/v1/sessions/s/git': {
+      workspacePath: '/tmp/wt-feat',
+      isGitRepo: true,
+      isLinkedWorktree: true,
+      mainRepositoryRoot: '/tmp/main',
+      branch: 'feat/wt',
+      baseBranch: 'main',
+      dirty: true,
+      stagedCount: 0,
+      modifiedCount: 1,
+      untrackedCount: 0,
+      ahead: 1,
+      behind: 0
+    },
+    'POST /api/v1/sessions/s/queue': {
+      sessionId: 's',
+      items: [
+        { itemId: 'q-1', sessionId: 's', text: 'first queued', position: 0 },
+        { itemId: 'q-2', sessionId: 's', text: 'second queued', position: 1 },
+        { itemId: 'q-3', sessionId: 's', text: 'third queued', position: 2 }
+      ]
+    },
+    'PATCH /api/v1/sessions/s/queue/q-2': {
+      sessionId: 's',
+      items: [
+        { itemId: 'q-2', sessionId: 's', text: 'second queued', position: 0 },
+        { itemId: 'q-1', sessionId: 's', text: 'first queued', position: 1 },
+        { itemId: 'q-3', sessionId: 's', text: 'third queued', position: 2 }
+      ]
+    },
+    'POST /api/v1/sessions/s/git/commit': { ok: true, commitSha: 'abc1234', branch: 'feat/wt', message: 'ship' },
+    'POST /api/v1/sessions/s/git/pr': { ok: true, created: false, method: 'compareUrl', compareUrl: 'https://github.com/o/r/compare/main...feat/wt?expand=1' },
+    'DELETE /api/v1/sessions/s/worktree': { ok: true, removedPath: '/tmp/wt-feat', branch: 'feat/wt', branchDeleted: false }
+  });
+
+  const { window, calls, snapshots } = boot({ data });
+  window.pharosTransport.start();
+  await settle();
+
+  assert.equal(snapshots.at(-1).sessionQueue.length, 2);
+  assert.equal(snapshots.at(-1).sessionGitStatus.branch, 'feat/wt');
+  assert.equal(snapshots.at(-1).sessionGitStatus.isLinkedWorktree, true);
+
+  await window.pharosTransport.dispatch('enqueueSessionPrompt', { id: 's', text: 'third queued' });
+  assert.equal(snapshots.at(-1).sessionQueue.length, 3);
+
+  await window.pharosTransport.dispatch('updateSessionQueueItem', { id: 's', itemId: 'q-2', action: 'moveUp' });
+  assert.equal(snapshots.at(-1).sessionQueue[0].itemId, 'q-2');
+
+  await window.pharosTransport.dispatch('commitSessionGit', { id: 's', message: 'ship', stageAll: true });
+  await settle();
+  const commitCall = calls.find(c => c.path === '/api/v1/sessions/s/git/commit');
+  assert.deepEqual(jsonBody(commitCall), { message: 'ship', stageAll: true });
+  assert.equal(snapshots.at(-1).sessionGitResult.kind, 'commit');
+
+  await window.pharosTransport.dispatch('createSessionPr', { id: 's' });
+  assert.equal(snapshots.at(-1).sessionGitResult.kind, 'pr');
+  assert.match(snapshots.at(-1).sessionGitResult.compareUrl, /compare/);
+
+  await window.pharosTransport.dispatch('deleteSessionWorktree', { id: 's' });
+  await settle();
+  assert.ok(calls.some(c => c.path === '/api/v1/sessions/s/worktree' && c.method === 'DELETE'));
+});

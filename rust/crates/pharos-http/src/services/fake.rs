@@ -22,8 +22,10 @@ use tokio::sync::RwLock;
 
 use super::real_thread::normalize_thread_member_ids;
 use super::session::{
-    CreateSessionRequest, SessionCapabilities, SessionConfigPatch, SessionConfigView,
-    SessionLifecycleResponse, idempotency_conflict_error, session_active_error, standard_modes,
+    CreateSessionRequest, EnqueueSessionPromptRequest, PatchSessionQueueItemRequest,
+    SessionCapabilities, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
+    SessionQueueItemView, SessionQueueListResponse, idempotency_conflict_error,
+    session_active_error, standard_modes,
 };
 use super::thread::CreateThreadRequest;
 use super::{EventBus, SessionService, ThreadService};
@@ -255,9 +257,11 @@ struct FakeSessionState {
     projects: Vec<ProjectSummary>,
     /// In-memory model/mode per session (fake adapter exposes both fields).
     configs: HashMap<String, FakeSessionConfig>,
+    queues: HashMap<String, Vec<SessionQueueItemView>>,
     deleted: HashSet<String>,
     idempotency: HashMap<(String, String), (String, WireSessionLifecycleResponse)>,
     next_turn: u32,
+    next_queue_id: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -334,9 +338,11 @@ impl FakeSessionService {
                 progress,
                 projects,
                 configs,
+                queues: HashMap::new(),
                 deleted: HashSet::new(),
                 idempotency: HashMap::new(),
                 next_turn: 1,
+                next_queue_id: 1,
             })),
             events,
         }
@@ -868,6 +874,144 @@ impl SessionService for FakeSessionService {
         });
         Ok(response)
     }
+
+    async fn list_session_queue(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        let guard = self.inner.read().await;
+        if !guard.sessions.contains_key(session_id) {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let items = guard.queues.get(session_id).cloned().unwrap_or_default();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items,
+        })
+    }
+
+    async fn enqueue_session_prompt(
+        &self,
+        session_id: &str,
+        request: EnqueueSessionPromptRequest,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        let text = request.text.trim().to_owned();
+        if text.is_empty() {
+            return Err(PharosApiError::InvalidRequest {
+                message: "queued prompt text cannot be empty".into(),
+            });
+        }
+        let mut guard = self.inner.write().await;
+        if !guard.sessions.contains_key(session_id) {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let id = guard.next_queue_id;
+        guard.next_queue_id += 1;
+        let items = guard.queues.entry(session_id.to_owned()).or_default();
+        let pos = items.len() as i64;
+        items.push(SessionQueueItemView {
+            item_id: format!("fake-q-{id}"),
+            session_id: session_id.to_owned(),
+            text,
+            position: pos,
+            created_at_ms: 1_794_600_000_000 + id as i64,
+            updated_at_ms: 1_794_600_000_000 + id as i64,
+        });
+        let snapshot = items.clone();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items: snapshot,
+        })
+    }
+
+    async fn update_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        request: PatchSessionQueueItemRequest,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        let mut guard = self.inner.write().await;
+        if !guard.sessions.contains_key(session_id) {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let items = guard.queues.entry(session_id.to_owned()).or_default();
+        let Some(idx) = items.iter().position(|item| item.item_id == item_id) else {
+            return Err(PharosApiError::SessionNotFound {
+                id: item_id.to_owned(),
+            });
+        };
+        if let Some(new_text) = request.text {
+            let trimmed = new_text.trim();
+            if trimmed.is_empty() {
+                return Err(PharosApiError::InvalidRequest {
+                    message: "queued prompt text cannot be empty".into(),
+                });
+            }
+            items[idx].text = trimmed.to_owned();
+        }
+        if let Some(action) = request.action.as_deref() {
+            match action {
+                "moveUp" | "move_up" => {
+                    if idx > 0 {
+                        items.swap(idx, idx - 1);
+                    }
+                }
+                "moveDown" | "move_down" => {
+                    if idx + 1 < items.len() {
+                        items.swap(idx, idx + 1);
+                    }
+                }
+                other => {
+                    return Err(PharosApiError::InvalidRequest {
+                        message: format!("unsupported queue item action: {other}"),
+                    });
+                }
+            }
+        }
+        for (pos, item) in items.iter_mut().enumerate() {
+            item.position = pos as i64;
+        }
+        let snapshot = items.clone();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items: snapshot,
+        })
+    }
+
+    async fn delete_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        let mut guard = self.inner.write().await;
+        if !guard.sessions.contains_key(session_id) {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let items = guard.queues.entry(session_id.to_owned()).or_default();
+        let before = items.len();
+        items.retain(|item| item.item_id != item_id);
+        if items.len() == before {
+            return Err(PharosApiError::SessionNotFound {
+                id: item_id.to_owned(),
+            });
+        }
+        for (pos, item) in items.iter_mut().enumerate() {
+            item.position = pos as i64;
+        }
+        let snapshot = items.clone();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items: snapshot,
+        })
+    }
 }
 
 fn validate_fake_lifecycle(
@@ -1183,5 +1327,58 @@ mod tests {
                 .unwrap_err(),
             PharosApiError::SessionNotFound { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn fake_session_queue_crud_and_reorder() {
+        let service = fake();
+        assert!(
+            service
+                .list_session_queue(ids::SESSION)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        let one = service
+            .enqueue_session_prompt(
+                ids::SESSION,
+                EnqueueSessionPromptRequest {
+                    text: "first".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let two = service
+            .enqueue_session_prompt(
+                ids::SESSION,
+                EnqueueSessionPromptRequest {
+                    text: "second".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(two.items.len(), 2);
+        let second_id = two.items[1].item_id.clone();
+        let moved = service
+            .update_session_queue_item(
+                ids::SESSION,
+                &second_id,
+                PatchSessionQueueItemRequest {
+                    text: Some("second edited".into()),
+                    action: Some("moveUp".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved.items[0].item_id, second_id);
+        assert_eq!(moved.items[0].text, "second edited");
+        assert_eq!(moved.items[1].item_id, one.items[0].item_id);
+
+        let after_del = service
+            .delete_session_queue_item(ids::SESSION, &second_id)
+            .await
+            .unwrap();
+        assert_eq!(after_del.items.len(), 1);
     }
 }

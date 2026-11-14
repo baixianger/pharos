@@ -956,7 +956,7 @@
       const list = node("ul", "dsh-queue-list");
       list.hidden = !listVisible;
       if (listVisible) {
-        for (const row of rows) {
+        for (const [index, row] of rows.entries()) {
           const item = node("li", "dsh-queue-row");
           item.dataset.queueId = row.id;
           if (count === 1) {
@@ -990,6 +990,18 @@
           } else {
             item.append(node("span", "dsh-queue-preview", row.text ?? ""));
             const actions = node("div", "dsh-queue-actions");
+            const up = node("button", "dsh-queue-action");
+            up.type = "button"; up.title = "Move queued message up"; up.setAttribute("aria-label", "Move queued message up");
+            up.dataset.queueAction = "moveUp";
+            up.disabled = index === 0;
+            up.append(queueIcon("chevronUp"));
+            up.addEventListener("click", () => { if (index > 0) emitQueue("moveUp", row.id); });
+            const down = node("button", "dsh-queue-action");
+            down.type = "button"; down.title = "Move queued message down"; down.setAttribute("aria-label", "Move queued message down");
+            down.dataset.queueAction = "moveDown";
+            down.disabled = index === rows.length - 1;
+            down.append(queueIcon("chevronDown"));
+            down.addEventListener("click", () => { if (index < rows.length - 1) emitQueue("moveDown", row.id); });
             const edit = node("button", "dsh-queue-action");
             edit.type = "button"; edit.title = "Edit queued message"; edit.setAttribute("aria-label", "Edit queued message");
             edit.append(queueIcon("edit"));
@@ -1005,7 +1017,7 @@
             steer.disabled = !running;
             steer.append(queueIcon("send"));
             steer.addEventListener("click", () => { if (running) emitQueue("steer", row.id); });
-            actions.append(edit, remove, steer);
+            actions.append(up, down, edit, remove, steer);
             item.append(actions);
           }
           list.append(item);

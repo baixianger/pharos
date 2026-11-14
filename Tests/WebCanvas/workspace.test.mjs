@@ -547,3 +547,93 @@ test('Machines stream renders per-machine platform usage cards, stale banner, pr
   assert.equal(stream.children[1].children.length, 1);
   assert.equal(stream.children[1].children[0].dataset.provenance, 'discovered');
 });
+
+test('Sessions details renders Worktree Git shipping controls and forwards queue moveUp/moveDown actions', () => {
+  const queueSnapshots = [];
+  const dispatches = [];
+  const winListeners = {};
+  const root = element();
+  root.id = 'grok-ui-mockup';
+  const document = {
+    getElementById: id => (id === 'grok-ui-mockup' ? root : element()),
+    querySelector: selector => root.querySelector(selector),
+    querySelectorAll: () => [],
+    createElement: tag => element(tag),
+    createTextNode: text => ({ textContent: text }),
+    activeElement: null,
+    addEventListener() {}
+  };
+  const window = {
+    pharosAvatars: {
+      shapes: ['sphere'],
+      colors: { black: { light: '#000000', dark: '#ffffff' } },
+      palette: () => ({ primary: '#000000', bubble: '#ffffff' }),
+      mount: () => ({ update() {}, detach() {}, spin() {} })
+    },
+    pharosTransport: {
+      dispatch(action, payload) { dispatches.push({ action, payload }); },
+      start() {}
+    },
+    pharosAPI: { ...noopRenderers, setQueue: items => queueSnapshots.push(items) },
+    addEventListener(type, fn) { (winListeners[type] ??= []).push(fn); }
+  };
+  vm.runInNewContext(source, {
+    window, document, crypto: { randomUUID: () => 'test-uuid' },
+    setTimeout, clearTimeout, queueMicrotask, innerWidth: 1200, innerHeight: 800
+  });
+  root.querySelector('.gb-avatar-editor').hidden = true;
+
+  window.pharosWorkspace.update(state({
+    tab: 'sessions',
+    selection: 's1',
+    activity: 'working',
+    detail: {
+      sessionID: 's1',
+      agent: 'codex',
+      host: 'mini',
+      workspace: '/tmp/wt-feat',
+      status: 'working',
+      models: ['gpt-5']
+    },
+    sessionQueue: [
+      { itemId: 'q-1', text: 'first' },
+      { itemId: 'q-2', text: 'second' }
+    ],
+    sessionGitStatus: {
+      isGitRepo: true,
+      isLinkedWorktree: true,
+      branch: 'feat/wt',
+      ahead: 1,
+      behind: 0,
+      dirty: true,
+      stagedCount: 0,
+      modifiedCount: 2,
+      untrackedCount: 0
+    },
+    sessionGitResult: {
+      kind: 'pr',
+      created: false,
+      compareUrl: 'https://github.com/o/r/compare/main...feat/wt?expand=1'
+    }
+  }));
+
+  // Queue hydrated + moveUp dispatches PATCH updateSessionQueueItem
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(queueSnapshots.at(-1)), [{ id: 'q-1', text: 'first' }, { id: 'q-2', text: 'second' }]);
+  for (const fn of winListeners['pharos-queue'] ?? []) {
+    fn({ detail: { id: 'q-2', action: 'moveUp' } });
+  }
+  assert.deepEqual(plain(queueSnapshots.at(-1)), [{ id: 'q-2', text: 'second' }, { id: 'q-1', text: 'first' }]);
+  assert.ok(dispatches.some(d => d.action === 'updateSessionQueueItem' && d.payload.itemId === 'q-2' && d.payload.action === 'moveUp'));
+
+  // Details inspector includes Git & Worktree group with Commit, Push, Create PR, Clean Worktree, and compare link
+  const detailsContent = root.querySelector('.gb-detail-content');
+  const gitLabel = detailsContent.children.find(c => c.textContent === 'Git & Worktree');
+  assert.ok(gitLabel, 'Git & Worktree section label rendered');
+  const gitGroup = detailsContent.children[detailsContent.children.indexOf(gitLabel) + 1];
+  const actionsRow = gitGroup.children.find(c => c.className === 'gb-git-actions');
+  assert.equal(actionsRow.children.map(b => b.textContent).join(','), 'Commit,Push,Create PR,Clean Worktree');
+  assert.equal(actionsRow.children[3].disabled, true, 'Clean Worktree disabled while dirty');
+  const resultRow = gitGroup.children.find(c => c.className === 'gb-git-result');
+  assert.equal(resultRow.children[0].href, 'https://github.com/o/r/compare/main...feat/wt?expand=1');
+});

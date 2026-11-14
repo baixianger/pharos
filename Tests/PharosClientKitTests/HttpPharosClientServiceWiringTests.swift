@@ -1139,6 +1139,93 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
 
     // MARK: - Honest gaps
 
+    func testSessionQueueAndGitOperationsRoundTrip() async throws {
+        let queueJSON = #"""
+        {
+          "sessionId": "s1",
+          "items": [
+            {
+              "itemId": "q-1",
+              "sessionId": "s1",
+              "text": "next check",
+              "position": 0,
+              "createdAtMs": 100,
+              "updatedAtMs": 200
+            }
+          ]
+        }
+        """#
+        let gitStatusJSON = #"""
+        {
+          "workspacePath": "/tmp/wt-feat",
+          "isGitRepo": true,
+          "isLinkedWorktree": true,
+          "mainRepositoryRoot": "/tmp/main",
+          "branch": "feat/g6",
+          "baseBranch": "main",
+          "headSha": "abc1234",
+          "upstream": "origin/feat/g6",
+          "ahead": 1,
+          "behind": 0,
+          "stagedCount": 0,
+          "modifiedCount": 1,
+          "untrackedCount": 0,
+          "dirty": true,
+          "remoteUrl": "https://github.com/o/r.git",
+          "ghAvailable": false,
+          "compareUrl": "https://github.com/o/r/compare/main...feat/g6?expand=1"
+        }
+        """#
+        let commitJSON = #"{"ok":true,"commitSha":"def5678","branch":"feat/g6","message":"ship"}"#
+        let pushJSON = #"{"ok":true,"remote":"origin","branch":"feat/g6"}"#
+        let prJSON = #"{"ok":true,"created":false,"method":"compareUrl","url":null,"compareUrl":"https://github.com/o/r/compare/main...feat/g6?expand=1","detail":"gh unavailable"}"#
+        let wtJSON = #"{"ok":true,"removedPath":"/tmp/wt-feat","branch":"feat/g6","branchDeleted":true}"#
+
+        let client = makeClient { request in
+            switch (request.method, request.path) {
+            case ("GET", "/api/v1/sessions/s1/queue"),
+                 ("POST", "/api/v1/sessions/s1/queue"),
+                 ("PATCH", "/api/v1/sessions/s1/queue/q-1"),
+                 ("DELETE", "/api/v1/sessions/s1/queue/q-1"):
+                return self.json(queueJSON)
+            case ("GET", "/api/v1/sessions/s1/git"):
+                return self.json(gitStatusJSON)
+            case ("POST", "/api/v1/sessions/s1/git/commit"):
+                return self.json(commitJSON)
+            case ("POST", "/api/v1/sessions/s1/git/push"):
+                return self.json(pushJSON)
+            case ("POST", "/api/v1/sessions/s1/git/pr"):
+                return self.json(prJSON)
+            case ("DELETE", "/api/v1/sessions/s1/worktree"):
+                return self.json(wtJSON)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let listed = try await client.fetchSessionQueue(sessionId: "s1")
+        XCTAssertEqual(listed.first?.itemId, "q-1")
+        _ = try await client.enqueueSessionPrompt(sessionId: "s1", text: "next check")
+        _ = try await client.updateSessionQueueItem(sessionId: "s1", itemId: "q-1", text: "edited", action: .moveUp)
+        _ = try await client.deleteSessionQueueItem(sessionId: "s1", itemId: "q-1")
+
+        let git = try await client.fetchSessionGitStatus(sessionId: "s1")
+        XCTAssertTrue(git.isLinkedWorktree)
+        XCTAssertEqual(git.branch, "feat/g6")
+        XCTAssertEqual(git.modifiedCount, 1)
+
+        let committed = try await client.commitSessionGit(sessionId: "s1", message: "ship")
+        XCTAssertEqual(committed.commitSha, "def5678")
+        let pushed = try await client.pushSessionGit(sessionId: "s1")
+        XCTAssertEqual(pushed.remote, "origin")
+        let pr = try await client.createSessionPullRequest(sessionId: "s1")
+        XCTAssertFalse(pr.created)
+        XCTAssertEqual(pr.method, "compareUrl")
+        let removed = try await client.removeSessionWorktree(sessionId: "s1", force: true, deleteBranch: true)
+        XCTAssertTrue(removed.ok)
+        XCTAssertTrue(removed.branchDeleted)
+    }
+
     func testExecuteSessionCommandIsHonestlyUnavailable() async {
         let client = makeClient { _ in self.json("{}") }
         do {

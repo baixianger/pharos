@@ -1,7 +1,7 @@
 //! Axum router mounting `pharos-api::routes` over S1/S2 service traits.
 
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use pharos_api::{
     HealthResponse, PharosApiError, ReplyThreadMessageRequest, SendThreadMessageRequest,
@@ -10,6 +10,7 @@ use pharos_api::{
 
 use crate::approvals::{APPROVALS_ROUTE, list_approvals};
 use crate::error::{ApiError, ApiResult};
+use crate::git_ops;
 use crate::questions::{QUESTIONS_ROUTE, list_questions, resolve_question, session_interactions};
 use crate::services::{
     CreateSessionRequest, CreateThreadRequest, ExtendedResolveApprovalResponse,
@@ -89,6 +90,35 @@ pub fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/sessions/{id}/restore",
             post(web_routes::restore_session),
+        )
+        .route(
+            "/api/v1/sessions/{id}/queue",
+            get(web_routes::list_session_queue).post(web_routes::enqueue_session_prompt),
+        )
+        .route(
+            "/api/v1/sessions/{id}/queue/{itemId}",
+            patch(web_routes::update_session_queue_item)
+                .delete(web_routes::delete_session_queue_item),
+        )
+        .route(
+            "/api/v1/sessions/{id}/git",
+            get(git_ops::get_session_git_status),
+        )
+        .route(
+            "/api/v1/sessions/{id}/git/commit",
+            post(git_ops::commit_session_git),
+        )
+        .route(
+            "/api/v1/sessions/{id}/git/push",
+            post(git_ops::push_session_git),
+        )
+        .route(
+            "/api/v1/sessions/{id}/git/pr",
+            post(git_ops::create_session_pr),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree",
+            delete(git_ops::delete_session_worktree),
         )
         .route(
             "/api/v1/sessions/{id}/attachments",
@@ -432,6 +462,50 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
         "/api/v1/sessions/{sessionId}/restore",
         serde_json::json!({
             "post": {"operationId": "restoreSession", "responses": {"200": {"description": "SessionLifecycleResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "409": {"description": "idempotencyConflict"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/sessions/{sessionId}/queue",
+        serde_json::json!({
+            "get": {"operationId": "listSessionQueue", "responses": {"200": {"description": "SessionQueueListResponse"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
+            "post": {"operationId": "enqueueSessionPrompt", "responses": {"200": {"description": "SessionQueueListResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/sessions/{sessionId}/queue/{itemId}",
+        serde_json::json!({
+            "patch": {"operationId": "updateSessionQueueItem", "responses": {"200": {"description": "SessionQueueListResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
+            "delete": {"operationId": "deleteSessionQueueItem", "responses": {"200": {"description": "SessionQueueListResponse"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/sessions/{sessionId}/git",
+        serde_json::json!({
+            "get": {"operationId": "getSessionGitStatus", "responses": {"200": {"description": "SessionGitStatusResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/sessions/{sessionId}/git/commit",
+        serde_json::json!({
+            "post": {"operationId": "commitSessionGit", "responses": {"200": {"description": "SessionGitCommitResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/sessions/{sessionId}/git/push",
+        serde_json::json!({
+            "post": {"operationId": "pushSessionGit", "responses": {"200": {"description": "SessionGitPushResponse"}, "400": {"description": "invalidRequest | noRemote"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/sessions/{sessionId}/git/pr",
+        serde_json::json!({
+            "post": {"operationId": "createSessionPr", "responses": {"200": {"description": "SessionGitPrResponse"}, "400": {"description": "invalidRequest | noRemote"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/sessions/{sessionId}/worktree",
+        serde_json::json!({
+            "delete": {"operationId": "deleteSessionWorktree", "responses": {"200": {"description": "SessionWorktreeDeleteResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "409": {"description": "worktreeDirty"}, "502": {"description": "unsupportedOperation"}}}
         }),
     );
     insert(
@@ -900,6 +974,15 @@ mod tests {
             ("/api/v1/sessions/{sessionId}/revive", "post"),
             ("/api/v1/sessions/{sessionId}/archive", "post"),
             ("/api/v1/sessions/{sessionId}/restore", "post"),
+            ("/api/v1/sessions/{sessionId}/queue", "get"),
+            ("/api/v1/sessions/{sessionId}/queue", "post"),
+            ("/api/v1/sessions/{sessionId}/queue/{itemId}", "patch"),
+            ("/api/v1/sessions/{sessionId}/queue/{itemId}", "delete"),
+            ("/api/v1/sessions/{sessionId}/git", "get"),
+            ("/api/v1/sessions/{sessionId}/git/commit", "post"),
+            ("/api/v1/sessions/{sessionId}/git/push", "post"),
+            ("/api/v1/sessions/{sessionId}/git/pr", "post"),
+            ("/api/v1/sessions/{sessionId}/worktree", "delete"),
             ("/api/v1/sessions/{sessionId}/attachments", "get"),
             ("/api/v1/sessions/{sessionId}/attachments", "post"),
             ("/api/v1/attachments/{attachmentId}", "get"),
@@ -1967,5 +2050,105 @@ mod tests {
         let (missing_status, missing_body) = get(&app, "/api/v1/machines/missing/usage").await;
         assert_eq!(missing_status, StatusCode::NOT_FOUND);
         assert_eq!(missing_body["error"]["code"], "hostNotFound");
+    }
+
+    #[tokio::test]
+    async fn session_queue_and_git_routes_roundtrip() {
+        use crate::services::{SessionService, ThreadService};
+
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        std::fs::write(repo.join("README.md"), "# Init\n").unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-m", "init"]);
+        std::fs::write(repo.join("README.md"), "# Updated\n").unwrap();
+
+        let events = EventBus::new(16);
+        let threads: Arc<dyn ThreadService> = Arc::new(FakeThreadService::new(events.clone()));
+        let sessions: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
+        let created = sessions
+            .create_session(CreateSessionRequest {
+                host_id: Some("local".into()),
+                provider: Some(pharos_protocol::AdapterKind::Codex),
+                agent_preset: None,
+                permission_preset: None,
+                target: Some(pharos_api::NewSessionTarget::Directory {
+                    path: repo.display().to_string(),
+                }),
+                workspace_path: repo.display().to_string(),
+                mode: None,
+                model: None,
+            })
+            .await
+            .unwrap();
+        let app = api_router(AppState::new(threads, sessions, events));
+
+        let queue_url = format!("/api/v1/sessions/{}/queue", created.session_id);
+        let (st, first) = post(
+            &app,
+            &queue_url,
+            serde_json::json!({"text": "first prompt"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "got {first}");
+        let (_st2, second) = post(
+            &app,
+            &queue_url,
+            serde_json::json!({"text": "second prompt"}),
+        )
+        .await;
+        let second_id = second["items"][1]["itemId"].as_str().unwrap().to_owned();
+
+        // Reorder second prompt up via PATCH.
+        let patch_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("{queue_url}/{second_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"action": "moveUp"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+
+        let (_gst, listed) = get(&app, &queue_url).await;
+        let items = listed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["text"], "second prompt");
+        assert_eq!(items[1]["text"], "first prompt");
+
+        // Inspect & commit dirty change via git endpoints.
+        let git_url = format!("/api/v1/sessions/{}/git", created.session_id);
+        let (git_st, git_body) = get(&app, &git_url).await;
+        assert_eq!(git_st, StatusCode::OK, "got {git_body}");
+        assert_eq!(git_body["isGitRepo"], true);
+        assert_eq!(git_body["dirty"], true);
+
+        let (commit_st, commit_body) = post(
+            &app,
+            &format!("{git_url}/commit"),
+            serde_json::json!({"message": "update readme", "stageAll": true}),
+        )
+        .await;
+        assert_eq!(commit_st, StatusCode::OK, "got {commit_body}");
+        assert_eq!(commit_body["ok"], true);
+        assert!(commit_body["commitSha"].as_str().is_some());
     }
 }

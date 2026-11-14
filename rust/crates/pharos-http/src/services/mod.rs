@@ -15,6 +15,7 @@ mod claude_adapter;
 mod event_bus;
 pub mod fake;
 mod member_settings;
+pub mod opencode_adapter;
 mod persist;
 mod question;
 mod real;
@@ -46,6 +47,7 @@ pub use member_settings::{
     MEMBER_SETTINGS_FILE, MemberAvatarView, MemberSettingsPatch, MemberSettingsService,
     MemberSettingsView, StoredAvatar,
 };
+pub use opencode_adapter::OpenCodeCliAdapter;
 pub use persist::{StoreError, decode_base64, encode_base64};
 pub use question::{
     FileQuestionService, InMemoryQuestionService, QuestionListResponse, QuestionService,
@@ -57,10 +59,11 @@ pub use real_thread::{RealThreadService, normalize_thread_member_ids};
 pub use remote_session::RemoteSessionMergedService;
 pub use session::{
     ConfigModeOption, CreateSessionRequest, DIRECTORY_UNREADABLE_PREFIX,
-    IDEMPOTENCY_CONFLICT_PREFIX, SESSION_ACTIVE_PREFIX, SESSION_MODES, SessionActivePayload,
-    SessionCapabilities, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
-    SessionService, UNSUPPORTED_FIELD_PREFIX, UNSUPPORTED_OPERATION_PREFIX,
-    directory_unreadable_error, idempotency_conflict_error, session_active_error, standard_modes,
-    unsupported_field, unsupported_operation,
+    EnqueueSessionPromptRequest, IDEMPOTENCY_CONFLICT_PREFIX, PatchSessionQueueItemRequest,
+    SESSION_ACTIVE_PREFIX, SESSION_MODES, SessionActivePayload, SessionCapabilities,
+    SessionConfigPatch, SessionConfigView, SessionLifecycleResponse, SessionQueueItemView,
+    SessionQueueListResponse, SessionService, UNSUPPORTED_FIELD_PREFIX,
+    UNSUPPORTED_OPERATION_PREFIX, directory_unreadable_error, idempotency_conflict_error,
+    session_active_error, standard_modes, unsupported_field, unsupported_operation,
 };
 pub use thread::{CreateThreadRequest, ThreadService};

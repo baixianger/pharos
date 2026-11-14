@@ -308,3 +308,14 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
     display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px;
     border: 0.5px solid var(--gb-border); background: var(--gb-elevated);
 }
+#grok-ui-mockup .gb-git-actions {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px;
+}
+#grok-ui-mockup .gb-git-commit-input {
+    margin: 0 10px; width: calc(100% - 20px);
+}
+#grok-ui-mockup .gb-git-result {
+    padding: 0 10px 8px; font-size: 11px; color: var(--gb-muted); word-break: break-word;
+}
+#grok-ui-mockup .gb-git-result a { color: var(--gb-accent); text-decoration: none; }
+#grok-ui-mockup .gb-git-result a:hover { text-decoration: underline; }

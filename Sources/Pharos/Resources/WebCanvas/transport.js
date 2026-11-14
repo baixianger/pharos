@@ -393,11 +393,26 @@
     if (!rows.some(x => x.id === selection)) selection = rows[0]?.id ?? null;
     let turns = [], messages = [], progress = { goal: null, todos: [] };
     let config = null, attachments = [], members = [], bindings = [], viewError = null;
+    let sessionQueue = null, sessionGitStatus = null;
     let machineUsage = null, machineSessions = null;
     if (selection && tab === 'sessions') {
-      const [history, sessionProgress] = await Promise.all([request(`/api/v1/sessions/${enc(selection)}/history`), request(`/api/v1/sessions/${enc(selection)}/progress`)]);
+      const [history, sessionProgress, queueResp, gitResp] = await Promise.all([
+        request(`/api/v1/sessions/${enc(selection)}/history`),
+        request(`/api/v1/sessions/${enc(selection)}/progress`),
+        request(`/api/v1/sessions/${enc(selection)}/queue`).catch(() => null),
+        request(`/api/v1/sessions/${enc(selection)}/git`).catch(() => null)
+      ]);
       turns = (history ?? []).map(turn);
       progress = sessionProgress ?? progress;
+      sessionQueue = Array.isArray(queueResp?.items)
+        ? queueResp.items.map(item => ({
+            id: item.itemId || item.id,
+            itemId: item.itemId || item.id,
+            text: item.text,
+            position: item.position
+          }))
+        : null;
+      sessionGitStatus = gitResp && gitResp.isGitRepo ? gitResp : null;
       try {
         config = await request(`/api/v1/sessions/${enc(selection)}/config`);
       } catch (error) {
@@ -459,6 +474,9 @@
       supportsTextAttachments: tab === 'sessions' && config?.capabilities?.attachments === true,
       capabilities: tab === 'sessions' ? (config?.capabilities ?? {}) : {},
       attachments: tab === 'sessions' ? attachments : [],
+      sessionQueue: tab === 'sessions' ? sessionQueue : null,
+      sessionGitStatus: tab === 'sessions' ? sessionGitStatus : null,
+      sessionGitResult: tab === 'sessions' && state.selection === previousSelection ? state.sessionGitResult : null,
       members: tab === 'threads' ? members : [],
       threadBindings: tab === 'threads' ? bindings : [],
       threadBindingCandidates: candidates,
@@ -940,6 +958,68 @@
     await request(`/api/v1/sessions/${enc(payload.id)}/${action}`, undefined, 'POST');
     await refresh();
   }
+  function applyQueueResponse(sessionId, resp) {
+    if (!sessionId || state.selection !== sessionId || state.tab !== 'sessions') return;
+    if (Array.isArray(resp?.items)) {
+      state.sessionQueue = resp.items.map(item => ({
+        id: item.itemId || item.id,
+        itemId: item.itemId || item.id,
+        text: item.text,
+        position: item.position
+      }));
+    }
+    publish();
+  }
+  async function handleQueueAction(action, payload) {
+    const id = payload.id || state.selection;
+    if (!id) return;
+    state.error = null;
+    if (action === 'enqueueSessionPrompt') {
+      const resp = await request(`/api/v1/sessions/${enc(id)}/queue`, { text: payload.text }, 'POST');
+      applyQueueResponse(id, resp);
+    } else if (action === 'updateSessionQueueItem') {
+      const body = {};
+      if (payload.text !== undefined) body.text = payload.text;
+      if (payload.action !== undefined) body.action = payload.action;
+      const resp = await request(`/api/v1/sessions/${enc(id)}/queue/${enc(payload.itemId)}`, body, 'PATCH');
+      applyQueueResponse(id, resp);
+    } else if (action === 'deleteSessionQueueItem') {
+      const resp = await request(`/api/v1/sessions/${enc(id)}/queue/${enc(payload.itemId)}`, undefined, 'DELETE');
+      applyQueueResponse(id, resp);
+    }
+  }
+  async function handleGitAction(action, payload) {
+    const id = payload.id || state.selection;
+    if (!id) return;
+    state.error = null;
+    if (action === 'commitSessionGit') {
+      const resp = await request(`/api/v1/sessions/${enc(id)}/git/commit`, {
+        message: payload.message,
+        stageAll: payload.stageAll !== false
+      }, 'POST');
+      state.sessionGitResult = { kind: 'commit', ...resp };
+      await refresh();
+    } else if (action === 'pushSessionGit') {
+      const resp = await request(`/api/v1/sessions/${enc(id)}/git/push`, {
+        remote: payload.remote || undefined,
+        setUpstream: payload.setUpstream !== false
+      }, 'POST');
+      state.sessionGitResult = { kind: 'push', ...resp };
+      await refresh();
+    } else if (action === 'createSessionPr') {
+      const resp = await request(`/api/v1/sessions/${enc(id)}/git/pr`, {
+        title: payload.title || undefined,
+        body: payload.body || undefined
+      }, 'POST');
+      state.sessionGitResult = { kind: 'pr', ...resp };
+      publish();
+    } else if (action === 'deleteSessionWorktree') {
+      const suffix = payload.force ? '?force=true' : '';
+      const resp = await request(`/api/v1/sessions/${enc(id)}/worktree${suffix}`, undefined, 'DELETE');
+      state.sessionGitResult = { kind: 'worktree', ...resp };
+      await refresh();
+    }
+  }
   async function dispatch(action, payload = {}) {
     if (bridge) { bridge.postMessage({ action, payload }); return; }
     try {
@@ -1003,6 +1083,8 @@
       else if (action === 'bindThreadSession') await bindThreadSession(payload);
       else if (action === 'avatar' || action === 'resetAvatar') await updateIdentity(action, payload);
       else if (action === 'stop' || action === 'revive') await lifecycle(action, payload);
+      else if (action === 'enqueueSessionPrompt' || action === 'updateSessionQueueItem' || action === 'deleteSessionQueueItem') await handleQueueAction(action, payload);
+      else if (action === 'commitSessionGit' || action === 'pushSessionGit' || action === 'createSessionPr' || action === 'deleteSessionWorktree') await handleGitAction(action, payload);
       else unavailable(action);
     } catch (error) {
       if (action === 'send') state.submissionResults = { [payload.id]: { requestID: payload.requestID, accepted: false } };
@@ -1080,7 +1162,7 @@
   }
   function start() {
     if (bridge || !document.getElementById('grok-ui-mockup')) return;
-    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], availableThreadSessions: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', threadKindFilter: 'all', machineSessionFilter: 'all', machineUsage: null, machineInventoryStale: false, machineStaleProviders: [], machineResumeHint: null, archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, newThreadModal: null, error: null, submissionResults: {} };
+    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], sessionQueue: null, sessionGitStatus: null, sessionGitResult: null, threadBindings: [], threadBindingCandidates: [], availableThreadSessions: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', threadKindFilter: 'all', machineSessionFilter: 'all', machineUsage: null, machineInventoryStale: false, machineStaleProviders: [], machineResumeHint: null, archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, newThreadModal: null, error: null, submissionResults: {} };
     publish();
     loadApprovals().catch(error => { state.error = error.message || String(error); publish(); });
     loadQuestions().catch(error => { state.error = error.message || String(error); publish(); });

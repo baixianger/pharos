@@ -74,7 +74,16 @@ const DISCOVERY_SPECS: &[DiscoverySourceSpec] = &[
     },
     DiscoverySourceSpec {
         agent: "opencode",
-        rel_dirs: &[".local/share/opencode/sessions"],
+        rel_dirs: &[
+            ".local/share/opencode/sessions",
+            ".local/share/opencode/storage/session",
+        ],
+        extensions: &["json", "jsonl"],
+        max_depth: 3,
+    },
+    DiscoverySourceSpec {
+        agent: "gemini",
+        rel_dirs: &[".gemini/sessions", ".gemini/tmp"],
         extensions: &["json", "jsonl"],
         max_depth: 3,
     },
@@ -106,7 +115,9 @@ pub fn resume_command_for(agent: &str, native_id: &str) -> Option<String> {
         "claude" | "claude-code" => Some(format!("claude --resume {trimmed}")),
         "dsh" => Some(format!("dsh --resume {trimmed}")),
         "cursor" | "cursor-acp" | "cursor-cli" => Some(format!("agent --resume {trimmed}")),
+        "agy" | "antigravity" => Some(format!("agy --conversation {trimmed}")),
         "opencode" => Some(format!("opencode --session {trimmed}")),
+        "gemini" | "gemini-cli" => Some(format!("gemini --resume {trimmed}")),
         _ => None,
     }
 }
@@ -147,6 +158,9 @@ pub fn scan_local_sessions(
         }
 
         for path in files {
+            if !should_include_discovered_file(spec.agent, &path) {
+                continue;
+            }
             let path_str = path.display().to_string();
             if !seen_paths.insert(path_str.clone()) {
                 continue;
@@ -365,6 +379,7 @@ pub fn build_machine_usage(
         ("agy", "Antigravity"),
         ("dsh", "dsh"),
         ("opencode", "OpenCode"),
+        ("gemini", "Gemini"),
     ];
 
     let mut providers = Vec::with_capacity(ordered_platforms.len());
@@ -493,6 +508,26 @@ fn candidate_dirs_for_spec(
         }
     }
     dirs
+}
+
+fn should_include_discovered_file(agent: &str, path: &Path) -> bool {
+    if agent != "gemini" {
+        return true;
+    }
+    let in_tmp = path
+        .components()
+        .any(|c| c.as_os_str() == std::ffi::OsStr::new("tmp"));
+    if !in_tmp {
+        return true;
+    }
+    let in_chats = path
+        .components()
+        .any(|c| c.as_os_str() == std::ffi::OsStr::new("chats"));
+    let is_session_file = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("session-"));
+    in_chats || is_session_file
 }
 
 fn collect_files_bounded(
@@ -773,6 +808,7 @@ fn normalize_agent(raw: &str) -> &str {
         "dsh" => "dsh",
         "agy" | "antigravity" => "agy",
         "opencode" => "opencode",
+        "gemini" | "gemini-cli" => "gemini",
         _ => raw,
     }
 }

@@ -238,6 +238,11 @@ pub enum AdapterKind {
     /// Claude Code (Agent SDK / CLI control protocol). Additive to the frozen
     /// kind list; the `pharos-web` adapter roster uses the `claude` label.
     Claude,
+    /// OpenCode (`opencode run --format json`). Additive to the frozen kind list.
+    #[serde(rename = "opencode")]
+    OpenCode,
+    /// Google Gemini CLI (`gemini`). Additive to the frozen kind list.
+    Gemini,
 }
 
 impl AdapterKind {
@@ -249,6 +254,8 @@ impl AdapterKind {
             Self::Cursor => "cursor",
             Self::Grokbot => "grokbot",
             Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+            Self::Gemini => "gemini",
         }
     }
 }

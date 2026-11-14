@@ -70,6 +70,10 @@ impl SessionAdapter for AgyAdapterShim {
             .map_err(adapt_error)
     }
 
+    fn supports_resume(&self) -> bool {
+        true
+    }
+
     fn send_prompt(
         &mut self,
         session_id: &str,

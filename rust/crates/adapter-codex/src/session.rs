@@ -226,6 +226,26 @@ pub trait SessionAdapter: Send {
         Err(AdapterError::new("adapter cannot archive sessions").with_code("unsupportedOperation"))
     }
 
+    /// Whether this adapter can resume / cold-wake a stopped or persisted session.
+    fn supports_resume(&self) -> bool {
+        false
+    }
+
+    /// Re-attach to a previously stopped/disconnected vendor session when supported.
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        _vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        self.start_session(request)
+    }
+
+    /// Latest vendor-native session id observed for `session_id` (e.g. when a
+    /// CLI emits its real session id asynchronously or rotates on `/clear`).
+    fn native_session_id(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+
     /// Permanently delete a session from the provider. Default: honest
     /// unsupported error (never fake deletion).
     fn delete_session(

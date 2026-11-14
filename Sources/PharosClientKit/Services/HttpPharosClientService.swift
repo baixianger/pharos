@@ -218,6 +218,108 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         try await postLifecycle(path: "api/v1/sessions/\(Self.encodePathComponent(sessionId))/revive", sessionId: sessionId, action: "revived")
     }
 
+    public func fetchSessionQueue(sessionId: String) async throws -> [ClientSessionQueueItem] {
+        let encoded = Self.encodePathComponent(sessionId)
+        let wire: APISessionQueueListResponse = try await getJSON(path: "api/v1/sessions/\(encoded)/queue")
+        return wire.items.map { $0.asClient() }
+    }
+
+    public func enqueueSessionPrompt(sessionId: String, text: String) async throws -> [ClientSessionQueueItem] {
+        let encoded = Self.encodePathComponent(sessionId)
+        let wire: APISessionQueueListResponse = try await postJSON(
+            path: "api/v1/sessions/\(encoded)/queue",
+            body: APIEnqueueSessionPromptRequest(text: text)
+        )
+        return wire.items.map { $0.asClient() }
+    }
+
+    public func updateSessionQueueItem(
+        sessionId: String,
+        itemId: String,
+        text: String? = nil,
+        action: ClientSessionQueueReorderAction? = nil
+    ) async throws -> [ClientSessionQueueItem] {
+        let sid = Self.encodePathComponent(sessionId)
+        let iid = Self.encodePathComponent(itemId)
+        let wire: APISessionQueueListResponse = try await patchJSON(
+            path: "api/v1/sessions/\(sid)/queue/\(iid)",
+            body: APIPatchSessionQueueItemRequest(text: text, action: action?.rawValue)
+        )
+        return wire.items.map { $0.asClient() }
+    }
+
+    public func deleteSessionQueueItem(sessionId: String, itemId: String) async throws -> [ClientSessionQueueItem] {
+        let sid = Self.encodePathComponent(sessionId)
+        let iid = Self.encodePathComponent(itemId)
+        let wire: APISessionQueueListResponse = try await deleteJSON(
+            path: "api/v1/sessions/\(sid)/queue/\(iid)"
+        )
+        return wire.items.map { $0.asClient() }
+    }
+
+    public func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus {
+        let encoded = Self.encodePathComponent(sessionId)
+        let wire: APISessionGitStatus = try await getJSON(path: "api/v1/sessions/\(encoded)/git")
+        return wire.asClient()
+    }
+
+    public func commitSessionGit(
+        sessionId: String,
+        message: String,
+        stageAll: Bool = true
+    ) async throws -> ClientSessionGitCommitResult {
+        let encoded = Self.encodePathComponent(sessionId)
+        let wire: APISessionGitCommitResponse = try await postJSON(
+            path: "api/v1/sessions/\(encoded)/git/commit",
+            body: APISessionGitCommitRequest(message: message, stageAll: stageAll)
+        )
+        return wire.asClient()
+    }
+
+    public func pushSessionGit(
+        sessionId: String,
+        remote: String? = nil,
+        setUpstream: Bool = true
+    ) async throws -> ClientSessionGitPushResult {
+        let encoded = Self.encodePathComponent(sessionId)
+        let wire: APISessionGitPushResponse = try await postJSON(
+            path: "api/v1/sessions/\(encoded)/git/push",
+            body: APISessionGitPushRequest(remote: remote, setUpstream: setUpstream)
+        )
+        return wire.asClient()
+    }
+
+    public func createSessionPullRequest(
+        sessionId: String,
+        title: String? = nil,
+        body: String? = nil,
+        baseBranch: String? = nil,
+        draft: Bool = false
+    ) async throws -> ClientSessionGitPrResult {
+        let encoded = Self.encodePathComponent(sessionId)
+        let wire: APISessionGitPrResponse = try await postJSON(
+            path: "api/v1/sessions/\(encoded)/git/pr",
+            body: APISessionGitPrRequest(title: title, body: body, baseBranch: baseBranch, draft: draft)
+        )
+        return wire.asClient()
+    }
+
+    public func removeSessionWorktree(
+        sessionId: String,
+        force: Bool = false,
+        deleteBranch: Bool = false
+    ) async throws -> ClientSessionWorktreeRemoveResult {
+        let encoded = Self.encodePathComponent(sessionId)
+        var params: [String] = []
+        if force { params.append("force=true") }
+        if deleteBranch { params.append("deleteBranch=true") }
+        let query = params.isEmpty ? "" : "?" + params.joined(separator: "&")
+        let wire: APISessionWorktreeDeleteResponse = try await deleteJSON(
+            path: "api/v1/sessions/\(encoded)/worktree\(query)"
+        )
+        return wire.asClient()
+    }
+
     /// POST a lifecycle route. The body (`{ok,sessionId,status}`) is decoded
     /// opportunistically: a 2xx is success unless the body explicitly says
     /// `ok:false`; a 502 `unsupportedOperation` always throws (never faked).

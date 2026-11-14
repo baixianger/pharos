@@ -1,8 +1,8 @@
 ---
-summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): ALL BATCHES G1-G5 DONE (legacy cleanup, MIT blob-avatar + Thread stack, Sessions multi-machine routing + P13/P14 lifecycle + P8/P9 New-Session flow, Threads 1-on-1 & group chats with human auto-seeded, Machines Magpie discovery + Rust native per-machine usage + embedded PharosWidget.appex).
+summary: Pharos Pure Remote Agent Workbench Goal (G1-G7): G1-G6 DONE (legacy cleanup, MIT blob-avatar, Sessions multi-machine + lifecycle, Threads 1-on-1/group + human, Machines Magpie discovery + usage + PharosWidget, T3 Code adapters + cold-wake + Follow-up Queue + Worktree Git/PR/Cleanup loop); next G7 (Built-in Threads SuperAgent + Human Kanban Board absorbing dsh SuperAgent).
 ---
 
-# Pharos Pure Remote Agent Workbench Goal (`G1`–`G5`)
+# Pharos Pure Remote Agent Workbench Goal (`G1`–`G7`)
 
 Established: 2026-11-14 (Europe/Copenhagen)
 Repository: `/Users/baixianger/personal/pharos` (`main`)
@@ -30,7 +30,7 @@ Agreed structural decisions:
 
 ## 2. Execution Mode & Continuous Progress
 
-Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
+Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5` → `G6` → `G7`**:
 - Keep `docs/handoff.md` updated at every batch boundary with current `HEAD`, verified test counts, honest unverified/unsupported marks, and next steps.
 - One focused local commit per completed batch/sub-phase after all gates pass. Do **not** `git push`, amend, or rewrite history without explicit user approval.
 - Proceed automatically to the next batch once a batch passes all gates; stop only on real security/auth/credential blockers or irreversible outward actions.
@@ -162,10 +162,51 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
    - Configure `PharosWidget.entitlements` (`com.apple.security.app-sandbox: true`, `com.apple.security.temporary-exception.files.home-relative-path.read-only: ["/Library/Application Support/Pharos/"]`) and bundle `Pharos.app/Contents/PlugIns/PharosWidget.appex` (`me.pai.pharos.widget`) inside `Scripts/package_app.sh` (ad-hoc signed cleanly alongside `Pharos.app`).
    - Support Small / Medium / Large desktop widgets showing machine + provider quota gauges, percentages, and monospaced reset countdowns (`compactReset`). Keep `LSUIElement = false` and **no** `MenuBarExtra`.
 
-**Acceptance Gate**:
+- **Acceptance Gate**:
 - Discovery & usage unit tests (including unreadable/unauthenticated/offline/stale cases and zero secret leakage in responses/logs).
 - `Scripts/package_app.sh` produces `Pharos.app` containing valid `Contents/PlugIns/PharosWidget.appex` (`me.pai.pharos.widget`), codesigned without error; verify widget timeline provider reads `quota-snapshot.json` and renders valid snapshot entries.
 - Full verification gates: `sync-webcanvas.sh` + `diff -r`, `node --test`, `swift build & swift test`, `cargo fmt / clippy / test`.
+
+---
+
+### Batch G6 — `Sessions`: Follow-up Prompt Queue + Worktree Git/PR/Cleanup Loop (Absorbing T3 Code) (DONE)
+
+**Objective**: Absorb T3 Code's ergonomic coding-session flow into Pharos's `Sessions` tab without losing multi-machine or BYOS guarantees: seamless queued follow-ups during active turns and a complete post-run Git Worktree ship/cleanup loop.
+
+**Scope & Paths**:
+1. **Host-Backed Follow-up Queue & Reorder/Steer-Now (`webui/{dsh-stream.js, workspace.js, transport.js}`, `pharos-session`, `pharos-http`, `Sources/PharosClientKit/`)**:
+   - Upgrade composer queuing from browser-only memory to a host-persisted ordered queue (plus responsive WebUI/Swift editing, reorder, cancel, and one-click `Steer Now` promotion) while keeping `Steer` separate from `Queue`.
+   - Ensure queued prompts survive WebView reload and drain automatically on turn completion across idle, ACP, and Codex app-server backends; never enqueue `/commands` or invalid attachments.
+2. **Worktree Post-Run Loop (`rust/crates/pharos-http/src/hosts.rs`, `router.rs`, `pharos-surface-probe`, `webui/workspace.js`)**:
+   - Extend the right-panel Git / Worktree surface for worktree sessions with safe structured actions: inspect branch diff vs base commit, stage & commit with message, push branch, open PR via local `gh` CLI (explicit error when `gh` is missing or unauthenticated), and remove finished/orphan worktrees cleanly with confirmation.
+   - Enforce local/authorized host bounds, path canonicalization, and zero auto-force-push.
+3. **Daemon-Managed Auto-Wake Dispatch by Adapter Protocol**:
+   - Ensure `pharos-meshd` persists `{ agentType, hostId, workspacePath, nativeSessionId }` so when an ACP (`session/load` + `session/prompt`), Codex app-server (`thread/resume` + `turn/start`), or CLI (`--resume <id>`) session goes idle or exits, queued follow-ups or Thread dispatches wake it on demand without requiring the user to keep a terminal window open.
+
+**Acceptance Gate**:
+- Rust unit & HTTP integration tests covering queue persistence/reorder/promote-to-steer, worktree commit/diff/remove validation, and honest failure modes when `gh` or worktree is dirty.
+- WebCanvas (`node --test`) and Swift (`swift build && swift test`) tests pass; all 6 full repo verification gates green.
+
+---
+
+### Batch G7 — `Threads`: Built-in SuperAgent + Human Kanban Board (Absorbing `dsh` SuperAgent)
+
+**Objective**: Elevate `Threads` from a passive chat room into an orchestrated human + multi-agent collaboration room inspired by `dsh`'s SuperAgent architecture, with an always-awake built-in **SuperAgent** hosted by `pharos-meshd` and a live **Human Kanban Board**.
+
+**Scope & Paths**:
+1. **Built-in Thread SuperAgent (`rust/crates/pharos-thread`, `rust/crates/pharos-http`, `rust/crates/agent-runtime`)**:
+   - Support an optional built-in **SuperAgent** lead per Thread (hosted directly inside `pharos-meshd`, never sleeping permanently and able to wake bound worker sessions across machines via ACP `session/load`, Codex `thread/resume`, or CLI `--resume` / `pharos thread wait`).
+   - Absorb `dsh`'s `subagentCatalog` / `subagentTiming` / lineage model: SuperAgent decomposes the human's request into scoped subtasks, dispatches or wakes bound agent sessions (with optional per-member role directives such as implementer / reviewer / researcher), tracks elapsed timing/status, and synthesizes status/blockers back into the Thread for the human.
+   - Guardrails: bounded delegation depth/rounds (`maxRounds` / explicit budget), zero silent infinite loops, and explicit HITL handoff when human approval or decision is needed.
+2. **Human Kanban Board (`pharos-protocol`, `pharos-store-schema`, `webui/`, `Sources/PharosClientKit/`, `Sources/Pharos/`)**:
+   - Add a collapsible/switchable **Kanban Board** drawer or view paired cleanly with each Thread (`Backlog` / `In Progress` / `Blocked · Needs Human` / `Review` / `Done`), absorbing `dsh`'s `Goal` + `Todos` + subagent lineage state without cluttering rows ("subtract before adding": title, owner blob avatar, status column, and blocker flag only — details on click).
+   - Every Kanban card binds cleanly to `(threadId, taskId, assigneeMemberId?, linkedSessionId?)`; humans can drag/move/assign/reprioritize/unblock cards, and SuperAgent + worker agents update card progress and surface diffs/decisions straight back onto the board.
+3. **Lightweight Role Directives & External Join Prompt (`webui/`, `pharos-thread`, `pharos` CLI)**:
+   - Optional role badge & directive per Thread member plus a one-click `Copy Join Prompt` helper (including `pharos thread wait` long-poll instructions so external CLI agents stay wakeable).
+
+**Acceptance Gate**:
+- Rust SQLite + Thread + HTTP integration tests for SuperAgent task decomposition/dispatch/wakeup, bounded delegation guardrails, Kanban card CRUD + state transitions + assignee binding, and HITL blocker surrender to `human`.
+- WebCanvas & Swift UI state tests covering Kanban board rendering, card-to-Session deep link, SuperAgent status/lineage, and all 6 repo gates pass.
 
 ---
 

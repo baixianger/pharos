@@ -289,7 +289,8 @@ impl AdapterKind {
             Self::Dsh => Some(SurfaceAdapterKind::Dsh),
             Self::Agy => Some(SurfaceAdapterKind::Agy),
             Self::Claude => Some(SurfaceAdapterKind::Claude),
-            Self::Cursor | Self::Grokbot => None,
+            Self::OpenCode => Some(SurfaceAdapterKind::OpenCode),
+            Self::Cursor | Self::Grokbot | Self::Gemini => None,
         }
     }
 }

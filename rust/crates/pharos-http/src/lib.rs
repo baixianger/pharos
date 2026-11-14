@@ -9,6 +9,7 @@
 
 pub mod approvals;
 pub mod error;
+pub mod git_ops;
 pub mod hosts;
 pub mod machine_discovery;
 pub mod questions;

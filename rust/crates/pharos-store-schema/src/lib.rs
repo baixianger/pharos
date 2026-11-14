@@ -116,6 +116,8 @@ pub mod tables {
     pub const APPROVALS: &str = "approvals";
     pub const SESSION_LIFECYCLE: &str = "session_lifecycle";
     pub const DISCOVERED_SESSIONS: &str = "discovered_sessions";
+    pub const SESSION_METADATA: &str = "session_metadata";
+    pub const SESSION_QUEUE: &str = "session_queue";
     // Projects (daemon-owned per RFC-007 Q8 default)
     pub const PROJECTS: &str = "projects";
     pub const PROJECT_CHECKOUTS: &str = "project_checkouts";
@@ -195,6 +197,30 @@ CREATE TABLE IF NOT EXISTS discovered_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_discovered_sessions_machine ON discovered_sessions(machine_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS session_metadata (
+    session_id     TEXT PRIMARY KEY NOT NULL,
+    host_id        TEXT NOT NULL DEFAULT '',
+    agent_type     TEXT NOT NULL DEFAULT '',
+    workspace_path TEXT NOT NULL DEFAULT '',
+    native_id      TEXT,
+    mode           TEXT,
+    model          TEXT,
+    title          TEXT NOT NULL DEFAULT '',
+    created_at_ms  INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS session_queue (
+    item_id       TEXT PRIMARY KEY NOT NULL,
+    session_id    TEXT NOT NULL,
+    text          TEXT NOT NULL,
+    position      INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_queue_session ON session_queue(session_id, position, created_at_ms);
 "#;
 
 /// Canonical DDL streams may apply. Implementations must not rename columns

@@ -287,6 +287,70 @@ impl SessionService for RemoteSessionMergedService {
             None => self.local.delete_session(session_id, request).await,
         }
     }
+
+    async fn list_session_queue(
+        &self,
+        session_id: &str,
+    ) -> Result<super::session::SessionQueueListResponse, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some(_) => Err(super::session::unsupported_operation(
+                "queue",
+                "queued follow-up prompts are only stored for local sessions",
+            )),
+            None => self.local.list_session_queue(session_id).await,
+        }
+    }
+
+    async fn enqueue_session_prompt(
+        &self,
+        session_id: &str,
+        request: super::session::EnqueueSessionPromptRequest,
+    ) -> Result<super::session::SessionQueueListResponse, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some(_) => Err(super::session::unsupported_operation(
+                "queue",
+                "queued follow-up prompts are only stored for local sessions",
+            )),
+            None => self.local.enqueue_session_prompt(session_id, request).await,
+        }
+    }
+
+    async fn update_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        request: super::session::PatchSessionQueueItemRequest,
+    ) -> Result<super::session::SessionQueueListResponse, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some(_) => Err(super::session::unsupported_operation(
+                "queue",
+                "queued follow-up prompts are only stored for local sessions",
+            )),
+            None => {
+                self.local
+                    .update_session_queue_item(session_id, item_id, request)
+                    .await
+            }
+        }
+    }
+
+    async fn delete_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+    ) -> Result<super::session::SessionQueueListResponse, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some(_) => Err(super::session::unsupported_operation(
+                "queue",
+                "queued follow-up prompts are only stored for local sessions",
+            )),
+            None => {
+                self.local
+                    .delete_session_queue_item(session_id, item_id)
+                    .await
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -765,37 +765,64 @@ fn stat_any(paths: &[PathBuf]) -> bool {
 
 fn probe_local_agents() -> Vec<AgentPresence> {
     let home = home_dir();
+    probe_local_agents_with(
+        &home,
+        |bin| find_in_path(bin).is_some(),
+        |key| std::env::var_os(key).is_some_and(|v| !v.is_empty()),
+    )
+}
 
-    let codex_bin = find_in_path("codex").is_some();
+fn probe_local_agents_with(
+    home: &Path,
+    bin_exists: impl Fn(&str) -> bool,
+    env_exists: impl Fn(&str) -> bool,
+) -> Vec<AgentPresence> {
+    let codex_bin = bin_exists("codex");
     let codex_auth = stat_any(&[
         home.join(".codex/auth.json"),
         home.join(".config/codex/auth.json"),
-    ]) || std::env::var_os("OPENAI_API_KEY").is_some();
+    ]) || env_exists("OPENAI_API_KEY");
 
-    let claude_bin = find_in_path("claude").is_some();
+    let claude_bin = bin_exists("claude");
     let claude_auth = stat_any(&[
         home.join(".claude/.credentials.json"),
         home.join(".claude.json"),
-    ]) || std::env::var_os("ANTHROPIC_API_KEY").is_some();
+    ]) || env_exists("ANTHROPIC_API_KEY");
 
-    let dsh_bin = find_in_path("dsh").is_some();
+    let dsh_bin = bin_exists("dsh");
     let dsh_auth = stat_any(&[
         home.join(".dsh/.credentials.yaml"),
         home.join(".config/dsh/credentials.yaml"),
     ]);
 
-    let cursor_bin = find_in_path("agent").is_some();
+    let cursor_bin = bin_exists("agent");
     let cursor_auth = stat_any(&[
         home.join(".cursor/cli-config.json"),
         home.join(".cursor/auth.json"),
     ]);
 
-    let agy_bin = find_in_path("agy").is_some();
+    let agy_bin = bin_exists("agy");
     let agy_auth = agy_bin
         && stat_any(&[
             home.join(".gemini/antigravity"),
             home.join(".config/antigravity"),
         ]);
+
+    let opencode_bin = bin_exists("opencode");
+    let opencode_auth = stat_any(&[
+        home.join(".local/share/opencode/auth.json"),
+        home.join(".config/opencode/config.json"),
+        home.join(".config/opencode/opencode.json"),
+    ]) || env_exists("OPENAI_API_KEY")
+        || env_exists("ANTHROPIC_API_KEY");
+
+    let gemini_bin = bin_exists("gemini");
+    let gemini_auth = stat_any(&[
+        home.join(".gemini/oauth_creds.json"),
+        home.join(".gemini/settings.json"),
+        home.join(".gemini/google_accounts.json"),
+    ]) || env_exists("GEMINI_API_KEY")
+        || env_exists("GOOGLE_API_KEY");
 
     let specs = [
         (
@@ -821,6 +848,20 @@ fn probe_local_agents() -> Vec<AgentPresence> {
             "stat:cursor-acp",
         ),
         (AdapterKind::Agy, "agy", agy_bin, agy_auth, "stat:agy"),
+        (
+            AdapterKind::OpenCode,
+            "opencode",
+            opencode_bin,
+            opencode_auth,
+            "stat:opencode",
+        ),
+        (
+            AdapterKind::Gemini,
+            "gemini",
+            gemini_bin,
+            gemini_auth,
+            "stat:gemini",
+        ),
     ];
 
     specs
@@ -955,5 +996,27 @@ branch refs/heads/feat/p9
         std::fs::write(dir.path().join(".claude/projects"), b"not-a-directory").unwrap();
         let third = registry.discover_local_sessions(LOCAL_HOST_ID);
         assert!(third.stale_providers.contains(&"claude".to_string()));
+    }
+
+    #[test]
+    fn probe_local_agents_includes_opencode_and_gemini() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join(".config/opencode")).unwrap();
+        std::fs::write(dir.path().join(".config/opencode/opencode.json"), "{}").unwrap();
+        std::fs::create_dir_all(dir.path().join(".gemini")).unwrap();
+        std::fs::write(dir.path().join(".gemini/oauth_creds.json"), "{}").unwrap();
+
+        let agents = probe_local_agents_with(
+            dir.path(),
+            |bin| matches!(bin, "opencode" | "gemini"),
+            |_| false,
+        );
+        let opencode = agents.iter().find(|a| a.provider == "opencode").unwrap();
+        assert!(opencode.installed);
+        assert!(opencode.logged_in);
+
+        let gemini = agents.iter().find(|a| a.provider == "gemini").unwrap();
+        assert!(gemini.installed);
+        assert!(gemini.logged_in);
     }
 }

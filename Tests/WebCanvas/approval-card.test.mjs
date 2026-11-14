@@ -57,7 +57,7 @@ function element(tag = 'div') {
     focus: () => {},
     blur: () => {},
     remove: () => {},
-    click: () => {},
+    click: () => { for (const fn of listeners.get('click') ?? []) fn({ target: node }); },
     scrollTo: () => {},
     requestSubmit: () => {},
     contains: child => children.includes(child) || children.some(entry => entry?.contains?.(child)),
@@ -125,18 +125,20 @@ function boot() {
     utils: { escapeHtml: value => String(value) },
     render: value => String(value ?? '')
   });
+  const events = [];
   const window = {
     markdownit,
     pharosTransport: { dispatch() {} },
     addEventListener() {},
-    dispatchEvent() {}
+    dispatchEvent: event => { events.push(event); }
   };
   vm.runInNewContext(source, {
     window, document, navigator: { language: 'en-US' },
     crypto: { randomUUID: () => 'test-uuid' },
+    CustomEvent: globalThis.CustomEvent ?? class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
     setTimeout, clearTimeout, queueMicrotask
   });
-  return { window, document, slot: nodes.get('live-approval-slot') };
+  return { window, document, slot: nodes.get('live-approval-slot'), queueDock: nodes.get('dsh-queue-dock'), events };
 }
 
 function collapse(value) {
@@ -308,6 +310,29 @@ test('an approval with neither reason nor command still renders the tool name an
   for (const leak of ['agentId', 'callId', 'clientId', '{', '}']) {
     assert.ok(!text.includes(leak), `card text must not contain ${JSON.stringify(leak)}`);
   }
+});
+
+test('dsh-stream setQueue renders moveUp and moveDown reorder buttons with boundary disabled states', () => {
+  const harness = boot();
+  harness.window.pharosAPI.setQueue([
+    { id: 'q1', text: 'First item' },
+    { id: 'q2', text: 'Second item' }
+  ], { running: true });
+  harness.queueDock.querySelector('.dsh-queue-header')?.click();
+  const rows = harness.queueDock.querySelectorAll('.dsh-queue-row');
+  assert.equal(rows.length, 2);
+  const upBtns = harness.queueDock.querySelectorAll('.dsh-queue-action').filter(b => b.dataset.queueAction === 'moveUp');
+  const downBtns = harness.queueDock.querySelectorAll('.dsh-queue-action').filter(b => b.dataset.queueAction === 'moveDown');
+  assert.equal(upBtns.length, 2);
+  assert.equal(downBtns.length, 2);
+  assert.equal(upBtns[0].disabled, true, 'first row moveUp disabled');
+  assert.equal(upBtns[1].disabled, false, 'second row moveUp enabled');
+  assert.equal(downBtns[0].disabled, false, 'first row moveDown enabled');
+  assert.equal(downBtns[1].disabled, true, 'last row moveDown disabled');
+
+  upBtns[1].click();
+  assert.equal(harness.events.at(-1).type, 'pharos-queue');
+  assert.deepEqual({ ...harness.events.at(-1).detail }, { action: 'moveUp', id: 'q2', text: undefined });
 });
 
 test('webui and packaged dsh-stream assets stay byte-identical (asset_sync)', async () => {

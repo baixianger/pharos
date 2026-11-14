@@ -205,3 +205,128 @@ public struct ClientMachineSessionsSnapshot: Sendable, Codable, Equatable {
         self.sessions = sessions
     }
 }
+
+/// Durable follow-up queue item returned by `/api/v1/sessions/{id}/queue*`.
+public struct ClientSessionQueueItem: Sendable, Codable, Equatable, Identifiable {
+    public var id: String { itemId }
+    public let itemId: String
+    public let sessionId: String
+    public let text: String
+    public let position: Int
+    public let createdAtMs: Int64
+    public let updatedAtMs: Int64
+
+    public init(
+        itemId: String,
+        sessionId: String,
+        text: String,
+        position: Int,
+        createdAtMs: Int64 = 0,
+        updatedAtMs: Int64 = 0
+    ) {
+        self.itemId = itemId
+        self.sessionId = sessionId
+        self.text = text
+        self.position = position
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+/// Reorder action supported by `PATCH /api/v1/sessions/{id}/queue/{itemId}`.
+public enum ClientSessionQueueReorderAction: String, Sendable, Codable, Equatable {
+    case moveUp
+    case moveDown
+}
+
+/// Git repository & worktree status returned by `GET /api/v1/sessions/{id}/git`.
+public struct ClientSessionGitStatus: Sendable, Codable, Equatable {
+    public let workspacePath: String
+    public let isGitRepo: Bool
+    public let isLinkedWorktree: Bool
+    public let mainRepositoryRoot: String?
+    public let branch: String?
+    public let baseBranch: String?
+    public let headSha: String?
+    public let upstream: String?
+    public let ahead: Int
+    public let behind: Int
+    public let stagedCount: Int
+    public let modifiedCount: Int
+    public let untrackedCount: Int
+    public let dirty: Bool
+    public let remoteUrl: String?
+    public let ghAvailable: Bool
+    public let compareUrl: String?
+
+    public init(
+        workspacePath: String,
+        isGitRepo: Bool,
+        isLinkedWorktree: Bool = false,
+        mainRepositoryRoot: String? = nil,
+        branch: String? = nil,
+        baseBranch: String? = nil,
+        headSha: String? = nil,
+        upstream: String? = nil,
+        ahead: Int = 0,
+        behind: Int = 0,
+        stagedCount: Int = 0,
+        modifiedCount: Int = 0,
+        untrackedCount: Int = 0,
+        dirty: Bool = false,
+        remoteUrl: String? = nil,
+        ghAvailable: Bool = false,
+        compareUrl: String? = nil
+    ) {
+        self.workspacePath = workspacePath
+        self.isGitRepo = isGitRepo
+        self.isLinkedWorktree = isLinkedWorktree
+        self.mainRepositoryRoot = mainRepositoryRoot
+        self.branch = branch
+        self.baseBranch = baseBranch
+        self.headSha = headSha
+        self.upstream = upstream
+        self.ahead = ahead
+        self.behind = behind
+        self.stagedCount = stagedCount
+        self.modifiedCount = modifiedCount
+        self.untrackedCount = untrackedCount
+        self.dirty = dirty
+        self.remoteUrl = remoteUrl
+        self.ghAvailable = ghAvailable
+        self.compareUrl = compareUrl
+    }
+}
+
+/// Response from `POST /api/v1/sessions/{id}/git/commit`.
+public struct ClientSessionGitCommitResult: Sendable, Codable, Equatable {
+    public let ok: Bool
+    public let commitSha: String?
+    public let branch: String?
+    public let message: String
+}
+
+/// Response from `POST /api/v1/sessions/{id}/git/push`.
+public struct ClientSessionGitPushResult: Sendable, Codable, Equatable {
+    public let ok: Bool
+    public let remote: String
+    public let branch: String
+}
+
+/// Response from `POST /api/v1/sessions/{id}/git/pr`.
+public struct ClientSessionGitPrResult: Sendable, Codable, Equatable {
+    public let ok: Bool
+    public let created: Bool
+    public let method: String
+    public let url: String?
+    public let compareUrl: String?
+    public let detail: String?
+}
+
+/// Response from `DELETE /api/v1/sessions/{id}/worktree`.
+public struct ClientSessionWorktreeRemoveResult: Sendable, Codable, Equatable {
+    public let ok: Bool
+    public let removedPath: String
+    public let branch: String?
+    public let branchDeleted: Bool
+}

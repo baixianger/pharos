@@ -590,6 +590,157 @@ struct APIUploadAvatarRequest: Encodable, Sendable {
     let dataBase64: String
 }
 
+/// Queue item DTO inside `GET/POST/PATCH/DELETE /api/v1/sessions/{id}/queue*`.
+struct APISessionQueueItem: Decodable, Sendable {
+    let itemId: String
+    let sessionId: String
+    let text: String
+    let position: Int
+    let createdAtMs: Int64
+    let updatedAtMs: Int64
+
+    func asClient() -> ClientSessionQueueItem {
+        ClientSessionQueueItem(
+            itemId: itemId,
+            sessionId: sessionId,
+            text: text,
+            position: position,
+            createdAtMs: createdAtMs,
+            updatedAtMs: updatedAtMs
+        )
+    }
+}
+
+struct APISessionQueueListResponse: Decodable, Sendable {
+    let sessionId: String
+    let items: [APISessionQueueItem]
+}
+
+struct APIEnqueueSessionPromptRequest: Encodable, Sendable {
+    let text: String
+}
+
+struct APIPatchSessionQueueItemRequest: Encodable, Sendable {
+    let text: String?
+    let action: String?
+}
+
+struct APISessionGitStatus: Decodable, Sendable {
+    let workspacePath: String
+    let isGitRepo: Bool
+    let isLinkedWorktree: Bool
+    let mainRepositoryRoot: String?
+    let branch: String?
+    let baseBranch: String?
+    let headSha: String?
+    let upstream: String?
+    let ahead: Int
+    let behind: Int
+    let stagedCount: Int
+    let modifiedCount: Int
+    let untrackedCount: Int
+    let dirty: Bool
+    let remoteUrl: String?
+    let ghAvailable: Bool
+    let compareUrl: String?
+
+    func asClient() -> ClientSessionGitStatus {
+        ClientSessionGitStatus(
+            workspacePath: workspacePath,
+            isGitRepo: isGitRepo,
+            isLinkedWorktree: isLinkedWorktree,
+            mainRepositoryRoot: mainRepositoryRoot,
+            branch: branch,
+            baseBranch: baseBranch,
+            headSha: headSha,
+            upstream: upstream,
+            ahead: ahead,
+            behind: behind,
+            stagedCount: stagedCount,
+            modifiedCount: modifiedCount,
+            untrackedCount: untrackedCount,
+            dirty: dirty,
+            remoteUrl: remoteUrl,
+            ghAvailable: ghAvailable,
+            compareUrl: compareUrl
+        )
+    }
+}
+
+struct APISessionGitCommitRequest: Encodable, Sendable {
+    let message: String
+    let stageAll: Bool
+}
+
+struct APISessionGitCommitResponse: Decodable, Sendable {
+    let ok: Bool
+    let commitSha: String?
+    let branch: String?
+    let message: String
+
+    func asClient() -> ClientSessionGitCommitResult {
+        ClientSessionGitCommitResult(ok: ok, commitSha: commitSha, branch: branch, message: message)
+    }
+}
+
+struct APISessionGitPushRequest: Encodable, Sendable {
+    let remote: String?
+    let setUpstream: Bool
+}
+
+struct APISessionGitPushResponse: Decodable, Sendable {
+    let ok: Bool
+    let remote: String
+    let branch: String
+
+    func asClient() -> ClientSessionGitPushResult {
+        ClientSessionGitPushResult(ok: ok, remote: remote, branch: branch)
+    }
+}
+
+struct APISessionGitPrRequest: Encodable, Sendable {
+    let title: String?
+    let body: String?
+    let baseBranch: String?
+    let draft: Bool
+}
+
+struct APISessionGitPrResponse: Decodable, Sendable {
+    let ok: Bool
+    let created: Bool
+    let method: String
+    let url: String?
+    let compareUrl: String?
+    let detail: String?
+
+    func asClient() -> ClientSessionGitPrResult {
+        ClientSessionGitPrResult(
+            ok: ok,
+            created: created,
+            method: method,
+            url: url,
+            compareUrl: compareUrl,
+            detail: detail
+        )
+    }
+}
+
+struct APISessionWorktreeDeleteResponse: Decodable, Sendable {
+    let ok: Bool
+    let removedPath: String
+    let branch: String?
+    let branchDeleted: Bool
+
+    func asClient() -> ClientSessionWorktreeRemoveResult {
+        ClientSessionWorktreeRemoveResult(
+            ok: ok,
+            removedPath: removedPath,
+            branch: branch,
+            branchDeleted: branchDeleted
+        )
+    }
+}
+
 extension SessionActivityStatus {
     init(apiValue: String) {
         switch apiValue {

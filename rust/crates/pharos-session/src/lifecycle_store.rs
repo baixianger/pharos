@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pharos_protocol::session_lifecycle::SessionLifecycleResponse;
 use pharos_store_schema::{MIGRATIONS, MIGRATIONS_TABLE, PHASE0_DDL, paths, tables};
@@ -11,6 +12,17 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::error::SessionError;
+
+static NEXT_QUEUE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn now_ms() -> i64 {
+    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+fn next_queue_item_id() -> String {
+    let seq = NEXT_QUEUE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("q-{}-{seq}", now_ms())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredSessionRecord {
@@ -26,6 +38,30 @@ pub struct DiscoveredSessionRecord {
     pub mtime: i64,
     pub parse_offset: u64,
     pub tokens_used: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMetadataRecord {
+    pub session_id: String,
+    pub host_id: String,
+    pub agent_type: String,
+    pub workspace_path: String,
+    pub native_id: Option<String>,
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub title: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionQueueRecord {
+    pub item_id: String,
+    pub session_id: String,
+    pub text: String,
+    pub position: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +178,34 @@ impl LifecycleStore {
             tables::DISCOVERED_SESSIONS
         ))
         .map_err(|error| SessionError::new(format!("discovered_sessions ddl: {error}")))?;
+        conn.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {} (
+                    session_id     TEXT PRIMARY KEY NOT NULL,
+                    host_id        TEXT NOT NULL DEFAULT '',
+                    agent_type     TEXT NOT NULL DEFAULT '',
+                    workspace_path TEXT NOT NULL DEFAULT '',
+                    native_id      TEXT,
+                    mode           TEXT,
+                    model          TEXT,
+                    title          TEXT NOT NULL DEFAULT '',
+                    created_at_ms  INTEGER NOT NULL DEFAULT 0,
+                    updated_at_ms  INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS {} (
+                    item_id       TEXT PRIMARY KEY NOT NULL,
+                    session_id    TEXT NOT NULL,
+                    text          TEXT NOT NULL,
+                    position      INTEGER NOT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_session_queue_session
+                    ON {}(session_id, position, created_at_ms);",
+            tables::SESSION_METADATA,
+            tables::SESSION_QUEUE,
+            tables::SESSION_QUEUE
+        ))
+        .map_err(|error| SessionError::new(format!("session metadata/queue ddl: {error}")))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -465,6 +529,314 @@ impl LifecycleStore {
             })
         }
     }
+
+    pub fn upsert_session_metadata(
+        &self,
+        record: &SessionMetadataRecord,
+    ) -> Result<(), SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.execute(
+            &format!(
+                "INSERT INTO {} (
+                    session_id, host_id, agent_type, workspace_path, native_id, mode, model, title, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(session_id) DO UPDATE SET
+                    host_id        = excluded.host_id,
+                    agent_type     = excluded.agent_type,
+                    workspace_path = excluded.workspace_path,
+                    native_id      = COALESCE(excluded.native_id, session_metadata.native_id),
+                    mode           = COALESCE(excluded.mode, session_metadata.mode),
+                    model          = COALESCE(excluded.model, session_metadata.model),
+                    title          = CASE WHEN excluded.title != '' THEN excluded.title ELSE session_metadata.title END,
+                    updated_at_ms  = excluded.updated_at_ms",
+                tables::SESSION_METADATA
+            ),
+            params![
+                record.session_id,
+                record.host_id,
+                record.agent_type,
+                record.workspace_path,
+                record.native_id,
+                record.mode,
+                record.model,
+                record.title,
+                record.created_at_ms,
+                record.updated_at_ms,
+            ],
+        )
+        .map_err(|error| SessionError::new(format!("upsert_session_metadata: {error}")))?;
+        Ok(())
+    }
+
+    pub fn get_session_metadata(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionMetadataRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.query_row(
+            &format!(
+                "SELECT session_id, host_id, agent_type, workspace_path, native_id, mode, model, title, created_at_ms, updated_at_ms \
+                 FROM {} WHERE session_id = ?1",
+                tables::SESSION_METADATA
+            ),
+            params![session_id],
+            row_to_metadata_record,
+        )
+        .optional()
+        .map_err(|error| SessionError::new(format!("get_session_metadata: {error}")))
+    }
+
+    pub fn update_session_native_id(
+        &self,
+        session_id: &str,
+        native_id: &str,
+    ) -> Result<(), SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.execute(
+            &format!(
+                "UPDATE {} SET native_id = ?2, updated_at_ms = ?3 WHERE session_id = ?1",
+                tables::SESSION_METADATA
+            ),
+            params![session_id, native_id, now_ms()],
+        )
+        .map_err(|error| SessionError::new(format!("update_session_native_id: {error}")))?;
+        Ok(())
+    }
+
+    pub fn list_session_queue(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SessionQueueRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        query_queue_items(&conn, session_id)
+    }
+
+    pub fn enqueue_session_prompt(
+        &self,
+        session_id: &str,
+        text: &str,
+    ) -> Result<SessionQueueRecord, SessionError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(SessionError::InvalidRequest(
+                "queued prompt text cannot be empty".into(),
+            ));
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let next_pos: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM {} WHERE session_id = ?1",
+                    tables::SESSION_QUEUE
+                ),
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| SessionError::new(format!("enqueue_session_prompt pos: {error}")))?;
+        let ts = now_ms();
+        let record = SessionQueueRecord {
+            item_id: next_queue_item_id(),
+            session_id: session_id.to_owned(),
+            text: trimmed.to_owned(),
+            position: next_pos,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+        };
+        conn.execute(
+            &format!(
+                "INSERT INTO {} (item_id, session_id, text, position, created_at_ms, updated_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                tables::SESSION_QUEUE
+            ),
+            params![
+                record.item_id,
+                record.session_id,
+                record.text,
+                record.position,
+                record.created_at_ms,
+                record.updated_at_ms,
+            ],
+        )
+        .map_err(|error| SessionError::new(format!("enqueue_session_prompt insert: {error}")))?;
+        Ok(record)
+    }
+
+    pub fn update_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        text: Option<&str>,
+        action: Option<&str>,
+    ) -> Result<Option<Vec<SessionQueueRecord>>, SessionError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let mut items = query_queue_items(&conn, session_id)?;
+        let Some(idx) = items.iter().position(|item| item.item_id == item_id) else {
+            return Ok(None);
+        };
+        let ts = now_ms();
+        if let Some(new_text) = text {
+            let trimmed = new_text.trim();
+            if trimmed.is_empty() {
+                return Err(SessionError::InvalidRequest(
+                    "queued prompt text cannot be empty".into(),
+                ));
+            }
+            items[idx].text = trimmed.to_owned();
+            items[idx].updated_at_ms = ts;
+        }
+        if let Some(act) = action {
+            match act {
+                "moveUp" | "move_up" => {
+                    if idx > 0 {
+                        items.swap(idx, idx - 1);
+                    }
+                }
+                "moveDown" | "move_down" => {
+                    if idx + 1 < items.len() {
+                        items.swap(idx, idx + 1);
+                    }
+                }
+                other => {
+                    return Err(SessionError::InvalidRequest(format!(
+                        "unsupported queue item action: {other}"
+                    )));
+                }
+            }
+        }
+        let tx = conn
+            .transaction()
+            .map_err(|error| SessionError::new(format!("queue update tx: {error}")))?;
+        for (pos, item) in items.iter_mut().enumerate() {
+            item.position = pos as i64;
+            tx.execute(
+                &format!(
+                    "UPDATE {} SET text = ?3, position = ?4, updated_at_ms = ?5 WHERE session_id = ?1 AND item_id = ?2",
+                    tables::SESSION_QUEUE
+                ),
+                params![session_id, item.item_id, item.text, item.position, ts,],
+            )
+            .map_err(|error| SessionError::new(format!("queue update row: {error}")))?;
+        }
+        tx.commit()
+            .map_err(|error| SessionError::new(format!("queue update commit: {error}")))?;
+        Ok(Some(items))
+    }
+
+    pub fn delete_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+    ) -> Result<bool, SessionError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let deleted = conn
+            .execute(
+                &format!(
+                    "DELETE FROM {} WHERE session_id = ?1 AND item_id = ?2",
+                    tables::SESSION_QUEUE
+                ),
+                params![session_id, item_id],
+            )
+            .map_err(|error| SessionError::new(format!("delete_session_queue_item: {error}")))?;
+        if deleted == 0 {
+            return Ok(false);
+        }
+        let items = query_queue_items(&conn, session_id)?;
+        let tx = conn
+            .transaction()
+            .map_err(|error| SessionError::new(format!("queue reindex tx: {error}")))?;
+        for (pos, item) in items.iter().enumerate() {
+            tx.execute(
+                &format!(
+                    "UPDATE {} SET position = ?3 WHERE session_id = ?1 AND item_id = ?2",
+                    tables::SESSION_QUEUE
+                ),
+                params![session_id, item.item_id, pos as i64],
+            )
+            .map_err(|error| SessionError::new(format!("queue reindex row: {error}")))?;
+        }
+        tx.commit()
+            .map_err(|error| SessionError::new(format!("queue reindex commit: {error}")))?;
+        Ok(true)
+    }
+
+    pub fn pop_next_session_queue_item(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionQueueRecord>, SessionError> {
+        let items = self.list_session_queue(session_id)?;
+        let Some(first) = items.into_iter().next() else {
+            return Ok(None);
+        };
+        let _ = self.delete_session_queue_item(session_id, &first.item_id)?;
+        Ok(Some(first))
+    }
+}
+
+fn query_queue_items(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<SessionQueueRecord>, SessionError> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT item_id, session_id, text, position, created_at_ms, updated_at_ms \
+             FROM {} WHERE session_id = ?1 ORDER BY position ASC, created_at_ms ASC, item_id ASC",
+            tables::SESSION_QUEUE
+        ))
+        .map_err(|error| SessionError::new(format!("query_queue_items prepare: {error}")))?;
+    let rows = stmt
+        .query_map(params![session_id], row_to_queue_record)
+        .map_err(|error| SessionError::new(format!("query_queue_items query: {error}")))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| SessionError::new(format!("query_queue_items collect: {error}")))
+}
+
+fn row_to_metadata_record(
+    row: &rusqlite::Row<'_>,
+) -> Result<SessionMetadataRecord, rusqlite::Error> {
+    Ok(SessionMetadataRecord {
+        session_id: row.get(0)?,
+        host_id: row.get(1)?,
+        agent_type: row.get(2)?,
+        workspace_path: row.get(3)?,
+        native_id: row.get(4)?,
+        mode: row.get(5)?,
+        model: row.get(6)?,
+        title: row.get(7)?,
+        created_at_ms: row.get(8)?,
+        updated_at_ms: row.get(9)?,
+    })
+}
+
+fn row_to_queue_record(row: &rusqlite::Row<'_>) -> Result<SessionQueueRecord, rusqlite::Error> {
+    Ok(SessionQueueRecord {
+        item_id: row.get(0)?,
+        session_id: row.get(1)?,
+        text: row.get(2)?,
+        position: row.get(3)?,
+        created_at_ms: row.get(4)?,
+        updated_at_ms: row.get(5)?,
+    })
 }
 
 fn row_to_discovered_record(
@@ -565,5 +937,87 @@ mod tests {
         assert!(store.is_deleted("s1").unwrap());
         store.clear_tombstone("s1").unwrap();
         assert!(!store.is_deleted("s1").unwrap());
+    }
+
+    #[test]
+    fn session_metadata_and_queue_persist_and_reorder() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let meta = SessionMetadataRecord {
+            session_id: "sess-1".into(),
+            host_id: "mini".into(),
+            agent_type: "claude".into(),
+            workspace_path: "/tmp/ws".into(),
+            native_id: Some("claude-n-1".into()),
+            mode: Some("yolo".into()),
+            model: Some("sonnet".into()),
+            title: "Claude session".into(),
+            created_at_ms: 1000,
+            updated_at_ms: 1000,
+        };
+        store.upsert_session_metadata(&meta).unwrap();
+        assert_eq!(store.get_session_metadata("sess-1").unwrap(), Some(meta));
+        store
+            .update_session_native_id("sess-1", "claude-n-2")
+            .unwrap();
+        assert_eq!(
+            store
+                .get_session_metadata("sess-1")
+                .unwrap()
+                .unwrap()
+                .native_id
+                .as_deref(),
+            Some("claude-n-2")
+        );
+
+        let a = store.enqueue_session_prompt("sess-1", "first").unwrap();
+        let b = store.enqueue_session_prompt("sess-1", "second").unwrap();
+        let c = store.enqueue_session_prompt("sess-1", "third").unwrap();
+        let listed = store.list_session_queue("sess-1").unwrap();
+        assert_eq!(
+            listed.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+            vec!["first", "second", "third"]
+        );
+
+        // Move third up twice -> now first
+        let _ = store
+            .update_session_queue_item("sess-1", &c.item_id, None, Some("moveUp"))
+            .unwrap()
+            .unwrap();
+        let moved = store
+            .update_session_queue_item("sess-1", &c.item_id, Some("third edited"), Some("moveUp"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            moved.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+            vec!["third edited", "first", "second"]
+        );
+
+        // Move first down -> becomes second
+        let moved_down = store
+            .update_session_queue_item("sess-1", &a.item_id, None, Some("moveDown"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            moved_down
+                .iter()
+                .map(|i| i.item_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![c.item_id.as_str(), b.item_id.as_str(), a.item_id.as_str()]
+        );
+
+        let popped = store
+            .pop_next_session_queue_item("sess-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(popped.item_id, c.item_id);
+        assert!(
+            store
+                .delete_session_queue_item("sess-1", &b.item_id)
+                .unwrap()
+        );
+        let rem = store.list_session_queue("sess-1").unwrap();
+        assert_eq!(rem.len(), 1);
+        assert_eq!(rem[0].item_id, a.item_id);
+        assert_eq!(rem[0].position, 0);
     }
 }

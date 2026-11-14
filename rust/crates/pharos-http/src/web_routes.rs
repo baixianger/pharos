@@ -10,7 +10,8 @@
 
 use crate::error::{ApiError, ApiResult};
 use crate::services::{
-    MemberSettingsPatch, MemberSettingsView, StoreError, ThreadBinding, normalize_thread_member_ids,
+    EnqueueSessionPromptRequest, MemberSettingsPatch, MemberSettingsView,
+    PatchSessionQueueItemRequest, StoreError, ThreadBinding, normalize_thread_member_ids,
 };
 use crate::state::AppState;
 use axum::Json;
@@ -693,6 +694,58 @@ pub async fn send_session_message(
             .map_err(ApiError::from_capability_error)?
     };
     Ok(Json(json!(turn)))
+}
+
+// --- durable session follow-up queue (G6) -----------------------------------
+
+pub async fn list_session_queue(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let response = state
+        .sessions
+        .list_session_queue(&session_id)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
+}
+
+pub async fn enqueue_session_prompt(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<EnqueueSessionPromptRequest>,
+) -> ApiResult<Json<Value>> {
+    let response = state
+        .sessions
+        .enqueue_session_prompt(&session_id, body)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
+}
+
+pub async fn update_session_queue_item(
+    State(state): State<AppState>,
+    Path((session_id, item_id)): Path<(String, String)>,
+    Json(body): Json<PatchSessionQueueItemRequest>,
+) -> ApiResult<Json<Value>> {
+    let response = state
+        .sessions
+        .update_session_queue_item(&session_id, &item_id, body)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
+}
+
+pub async fn delete_session_queue_item(
+    State(state): State<AppState>,
+    Path((session_id, item_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let response = state
+        .sessions
+        .delete_session_queue_item(&session_id, &item_id)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
 }
 
 #[cfg(test)]

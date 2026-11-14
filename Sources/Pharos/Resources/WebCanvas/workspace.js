@@ -35,6 +35,7 @@
   let branchNameInput = null;
   let permissionPresetSelect = null;
   let newThreadTitleInput = null;
+  let gitCommitMessage = "";
 
   function refreshThreadBindingButton() {
     const button = $('[data-action=bindThreadSession]');
@@ -711,6 +712,65 @@
         lifecycle.append(button);
       }
       content.append(lifecycle);
+      const git = state.sessionGitStatus;
+      if (git?.isGitRepo) {
+        const gitGroup = el("div", "gb-settings-group");
+        const syncSuffix = [git.ahead ? `↑${git.ahead}` : "", git.behind ? `↓${git.behind}` : ""].filter(Boolean).join(" ");
+        gitGroup.append(settingsRow("Branch", (git.branch || "detached") + (syncSuffix ? " · " + syncSuffix : "")));
+        const dirtyCount = (git.stagedCount || 0) + (git.modifiedCount || 0) + (git.untrackedCount || 0);
+        gitGroup.append(settingsRow("Changes", git.dirty ? `${dirtyCount} dirty` : "Clean"));
+        const commitInput = el("input", "gb-select gb-git-commit-input");
+        commitInput.type = "text";
+        commitInput.placeholder = "Commit message…";
+        commitInput.value = gitCommitMessage;
+        commitInput.dataset.action = "gitCommitMessage";
+        commitInput.setAttribute("aria-label", "Commit message");
+        const gitActions = el("div", "gb-git-actions");
+        const commitBtn = el("button", "gb-button", "Commit");
+        commitBtn.type = "button";
+        commitBtn.dataset.action = "commitSessionGit";
+        commitBtn.disabled = !git.dirty || !gitCommitMessage.trim();
+        const pushBtn = el("button", "gb-button", "Push");
+        pushBtn.type = "button";
+        pushBtn.dataset.action = "pushSessionGit";
+        const prBtn = el("button", "gb-button", "Create PR");
+        prBtn.type = "button";
+        prBtn.dataset.action = "createSessionPr";
+        gitActions.append(commitBtn, pushBtn, prBtn);
+        if (git.isLinkedWorktree) {
+          const cleanBtn = el("button", "gb-button", "Clean Worktree");
+          cleanBtn.type = "button";
+          cleanBtn.dataset.action = "deleteSessionWorktree";
+          cleanBtn.disabled = !!git.dirty;
+          if (git.dirty) cleanBtn.title = "Commit or discard changes before cleaning worktree";
+          gitActions.append(cleanBtn);
+        }
+        gitGroup.append(commitInput, gitActions);
+        const res = state.sessionGitResult;
+        if (res) {
+          const notice = el("div", "gb-git-result");
+          if (res.kind === "commit") {
+            notice.textContent = `Committed ${res.commitSha || ""} on ${res.branch || ""}`.trim();
+          } else if (res.kind === "push") {
+            notice.textContent = `Pushed ${res.branch || ""} to ${res.remote || "origin"}`.trim();
+          } else if (res.kind === "pr") {
+            const href = res.url || res.compareUrl;
+            if (href) {
+              const link = el("a", "", res.created ? "Open PR" : "Open Compare URL");
+              link.href = href;
+              link.target = "_blank";
+              link.rel = "noopener noreferrer";
+              notice.append(link);
+            } else {
+              notice.textContent = res.detail || "PR ready";
+            }
+          } else if (res.kind === "worktree") {
+            notice.textContent = `Removed worktree ${res.removedPath || ""}`.trim();
+          }
+          if (notice.childElementCount || notice.textContent) gitGroup.append(notice);
+        }
+        content.append(el("div", "gb-settings-label", "Git & Worktree"), gitGroup);
+      }
     }
   }
 
@@ -813,6 +873,9 @@
     const items = queuedFor(id);
     if (!items.length) return;
     const item = items.shift();
+    if (item?.id && Array.isArray(state.sessionQueue) && state.sessionQueue.some(q => (q.id || q.itemId) === item.id)) {
+      command("deleteSessionQueueItem", { id, itemId: item.id });
+    }
     renderSessionQueue();
     dispatchSessionSend(id, item.text, item.files ?? [], false);
   }
@@ -823,14 +886,27 @@
     const items = queuedFor(id);
     const index = items.findIndex(item => item.id === detail.id);
     if (index === -1) return;
-    if (detail.action === "remove") items.splice(index, 1);
-    else if (detail.action === "edit") {
+    const serverBacked = Array.isArray(state.sessionQueue) && state.sessionQueue.some(q => (q.id || q.itemId) === detail.id);
+    if (detail.action === "remove") {
+      items.splice(index, 1);
+      if (serverBacked) command("deleteSessionQueueItem", { id, itemId: detail.id });
+    } else if (detail.action === "moveUp") {
+      if (index === 0) return;
+      [items[index - 1], items[index]] = [items[index], items[index - 1]];
+      if (serverBacked) command("updateSessionQueueItem", { id, itemId: detail.id, action: "moveUp" });
+    } else if (detail.action === "moveDown") {
+      if (index >= items.length - 1) return;
+      [items[index], items[index + 1]] = [items[index + 1], items[index]];
+      if (serverBacked) command("updateSessionQueueItem", { id, itemId: detail.id, action: "moveDown" });
+    } else if (detail.action === "edit") {
       const text = String(detail.text ?? "").trim();
       if (!text) return;
       items[index] = { ...items[index], text };
+      if (serverBacked) command("updateSessionQueueItem", { id, itemId: detail.id, text });
     } else if (detail.action === "steer") {
       if (state.activity !== "working") return;
       const item = items.splice(index, 1)[0];
+      if (serverBacked) command("deleteSessionQueueItem", { id, itemId: detail.id });
       dispatchSessionSend(id, item.text, item.files ?? [], true);
     }
     renderSessionQueue();
@@ -1257,13 +1333,22 @@
       if (reset || changed("activity")) renderer.setRunning(state.activity === "working");
       if (reset || changed("commandResult")) renderer.setCommandResult(state.commandResult);
       if (reset || changed("error")) renderer.setError(state.error);
-      if (reset || changed("activity") || changed("approval")) renderSessionQueue();
+      if (reset && changed("selection")) gitCommitMessage = "";
+      if (Array.isArray(state.sessionQueue) && state.selection) {
+        const existing = sessionQueues.get(state.selection) ?? [];
+        sessionQueues.set(state.selection, state.sessionQueue.map(item => {
+          const id = item.id || item.itemId;
+          const match = existing.find(entry => entry.id === id);
+          return { id, text: item.text, files: match?.files ?? [] };
+        }));
+      }
+      if (reset || changed("activity") || changed("approval") || changed("sessionQueue")) renderSessionQueue();
       const becameIdle = previous?.activity === "working" && state.activity !== "working";
       const approvalCleared = previous?.approval && !state.approval && state.activity !== "working";
       if (becameIdle || approvalCleared) queueMicrotask(() => flushQueue(state.selection));
     }
     applyIdentity();
-    if (!app.classList.contains("gb-no-details") && (reset || changed("detail") || changed("turns") || changed("tools") || changed("messages") || changed("members") || changed("attachments") || changed("capabilities") || changed("canBindThreadSession") || changed("threadBindingInFlight") || changed("threadBindingCandidates"))) renderDetails();
+    if (!app.classList.contains("gb-no-details") && (reset || changed("detail") || changed("turns") || changed("tools") || changed("messages") || changed("members") || changed("attachments") || changed("capabilities") || changed("sessionGitStatus") || changed("sessionGitResult") || changed("canBindThreadSession") || changed("threadBindingInFlight") || changed("threadBindingCandidates"))) renderDetails();
     if (!$(".gb-avatar-editor").hidden && (changed("identity") || changed("theme"))) {
       renderEditor();
       if (changed("identity")) avatarMounts.get($(".gb-profile .gb-avatar"))?.mount.spin();
@@ -1436,6 +1521,12 @@
       case "stop":
       case "revive":
       case "dismissError": command(action, { id: state.selection, tab: state.tab }); break;
+      case "commitSessionGit":
+        if (gitCommitMessage.trim()) command("commitSessionGit", { id: state.selection, message: gitCommitMessage.trim(), stageAll: true });
+        break;
+      case "pushSessionGit":
+      case "createSessionPr":
+      case "deleteSessionWorktree": command(action, { id: state.selection }); break;
       case "settings": command(action); break;
     }
   });
@@ -1466,6 +1557,11 @@
   });
   root.addEventListener("input", event => {
     if (event.target.dataset.action === "threadBindingNickname") { threadBindingDraft.nickname = event.target.value; refreshThreadBindingButton(); }
+    if (event.target.dataset.action === "gitCommitMessage") {
+      gitCommitMessage = event.target.value;
+      const commitBtn = $("[data-action=commitSessionGit]");
+      if (commitBtn) commitBtn.disabled = !state?.sessionGitStatus?.dirty || !gitCommitMessage.trim();
+    }
   });
   search.addEventListener("input", renderSidebar);
   overflow.addEventListener("pointerenter", () => clearTimeout(overflowTimer));
@@ -1531,6 +1627,9 @@
     if (state.selection !== id || state.tab !== tab) { pendingSubmissions.delete(id); return; }
     if (queueInstead) {
       queuedFor(id).push({ id: crypto.randomUUID(), text, files: encodedFiles });
+      if (!encodedFiles.length && text && Array.isArray(state.sessionQueue)) {
+        command("enqueueSessionPrompt", { id, text });
+      }
       input.value = "";
       drafts.set("sessions:" + id, "");
       if (files.length) attachmentDrafts.set(id, []);

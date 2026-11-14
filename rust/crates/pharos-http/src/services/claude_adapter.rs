@@ -42,6 +42,16 @@ fn local_id(prefix: &str) -> String {
     format!("{prefix}-{id}")
 }
 
+fn claude_permission_mode(mode: Option<&str>) -> &'static str {
+    match mode
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("yolo" | "full-access" | "bypass" | "bypasspermissions") => "bypassPermissions",
+        _ => "default",
+    }
+}
+
 struct Shared {
     /// `control_request` frames awaiting a human answer.
     native_requests: VecDeque<Value>,
@@ -49,6 +59,8 @@ struct Shared {
     results: VecDeque<Value>,
     /// Assistant text accumulated for the current prompt.
     assistant_text: String,
+    /// Latest Claude CLI `session_id` captured from init/system/reset/result frames.
+    native_session_id: Option<String>,
     child_error: Option<String>,
     reader_done: bool,
 }
@@ -63,7 +75,12 @@ struct ClaudeProcess {
 }
 
 impl ClaudeProcess {
-    fn spawn(executable: &Path, cwd: Option<&Path>) -> Result<Self, AdapterError> {
+    fn spawn(
+        executable: &Path,
+        cwd: Option<&Path>,
+        permission_mode: &str,
+        resume_session_id: Option<&str>,
+    ) -> Result<Self, AdapterError> {
         if let Some(dir) = cwd
             && !dir.is_dir()
         {
@@ -83,7 +100,10 @@ impl ClaudeProcess {
             .arg("--output-format")
             .arg("stream-json")
             .arg("--permission-mode")
-            .arg("default");
+            .arg(permission_mode);
+        if let Some(resume) = resume_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            command.arg("--resume").arg(resume);
+        }
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
@@ -110,6 +130,10 @@ impl ClaudeProcess {
             native_requests: VecDeque::new(),
             results: VecDeque::new(),
             assistant_text: String::new(),
+            native_session_id: resume_session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             child_error: None,
             reader_done: false,
         }));
@@ -274,7 +298,24 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
     let Ok(mut state) = shared.lock() else {
         return;
     };
-    match message.get("type").and_then(Value::as_str).unwrap_or("") {
+    let msg_type = message.get("type").and_then(Value::as_str).unwrap_or("");
+    if let Some(captured) = message
+        .get("new_session_id")
+        .or_else(|| message.get("session_id"))
+        .or_else(|| message.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        state.native_session_id = Some(captured.to_owned());
+    }
+    match msg_type {
+        "system" | "conversation_reset" => {
+            if msg_type == "conversation_reset" {
+                state.assistant_text.clear();
+            }
+            cv.notify_all();
+        }
         "control_request" => {
             let subtype = message
                 .pointer("/request/subtype")
@@ -342,7 +383,10 @@ pub struct ClaudeCliAdapter {
     executable: PathBuf,
     process: Option<ClaudeProcess>,
     current_cwd: Option<PathBuf>,
+    current_permission_mode: String,
+    current_resume_id: Option<String>,
     sessions: HashMap<String, String>,
+    native_sessions: HashMap<String, String>,
     active: HashMap<String, String>,
     history: HashMap<String, Vec<TurnOutcome>>,
 }
@@ -354,12 +398,16 @@ impl ClaudeCliAdapter {
     }
 
     pub fn connect_executable(executable: &Path) -> Result<Self, AdapterError> {
-        let process = ClaudeProcess::spawn(executable, None)?;
+        let permission_mode = "default".to_string();
+        let process = ClaudeProcess::spawn(executable, None, &permission_mode, None)?;
         Ok(Self {
             executable: executable.to_path_buf(),
             process: Some(process),
             current_cwd: None,
+            current_permission_mode: permission_mode,
+            current_resume_id: None,
             sessions: HashMap::new(),
+            native_sessions: HashMap::new(),
             active: HashMap::new(),
             history: HashMap::new(),
         })
@@ -380,6 +428,76 @@ impl ClaudeCliAdapter {
             .get(session_id)
             .cloned()
             .ok_or_else(|| AdapterError::new(format!("unknown session: {session_id}")))
+    }
+
+    fn sync_native_id(&mut self, session_id: &str) {
+        if let Some(process) = &self.process
+            && let Ok(state) = process.shared.lock()
+            && let Some(id) = state.native_session_id.as_ref()
+        {
+            self.native_sessions
+                .insert(session_id.to_owned(), id.clone());
+        }
+    }
+
+    fn start_session_internal(
+        &mut self,
+        request: StartSessionRequest,
+        resume_session_id: Option<&str>,
+    ) -> Result<StartedSession, AdapterError> {
+        let requested_dir = request.workspace_path.trim();
+        let dir_path = if requested_dir.is_empty() {
+            None
+        } else {
+            let dir = PathBuf::from(requested_dir);
+            if !dir.is_dir() {
+                return Err(AdapterError::new(format!(
+                    "claude session directory does not exist: {}",
+                    dir.display()
+                )));
+            }
+            Some(dir)
+        };
+        let requested_mode = claude_permission_mode(request.mode.as_deref()).to_owned();
+        let resume_opt = resume_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let needs_respawn = self.process.is_none()
+            || (dir_path.is_some() && self.current_cwd.as_ref() != dir_path.as_ref())
+            || self.current_permission_mode != requested_mode
+            || self.current_resume_id != resume_opt;
+
+        if needs_respawn {
+            if let Some(mut old) = self.process.take() {
+                old.close();
+            }
+            let target_cwd = dir_path.clone().or_else(|| self.current_cwd.clone());
+            self.process = Some(ClaudeProcess::spawn(
+                &self.executable,
+                target_cwd.as_deref(),
+                &requested_mode,
+                resume_opt.as_deref(),
+            )?);
+            self.current_cwd = target_cwd;
+            self.current_permission_mode = requested_mode;
+            self.current_resume_id = resume_opt.clone();
+        }
+
+        // The CLI keeps one conversation per process; keep a stable Pharos-side
+        // logical key while updating `native_sessions` when Claude emits a real id.
+        let vendor = local_id("claude");
+        self.sessions.insert(vendor.clone(), vendor.clone());
+        if let Some(ref resume_id) = resume_opt {
+            self.native_sessions
+                .insert(vendor.clone(), resume_id.clone());
+        }
+        self.history.entry(vendor.clone()).or_default();
+        Ok(StartedSession {
+            session_id: vendor.clone(),
+            vendor_thread_id: resume_opt.unwrap_or(vendor),
+        })
     }
 }
 
@@ -405,32 +523,30 @@ impl SessionAdapter for ClaudeCliAdapter {
         &mut self,
         request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError> {
-        let requested_dir = request.workspace_path.trim();
-        if !requested_dir.is_empty() {
-            let dir = PathBuf::from(requested_dir);
-            if !dir.is_dir() {
-                return Err(AdapterError::new(format!(
-                    "claude session directory does not exist: {}",
-                    dir.display()
-                )));
-            }
-            if self.current_cwd.as_ref() != Some(&dir) {
-                if let Some(mut old) = self.process.take() {
-                    old.close();
-                }
-                self.process = Some(ClaudeProcess::spawn(&self.executable, Some(&dir))?);
-                self.current_cwd = Some(dir);
-            }
+        self.start_session_internal(request, None)
+    }
+
+    fn supports_resume(&self) -> bool {
+        true
+    }
+
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        self.start_session_internal(request, Some(vendor_session_id))
+    }
+
+    fn native_session_id(&self, session_id: &str) -> Option<String> {
+        if self.sessions.contains_key(session_id)
+            && let Some(process) = &self.process
+            && let Ok(state) = process.shared.lock()
+            && let Some(id) = state.native_session_id.as_ref()
+        {
+            return Some(id.clone());
         }
-        // The CLI keeps one conversation per process; the vendor id is this
-        // session's stable Pharos-side key (no invented CLI session id).
-        let vendor = local_id("claude");
-        self.sessions.insert(vendor.clone(), vendor.clone());
-        self.history.entry(vendor.clone()).or_default();
-        Ok(StartedSession {
-            session_id: vendor.clone(),
-            vendor_thread_id: vendor,
-        })
+        self.native_sessions.get(session_id).cloned()
     }
 
     fn send_prompt(
@@ -525,6 +641,7 @@ impl SessionAdapter for ClaudeCliAdapter {
             parts: Vec::new(),
         };
         self.active.remove(session_id);
+        self.sync_native_id(session_id);
         self.history
             .entry(session_id.to_owned())
             .or_default()
@@ -575,6 +692,7 @@ impl SessionAdapter for ClaudeCliAdapter {
             process.close();
         }
         self.sessions.clear();
+        self.native_sessions.clear();
         self.active.clear();
         self.history.clear();
     }
@@ -745,5 +863,78 @@ mod tests {
         let expected = std::fs::canonicalize(&workspace).unwrap();
         let actual = std::fs::canonicalize(observed.trim()).unwrap();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn yolo_mode_passes_bypass_permissions_and_tracks_clear_session_id_drift() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let argv_log = dir.path().join("claude-argv.txt");
+        let shim = dir.path().join("fake-claude-yolo.sh");
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\n' \"$*\" >> \"{}\"\n\
+             while IFS= read -r line; do\n\
+               echo '{{\"type\":\"system\",\"session_id\":\"claude-real-1\"}}'\n\
+               echo '{{\"type\":\"conversation_reset\",\"new_session_id\":\"claude-real-2\"}}'\n\
+               echo '{{\"type\":\"assistant\",\"session_id\":\"claude-real-2\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}]}}}}'\n\
+               echo '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"claude-real-2\"}}'\n\
+             done\n",
+            argv_log.display()
+        );
+        std::fs::write(&shim, script).unwrap();
+        let mut perms = std::fs::metadata(&shim).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&shim, perms).unwrap();
+
+        let mut adapter = ClaudeCliAdapter::connect_executable(&shim).unwrap();
+        let started = adapter
+            .start_session(StartSessionRequest {
+                workspace_path: workspace.display().to_string(),
+                mode: Some("yolo".into()),
+                model: None,
+            })
+            .unwrap();
+        let turn = adapter
+            .send_prompt(&started.session_id, "/clear", PromptMode::Queue)
+            .unwrap();
+        let outcome = adapter
+            .wait_turn(&started.session_id, &turn.turn_id, Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(outcome.status, TurnStatus::Completed);
+        assert_eq!(outcome.assistant_text, "done");
+        assert_eq!(
+            adapter.native_session_id(&started.session_id).as_deref(),
+            Some("claude-real-2")
+        );
+        let argv_dump = std::fs::read_to_string(&argv_log).unwrap();
+        assert!(argv_dump.contains("--permission-mode bypassPermissions"));
+
+        let resumed = adapter
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: workspace.display().to_string(),
+                    mode: Some("yolo".into()),
+                    model: None,
+                },
+                "claude-real-2",
+            )
+            .unwrap();
+        assert_eq!(resumed.vendor_thread_id, "claude-real-2");
+        let mut argv_dump = String::new();
+        for _ in 0..20 {
+            argv_dump = std::fs::read_to_string(&argv_log).unwrap_or_default();
+            if argv_dump.contains("--resume claude-real-2") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            argv_dump.contains("--resume claude-real-2"),
+            "unexpected argv log: {argv_dump}"
+        );
     }
 }

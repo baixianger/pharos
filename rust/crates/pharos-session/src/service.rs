@@ -23,7 +23,9 @@ use crate::events::{
     EventSink, emit_progress, emit_session_archived, emit_session_deleted, emit_session_unarchived,
     emit_session_updated, emit_turn_completed, emit_turn_started,
 };
-use crate::lifecycle_store::{IdempotencyMatch, LifecycleStore, rfc3339_now};
+use crate::lifecycle_store::{
+    IdempotencyMatch, LifecycleStore, SessionMetadataRecord, rfc3339_now,
+};
 
 /// Three-way archive filter for `list_sessions_filtered`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -152,6 +154,7 @@ struct SessionRecord {
     summary: SessionSummary,
     #[allow(dead_code)]
     vendor_thread_id: String,
+    adapter_session_id: String,
     turns: Vec<CanonicalTurn>,
 }
 
@@ -195,6 +198,232 @@ impl AdapterSessionService {
 
     pub fn set_lifecycle_store(&mut self, store: Arc<LifecycleStore>) {
         self.lifecycle = store;
+    }
+
+    pub fn lifecycle_store(&self) -> &Arc<LifecycleStore> {
+        &self.lifecycle
+    }
+
+    pub fn supports_resume(&self) -> bool {
+        match self.adapter.lock() {
+            Ok(adapter) => adapter.supports_resume(),
+            Err(_) => false,
+        }
+    }
+
+    fn resolve_adapter_session_id(&self, session_id: &str) -> String {
+        self.sessions
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .get(session_id)
+                    .map(|rec| rec.adapter_session_id.clone())
+            })
+            .unwrap_or_else(|| session_id.to_owned())
+    }
+
+    /// Re-attach to a stopped or persisted/discovered session on the configured adapter.
+    pub fn revive_existing_session(
+        &self,
+        session_id: &str,
+        mode_override: Option<&str>,
+    ) -> Result<SessionSummary, SessionError> {
+        if self.lifecycle.is_deleted(session_id)? {
+            return Err(SessionError::new(format!(
+                "session not found: {session_id}"
+            )));
+        }
+
+        let existing = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            guard.get(session_id).map(|rec| {
+                (
+                    rec.summary.clone(),
+                    rec.vendor_thread_id.clone(),
+                    rec.adapter_session_id.clone(),
+                )
+            })
+        };
+
+        if let Some((ref summary, _, _)) = existing
+            && summary.status != SessionActivityStatus::Stopped
+        {
+            if !self.supports_resume() {
+                return Err(SessionError::UnsupportedOperation {
+                    operation: "revive".into(),
+                    message: format!(
+                        "the {} session adapter does not support reviving sessions",
+                        self.agent_type
+                    ),
+                });
+            }
+            return Ok(summary.clone());
+        }
+
+        let (workspace_path, native_id, title, mode, model, agent_match) =
+            if let Some((summary, vendor_id, _)) = existing.clone() {
+                let stored = self.lifecycle.get_session_metadata(session_id)?;
+                (
+                    summary.workspace_path,
+                    summary.native_id.or(Some(vendor_id)),
+                    summary.title,
+                    mode_override
+                        .map(str::to_owned)
+                        .or_else(|| stored.as_ref().and_then(|m| m.mode.clone())),
+                    stored.and_then(|m| m.model),
+                    true,
+                )
+            } else if let Some(meta) = self.lifecycle.get_session_metadata(session_id)? {
+                let compatible = normalize_agent_label(&meta.agent_type)
+                    == normalize_agent_label(&self.agent_type);
+                (
+                    meta.workspace_path,
+                    meta.native_id.or_else(|| Some(session_id.to_owned())),
+                    meta.title,
+                    mode_override.map(str::to_owned).or(meta.mode),
+                    meta.model,
+                    compatible,
+                )
+            } else if let Some(disc) = self
+                .lifecycle
+                .list_discovered_sessions(None)?
+                .into_iter()
+                .find(|rec| {
+                    rec.native_id == session_id
+                        || format!(
+                            "discovered:{}:{}:{}",
+                            rec.agent, rec.machine_id, rec.native_id
+                        ) == session_id
+                })
+            {
+                let compatible =
+                    normalize_agent_label(&disc.agent) == normalize_agent_label(&self.agent_type);
+                (
+                    disc.cwd,
+                    Some(disc.native_id),
+                    disc.title,
+                    mode_override.map(str::to_owned),
+                    disc.model,
+                    compatible,
+                )
+            } else {
+                return Err(SessionError::new(format!(
+                    "session not found: {session_id}"
+                )));
+            };
+
+        if !self.supports_resume() {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "revive".into(),
+                message: format!(
+                    "the {} session adapter does not support reviving sessions",
+                    self.agent_type
+                ),
+            });
+        }
+        if !agent_match {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "revive".into(),
+                message: format!(
+                    "session {session_id} cannot be resumed by the configured `{}` adapter",
+                    self.agent_type
+                ),
+            });
+        }
+
+        let resume_target = native_id.clone().unwrap_or_else(|| session_id.to_owned());
+        let started = {
+            let mut adapter = self
+                .adapter
+                .lock()
+                .map_err(|_| SessionError::new("adapter lock"))?;
+            adapter
+                .resume_session(
+                    StartSessionRequest {
+                        workspace_path: workspace_path.clone(),
+                        model: model.clone(),
+                        mode: mode.clone(),
+                    },
+                    &resume_target,
+                )
+                .map_err(|e| SessionError::Adapter(e.to_string()))?
+        };
+
+        let now = rfc3339_now();
+        let ts_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+        let final_native_id = native_id.or(Some(started.vendor_thread_id.clone()));
+
+        let summary = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            if let Some(rec) = sessions.get_mut(session_id) {
+                rec.adapter_session_id = started.session_id.clone();
+                rec.vendor_thread_id = started.vendor_thread_id.clone();
+                rec.summary.status = SessionActivityStatus::Idle;
+                rec.summary.updated_at = now;
+                if let Some(ref nid) = final_native_id {
+                    rec.summary.native_id = Some(nid.clone());
+                }
+                rec.summary.clone()
+            } else {
+                let summary = SessionSummary {
+                    session_id: session_id.to_owned(),
+                    machine_id: self.machine_id.clone(),
+                    agent_type: self.agent_type.clone(),
+                    workspace_path: workspace_path.clone(),
+                    title: if title.trim().is_empty() {
+                        format!("{} session", self.agent_type)
+                    } else {
+                        title.clone()
+                    },
+                    status: SessionActivityStatus::Idle,
+                    latest_message_preview: None,
+                    updated_at: now,
+                    avatar_seed: session_id.to_owned(),
+                    archived: false,
+                    archived_at: None,
+                    inventory_stale: None,
+                    connection_route: Some("local".into()),
+                    provenance: None,
+                    native_id: final_native_id.clone(),
+                    resume_command: None,
+                };
+                sessions.insert(
+                    session_id.to_owned(),
+                    SessionRecord {
+                        summary: summary.clone(),
+                        vendor_thread_id: started.vendor_thread_id.clone(),
+                        adapter_session_id: started.session_id.clone(),
+                        turns: Vec::new(),
+                    },
+                );
+                summary
+            }
+        };
+
+        let _ = self
+            .lifecycle
+            .upsert_session_metadata(&SessionMetadataRecord {
+                session_id: session_id.to_owned(),
+                host_id: self.machine_id.clone(),
+                agent_type: self.agent_type.clone(),
+                workspace_path,
+                native_id: final_native_id,
+                mode,
+                model,
+                title,
+                created_at_ms: ts_ms,
+                updated_at_ms: ts_ms,
+            });
+
+        emit_session_updated(self.events.as_ref(), summary.clone());
+        Ok(summary)
     }
 
     fn hydrate_summary(
@@ -267,7 +496,8 @@ impl AdapterSessionService {
     /// polling granularity (never a fabricated terminal state).
     fn wait_turn_yielding(
         &self,
-        session_id: &str,
+        public_session_id: &str,
+        adapter_session_id: &str,
         turn_id: &str,
         user_text: &str,
     ) -> Result<pharos_codex_adapter::TurnOutcome, SessionError> {
@@ -279,7 +509,7 @@ impl AdapterSessionService {
                 .lock()
                 .map_err(|_| SessionError::new("sessions lock"))?;
             sessions
-                .get(session_id)
+                .get(public_session_id)
                 .map(|r| r.turns.len() as u32 + 1)
                 .unwrap_or(1)
         };
@@ -295,13 +525,13 @@ impl AdapterSessionService {
                     .adapter
                     .lock()
                     .map_err(|_| SessionError::new("adapter lock"))?;
-                let result = adapter.wait_turn(session_id, turn_id, SLICE);
+                let result = adapter.wait_turn(adapter_session_id, turn_id, SLICE);
                 let timed_out = match &result {
                     Ok(_) => false,
                     Err(error) => adapter_wait_timed_out(error),
                 };
                 let peeked = if timed_out {
-                    adapter.peek_turn(session_id)
+                    adapter.peek_turn(adapter_session_id)
                 } else {
                     None
                 };
@@ -319,7 +549,7 @@ impl AdapterSessionService {
                     self.events.emit(ClientEvent::TurnUpdated {
                         turn: CanonicalTurn {
                             turn_id: turn_id.to_owned(),
-                            session_id: session_id.to_owned(),
+                            session_id: public_session_id.to_owned(),
                             turn_number,
                             status: TurnStatus::InProgress,
                             created_at: created_at.clone(),
@@ -360,12 +590,13 @@ impl AdapterSessionService {
     /// Never fakes success: an adapter without a mid-session mode channel
     /// returns its explicit error as [`SessionError::Adapter`].
     pub fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), SessionError> {
+        let adapter_sid = self.resolve_adapter_session_id(session_id);
         let mut adapter = self
             .adapter
             .lock()
             .map_err(|_| SessionError::new("adapter lock"))?;
         adapter
-            .set_mode(session_id, mode)
+            .set_mode(&adapter_sid, mode)
             .map_err(|error| SessionError::Adapter(error.to_string()))
     }
 
@@ -378,6 +609,19 @@ impl AdapterSessionService {
             .lock()
             .map_err(|_| SessionError::new("adapter lock"))?;
         Ok(adapter.take_surface_ingest())
+    }
+}
+
+fn normalize_agent_label(raw: &str) -> &str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => "claude",
+        "cursor" | "cursor-acp" | "cursor-cli" => "cursor",
+        "agy" | "antigravity" => "agy",
+        "opencode" => "opencode",
+        "codex" => "codex",
+        "dsh" => "dsh",
+        other if other.starts_with("cursor") => "cursor",
+        _ => raw.trim(),
     }
 }
 
@@ -467,27 +711,35 @@ impl SessionService for AdapterSessionService {
         workspace_path: &str,
         mode: Option<&str>,
     ) -> Result<SessionSummary, SessionError> {
-        let mut adapter = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
-        let started = adapter
-            .start_session(StartSessionRequest {
-                workspace_path: workspace_path.to_owned(),
-                model: None,
-                mode: mode.map(str::to_owned),
-            })
-            .map_err(|e| SessionError::Adapter(e.to_string()))?;
+        let (started, adapter_native_id) = {
+            let mut adapter = self
+                .adapter
+                .lock()
+                .map_err(|_| SessionError::new("adapter lock"))?;
+            let started = adapter
+                .start_session(StartSessionRequest {
+                    workspace_path: workspace_path.to_owned(),
+                    model: None,
+                    mode: mode.map(str::to_owned),
+                })
+                .map_err(|e| SessionError::Adapter(e.to_string()))?;
+            let native_id = adapter
+                .native_session_id(&started.session_id)
+                .or_else(|| Some(started.vendor_thread_id.clone()));
+            (started, native_id)
+        };
         self.lifecycle.clear_tombstone(&started.session_id)?;
         let now = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+        let ts_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+        let title = format!("{} session", self.agent_type);
         let summary = SessionSummary {
             session_id: started.session_id.clone(),
             machine_id: self.machine_id.clone(),
             agent_type: self.agent_type.clone(),
             workspace_path: workspace_path.to_owned(),
-            title: format!("{} session", self.agent_type),
+            title: title.clone(),
             status: SessionActivityStatus::Idle,
             latest_message_preview: None,
             updated_at: now,
@@ -497,7 +749,7 @@ impl SessionService for AdapterSessionService {
             inventory_stale: None,
             connection_route: Some("local".into()),
             provenance: None,
-            native_id: None,
+            native_id: adapter_native_id.clone(),
             resume_command: None,
         };
         {
@@ -510,10 +762,25 @@ impl SessionService for AdapterSessionService {
                 SessionRecord {
                     summary: summary.clone(),
                     vendor_thread_id: started.vendor_thread_id,
+                    adapter_session_id: started.session_id.clone(),
                     turns: Vec::new(),
                 },
             );
         }
+        let _ = self
+            .lifecycle
+            .upsert_session_metadata(&SessionMetadataRecord {
+                session_id: summary.session_id.clone(),
+                host_id: self.machine_id.clone(),
+                agent_type: self.agent_type.clone(),
+                workspace_path: workspace_path.to_owned(),
+                native_id: adapter_native_id,
+                mode: mode.map(str::to_owned),
+                model: None,
+                title,
+                created_at_ms: ts_ms,
+                updated_at_ms: ts_ms,
+            });
         emit_session_updated(self.events.as_ref(), summary.clone());
         Ok(summary)
     }
@@ -523,6 +790,21 @@ impl SessionService for AdapterSessionService {
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, SessionError> {
+        let needs_wake = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            match guard.get(session_id) {
+                None => true,
+                Some(rec) => rec.summary.status == SessionActivityStatus::Stopped,
+            }
+        };
+        if needs_wake && self.supports_resume() {
+            let _ = self.revive_existing_session(session_id, None)?;
+        }
+
+        let adapter_sid = self.resolve_adapter_session_id(session_id);
         // Do not hold the adapter lock across the whole turn: a provider can
         // ask a question mid-turn, and the web layer must be able to poll that
         // frame and deliver the human's answer while the turn is still open.
@@ -532,7 +814,7 @@ impl SessionService for AdapterSessionService {
                 .lock()
                 .map_err(|_| SessionError::new("adapter lock"))?;
             adapter
-                .send_prompt(session_id, &request.text, PromptMode::Queue)
+                .send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
                 .map_err(|e| SessionError::Adapter(e.to_string()))?
         };
         let now = OffsetDateTime::now_utc()
@@ -564,7 +846,8 @@ impl SessionService for AdapterSessionService {
         };
         emit_turn_started(self.events.as_ref(), turn.clone());
 
-        let outcome = self.wait_turn_yielding(session_id, &started.turn_id, &request.text)?;
+        let outcome =
+            self.wait_turn_yielding(session_id, &adapter_sid, &started.turn_id, &request.text)?;
         turn.status = map_turn_status(outcome.status);
         // Hard rule: interrupt/failed never reported as Completed.
         if matches!(
@@ -588,6 +871,11 @@ impl SessionService for AdapterSessionService {
         if !outcome.assistant_text.trim().is_empty() {
             turn.assistant_text = vec![outcome.assistant_text];
         }
+        let observed_native = self
+            .adapter
+            .lock()
+            .ok()
+            .and_then(|adapter| adapter.native_session_id(&adapter_sid));
         {
             let mut sessions = self
                 .sessions
@@ -603,6 +891,13 @@ impl SessionService for AdapterSessionService {
                     TurnStatus::Failed | TurnStatus::Cancelled => SessionActivityStatus::Stopped,
                 };
                 rec.summary.updated_at = turn.completed_at.clone().unwrap_or(now);
+                if let Some(ref native_id) = observed_native {
+                    rec.summary.native_id = Some(native_id.clone());
+                    rec.vendor_thread_id = native_id.clone();
+                    let _ = self
+                        .lifecycle
+                        .update_session_native_id(session_id, native_id);
+                }
                 if let Some(preview) = turn.assistant_text.first() {
                     rec.summary.latest_message_preview = Some(preview.clone());
                 }
@@ -614,12 +909,13 @@ impl SessionService for AdapterSessionService {
     }
 
     fn steer(&self, session_id: &str, request: SteerSessionRequest) -> Result<(), SessionError> {
+        let adapter_sid = self.resolve_adapter_session_id(session_id);
         let mut adapter = self
             .adapter
             .lock()
             .map_err(|_| SessionError::new("adapter lock"))?;
         adapter
-            .send_prompt(session_id, &request.text, PromptMode::Steer)
+            .send_prompt(&adapter_sid, &request.text, PromptMode::Steer)
             .map_err(|e| SessionError::Adapter(e.to_string()))?;
         Ok(())
     }
@@ -1806,5 +2102,169 @@ mod tests {
             )
             .unwrap_err();
         assert!(arch_deleted.to_string().contains("session not found"));
+    }
+
+    struct ResumableFakeAdapter {
+        resumed: Arc<std::sync::Mutex<Vec<String>>>,
+        rotated_native: Arc<std::sync::Mutex<Option<String>>>,
+    }
+
+    impl SessionAdapter for ResumableFakeAdapter {
+        fn kind(&self) -> pharos_protocol::AdapterKind {
+            pharos_protocol::AdapterKind::Claude
+        }
+
+        fn manifest(&self) -> pharos_api::AdapterManifest {
+            pharos_api::AdapterManifest {
+                id: "pharos.fake.resumable".into(),
+                kind: pharos_protocol::AdapterKind::Claude,
+                capabilities: vec!["session.resume".into()],
+            }
+        }
+
+        fn supports_resume(&self) -> bool {
+            true
+        }
+
+        fn start_session(
+            &mut self,
+            _request: StartSessionRequest,
+        ) -> Result<pharos_codex_adapter::StartedSession, AdapterError> {
+            Ok(pharos_codex_adapter::StartedSession {
+                session_id: "sess-wake-1".into(),
+                vendor_thread_id: "vendor-orig-1".into(),
+            })
+        }
+
+        fn resume_session(
+            &mut self,
+            _request: StartSessionRequest,
+            vendor_session_id: &str,
+        ) -> Result<pharos_codex_adapter::StartedSession, AdapterError> {
+            self.resumed
+                .lock()
+                .unwrap()
+                .push(vendor_session_id.to_owned());
+            Ok(pharos_codex_adapter::StartedSession {
+                session_id: "sess-wake-runtime-2".into(),
+                vendor_thread_id: vendor_session_id.to_owned(),
+            })
+        }
+
+        fn send_prompt(
+            &mut self,
+            session_id: &str,
+            _prompt: &str,
+            _mode: PromptMode,
+        ) -> Result<pharos_codex_adapter::StartedTurn, AdapterError> {
+            assert_eq!(session_id, "sess-wake-runtime-2");
+            *self.rotated_native.lock().unwrap() = Some("vendor-clear-2".into());
+            Ok(pharos_codex_adapter::StartedTurn {
+                session_id: session_id.to_owned(),
+                turn_id: "turn-wake-1".into(),
+            })
+        }
+
+        fn native_session_id(&self, _session_id: &str) -> Option<String> {
+            self.rotated_native.lock().unwrap().clone()
+        }
+
+        fn interrupt(
+            &mut self,
+            session_id: &str,
+        ) -> Result<pharos_codex_adapter::InterruptOutcome, AdapterError> {
+            Ok(pharos_codex_adapter::InterruptOutcome {
+                session_id: session_id.to_owned(),
+                turn_id: None,
+                turn_status: Some(AdapterTurnStatus::Interrupted),
+            })
+        }
+
+        fn wait_turn(
+            &mut self,
+            _session_id: &str,
+            turn_id: &str,
+            _timeout: Duration,
+        ) -> Result<pharos_codex_adapter::TurnOutcome, AdapterError> {
+            Ok(pharos_codex_adapter::TurnOutcome {
+                turn_id: turn_id.to_owned(),
+                status: AdapterTurnStatus::Completed,
+                raw_status: "completed".into(),
+                assistant_text: "woke up cleanly".into(),
+                vendor_error: None,
+                parts: Vec::new(),
+            })
+        }
+
+        fn read_turns(
+            &mut self,
+            _session_id: &str,
+        ) -> Result<Vec<pharos_codex_adapter::TurnOutcome>, AdapterError> {
+            Ok(Vec::new())
+        }
+
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn revive_and_auto_wake_resume_persisted_session_and_track_native_rotation() {
+        let dir = tempdir().unwrap();
+        let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_under_data_dir(dir.path()).unwrap());
+        let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rotated_native = Arc::new(std::sync::Mutex::new(None));
+
+        // Phase 1: create session so metadata is persisted in SQLite.
+        let sink1 = Arc::new(RecordingEventSink::new());
+        let service1 = AdapterSessionService::new(
+            Box::new(ResumableFakeAdapter {
+                resumed: resumed.clone(),
+                rotated_native: rotated_native.clone(),
+            }),
+            goals,
+            sink1,
+            "local",
+            "claude",
+        )
+        .with_lifecycle_store(lifecycle.clone());
+        let started = service1
+            .start_session("/tmp/ws-wake", Some("safe"))
+            .unwrap();
+        assert_eq!(started.session_id, "sess-wake-1");
+
+        // Phase 2: fresh cold AdapterSessionService with empty in-memory map, backed by same SQLite.
+        let sink2 = Arc::new(RecordingEventSink::new());
+        let goals2 = pharos_goals::open_goals_db(dir.path()).unwrap();
+        let service2 = AdapterSessionService::new(
+            Box::new(ResumableFakeAdapter {
+                resumed: resumed.clone(),
+                rotated_native: rotated_native.clone(),
+            }),
+            goals2,
+            sink2,
+            "local",
+            "claude",
+        )
+        .with_lifecycle_store(lifecycle.clone());
+
+        let turn = service2
+            .send_message(
+                "sess-wake-1",
+                SendSessionMessageRequest {
+                    text: "continue after restart".into(),
+                    request_id: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(turn.status, TurnStatus::Completed);
+        assert_eq!(turn.assistant_text, vec!["woke up cleanly".to_string()]);
+        assert_eq!(resumed.lock().unwrap().as_slice(), &["vendor-orig-1"]);
+
+        // Native session rotation (/clear) was synced back into session_metadata.
+        let stored = lifecycle
+            .get_session_metadata("sess-wake-1")
+            .unwrap()
+            .expect("metadata persisted");
+        assert_eq!(stored.native_id.as_deref(), Some("vendor-clear-2"));
     }
 }

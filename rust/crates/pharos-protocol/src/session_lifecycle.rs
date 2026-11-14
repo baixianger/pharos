@@ -183,9 +183,12 @@ pub fn lifecycle_capabilities_for(kind: AdapterKind) -> SessionLifecycleCapabili
             delete: LifecycleVerbCapability::default(),
             list_archived: true,
         },
-        AdapterKind::Cursor | AdapterKind::Claude | AdapterKind::Agy | AdapterKind::Grokbot => {
-            SessionLifecycleCapabilities::default()
-        }
+        AdapterKind::Cursor
+        | AdapterKind::Claude
+        | AdapterKind::Agy
+        | AdapterKind::Grokbot
+        | AdapterKind::OpenCode
+        | AdapterKind::Gemini => SessionLifecycleCapabilities::default(),
     }
 }
 
