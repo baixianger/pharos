@@ -1,35 +1,33 @@
 ---
-summary: 2026-11-14：P7（4eae375）、P12（8a87c85）与默认端口 18790（09e8d8e）已合入 main；完成静态 review 与两项 P0 修复（4bff6e4、9d611ef）、移除 8 个未挂载旧 SwiftUI 视图（5492cc4），并清理全部次级 worktree 与编译产物；下一步按 docs/2026-11-13_next-phases-handoff.md 推进 P13→P14→P8→P9→P10→P11。
+summary: 2026-11-14：已确立新总目标 docs/2026-11-14_pure-agent-workbench-goal.md（G1-G5），Pharos 聚焦纯远端 Agent 工作台（Sessions / Threads / Machines）+ 开源 MIT blob-avatar 彩虹朋友头像与图标 + 原生跨机用量与内置 Widget；当前 main 在 d9c2843 基础上待从 G1 开始顺序推进。
 ---
 # 活跃任务交接
 
-**STATUS: MAIN-CONSOLIDATED + REVIEW-FIXES-DONE**
+**STATUS: GOAL-DEFINED-READY-FOR-G1**
 
 ## 当前状态
 
 | 项 | 值 |
 |---|---|
-| `main` | 基于 `5492cc4`（含本交接提交共领先 `origin/main` `dece319` 63 个提交），**未推送** |
-| worktree | 仅主仓库 `~/personal/pharos`（`~/personal/pharos-wt` 及 14 个次级 worktree 已清理） |
-| 证据 | `~/personal/pharos-evidence/2026-11-13_dsh-right-panel/`（166 MB） |
-| 下一步计划 | **[docs/2026-11-13_next-phases-handoff.md](2026-11-13_next-phases-handoff.md)**（给接手 agent 的完整说明） |
+| `main` | 基于 `d9c2843`（加本交接提交共领先 `origin/main` `dece319` 64 个提交），**未推送** |
+| 权威总目标 | **[docs/2026-11-14_pure-agent-workbench-goal.md](2026-11-14_pure-agent-workbench-goal.md)**（`G1` → `G2` → `G3` → `G4` → `G5`） |
+| worktree | 仅主仓库 `~/personal/pharos`（`~/personal/pharos-wt` 已清理） |
+| 参考与证据 | `~/personal/pharos-evidence/2026-11-13_dsh-right-panel/REPORT.md`（§11/§12/§17）、`~/personal/adlibitum`（Widget / Snapshot schema 参考） |
 
-## 本次变更（2026-11-14）
+## 目标队列（按顺序连续推进 `G1 → G2 → G3 → G4 → G5`）
 
-1. **分支收拢到 `main`**：`rust/sidebar-p7-p12`（P7 `4eae375` + P12 `8a87c85`）与 `rust/default-port-18790`（`09e8d8e`）已 cherry-pick 合入 `main`；未推送。
-2. **修复 P0-1（无 `node_modules` 测试断裂）**（`4bff6e4`）：将 `webui-build/src/pharos-host/pharos-right-panel.js` 中纯右栏计划与能力判定函数拆到零依赖模块 `right-panel-plan.js`，`Tests/WebCanvas/right-panel.test.mjs` 改为直接导入后者，清理 `webui-build/node_modules` 后 `node --test` 仍可 151/151 全绿。
-3. **修复 P0-2（Phase-2 建会话 ingest 竞态）**（`9d611ef`）：`RealSessionService::drain_surface_ingest` 在 `hub.ingest` 前对已注册会话调用幂等 `open_surface_session`，并在 `start_session`/`create_session` 返回前立即排空首帧 ingest；新增单元测试 `drain_surface_ingest_opens_known_session_before_ingesting` 覆盖。
-4. **清理废弃 SwiftUI 视图**（`5492cc4`）：移除 `Sources/Pharos/UI/Canvas` 与 `Details` 下 8 个已不再挂载的旧原生视图文件（保留 `NavigationRosterView.swift` 及 `NavigationTab`），同步更新 `ArchitectureBoundaryClientKitTests`。
-5. **环境与产物清理**：终止残留孤儿进程（泄露的 `ssh -L .../codex.sock` 隧道、旧 worktree 测试进程），移除全部 14 个次级 worktree 与 `~/personal/pharos-wt`，清理 `.build/`、`.swiftpm/`、`Package.resolved`、`rust/target/`、`Pharos.app`、`Icon.icns`。
+1. **G1 — 死代码与项目管理清理**：删掉 `Projects`、Swift `MenuBarExtra` 菜单栏工具及未使用的旧 Swift 视图/模块；顶层导航统一为 `Sessions` / `Threads` / `Machines`。
+2. **G2 — `blob-avatar@2.2.0` (MIT) 头像体系 + 彩虹朋友图标**：移除提取自 Grok Bot 的头像文件，切换为 MIT 开源 `blob-avatar` + 随机 Rainbow Friends 配色与状态表情动画，重绘挤在一起的彩虹朋友 App Icon。
+3. **G3 — `Sessions` 跨机直连、新建流与生命周期**：直连多机各平台 Agent 会话，补齐归档/恢复/删除生命周期（P13/P14）与“机器 → Agent → 目录/Worktree”新建流程（P8/P9）。
+4. **G4 — `Threads` 群聊与一对一聊天（人类默认入群）**：`rust/crates/pharos-thread` 与 `pharos-http` 新建/加载 Thread 自动默认包含 `human` 成员，打通多机 Agent `@mention` 群聊与一对一会话。
+5. **G5 — `Machines` 标签页 + Magpie 式发现 + 原生用量 + 内置 Widget**：按 Magpie 架构参考做每台机器只读增量 session 发现、Rust 原生采集各机器已登录平台额度/用量（不依赖 `codexbar` 二进制），并吸收 `AdLibitum` 桌面 Widget 打包进 `Pharos.app/Contents/PlugIns/PharosWidget.appex`（无菜单栏常驻）。
 
-## 门禁（已验证）
+## 已完成基线（上一阶段收口，不要重做）
 
-- `./Scripts/sync-webcanvas.sh` + `diff -r webui Sources/Pharos/Resources/WebCanvas`：字节级一致；
-- `node --test Tests/WebCanvas/*.test.mjs`：151/151 绿（无 `node_modules`）；
-- `swift test`：`PharosTests` 60/60 绿（含 4 个 WKWebView 端口测试），`PharosClientKitTests` 58 个中 56 过、2 个 live-smoke 在无服务端时按预期跳过；
-- `cargo fmt --all -- --check`、`cargo test -p pharos-web --test asset_sync`（1/1）、`cargo test -p pharos-http --lib real_session::tests::`（11/11）：全绿。
+- P7（`4eae375`）、P12（`8a87c85`）、默认端口 `18790`（`09e8d8e`）、right-panel 零依赖测试拆分（`4bff6e4`）、建会话 ingest 竞态修复（`9d611ef`）、移除 8 个未挂载 SwiftUI 视图（`5492cc4`）、清理全部次级 worktree 与编译产物（`d9c2843`）。
+- 相关门禁（`sync-webcanvas`、`node --test` 151/151、`swift test`、`cargo fmt` / `asset_sync` / `real_session::tests::`）在 `5492cc4` 均已通过。
 
-## 未决 / 需要用户拍板
+## 约束与未决
 
-- 是否把 `main` 领先 `origin/main` 的提交推到 GitHub（现在只在本地）。
-- 已文档化、暂不修的差异：右栏宽度 480 px vs 真 dsh 648 px（Pharos 自有左侧栏导致）。
+- **不 push / 不改历史**：`main` 领先 `origin/main` 64 个本地提交，何时推 GitHub 由用户决定。
+- **隔离（R0.4）**：严禁碰用户 `:3080`、`:8787`、`:18791`、`DeepSeek Harness.app` 或读取/泄漏凭证原值。
