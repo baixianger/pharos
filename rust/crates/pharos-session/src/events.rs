@@ -75,6 +75,26 @@ pub fn emit_turn_completed(sink: &dyn EventSink, turn: CanonicalTurn) {
     sink.emit(ClientEvent::TurnCompleted { turn });
 }
 
+pub fn emit_session_archived(sink: &dyn EventSink, session_id: &str, archived_at: &str) {
+    sink.emit(ClientEvent::SessionArchived {
+        session_id: session_id.to_owned(),
+        archived_at: archived_at.to_owned(),
+    });
+}
+
+pub fn emit_session_unarchived(sink: &dyn EventSink, session_id: &str) {
+    sink.emit(ClientEvent::SessionUnarchived {
+        session_id: session_id.to_owned(),
+    });
+}
+
+pub fn emit_session_deleted(sink: &dyn EventSink, session_id: &str, permanent: bool) {
+    sink.emit(ClientEvent::SessionDeleted {
+        session_id: session_id.to_owned(),
+        permanent,
+    });
+}
+
 /// Stable helpers for snapshot tests (fixed timestamps / ids).
 #[cfg(test)]
 mod tests {

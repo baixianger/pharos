@@ -1358,6 +1358,73 @@ impl SessionAdapter for CodexSessionAdapter {
         self.transport.write_native_reply(&payload)
     }
 
+    fn lifecycle_capabilities(
+        &self,
+    ) -> pharos_protocol::session_lifecycle::SessionLifecycleCapabilities {
+        pharos_protocol::session_lifecycle::lifecycle_capabilities_for(AdapterKind::Codex)
+    }
+
+    fn set_archived(
+        &mut self,
+        session_id: &str,
+        archived: bool,
+        stop_activity: bool,
+    ) -> Result<(), AdapterError> {
+        let thread_id = self.thread_id(session_id)?;
+        if !archived {
+            let _ = self.transport.request(
+                Value::from("thread-unarchive"),
+                "thread/unarchive",
+                json!({ "threadId": thread_id }),
+            )?;
+            return Ok(());
+        }
+        if self.active_turns.contains_key(session_id) && !stop_activity {
+            return Err(AdapterError::new("session still has an active turn")
+                .with_code("sessionActive")
+                .with_activity(vec![
+                    pharos_protocol::session_lifecycle::SessionActivityItem {
+                        kind: "turn".into(),
+                        id: self.active_turns.get(session_id).cloned(),
+                        label: "The turn in progress".into(),
+                    },
+                ]));
+        }
+        if self.active_turns.contains_key(session_id) && stop_activity {
+            let _ = self.interrupt(session_id);
+        }
+        let _ = self.transport.request(
+            Value::from("thread-archive"),
+            "thread/archive",
+            json!({ "threadId": thread_id }),
+        )?;
+        Ok(())
+    }
+
+    fn delete_session(
+        &mut self,
+        session_id: &str,
+        confirm_session_id: &str,
+    ) -> Result<bool, AdapterError> {
+        if confirm_session_id != session_id {
+            return Err(
+                AdapterError::new("confirmSessionId does not match sessionId")
+                    .with_code("invalidRequest"),
+            );
+        }
+        let thread_id = self.thread_id(session_id)?;
+        let _ = self.transport.request(
+            Value::from("thread-delete"),
+            "thread/delete",
+            json!({ "threadId": thread_id }),
+        )?;
+        self.sessions.remove(session_id);
+        self.active_turns.remove(session_id);
+        self.surface_state.remove(session_id);
+        self.surface_thread_fingerprints.remove(session_id);
+        Ok(true)
+    }
+
     fn close(&mut self) {
         self.transport.close();
         self.sessions.clear();
@@ -1746,5 +1813,53 @@ mod tests {
             SurfaceIngestItem::Event(event)
                 if event.kind.kind() == SurfaceSectionKind::Cost
         )));
+    }
+
+    #[test]
+    fn codex_lifecycle_archive_restore_delete_and_session_active() {
+        let server = RecordedAppServer::new()
+            .respond("thread/start", json!({"thread": {"id": "thr-lc"}}))
+            .respond("thread/archive", json!({}))
+            .respond("thread/unarchive", json!({}))
+            .respond("thread/delete", json!({}));
+        let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        let caps = adapter.lifecycle_capabilities();
+        assert!(caps.archive.supported && caps.restore.supported && caps.delete.supported);
+
+        let started = adapter
+            .start_session(StartSessionRequest {
+                workspace_path: "/tmp/pharos-codex-lifecycle".into(),
+                model: None,
+                mode: None,
+            })
+            .expect("thread/start");
+
+        // Running turn refuses archive unless stop_activity is true.
+        adapter
+            .active_turns
+            .insert(started.session_id.clone(), "turn-1".into());
+        let active_err = adapter
+            .set_archived(&started.session_id, true, false)
+            .unwrap_err();
+        assert_eq!(active_err.code, Some("sessionActive"));
+        assert!(!active_err.activity.is_empty());
+
+        adapter.active_turns.remove(&started.session_id);
+        adapter
+            .set_archived(&started.session_id, true, false)
+            .expect("archive");
+        adapter
+            .set_archived(&started.session_id, false, false)
+            .expect("unarchive");
+        assert!(
+            adapter
+                .delete_session(&started.session_id, &started.session_id)
+                .expect("delete")
+        );
+        assert!(
+            adapter
+                .delete_session(&started.session_id, &started.session_id)
+                .is_err()
+        );
     }
 }

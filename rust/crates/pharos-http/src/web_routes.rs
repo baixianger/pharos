@@ -340,6 +340,123 @@ pub async fn revive_session(
     Ok(Json(json!(response)))
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleHttpBody {
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub stop_activity: bool,
+    pub confirm_session_id: Option<String>,
+}
+
+fn resolve_lifecycle_idempotency_key(body: Option<&LifecycleHttpBody>) -> ApiResult<String> {
+    static NEXT_KEY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    match body.and_then(|payload| payload.idempotency_key.as_deref()) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Err(ApiError::invalid_request(
+                    "idempotencyKey must be a non-empty string",
+                ))
+            } else {
+                Ok(trimmed.to_string())
+            }
+        }
+        None => {
+            let seq = NEXT_KEY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            Ok(format!("auto-{nanos}-{seq}"))
+        }
+    }
+}
+
+pub async fn archive_session(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    body: Option<Json<LifecycleHttpBody>>,
+) -> ApiResult<Json<Value>> {
+    let payload = body.map(|Json(inner)| inner).unwrap_or_default();
+    let idempotency_key = resolve_lifecycle_idempotency_key(Some(&payload))?;
+    let request = pharos_api::SessionLifecycleRequest {
+        payload_version: pharos_api::LIFECYCLE_VERSION,
+        session_id: session_id.clone(),
+        action: pharos_api::SessionLifecycleAction::Archive,
+        idempotency_key,
+        stop_activity: payload.stop_activity,
+        confirm_session_id: payload.confirm_session_id,
+    };
+    let response = state
+        .sessions
+        .archive_session(&session_id, request)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
+}
+
+pub async fn restore_session(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    body: Option<Json<LifecycleHttpBody>>,
+) -> ApiResult<Json<Value>> {
+    let payload = body.map(|Json(inner)| inner).unwrap_or_default();
+    let idempotency_key = resolve_lifecycle_idempotency_key(Some(&payload))?;
+    let request = pharos_api::SessionLifecycleRequest {
+        payload_version: pharos_api::LIFECYCLE_VERSION,
+        session_id: session_id.clone(),
+        action: pharos_api::SessionLifecycleAction::Restore,
+        idempotency_key,
+        stop_activity: false,
+        confirm_session_id: payload.confirm_session_id,
+    };
+    let response = state
+        .sessions
+        .restore_session(&session_id, request)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
+}
+
+pub async fn delete_session_route(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    body: Option<Json<LifecycleHttpBody>>,
+) -> ApiResult<Json<Value>> {
+    let payload = body.map(|Json(inner)| inner).unwrap_or_default();
+    let idempotency_key = resolve_lifecycle_idempotency_key(Some(&payload))?;
+    let confirmed = payload
+        .confirm_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            ApiError::invalid_request(
+                "confirmSessionId is required and must match the target sessionId",
+            )
+        })?;
+    if confirmed != session_id {
+        return Err(ApiError::invalid_request(
+            "confirmSessionId does not match the target sessionId",
+        ));
+    }
+    let request = pharos_api::SessionLifecycleRequest {
+        payload_version: pharos_api::LIFECYCLE_VERSION,
+        session_id: session_id.clone(),
+        action: pharos_api::SessionLifecycleAction::Delete,
+        idempotency_key,
+        stop_activity: payload.stop_activity,
+        confirm_session_id: Some(session_id.clone()),
+    };
+    let response = state
+        .sessions
+        .delete_session(&session_id, request)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
+}
+
 // --- attachments ------------------------------------------------------------
 
 pub async fn list_session_attachments(

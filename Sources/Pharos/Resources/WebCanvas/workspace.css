@@ -165,3 +165,72 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 #grok-ui-mockup .gb-composer .dsh-composer-send { order: 2; }
 #grok-ui-mockup .dsh-composer-hint { display: none; }
 #grok-ui-mockup .dsh-jump-latest { display: none; }
+
+/* Sessions 3-way filter, lifecycle actions, 6s undo toast, and new-session dialog. */
+#grok-ui-mockup .session-sidebar-controls {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 0 4px;
+}
+#grok-ui-mockup .session-sidebar-controls[hidden],
+#grok-ui-mockup .gb-compact .session-sidebar-controls { display: none; }
+#grok-ui-mockup .session-archive-filter {
+    display: inline-flex; padding: 2px; border-radius: 10px;
+    background: var(--gb-hover); border: 0.5px solid var(--gb-border);
+}
+#grok-ui-mockup .session-archive-filter button {
+    border: 0; background: transparent; color: var(--gb-muted); cursor: pointer;
+    padding: 3px 8px; border-radius: 8px; font-size: 11px; line-height: 14px;
+}
+#grok-ui-mockup .session-archive-filter button[aria-pressed="true"] {
+    background: var(--gb-elevated); color: var(--gb-text); font-weight: 600;
+}
+#grok-ui-mockup .session-new-button { width: 24px; height: 24px; font-size: 16px; line-height: 1; }
+#grok-ui-mockup .session-roster-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+    padding-inline-end: 6px; border-radius: 14px;
+}
+#grok-ui-mockup .session-roster-row:is(.selected, :hover, :focus-within) { background: var(--gb-hover); }
+#grok-ui-mockup .session-roster-row .gb-bot { background: transparent; }
+#grok-ui-mockup .session-row-actions {
+    display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 120ms ease;
+}
+#grok-ui-mockup .session-roster-row:is(.selected, :hover, :focus-within) .session-row-actions { opacity: 1; }
+#grok-ui-mockup .gb-compact .session-row-actions { display: none; }
+#grok-ui-mockup .session-row-action { width: 24px; height: 24px; font-size: 13px; border-radius: 8px; }
+#grok-ui-mockup .gb-archived-badge {
+    display: inline-block; width: max-content; margin-top: 2px; padding: 1px 6px;
+    border-radius: 999px; background: var(--gb-hover); color: var(--gb-muted);
+    border: 0.5px solid var(--gb-border); font-size: 10px; line-height: 14px;
+}
+#grok-ui-mockup .session-row-menu {
+    position: fixed; z-index: 14; min-width: 168px; padding: 6px;
+    border-radius: 12px; border: 0.5px solid var(--gb-border);
+    background: var(--gb-elevated); box-shadow: 0 8px 24px #0003;
+    display: grid; gap: 2px;
+}
+#grok-ui-mockup .session-row-menu[hidden] { display: none; }
+#grok-ui-mockup .gb-menu-divider {
+    width: 100%; border: 0; border-top: 1px solid var(--gb-border); margin: 4px 0;
+}
+#grok-ui-mockup .is-destructive { color: #d93829; }
+#grok-ui-mockup .session-archive-toast {
+    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 16;
+    display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+    border-radius: 12px; border: 0.5px solid var(--gb-border);
+    background: var(--gb-elevated); color: var(--gb-text); box-shadow: 0 6px 20px #0003;
+    font-size: 12px;
+}
+#grok-ui-mockup .session-archive-toast[hidden] { display: none; }
+#grok-ui-mockup .new-session-card { width: min(440px, calc(100vw - 32px)); max-width: none; }
+#grok-ui-mockup .new-session-body { display: grid; gap: 10px; margin: 12px 0; }
+#grok-ui-mockup .new-session-field { display: grid; gap: 4px; font-size: 12px; color: var(--gb-muted); }
+#grok-ui-mockup .new-session-target-toggle { display: flex; gap: 6px; }
+#grok-ui-mockup .new-session-target-toggle button[aria-pressed="true"] {
+    background: var(--gb-accent); color: var(--gb-on-accent);
+}
+#grok-ui-mockup .new-session-dir-list {
+    max-height: 150px; overflow-y: auto; display: grid; gap: 4px;
+    padding: 4px; border: 0.5px solid var(--gb-border); border-radius: 10px;
+}
+#grok-ui-mockup .new-session-dir-entry { justify-content: flex-start; text-align: left; }
+#grok-ui-mockup .new-session-mkdir-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }

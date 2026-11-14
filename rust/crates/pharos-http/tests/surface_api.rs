@@ -847,7 +847,7 @@ where
             .expect("WS frame error");
         match message {
             Message::Text(text) => {
-                return serde_json::from_str(&text.to_string()).expect("WS frame is JSON");
+                return serde_json::from_str(text.as_ref()).expect("WS frame is JSON");
             }
             Message::Close(_) => panic!("unexpected WS close while waiting for a JSON frame"),
             _ => {}

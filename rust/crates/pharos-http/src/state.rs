@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use pharos_session::SurfaceHub;
 
+use crate::hosts::HostRegistry;
 use crate::services::{
     ApprovalService, AttachmentService, EventBus, InMemoryApprovalService,
     InMemoryAttachmentService, InMemoryMemberSettingsService, InMemoryQuestionService,
@@ -34,6 +35,8 @@ pub struct AppState {
     /// [`pharos_session::SurfaceStore`]; the fake/test constructors keep an
     /// empty in-memory hub so every existing call site stays valid.
     pub surfaces: Arc<SurfaceHub>,
+    /// Local + mesh host descriptors and 60s cached agent presence probes (P8).
+    pub hosts: Arc<HostRegistry>,
 }
 
 impl AppState {
@@ -121,7 +124,14 @@ impl AppState {
             members,
             attachments,
             surfaces,
+            hosts: Arc::new(HostRegistry::with_local_host()),
         }
+    }
+
+    /// Replace the host registry (tests / mesh peer wiring).
+    pub fn with_hosts(mut self, hosts: Arc<HostRegistry>) -> Self {
+        self.hosts = hosts;
+        self
     }
 
     /// Persist approval lifecycle events published on the WS bus.

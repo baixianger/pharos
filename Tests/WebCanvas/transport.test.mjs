@@ -572,3 +572,134 @@ test('web transport restores pending approvals, dedupes live events, and recover
   assert.ok(calls.filter(call => call.path === interactionsPath).length > interactionFetches, 'session interactions reloaded on reconnect');
   assert.equal(snapshots.at(-1).approval?.approvalId, 'a', 'the pending approval is restored after reconnect');
 });
+
+test('web transport handles session archive filter, 409 sessionActive modal, 6s undo toast, delete confirmSessionId, and WS lifecycle events', async () => {
+  let archiveAttempts = 0;
+  let archivedSet = new Set();
+  let deletedSet = new Set();
+  const makeSessionList = path => {
+    const all = [session('s', { archived: archivedSet.has('s') })].filter(item => !deletedSet.has(item.sessionId));
+    if (path.includes('archived=true')) return all.filter(item => item.archived);
+    if (path.includes('archived=all')) return all;
+    return all.filter(item => !item.archived);
+  };
+  const respond = call => {
+    if (call.path.startsWith('/api/v1/sessions') && call.method === 'GET' && !call.path.includes('/sessions/')) {
+      return ok(makeSessionList(call.path));
+    }
+    if (call.path === '/api/v1/sessions/s/archive' && call.method === 'POST') {
+      archiveAttempts += 1;
+      const body = jsonBody(call);
+      if (archiveAttempts === 1 && !body.stopActivity) {
+        return fail(409, { code: 'sessionActive', message: 'Session is active' });
+      }
+      archivedSet.add('s');
+      return ok({ payloadVersion: 1, sessionId: 's', action: 'archive', applied: true, archived: true, deleted: false });
+    }
+    if (call.path === '/api/v1/sessions/s/restore' && call.method === 'POST') {
+      archivedSet.delete('s');
+      return ok({ payloadVersion: 1, sessionId: 's', action: 'restore', applied: true, archived: false, deleted: false });
+    }
+    if (call.path === '/api/v1/sessions/s' && call.method === 'DELETE') {
+      const body = jsonBody(call);
+      assert.equal(body.confirmSessionId, 's');
+      deletedSet.add('s');
+      return ok({ payloadVersion: 1, sessionId: 's', action: 'delete', applied: true, archived: true, deleted: true });
+    }
+  };
+  const { window, calls, snapshots, sockets } = boot({ data: webData(), respond });
+  window.pharosTransport.start();
+  await settle();
+
+  await window.pharosTransport.dispatch('setSessionArchiveFilter', { filter: 'archived' });
+  await settle();
+  assert.ok(calls.some(call => call.path === '/api/v1/sessions?archived=true'));
+  await window.pharosTransport.dispatch('setSessionArchiveFilter', { filter: 'all' });
+  await settle();
+  assert.ok(calls.some(call => call.path === '/api/v1/sessions?archived=all'));
+  await window.pharosTransport.dispatch('setSessionArchiveFilter', { filter: 'active' });
+  await settle();
+
+  // First archive hits 409 sessionActive -> sets archive-active confirm modal without surfacing error banner.
+  await window.pharosTransport.dispatch('archiveSession', { id: 's', title: 'Session s' });
+  await settle();
+  assert.equal(snapshots.at(-1).error, null);
+  assert.equal(snapshots.at(-1).lifecycleConfirmModal?.kind, 'archive-active');
+
+  // Confirming modal retries archive with stopActivity: true, sets undo toast, removes session from active view.
+  await window.pharosTransport.dispatch('confirmLifecycleModal');
+  await settle();
+  const stopArchive = calls.filter(call => call.path === '/api/v1/sessions/s/archive').at(-1);
+  assert.equal(jsonBody(stopArchive).stopActivity, true);
+  assert.equal(snapshots.at(-1).lifecycleConfirmModal, null);
+  assert.equal(snapshots.at(-1).archivedToast?.sessionId, 's');
+  assert.equal(snapshots.at(-1).rows.length, 0);
+
+  // Undo restores session and clears toast.
+  await window.pharosTransport.dispatch('undoArchiveSession');
+  await settle();
+  assert.ok(calls.some(call => call.path === '/api/v1/sessions/s/restore' && call.method === 'POST'));
+  assert.equal(snapshots.at(-1).archivedToast, null);
+  assert.equal(snapshots.at(-1).rows.length, 1);
+
+  // Delete flow requires confirmation modal then sends DELETE with confirmSessionId.
+  await window.pharosTransport.dispatch('promptDeleteSession', { id: 's', title: 'Session s' });
+  assert.equal(snapshots.at(-1).lifecycleConfirmModal?.kind, 'delete');
+  await window.pharosTransport.dispatch('confirmLifecycleModal');
+  await settle();
+  assert.ok(calls.some(call => call.path === '/api/v1/sessions/s' && call.method === 'DELETE'));
+  assert.equal(snapshots.at(-1).lifecycleConfirmModal, null);
+
+  // WS sessionDeleted clears stale selection and refreshes.
+  snapshots.at(-1).selection = 's';
+  sockets[0].onmessage({ data: JSON.stringify({ eventType: 'sessionDeleted', sessionId: 's' }) });
+  await settle();
+  assert.equal(snapshots.at(-1).rows.length, 0);
+});
+
+test('web transport newSessionModal drives hosts, agents, fs, mkdir, worktrees, and NewSessionIntent creation', async () => {
+  const data = webData({
+    '/api/v1/hosts': { hosts: [{ hostId: 'local', displayName: 'This Mac', isThisHost: true, reachable: true, agents: [] }] },
+    '/api/v1/hosts/local/agents': { agents: [{ provider: 'codex', displayName: 'Codex', installed: true, loggedIn: true }] },
+    '/api/v1/hosts/local/fs': { path: '/Users/dev', crumbs: [], entries: [{ name: 'pharos', path: '/Users/dev/pharos', hidden: false, isGitRepo: true }], truncated: false },
+    '/api/v1/hosts/local/fs/mkdir': { entry: { name: 'new-app', path: '/Users/dev/new-app', hidden: false, isGitRepo: false } },
+    '/api/v1/hosts/local/fs?path=%2FUsers%2Fdev%2Fnew-app': { path: '/Users/dev/new-app', crumbs: [], entries: [], truncated: false },
+    '/api/v1/hosts/local/worktrees?repoPath=%2FUsers%2Fdev%2Fpharos': { worktrees: [{ path: '/Users/dev/pharos', branch: 'main', head: 'abc', isMain: true }] }
+  });
+  const respond = call => {
+    if (call.path === '/api/v1/sessions' && call.method === 'POST') {
+      return ok(session('created-1', { workspacePath: '/Users/dev/pharos' }));
+    }
+  };
+  const { window, calls, snapshots } = boot({ data, respond });
+  window.pharosTransport.start();
+  await settle();
+
+  await window.pharosTransport.dispatch('openNewSessionModal');
+  await settle();
+  assert.equal(snapshots.at(-1).newSessionModal?.open, true);
+  assert.equal(snapshots.at(-1).newSessionModal?.selectedProvider, 'codex');
+  assert.equal(snapshots.at(-1).newSessionModal?.currentDir, '/Users/dev');
+
+  await window.pharosTransport.dispatch('mkdirNewSessionDir', { name: 'new-app' });
+  await settle();
+  const mkdirCall = calls.find(call => call.path === '/api/v1/hosts/local/fs/mkdir');
+  assert.deepEqual(jsonBody(mkdirCall), { parentPath: '/Users/dev', name: 'new-app' });
+  assert.equal(snapshots.at(-1).newSessionModal?.currentDir, '/Users/dev/new-app');
+
+  await window.pharosTransport.dispatch('setNewSessionTargetKind', { targetKind: 'worktree' });
+  await window.pharosTransport.dispatch('loadNewSessionWorktrees', { repoPath: '/Users/dev/pharos' });
+  await settle();
+  assert.equal(snapshots.at(-1).newSessionModal?.worktrees?.[0]?.branch, 'main');
+
+  await window.pharosTransport.dispatch('createNewSession', { permissionPreset: 'yolo', branchName: 'feat/wt' });
+  await settle();
+  const postSession = calls.find(call => call.path === '/api/v1/sessions' && call.method === 'POST');
+  assert.deepEqual(jsonBody(postSession), {
+    hostId: 'local',
+    provider: 'codex',
+    permissionPreset: 'yolo',
+    target: { kind: 'worktree', repo: '/Users/dev/pharos', baseBranch: 'main', branchName: 'feat/wt' }
+  });
+  assert.equal(snapshots.at(-1).newSessionModal, null);
+});

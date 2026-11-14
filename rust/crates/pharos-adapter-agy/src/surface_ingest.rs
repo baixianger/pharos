@@ -1499,10 +1499,10 @@ mod tests {
             .collect()
     }
 
-    fn last_section<'a>(
-        items: &'a [SurfaceIngestItem],
+    fn last_section(
+        items: &[SurfaceIngestItem],
         kind: SurfaceSectionKind,
-    ) -> Option<&'a SurfaceSectionEvent> {
+    ) -> Option<&SurfaceSectionEvent> {
         items.iter().rev().find_map(|item| match item {
             SurfaceIngestItem::Event(event) if event.kind.kind() == kind => Some(&event.kind),
             _ => None,

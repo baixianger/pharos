@@ -13,6 +13,7 @@ pharos-codex-adapter = { path = "../adapter-codex" }
 pharos-goals = { path = "../pharos-goals" }
 pharos-hitl = { path = "../pharos-hitl" }
 pharos-store-schema = { workspace = true }
+rusqlite = { workspace = true }
 # Cross-host session bridge: callee-side HostSessionHandler + caller-side
 # RemoteSessionSource both live in this crate.
 pharos-replica = { path = "../pharos-replica" }

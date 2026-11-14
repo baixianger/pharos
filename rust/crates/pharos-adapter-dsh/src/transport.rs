@@ -163,7 +163,46 @@ impl DshHttpTransport {
                     .pointer("/error/message")
                     .and_then(Value::as_str)
                     .unwrap_or("Unknown dsh error");
-                return Err(AdapterError::new(format!("dsh RPC error: {msg}")));
+                let code = result
+                    .pointer("/error/code")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let mut err = AdapterError::new(format!("dsh RPC error: {msg}"));
+                if code == "workspace/session-active" || code == "session-active" {
+                    let mut activity = Vec::new();
+                    if let Some(items) = result
+                        .pointer("/error/details/activity")
+                        .and_then(Value::as_array)
+                    {
+                        for item in items {
+                            if let Some(label) = item.get("label").and_then(Value::as_str) {
+                                activity.push(
+                                    pharos_protocol::session_lifecycle::SessionActivityItem {
+                                        kind: item
+                                            .get("kind")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("turn")
+                                            .to_string(),
+                                        id: item
+                                            .get("id")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned),
+                                        label: label.to_string(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    if activity.is_empty() {
+                        activity.push(pharos_protocol::session_lifecycle::SessionActivityItem {
+                            kind: "turn".into(),
+                            id: None,
+                            label: "The turn in progress".into(),
+                        });
+                    }
+                    err = err.with_code("sessionActive").with_activity(activity);
+                }
+                return Err(err);
             }
         }
         Ok(json)
@@ -179,6 +218,33 @@ impl DshHttpTransport {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| AdapterError::new("dsh session/create returned no session ID"))
+    }
+
+    pub fn archive_session(
+        &mut self,
+        session_id: &str,
+        stop_activity: bool,
+    ) -> Result<Value, AdapterError> {
+        self.rpc(
+            "workspace/archiveSession",
+            json!({
+                "request": {
+                    "sessionId": session_id,
+                    "stopActivity": stop_activity,
+                }
+            }),
+        )
+    }
+
+    pub fn unarchive_session(&mut self, session_id: &str) -> Result<Value, AdapterError> {
+        self.rpc(
+            "workspace/unarchiveSession",
+            json!({
+                "request": {
+                    "sessionId": session_id,
+                }
+            }),
+        )
     }
 
     pub fn send_prompt(

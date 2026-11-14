@@ -715,7 +715,6 @@ mod tests {
         ];
         let wrapped: Vec<Value> = bare
             .iter()
-            .cloned()
             .map(|record| json!({"type":"event","event":record}))
             .collect();
         let from_bare = parse_turns(&bare);

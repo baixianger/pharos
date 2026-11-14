@@ -25,6 +25,13 @@ pub enum ApiError {
         message: String,
         field: Option<String>,
     },
+    /// Additive server-side error code with structured JSON details.
+    WebDetailed {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        details: serde_json::Value,
+    },
 }
 
 impl From<PharosApiError> for ApiError {
@@ -72,6 +79,13 @@ impl From<SurfaceServiceError> for ApiError {
 }
 
 impl ApiError {
+    /// A 400 `invalidRequest` contract error.
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self::Contract(PharosApiError::InvalidRequest {
+            message: message.into(),
+        })
+    }
+
     /// A 502 for an honestly-unsupported feature/field (never a fake success).
     pub fn unsupported_field(field: impl Into<String>, message: impl Into<String>) -> Self {
         let field = field.into();
@@ -194,30 +208,139 @@ impl ApiError {
         }
     }
 
+    pub fn session_active(
+        session_id: &str,
+        message: impl Into<String>,
+        activity: Vec<pharos_api::SessionActivityItem>,
+    ) -> Self {
+        Self::WebDetailed {
+            status: StatusCode::CONFLICT,
+            code: "sessionActive",
+            message: message.into(),
+            details: json!({
+                "sessionId": session_id,
+                "activity": activity,
+            }),
+        }
+    }
+
+    pub fn idempotency_conflict(message: impl Into<String>) -> Self {
+        Self::WebDetailed {
+            status: StatusCode::CONFLICT,
+            code: "idempotencyConflict",
+            message: message.into(),
+            details: serde_json::Value::Null,
+        }
+    }
+
+    pub fn host_not_found(host_id: &str) -> Self {
+        Self::WebDetailed {
+            status: StatusCode::NOT_FOUND,
+            code: "hostNotFound",
+            message: format!("unknown host: {host_id}"),
+            details: json!({ "hostId": host_id }),
+        }
+    }
+
+    pub fn host_unreachable(host_id: &str, reason: impl Into<String>) -> Self {
+        Self::WebDetailed {
+            status: StatusCode::BAD_GATEWAY,
+            code: "hostUnreachable",
+            message: reason.into(),
+            details: json!({ "hostId": host_id }),
+        }
+    }
+
+    pub fn agent_not_installed(provider: &str) -> Self {
+        Self::WebDetailed {
+            status: StatusCode::CONFLICT,
+            code: "agentNotInstalled",
+            message: format!("agent provider `{provider}` is not installed on this host"),
+            details: json!({ "provider": provider }),
+        }
+    }
+
+    pub fn agent_not_logged_in(provider: &str, message: impl Into<String>) -> Self {
+        Self::WebDetailed {
+            status: StatusCode::CONFLICT,
+            code: "agentNotLoggedIn",
+            message: message.into(),
+            details: json!({ "provider": provider }),
+        }
+    }
+
+    pub fn directory_unreadable(path: &str, message: impl Into<String>) -> Self {
+        Self::WebDetailed {
+            status: StatusCode::BAD_REQUEST,
+            code: "directoryUnreadable",
+            message: message.into(),
+            details: json!({ "path": path }),
+        }
+    }
+
+    pub fn directory_exists(path: &str) -> Self {
+        Self::WebDetailed {
+            status: StatusCode::CONFLICT,
+            code: "directoryExists",
+            message: format!("directory already exists: {path}"),
+            details: json!({ "path": path }),
+        }
+    }
+
     /// Map an `OperationFailed` marker message produced by
     /// [`crate::services::session::unsupported_field`] /
     /// [`crate::services::session::unsupported_operation`] onto the explicit
     /// 502 extension codes; any other contract error keeps its frozen mapping.
     pub fn from_capability_error(error: PharosApiError) -> Self {
-        let PharosApiError::OperationFailed { message } = &error else {
-            return Self::Contract(error);
-        };
-        if let Some(rest) = message.strip_prefix(crate::services::UNSUPPORTED_FIELD_PREFIX)
-            && let Some((field, reason)) = rest.split_once("`: ")
-        {
-            return Self::unsupported_field(field, reason);
+        match &error {
+            PharosApiError::Conflict { message } => {
+                if let Some(rest) =
+                    message.strip_prefix(crate::services::IDEMPOTENCY_CONFLICT_PREFIX)
+                {
+                    return Self::idempotency_conflict(rest);
+                }
+                if let Some(rest) = message.strip_prefix(crate::services::SESSION_ACTIVE_PREFIX)
+                    && let Ok(parsed) =
+                        serde_json::from_str::<crate::services::SessionActivePayload>(rest)
+                {
+                    return Self::session_active(
+                        &parsed.session_id,
+                        parsed.message,
+                        parsed.activity,
+                    );
+                }
+                Self::Contract(error)
+            }
+            PharosApiError::InvalidRequest { message } => {
+                if let Some((path, reason)) = message
+                    .strip_prefix(crate::services::DIRECTORY_UNREADABLE_PREFIX)
+                    .and_then(|rest| rest.split_once(": "))
+                {
+                    return Self::directory_unreadable(path, reason);
+                }
+                Self::Contract(error)
+            }
+            PharosApiError::OperationFailed { message } => {
+                if let Some(rest) = message.strip_prefix(crate::services::UNSUPPORTED_FIELD_PREFIX)
+                    && let Some((field, reason)) = rest.split_once("`: ")
+                {
+                    return Self::unsupported_field(field, reason);
+                }
+                if let Some(rest) =
+                    message.strip_prefix(crate::services::UNSUPPORTED_OPERATION_PREFIX)
+                    && let Some((operation, reason)) = rest.split_once("`: ")
+                {
+                    return Self::Web {
+                        status: StatusCode::BAD_GATEWAY,
+                        code: "unsupportedOperation",
+                        message: reason.to_string(),
+                        field: Some(operation.to_string()),
+                    };
+                }
+                Self::Contract(error)
+            }
+            _ => Self::Contract(error),
         }
-        if let Some(rest) = message.strip_prefix(crate::services::UNSUPPORTED_OPERATION_PREFIX)
-            && let Some((operation, reason)) = rest.split_once("`: ")
-        {
-            return Self::Web {
-                status: StatusCode::BAD_GATEWAY,
-                code: "unsupportedOperation",
-                message: reason.to_string(),
-                field: Some(operation.to_string()),
-            };
-        }
-        Self::Contract(error)
     }
 
     pub fn status(&self) -> StatusCode {
@@ -232,7 +355,7 @@ impl ApiError {
                 | PharosApiError::ConnectionFailed { .. }
                 | PharosApiError::OperationFailed { .. } => StatusCode::BAD_GATEWAY,
             },
-            Self::Web { status, .. } => *status,
+            Self::Web { status, .. } | Self::WebDetailed { status, .. } => *status,
         }
     }
 }
@@ -254,6 +377,24 @@ impl IntoResponse for ApiError {
                 let mut error = json!({ "code": code, "message": message });
                 if let Some(field) = field {
                     error["field"] = json!(field);
+                }
+                let body = json!({
+                    "error": error,
+                    "contractsVersion": CONTRACTS_VERSION,
+                });
+                (status, Json(body)).into_response()
+            }
+            Self::WebDetailed {
+                code,
+                message,
+                details,
+                ..
+            } => {
+                let mut error = json!({ "code": code, "message": message });
+                if let serde_json::Value::Object(map) = details {
+                    for (key, value) in map {
+                        error[key] = value;
+                    }
                 }
                 let body = json!({
                     "error": error,

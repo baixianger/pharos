@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 /// `host.session.action.v1`). Additive: payloads carry their own version.
 pub mod host_session;
 
+/// Machine inventory, agent presence, directory browse, and new-session intent contracts.
+pub mod session_intent;
+
+/// Additive session lifecycle wire contract: archive / restore / delete.
+pub mod session_lifecycle;
+
 /// Union right-panel session-surface contract (REPORT §5): section kinds,
 /// capability flags, snapshot sections and the additive `SurfaceEvent` domain
 /// event. Additive to the frozen `0.1.0` surface; versioned by

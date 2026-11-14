@@ -3,16 +3,18 @@
 //! Every type and constructor is prefixed / documented as fake so evidence and
 //! code review cannot mistake them for production adapters.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use pharos_api::{
-    CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus, PharosApiError,
-    ProjectSummary, ReplyThreadMessageRequest, ReplyThreadMessageResponse, ResolveApprovalRequest,
-    SendSessionMessageRequest, SendThreadMessageRequest, SessionActivityStatus, SessionGoal,
-    SessionProgress, SessionSummary, SessionTodo, SteerSessionRequest, ThreadMessage,
-    ThreadSummary, TodoStatus, TurnStatus,
+    CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus, LIFECYCLE_VERSION,
+    LifecycleVerbCapability, PharosApiError, ProjectSummary, ReplyThreadMessageRequest,
+    ReplyThreadMessageResponse, ResolveApprovalRequest, SendSessionMessageRequest,
+    SendThreadMessageRequest, SessionActivityItem, SessionActivityStatus, SessionGoal,
+    SessionLifecycleAction, SessionLifecycleCapabilities, SessionLifecycleRequest,
+    SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
+    SessionTodo, SteerSessionRequest, ThreadMessage, ThreadSummary, TodoStatus, TurnStatus,
 };
 use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
 use pharos_protocol::ThreadReceiptState;
@@ -20,7 +22,7 @@ use tokio::sync::RwLock;
 
 use super::session::{
     CreateSessionRequest, SessionCapabilities, SessionConfigPatch, SessionConfigView,
-    SessionLifecycleResponse, standard_modes,
+    SessionLifecycleResponse, idempotency_conflict_error, session_active_error, standard_modes,
 };
 use super::thread::CreateThreadRequest;
 use super::{EventBus, SessionService, ThreadService};
@@ -240,6 +242,8 @@ struct FakeSessionState {
     projects: Vec<ProjectSummary>,
     /// In-memory model/mode per session (fake adapter exposes both fields).
     configs: HashMap<String, FakeSessionConfig>,
+    deleted: HashSet<String>,
+    idempotency: HashMap<(String, String), (String, WireSessionLifecycleResponse)>,
     next_turn: u32,
 }
 
@@ -274,6 +278,8 @@ impl FakeSessionService {
                 latest_message_preview: Some("seeded by FakeSessionService".into()),
                 updated_at: "2026-11-10T00:00:00Z".into(),
                 avatar_seed: "fake".into(),
+                archived: false,
+                archived_at: None,
                 inventory_stale: Some(false),
                 connection_route: Some("fake".into()),
             },
@@ -312,6 +318,8 @@ impl FakeSessionService {
                 progress,
                 projects,
                 configs,
+                deleted: HashSet::new(),
+                idempotency: HashMap::new(),
                 next_turn: 1,
             })),
             events,
@@ -452,23 +460,27 @@ impl SessionService for FakeSessionService {
         &self,
         request: CreateSessionRequest,
     ) -> Result<SessionSummary, PharosApiError> {
-        if request.workspace_path.trim().is_empty() {
-            return Err(PharosApiError::InvalidRequest {
-                message: "workspacePath must not be empty".into(),
-            });
-        }
+        let workspace_path = request.resolved_workspace_path()?;
+        let machine_id = request.host_id.unwrap_or_else(|| "fake-host".into());
+        let agent_type = request
+            .provider
+            .map(|p| p.as_str().to_string())
+            .unwrap_or_else(|| "fake".into());
         let mut guard = self.inner.write().await;
         let session_id = format!("fake-session-{}", guard.sessions.len() + 1);
+        guard.deleted.remove(&session_id);
         let summary = SessionSummary {
             session_id: session_id.clone(),
-            machine_id: "fake-host".into(),
-            agent_type: "fake".into(),
-            workspace_path: request.workspace_path,
+            machine_id,
+            agent_type,
+            workspace_path,
             title: format!("Fake Session {}", guard.sessions.len() + 1),
             status: SessionActivityStatus::Idle,
             latest_message_preview: None,
             updated_at: "2026-11-10T00:00:00Z".into(),
             avatar_seed: "fake".into(),
+            archived: false,
+            archived_at: None,
             inventory_stale: Some(false),
             connection_route: Some("fake".into()),
         };
@@ -596,6 +608,266 @@ impl SessionService for FakeSessionService {
             None => Ok(()),
         }
     }
+
+    async fn archive_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        let fingerprint =
+            validate_fake_lifecycle(session_id, SessionLifecycleAction::Archive, &request)?;
+        let mut guard = self.inner.write().await;
+        let key = (session_id.to_owned(), request.idempotency_key.clone());
+        if let Some((fp, cached)) = guard.idempotency.get(&key) {
+            if fp != &fingerprint {
+                return Err(idempotency_conflict_error(
+                    "idempotencyKey reused with different request body",
+                ));
+            }
+            let mut replay = cached.clone();
+            replay.applied = false;
+            return Ok(replay);
+        }
+        if guard.deleted.contains(session_id) {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let Some(existing) = guard.sessions.get(session_id).cloned() else {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        };
+        if existing.archived {
+            let response = WireSessionLifecycleResponse {
+                payload_version: LIFECYCLE_VERSION,
+                session_id: session_id.to_owned(),
+                action: SessionLifecycleAction::Archive,
+                applied: false,
+                archived: true,
+                deleted: false,
+                archived_session_ids: None,
+                activity: None,
+            };
+            guard
+                .idempotency
+                .insert(key, (fingerprint, response.clone()));
+            return Ok(response);
+        }
+        if existing.status == SessionActivityStatus::Working && !request.stop_activity {
+            return Err(session_active_error(
+                session_id,
+                "session has an active turn; pass stopActivity=true to stop and archive",
+                vec![SessionActivityItem {
+                    kind: "turn".into(),
+                    id: None,
+                    label: "Active turn in progress".into(),
+                }],
+            ));
+        }
+        let archived_at = "2026-11-10T00:00:05Z".to_string();
+        let updated = {
+            let session = guard.sessions.get_mut(session_id).expect("checked");
+            session.archived = true;
+            session.archived_at = Some(archived_at.clone());
+            session.updated_at = archived_at.clone();
+            if request.stop_activity && session.status == SessionActivityStatus::Working {
+                session.status = SessionActivityStatus::Idle;
+            }
+            session.clone()
+        };
+        let response = WireSessionLifecycleResponse {
+            payload_version: LIFECYCLE_VERSION,
+            session_id: session_id.to_owned(),
+            action: SessionLifecycleAction::Archive,
+            applied: true,
+            archived: true,
+            deleted: false,
+            archived_session_ids: Some(vec![session_id.to_owned()]),
+            activity: None,
+        };
+        guard
+            .idempotency
+            .insert(key, (fingerprint, response.clone()));
+        drop(guard);
+        self.events.publish(ClientEvent::SessionArchived {
+            session_id: session_id.to_owned(),
+            archived_at,
+        });
+        self.events
+            .publish(ClientEvent::SessionUpdated { session: updated });
+        Ok(response)
+    }
+
+    async fn restore_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        let fingerprint =
+            validate_fake_lifecycle(session_id, SessionLifecycleAction::Restore, &request)?;
+        let mut guard = self.inner.write().await;
+        let key = (session_id.to_owned(), request.idempotency_key.clone());
+        if let Some((fp, cached)) = guard.idempotency.get(&key) {
+            if fp != &fingerprint {
+                return Err(idempotency_conflict_error(
+                    "idempotencyKey reused with different request body",
+                ));
+            }
+            let mut replay = cached.clone();
+            replay.applied = false;
+            return Ok(replay);
+        }
+        if guard.deleted.contains(session_id) {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let Some(existing) = guard.sessions.get(session_id).cloned() else {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        };
+        if !existing.archived {
+            let response = WireSessionLifecycleResponse {
+                payload_version: LIFECYCLE_VERSION,
+                session_id: session_id.to_owned(),
+                action: SessionLifecycleAction::Restore,
+                applied: false,
+                archived: false,
+                deleted: false,
+                archived_session_ids: None,
+                activity: None,
+            };
+            guard
+                .idempotency
+                .insert(key, (fingerprint, response.clone()));
+            return Ok(response);
+        }
+        let updated = {
+            let session = guard.sessions.get_mut(session_id).expect("checked");
+            session.archived = false;
+            session.archived_at = None;
+            session.updated_at = "2026-11-10T00:00:06Z".into();
+            session.clone()
+        };
+        let response = WireSessionLifecycleResponse {
+            payload_version: LIFECYCLE_VERSION,
+            session_id: session_id.to_owned(),
+            action: SessionLifecycleAction::Restore,
+            applied: true,
+            archived: false,
+            deleted: false,
+            archived_session_ids: None,
+            activity: None,
+        };
+        guard
+            .idempotency
+            .insert(key, (fingerprint, response.clone()));
+        drop(guard);
+        self.events.publish(ClientEvent::SessionUnarchived {
+            session_id: session_id.to_owned(),
+        });
+        self.events
+            .publish(ClientEvent::SessionUpdated { session: updated });
+        Ok(response)
+    }
+
+    async fn delete_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        let fingerprint =
+            validate_fake_lifecycle(session_id, SessionLifecycleAction::Delete, &request)?;
+        let mut guard = self.inner.write().await;
+        let key = (session_id.to_owned(), request.idempotency_key.clone());
+        if let Some((fp, cached)) = guard.idempotency.get(&key) {
+            if fp != &fingerprint {
+                return Err(idempotency_conflict_error(
+                    "idempotencyKey reused with different request body",
+                ));
+            }
+            let mut replay = cached.clone();
+            replay.applied = false;
+            return Ok(replay);
+        }
+        if guard.deleted.contains(session_id) {
+            let response = WireSessionLifecycleResponse {
+                payload_version: LIFECYCLE_VERSION,
+                session_id: session_id.to_owned(),
+                action: SessionLifecycleAction::Delete,
+                applied: false,
+                archived: false,
+                deleted: true,
+                archived_session_ids: None,
+                activity: None,
+            };
+            guard
+                .idempotency
+                .insert(key, (fingerprint, response.clone()));
+            return Ok(response);
+        }
+        let Some(existing) = guard.sessions.get(session_id).cloned() else {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        };
+        if existing.status == SessionActivityStatus::Working && !request.stop_activity {
+            return Err(session_active_error(
+                session_id,
+                "session has an active turn; pass stopActivity=true to stop and delete",
+                vec![SessionActivityItem {
+                    kind: "turn".into(),
+                    id: None,
+                    label: "Active turn in progress".into(),
+                }],
+            ));
+        }
+        guard.sessions.remove(session_id);
+        guard.history.remove(session_id);
+        guard.progress.remove(session_id);
+        guard.configs.remove(session_id);
+        guard.deleted.insert(session_id.to_owned());
+        let response = WireSessionLifecycleResponse {
+            payload_version: LIFECYCLE_VERSION,
+            session_id: session_id.to_owned(),
+            action: SessionLifecycleAction::Delete,
+            applied: true,
+            archived: false,
+            deleted: true,
+            archived_session_ids: None,
+            activity: None,
+        };
+        guard
+            .idempotency
+            .insert(key, (fingerprint, response.clone()));
+        drop(guard);
+        self.events.publish(ClientEvent::SessionDeleted {
+            session_id: session_id.to_owned(),
+            permanent: true,
+        });
+        Ok(response)
+    }
+}
+
+fn validate_fake_lifecycle(
+    session_id: &str,
+    expected: SessionLifecycleAction,
+    request: &SessionLifecycleRequest,
+) -> Result<String, PharosApiError> {
+    if request.action != expected || request.session_id != session_id || request.validate().is_err()
+    {
+        return Err(PharosApiError::InvalidRequest {
+            message: "invalid lifecycle request".into(),
+        });
+    }
+    Ok(format!(
+        "{}:{}:{}",
+        request.action.as_str(),
+        request.stop_activity,
+        request.confirm_session_id.as_deref().unwrap_or("")
+    ))
 }
 
 /// Build the fake adapter's honest supported configuration view.
@@ -615,13 +887,31 @@ fn fake_config_view(session_id: &str, config: Option<&FakeSessionConfig>) -> Ses
             commands: false,
             stop: true,
             revive: true,
+            lifecycle: SessionLifecycleCapabilities {
+                archive: LifecycleVerbCapability {
+                    supported: true,
+                    stops_running_work: true,
+                    ..Default::default()
+                },
+                restore: LifecycleVerbCapability {
+                    supported: true,
+                    ..Default::default()
+                },
+                delete: LifecycleVerbCapability {
+                    supported: true,
+                    requires_confirmation: true,
+                    stops_running_work: true,
+                    permanent: true,
+                },
+                list_archived: true,
+            },
         },
         readonly: false,
     }
 }
 
 impl FakeSessionService {
-    async fn set_status(
+    pub async fn set_status(
         &self,
         session_id: &str,
         status: SessionActivityStatus,

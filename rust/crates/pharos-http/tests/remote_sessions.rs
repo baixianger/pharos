@@ -57,6 +57,8 @@ impl FakeRemoteHost {
             latest_message_preview: Some("remote preview".into()),
             updated_at: "2026-11-11T00:00:00Z".into(),
             avatar_seed: "remote-seed".into(),
+            archived: false,
+            archived_at: None,
             inventory_stale: None,
             connection_route: Some("mesh".into()),
         };

@@ -2,11 +2,14 @@
 
 use async_trait::async_trait;
 use pharos_api::{
-    CanonicalTurn, HostInventorySnapshot, PharosApiError, ProjectSummary, ProviderHitlCapabilities,
-    ResolveApprovalRequest, SendSessionMessageRequest, SessionProgress, SessionSummary,
+    AdapterKind, CanonicalTurn, HostInventorySnapshot, NewSessionTarget, PharosApiError,
+    ProjectSummary, ProviderHitlCapabilities, ResolveApprovalRequest, SendSessionMessageRequest,
+    SessionActivityItem, SessionLifecycleCapabilities, SessionLifecycleRequest,
+    SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
     SteerSessionRequest,
 };
 use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
+use pharos_session::ArchivedFilter;
 use serde::{Deserialize, Serialize};
 
 /// Validation bound for a session model id.
@@ -19,6 +22,20 @@ pub const UNSUPPORTED_FIELD_PREFIX: &str = "unsupported field `";
 /// Prefix of `PharosApiError::OperationFailed` messages that the HTTP layer
 /// maps to the extension `unsupportedOperation` error (502).
 pub const UNSUPPORTED_OPERATION_PREFIX: &str = "unsupported operation `";
+/// Prefix of `PharosApiError::Conflict` messages for `409 idempotencyConflict`.
+pub const IDEMPOTENCY_CONFLICT_PREFIX: &str = "idempotencyConflict:";
+/// Prefix of `PharosApiError::Conflict` messages for `409 sessionActive`.
+pub const SESSION_ACTIVE_PREFIX: &str = "sessionActive:";
+/// Prefix of `PharosApiError::InvalidRequest` messages for `400 directoryUnreadable`.
+pub const DIRECTORY_UNREADABLE_PREFIX: &str = "directoryUnreadable:";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionActivePayload {
+    pub session_id: String,
+    pub message: String,
+    pub activity: Vec<SessionActivityItem>,
+}
 
 /// An honestly-unsupported session configuration field.
 pub fn unsupported_field(field: &str, reason: impl std::fmt::Display) -> PharosApiError {
@@ -31,6 +48,37 @@ pub fn unsupported_field(field: &str, reason: impl std::fmt::Display) -> PharosA
 pub fn unsupported_operation(operation: &str, reason: impl std::fmt::Display) -> PharosApiError {
     PharosApiError::OperationFailed {
         message: format!("{UNSUPPORTED_OPERATION_PREFIX}{operation}`: {reason}"),
+    }
+}
+
+/// Encode `409 sessionActive` with structured `activity` items.
+pub fn session_active_error(
+    session_id: &str,
+    message: impl Into<String>,
+    activity: Vec<SessionActivityItem>,
+) -> PharosApiError {
+    let payload = SessionActivePayload {
+        session_id: session_id.to_owned(),
+        message: message.into(),
+        activity,
+    };
+    let encoded = serde_json::to_string(&payload).unwrap_or_default();
+    PharosApiError::Conflict {
+        message: format!("{SESSION_ACTIVE_PREFIX}{encoded}"),
+    }
+}
+
+/// Encode `409 idempotencyConflict`.
+pub fn idempotency_conflict_error(message: impl Into<String>) -> PharosApiError {
+    PharosApiError::Conflict {
+        message: format!("{IDEMPOTENCY_CONFLICT_PREFIX}{}", message.into()),
+    }
+}
+
+/// Encode `400 directoryUnreadable`.
+pub fn directory_unreadable_error(path: &str, message: impl Into<String>) -> PharosApiError {
+    PharosApiError::InvalidRequest {
+        message: format!("{DIRECTORY_UNREADABLE_PREFIX}{path}: {}", message.into()),
     }
 }
 
@@ -102,6 +150,8 @@ pub struct SessionCapabilities {
     pub commands: bool,
     pub stop: bool,
     pub revive: bool,
+    #[serde(default)]
+    pub lifecycle: SessionLifecycleCapabilities,
 }
 
 /// `PATCH /api/v1/sessions/{id}/config` body.
@@ -161,12 +211,59 @@ pub struct SessionLifecycleResponse {
 /// Only usable when the server was started with a live session adapter
 /// (`--session-adapter codex`); otherwise the service returns an explicit
 /// unavailable error.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSessionRequest {
+    #[serde(default)]
     pub workspace_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<AdapterKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<NewSessionTarget>,
+}
+
+impl CreateSessionRequest {
+    /// Resolve the effective workspace path from either legacy `workspacePath`
+    /// or `NewSessionTarget` (P9).
+    pub fn resolved_workspace_path(&self) -> Result<String, PharosApiError> {
+        let trimmed = self.workspace_path.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_owned());
+        }
+        match &self.target {
+            Some(NewSessionTarget::Directory { path }) if !path.trim().is_empty() => {
+                Ok(path.trim().to_owned())
+            }
+            Some(NewSessionTarget::Worktree { repo, .. }) => {
+                let candidate = repo.trim();
+                if candidate.is_empty() {
+                    Err(PharosApiError::InvalidRequest {
+                        message: "worktree repo path must not be empty".into(),
+                    })
+                } else {
+                    Ok(candidate.to_owned())
+                }
+            }
+            _ => Err(PharosApiError::InvalidRequest {
+                message: "workspacePath or target directory must be provided".into(),
+            }),
+        }
+    }
+
+    /// Resolve effective mode (`mode` overrides, else `permissionPreset`).
+    pub fn resolved_mode(&self) -> Option<String> {
+        self.mode.clone().or_else(|| self.permission_preset.clone())
+    }
 }
 
 /// S2 session + inventory + projects surface used by HTTP handlers.
@@ -385,6 +482,56 @@ pub trait SessionService: Send + Sync {
                 "the configured session adapter cannot cancel in-flight turns",
             )),
         }
+    }
+
+    /// List sessions honoring the three-way archive filter (P13).
+    async fn list_sessions_filtered(
+        &self,
+        filter: ArchivedFilter,
+    ) -> Result<Vec<SessionSummary>, PharosApiError> {
+        let mut sessions = self.list_sessions().await?;
+        match filter {
+            ArchivedFilter::HideArchived => sessions.retain(|s| !s.archived),
+            ArchivedFilter::IncludeArchived => {}
+            ArchivedFilter::ArchivedOnly => sessions.retain(|s| s.archived),
+        }
+        Ok(sessions)
+    }
+
+    /// Archive an idle/stopped session (or stop activity if `stopActivity: true`).
+    async fn archive_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "archive",
+            "the configured session service does not support archiving sessions",
+        ))
+    }
+
+    /// Restore an archived session back into the active list.
+    async fn restore_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "restore",
+            "the configured session service does not support restoring sessions",
+        ))
+    }
+
+    /// Permanently delete a session after explicit `confirmSessionId` verification.
+    async fn delete_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "delete",
+            "the configured session service does not support deleting sessions",
+        ))
     }
 }
 

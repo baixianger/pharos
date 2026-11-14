@@ -55,6 +55,14 @@
         <button type="button" data-tab="machines" aria-selected="false">Machines</button>
       </div>
       <input type="search" id="roster-search" aria-label="Search conversations" placeholder="Search…" hidden>
+      <div id="session-sidebar-controls" class="session-sidebar-controls" aria-label="Session filters and creation">
+        <div id="session-archive-filter" class="session-archive-filter" role="group" aria-label="Filter sessions">
+          <button type="button" data-action="setSessionArchiveFilter" data-filter="active" aria-pressed="true">Active</button>
+          <button type="button" data-action="setSessionArchiveFilter" data-filter="archived" aria-pressed="false">Archived</button>
+          <button type="button" data-action="setSessionArchiveFilter" data-filter="all" aria-pressed="false">All</button>
+        </div>
+        <button type="button" class="gb-icon session-new-button" data-action="openNewSessionModal" aria-label="New session">+</button>
+      </div>
       <div id="session-inventory-issues" role="status" hidden></div>
       <div class="gb-bot-list" aria-label="Conversations"></div>
       <div class="gb-rail-actions">
@@ -152,6 +160,22 @@
     </aside>
   </main>
   <aside id="thread-overflow" aria-label="Additional thread members" hidden></aside>
+  <div id="session-row-menu" class="session-row-menu" role="menu" aria-label="Session actions" hidden></div>
+  <div id="session-archive-toast" class="session-archive-toast" role="status" hidden>
+    <span class="session-archive-toast-text">Session archived. You can undo or filter archived sessions</span>
+    <button type="button" class="gb-button" data-action="undoArchiveSession">Undo</button>
+    <button type="button" class="gb-icon" data-action="dismissArchivedToast" aria-label="Dismiss notification">×</button>
+  </div>
+  <div id="new-session-modal" class="gb-permission-confirm" role="dialog" aria-modal="true" aria-labelledby="new-session-title" hidden>
+    <div class="gb-permission-confirm-card new-session-card">
+      <strong id="new-session-title">New session</strong>
+      <div id="new-session-body" class="new-session-body"></div>
+      <div class="gb-permission-confirm-actions">
+        <button type="button" class="gb-button" data-action="closeNewSessionModal">Cancel</button>
+        <button type="button" class="gb-button" data-action="createNewSession">Start Session</button>
+      </div>
+    </div>
+  </div>
 </div>
 <!-- dsh Sessions-tab center pane root (outside the Pharos mockup DOM so Pharos CSS does not leak into the dsh client). -->
 <div id="dsh-panes" aria-label="Session conversation"></div>

@@ -179,6 +179,8 @@ mod tests {
                     latest_message_preview: Some("hello from the fake host".into()),
                     updated_at: "2026-11-11T00:00:00Z".into(),
                     avatar_seed: "fake-seed".into(),
+                    archived: false,
+                    archived_at: None,
                     inventory_stale: None,
                     connection_route: Some("local".into()),
                 },

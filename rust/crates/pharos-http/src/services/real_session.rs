@@ -18,7 +18,8 @@ use async_trait::async_trait;
 use pharos_api::{
     ApprovalRequest, CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus,
     NativeQuestionRequest, PharosApiError, ProjectSummary, QuestionRequest, QuestionResponse,
-    ResolveApprovalRequest, SendSessionMessageRequest, SessionProgress, SessionSummary,
+    ResolveApprovalRequest, SendSessionMessageRequest, SessionLifecycleRequest,
+    SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
     SteerSessionRequest,
 };
 use pharos_codex_adapter::SessionAdapter;
@@ -30,13 +31,14 @@ use pharos_hitl::{
 use pharos_protocol::AdapterKind;
 use pharos_protocol::session_surface::SurfaceAdapterKind;
 use pharos_session::{
-    AdapterSessionService, EventSink, SessionError, SessionService as CoreSessionService,
-    SurfaceHub,
+    AdapterSessionService, ArchivedFilter, EventSink, LifecycleStore, SessionError,
+    SessionService as CoreSessionService, SurfaceHub,
 };
 
 use super::session::{
-    CreateSessionRequest, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
-    standard_modes, unsupported_field, unsupported_operation,
+    CreateSessionRequest, SessionCapabilities, SessionConfigPatch, SessionConfigView,
+    SessionLifecycleResponse, directory_unreadable_error, idempotency_conflict_error,
+    session_active_error, standard_modes, unsupported_field, unsupported_operation,
 };
 use super::{EventBus, SessionService};
 
@@ -196,6 +198,13 @@ impl RealSessionService {
         self
     }
 
+    pub fn with_lifecycle_store(mut self, store: Arc<LifecycleStore>) -> Self {
+        if let Some(live) = self.live.as_mut().and_then(Arc::get_mut) {
+            live.set_lifecycle_store(store);
+        }
+        self
+    }
+
     /// Right-panel capability-matrix adapter kind for the configured vendor
     /// adapter (`cursor` argv and `none` have no surface manifest).
     fn surface_adapter(&self) -> Option<SurfaceAdapterKind> {
@@ -308,6 +317,10 @@ impl RealSessionService {
         session_id: &str,
     ) -> Result<SessionConfigView, PharosApiError> {
         let readonly = !self.supports_mode_update().await?;
+        let lifecycle = self
+            .on_live(|service| Ok(service.lifecycle_capabilities()))
+            .await
+            .unwrap_or_default();
         Ok(SessionConfigView {
             session_id: session_id.to_owned(),
             supported: true,
@@ -316,7 +329,10 @@ impl RealSessionService {
             mode: Some(self.stored_mode(session_id)?),
             models: Vec::new(),
             modes: standard_modes(),
-            capabilities: Default::default(),
+            capabilities: SessionCapabilities {
+                lifecycle,
+                ..Default::default()
+            },
             readonly,
         })
     }
@@ -620,12 +636,48 @@ impl SessionService for RealSessionService {
         })
     }
 
+    async fn list_sessions_filtered(
+        &self,
+        filter: ArchivedFilter,
+    ) -> Result<Vec<SessionSummary>, PharosApiError> {
+        if self.live.is_none() {
+            return Ok(Vec::new());
+        }
+        self.on_live(move |service| {
+            service
+                .list_sessions_filtered(filter)
+                .map_err(map_session_error)
+        })
+        .await
+    }
+
     async fn create_session(
         &self,
         request: CreateSessionRequest,
     ) -> Result<SessionSummary, PharosApiError> {
-        let path = request.workspace_path;
-        let mode = request.mode;
+        let has_target = request.target.is_some();
+        if let Some(provider) = request.provider {
+            let matches_configured = provider.as_str() == self.agent_type
+                || (provider == AdapterKind::Cursor && self.agent_type.starts_with("cursor"));
+            if !matches_configured {
+                return Err(unsupported_operation(
+                    "provider",
+                    format!(
+                        "this server is configured for `{}` rather than `{}`",
+                        self.agent_type,
+                        provider.as_str()
+                    ),
+                ));
+            }
+        }
+        let path = request.resolved_workspace_path()?;
+        if has_target && !std::path::Path::new(&path).is_dir() {
+            return Err(directory_unreadable_error(
+                &path,
+                "target directory does not exist or is not a directory",
+            ));
+        }
+        let mode = request.resolved_mode();
         let started_mode = mode.clone().unwrap_or_else(|| "safe".to_owned());
         let summary = self
             .on_live(move |service| {
@@ -642,6 +694,63 @@ impl SessionService for RealSessionService {
         self.open_surface_session(&summary.session_id);
         let _ = self.drain_surface_ingest();
         Ok(summary)
+    }
+
+    async fn archive_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        if self.live.is_none() {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| {
+            service
+                .archive_session(&session_id, request)
+                .map_err(map_session_error)
+        })
+        .await
+    }
+
+    async fn restore_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        if self.live.is_none() {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| {
+            service
+                .restore_session(&session_id, request)
+                .map_err(map_session_error)
+        })
+        .await
+    }
+
+    async fn delete_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<WireSessionLifecycleResponse, PharosApiError> {
+        if self.live.is_none() {
+            return Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| {
+            service
+                .delete_session(&session_id, request)
+                .map_err(map_session_error)
+        })
+        .await
     }
 
     async fn session_config(&self, session_id: &str) -> Result<SessionConfigView, PharosApiError> {
@@ -1098,6 +1207,16 @@ pub fn map_session_error(error: SessionError) -> PharosApiError {
             },
             None => PharosApiError::OperationFailed { message },
         },
+        SessionError::UnsupportedOperation { operation, message } => {
+            unsupported_operation(&operation, message)
+        }
+        SessionError::SessionActive {
+            session_id,
+            message,
+            activity,
+        } => session_active_error(&session_id, message, activity),
+        SessionError::IdempotencyConflict(message) => idempotency_conflict_error(message),
+        SessionError::InvalidRequest(message) => PharosApiError::InvalidRequest { message },
         SessionError::Adapter(message) => PharosApiError::OperationFailed {
             message: format!("session adapter: {message}"),
         },
@@ -1469,6 +1588,7 @@ mod tests {
             .create_session(CreateSessionRequest {
                 workspace_path: "/tmp/pharos-mode-ws".into(),
                 mode: Some("yolo".into()),
+                ..Default::default()
             })
             .await
             .expect("create");
@@ -1746,6 +1866,7 @@ mod tests {
             .create_session(CreateSessionRequest {
                 workspace_path: "/tmp/x".into(),
                 mode: None,
+                ..Default::default()
             })
             .await
             .unwrap_err();

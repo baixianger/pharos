@@ -330,3 +330,100 @@ test('Navigation tabs render Sessions, Threads, and Machines with no addProject 
   assert.equal(harness.root.querySelector('#thread-stream').hidden, true);
   assert.equal(harness.root.querySelector('#empty-stream').hidden, true);
 });
+
+test('Sessions render 3-way filter, Archived badge, overflow menu (Delete last after divider), 6s undo toast, and modals', () => {
+  const harness = boot();
+  assert.match(html, /id="session-archive-filter"/);
+  assert.match(html, /data-action="openNewSessionModal"/);
+  assert.match(html, /id="session-archive-toast"/);
+  assert.match(html, /id="new-session-modal"/);
+
+  const dispatches = [];
+  harness.window.pharosTransport.dispatch = (action, payload) => dispatches.push({ action, payload });
+
+  harness.update(state({
+    tab: 'sessions',
+    selection: 's1',
+    sessionArchiveFilter: 'all',
+    capabilities: {
+      lifecycle: {
+        archive: { supported: true },
+        restore: { supported: true },
+        delete: { supported: true }
+      }
+    },
+    rows: [
+      { id: 's1', title: 'Active S1', subtitle: 'codex', archived: false, identity: { shape: 'sphere', color: 'black' } },
+      { id: 's2', title: 'Old S2', subtitle: 'dsh', archived: true, identity: { shape: 'sphere', color: 'black' } }
+    ]
+  }));
+
+  assert.equal(harness.root.querySelector('#session-sidebar-controls').hidden, false);
+  assert.equal(harness.root.querySelector('#session-archive-filter [data-filter=all]').getAttribute('aria-pressed'), 'true');
+  assert.equal(harness.root.querySelector('#session-archive-filter [data-filter=active]').getAttribute('aria-pressed'), 'false');
+
+  const botList = harness.root.querySelector('.gb-bot-list');
+  assert.equal(botList.children.length, 2);
+
+  // s1 active row has Archive quick action + overflow '⋯' button
+  const s1Actions = botList.children[0].children[1];
+  assert.equal(s1Actions.children[0].dataset.action, 'archiveSession');
+  const moreBtn = s1Actions.children[1];
+  assert.equal(moreBtn.dataset.action, 'sessionRowMenu');
+
+  // s2 archived row displays Archived badge + Restore quick action
+  const s2Copy = botList.children[1].children[0].children[1];
+  assert.ok(s2Copy.children.some(c => c.className === 'gb-archived-badge' && c.textContent === 'Archived'));
+  assert.equal(botList.children[1].children[1].children[0].dataset.action, 'restoreSession');
+
+  // Clicking '⋯' opens popover menu: Archive session, <hr>, destructive Delete session… last
+  harness.root.dispatchEvent({ type: 'click', target: { closest: sel => sel === 'button' ? moreBtn : null } });
+  const rowMenu = harness.root.querySelector('#session-row-menu');
+  assert.equal(rowMenu.hidden, false);
+  assert.equal(rowMenu.children.length, 3);
+  assert.equal(rowMenu.children[0].textContent, 'Archive session');
+  assert.equal(rowMenu.children[1].className, 'gb-menu-divider');
+  assert.equal(rowMenu.children[2].textContent, 'Delete session…');
+  assert.equal(rowMenu.children[2].classList.contains('is-destructive'), true);
+
+  // 6s undo toast renders when archivedToast is active
+  harness.update(state({ tab: 'sessions', archivedToast: { sessionId: 's1', title: 'Active S1' } }));
+  assert.equal(harness.root.querySelector('#session-archive-toast').hidden, false);
+
+  // Lifecycle confirm modals render accurate titles and destructive styling
+  harness.update(state({ tab: 'sessions', lifecycleConfirmModal: { kind: 'archive-active', sessionId: 's1', title: 'Active S1' } }));
+  assert.equal(harness.root.querySelector('#permission-confirm').hidden, false);
+  assert.equal(harness.root.querySelector('#permission-confirm-title').textContent, 'Stop and archive this session?');
+  assert.equal(harness.root.querySelector('#permission-confirm [data-action=confirmPermission]').textContent, 'Stop & archive');
+
+  harness.update(state({ tab: 'sessions', lifecycleConfirmModal: { kind: 'delete', sessionId: 's1', title: 'Active S1' } }));
+  assert.equal(harness.root.querySelector('#permission-confirm-title').textContent, 'Delete session?');
+  const deleteConfirmBtn = harness.root.querySelector('#permission-confirm [data-action=confirmPermission]');
+  assert.equal(deleteConfirmBtn.textContent, 'Delete permanently');
+  assert.equal(deleteConfirmBtn.classList.contains('is-destructive'), true);
+
+  // New Session modal displays hosts, agents (unavailable disabled), and directory entries
+  harness.update(state({
+    tab: 'sessions',
+    newSessionModal: {
+      open: true,
+      hosts: [{ hostId: 'local', displayName: 'This Mac', isThisHost: true, reachable: true }],
+      selectedHostId: 'local',
+      agents: [
+        { provider: 'codex', displayName: 'Codex', installed: true, loggedIn: true },
+        { provider: 'claude', displayName: 'Claude Code', installed: false, loggedIn: false }
+      ],
+      selectedProvider: 'codex',
+      targetKind: 'directory',
+      currentDir: '/Users/dev',
+      dirEntries: [{ name: 'pharos', path: '/Users/dev/pharos', isGitRepo: true }],
+      permissionPreset: 'safe'
+    }
+  }));
+  assert.equal(harness.root.querySelector('#new-session-modal').hidden, false);
+  const modalBody = harness.root.querySelector('#new-session-body');
+  const agentSelect = modalBody.children[1].children[1];
+  assert.equal(agentSelect.children[0].disabled, false);
+  assert.equal(agentSelect.children[1].disabled, true);
+  assert.match(agentSelect.children[1].textContent, /not installed/);
+});

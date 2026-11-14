@@ -331,7 +331,6 @@ fn transport_wrap_and_bare_journal_shapes_parse_identically() {
     let bare = fixture_records("bash-turn");
     let wrapped: Vec<Value> = bare
         .iter()
-        .cloned()
         .map(|record| serde_json::json!({"type": "event", "event": record}))
         .collect();
     assert_eq!(parse_turns(&bare), parse_turns(&wrapped));

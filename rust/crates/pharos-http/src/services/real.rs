@@ -232,7 +232,13 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     };
     // Attach the right-panel hub so 2b adapter ingestion reaches the same
     // durable store the HTTP/WS routes read from.
-    let real_sessions = Arc::new(real_sessions.attach_surface_hub(surfaces.clone()));
+    let lifecycle = pharos_session::LifecycleStore::open_under_data_dir(&data_dir)
+        .map_err(|error| RealServiceError::DataDir(format!("open lifecycle store: {error}")))?;
+    let real_sessions = Arc::new(
+        real_sessions
+            .with_lifecycle_store(Arc::new(lifecycle))
+            .attach_surface_hub(surfaces.clone()),
+    );
     // Background poller: provider questions/permission prompts become
     // `ApprovalRequired` events (persisted by the approval tap) and answers are
     // routed back to the live adapter's real channel; it also drains surface

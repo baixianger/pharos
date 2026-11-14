@@ -52,6 +52,45 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
     public let inventoryStale: Bool?
     /// Actual remote transport used for this row; absent for local sessions.
     public let connectionRoute: String?
+    /// Whether this session is archived in the P13 lifecycle store.
+    public let archived: Bool
+    /// ISO-8601 timestamp when the session was archived, if any.
+    public let archivedAt: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId
+        case machineId
+        case agentType
+        case workspacePath
+        case title
+        case status
+        case latestMessagePreview
+        case updatedAt
+        case avatarSeed
+        case rawVendorPayload
+        case inventoryStale
+        case connectionRoute
+        case archived
+        case archivedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try container.decode(String.self, forKey: .sessionId)
+        machineId = try container.decode(String.self, forKey: .machineId)
+        agentType = try container.decode(String.self, forKey: .agentType)
+        workspacePath = try container.decode(String.self, forKey: .workspacePath)
+        title = try container.decode(String.self, forKey: .title)
+        status = try container.decode(SessionActivityStatus.self, forKey: .status)
+        latestMessagePreview = try container.decodeIfPresent(String.self, forKey: .latestMessagePreview)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        avatarSeed = try container.decode(String.self, forKey: .avatarSeed)
+        rawVendorPayload = try container.decodeIfPresent([String: JSONValue].self, forKey: .rawVendorPayload)
+        inventoryStale = try container.decodeIfPresent(Bool.self, forKey: .inventoryStale)
+        connectionRoute = try container.decodeIfPresent(String.self, forKey: .connectionRoute)
+        archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        archivedAt = try container.decodeIfPresent(String.self, forKey: .archivedAt)
+    }
 
     public init(
         sessionId: String,
@@ -65,7 +104,9 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
         avatarSeed: String,
         rawVendorPayload: [String: JSONValue]? = nil,
         inventoryStale: Bool? = nil,
-        connectionRoute: String? = nil
+        connectionRoute: String? = nil,
+        archived: Bool = false,
+        archivedAt: String? = nil
     ) {
         self.sessionId = sessionId
         self.machineId = machineId
@@ -79,6 +120,8 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
         self.rawVendorPayload = rawVendorPayload
         self.inventoryStale = inventoryStale
         self.connectionRoute = connectionRoute
+        self.archived = archived
+        self.archivedAt = archivedAt
     }
 }
 

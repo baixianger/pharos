@@ -7,6 +7,8 @@
   let socketGeneration = 0;
   let reconnectTimer = null;
   let reconnectDelay = 200;
+  let archivedToastTimer = null;
+  let lifecycleOpSeq = 0;
   const disconnected = 'Live updates disconnected; reconnecting…';
   const defaultIdentity = { shape: 'sphere', color: 'black' };
   // The human's avatar identity is persisted by the Rust member API
@@ -33,6 +35,8 @@
     const message = server?.message || server?.code || response.statusText || 'Request failed';
     const error = new Error(`${path}: ${response.status} ${message}`);
     error.status = response.status;
+    error.code = server?.code ?? null;
+    error.details = server?.details ?? null;
     return error;
   }
   async function request(path, body, method) {
@@ -63,7 +67,10 @@
   function row(item, tab) {
     const id = tab === 'sessions' ? item.sessionId : tab === 'threads' ? item.threadId : item.machineId;
     const subtitle = tab === 'sessions' ? item.agentType : tab === 'machines' ? `${item.sessionCount} ${item.sessionCount === 1 ? 'session' : 'sessions'}` : '';
-    return { id, title: item.title || item.name || id, subtitle, identity: { ...identity }, members: [] };
+    const extra = tab === 'sessions'
+      ? { archived: Boolean(item.archived), archivedAt: item.archivedAt ?? null, status: item.status ?? null, machineId: item.machineId ?? null }
+      : {};
+    return { id, title: item.title || item.name || id, subtitle, identity: { ...identity }, members: [], ...extra };
   }
   function turn(t) {
     return { ...t, steps: (t.assistantText || []).length ? [{ stepId: `${t.turnId}-step1`, stepNumber: 1, status: 'completed', blocks: t.assistantText.map((text, i) => ({ blockId: `${t.turnId}-${i}`, kind: { type: 'assistantText', text } })) }] : [] };
@@ -274,7 +281,12 @@
     const current = ++generation;
     const previousSelection = state.selection;
     const tab = state.tab;
-    const [sessions, threads] = await Promise.all(['sessions', 'threads'].map(x => request(`/api/v1/${x}`)));
+    const sessionsPath = state.sessionArchiveFilter === 'archived'
+      ? '/api/v1/sessions?archived=true'
+      : state.sessionArchiveFilter === 'all'
+        ? '/api/v1/sessions?archived=all'
+        : '/api/v1/sessions';
+    const [sessions, threads] = await Promise.all([request(sessionsPath), request('/api/v1/threads')]);
     if (current !== generation) return;
     const machineMap = new Map();
     for (const s of sessions) {
@@ -541,6 +553,165 @@
     state.rows = (state.rows ?? []).map(item => ({ ...item, identity: { ...identity } }));
     publish();
   }
+  function nextIdempotencyKey(prefix) {
+    lifecycleOpSeq += 1;
+    return `${prefix}-${Date.now()}-${lifecycleOpSeq}`;
+  }
+  function rowTitle(sessionId) {
+    return collections.sessions.find(item => item.sessionId === sessionId)?.title
+      || state.rows?.find(item => item.id === sessionId)?.title
+      || sessionId;
+  }
+  function clearArchivedToast() {
+    if (archivedToastTimer !== null) {
+      clearTimeout(archivedToastTimer);
+      archivedToastTimer = null;
+    }
+    state.archivedToast = null;
+  }
+  function showArchivedToast(sessionId, title) {
+    clearArchivedToast();
+    state.archivedToast = { sessionId, title: title || rowTitle(sessionId) };
+    archivedToastTimer = setTimeout(() => {
+      archivedToastTimer = null;
+      if (state) {
+        state.archivedToast = null;
+        publish();
+      }
+    }, 6000);
+  }
+  async function archiveSession(payload = {}) {
+    const id = payload.id || state.selection;
+    if (!id) return;
+    state.error = null;
+    try {
+      await request(`/api/v1/sessions/${enc(id)}/archive`, {
+        idempotencyKey: nextIdempotencyKey('archive'),
+        stopActivity: Boolean(payload.stopActivity)
+      }, 'POST');
+      state.lifecycleConfirmModal = null;
+      showArchivedToast(id, payload.title || rowTitle(id));
+      if (state.sessionArchiveFilter === 'active' && state.selection === id) state.selection = null;
+      await refresh();
+    } catch (error) {
+      if (!payload.stopActivity && (error.code === 'sessionActive' || error.status === 409)) {
+        state.error = null;
+        state.lifecycleConfirmModal = {
+          kind: 'archive-active',
+          sessionId: id,
+          title: payload.title || rowTitle(id)
+        };
+        publish();
+        return;
+      }
+      throw error;
+    }
+  }
+  async function restoreSession(payload = {}) {
+    const id = payload.id || state.archivedToast?.sessionId || state.selection;
+    if (!id) return;
+    state.error = null;
+    clearArchivedToast();
+    await request(`/api/v1/sessions/${enc(id)}/restore`, {
+      idempotencyKey: nextIdempotencyKey('restore')
+    }, 'POST');
+    await refresh();
+  }
+  async function confirmLifecycleModal() {
+    const modal = state.lifecycleConfirmModal;
+    if (!modal) return;
+    if (modal.kind === 'archive-active') {
+      await archiveSession({ id: modal.sessionId, title: modal.title, stopActivity: true });
+      return;
+    }
+    if (modal.kind === 'delete') {
+      state.error = null;
+      await request(`/api/v1/sessions/${enc(modal.sessionId)}`, {
+        idempotencyKey: nextIdempotencyKey('delete'),
+        stopActivity: true,
+        confirmSessionId: modal.sessionId
+      }, 'DELETE');
+      state.lifecycleConfirmModal = null;
+      if (state.archivedToast?.sessionId === modal.sessionId) clearArchivedToast();
+      if (state.selection === modal.sessionId) state.selection = null;
+      await refresh();
+    }
+  }
+  async function loadHostAgentsAndFs(hostId, dirPath) {
+    const [agentResp, fsListing] = await Promise.all([
+      request(`/api/v1/hosts/${enc(hostId)}/agents`),
+      request(`/api/v1/hosts/${enc(hostId)}/fs${dirPath ? `?path=${enc(dirPath)}` : ''}`).catch(() => null)
+    ]);
+    const agents = Array.isArray(agentResp?.agents) ? agentResp.agents : [];
+    const usable = agents.find(agent => agent.installed && (agent.loggedIn === true || agent.loggedIn == null));
+    if (!state.newSessionModal) return;
+    state.newSessionModal = {
+      ...state.newSessionModal,
+      selectedHostId: hostId,
+      agents,
+      selectedProvider: agents.some(agent => agent.provider === state.newSessionModal.selectedProvider && agent.installed)
+        ? state.newSessionModal.selectedProvider
+        : (usable?.provider || agents[0]?.provider || ''),
+      currentDir: fsListing?.path ?? dirPath ?? state.newSessionModal.currentDir ?? '',
+      dirCrumbs: fsListing?.crumbs ?? [],
+      dirEntries: fsListing?.entries ?? [],
+      loading: false,
+      error: null
+    };
+  }
+  async function openNewSessionModal() {
+    state.newSessionModal = {
+      open: true, hosts: [], selectedHostId: 'local', agents: [], selectedProvider: '',
+      targetKind: 'directory', currentDir: '', dirCrumbs: [], dirEntries: [],
+      worktrees: [], repoPath: '', baseBranch: '', branchName: '', permissionPreset: 'safe',
+      loading: true, error: null
+    };
+    publish();
+    try {
+      const hostResp = await request('/api/v1/hosts');
+      const hosts = Array.isArray(hostResp?.hosts) ? hostResp.hosts : [];
+      const hostId = hosts.find(host => host.isThisHost)?.hostId || hosts[0]?.hostId || 'local';
+      if (!state.newSessionModal) return;
+      state.newSessionModal = { ...state.newSessionModal, hosts, selectedHostId: hostId };
+      await loadHostAgentsAndFs(hostId);
+    } catch (error) {
+      if (state.newSessionModal) state.newSessionModal = { ...state.newSessionModal, loading: false, error: error.message || String(error) };
+    }
+    publish();
+  }
+  async function createNewSession(payload = {}) {
+    const modal = state.newSessionModal;
+    if (!modal) return;
+    const hostId = payload.hostId || modal.selectedHostId;
+    const provider = payload.provider || modal.selectedProvider;
+    const targetKind = payload.targetKind || modal.targetKind || 'directory';
+    const target = targetKind === 'worktree'
+      ? {
+        kind: 'worktree',
+        repo: payload.repoPath ?? modal.repoPath ?? modal.currentDir,
+        ...(payload.baseBranch || modal.baseBranch ? { baseBranch: payload.baseBranch || modal.baseBranch } : {}),
+        ...(payload.branchName || modal.branchName ? { branchName: payload.branchName || modal.branchName } : {})
+      }
+      : { kind: 'directory', path: payload.path ?? modal.currentDir };
+    state.newSessionModal = { ...modal, loading: true, error: null };
+    publish();
+    try {
+      const created = await request('/api/v1/sessions', {
+        hostId,
+        provider,
+        permissionPreset: payload.permissionPreset || modal.permissionPreset || 'safe',
+        ...(payload.model ? { model: payload.model } : {}),
+        target
+      }, 'POST');
+      state.newSessionModal = null;
+      state.tab = 'sessions';
+      if (created?.sessionId) state.selection = created.sessionId;
+      await refresh();
+    } catch (error) {
+      if (state.newSessionModal) state.newSessionModal = { ...state.newSessionModal, loading: false, error: error.message || String(error) };
+      publish();
+    }
+  }
   async function lifecycle(action, payload) {
     state.error = null;
     await request(`/api/v1/sessions/${enc(payload.id)}/${action}`, undefined, 'POST');
@@ -553,6 +724,22 @@
       else if (action === 'selectRow') { state.error = null; state.selection = payload.id; await refresh(); }
       else if (action === 'openProjectSession') { state.tab = 'sessions'; state.selection = payload.sessionId; await refresh(); }
       else if (action === 'dismissError') { state.error = null; publish(); }
+      else if (action === 'setSessionArchiveFilter') { state.error = null; state.sessionArchiveFilter = ['active', 'archived', 'all'].includes(payload.filter) ? payload.filter : 'active'; await refresh(); }
+      else if (action === 'archiveSession') await archiveSession(payload);
+      else if (action === 'restoreSession' || action === 'undoArchiveSession') await restoreSession(payload);
+      else if (action === 'dismissArchivedToast') { clearArchivedToast(); publish(); }
+      else if (action === 'promptDeleteSession') { state.lifecycleConfirmModal = { kind: 'delete', sessionId: payload.id, title: payload.title || rowTitle(payload.id) }; publish(); }
+      else if (action === 'dismissLifecycleModal') { state.lifecycleConfirmModal = null; publish(); }
+      else if (action === 'confirmLifecycleModal') await confirmLifecycleModal();
+      else if (action === 'openNewSessionModal') await openNewSessionModal();
+      else if (action === 'closeNewSessionModal') { state.newSessionModal = null; publish(); }
+      else if (action === 'selectNewSessionHost') { if (state.newSessionModal) { state.newSessionModal = { ...state.newSessionModal, loading: true, error: null }; publish(); try { await loadHostAgentsAndFs(payload.hostId); } catch (error) { if (state.newSessionModal) state.newSessionModal = { ...state.newSessionModal, loading: false, error: error.message || String(error) }; } publish(); } }
+      else if (action === 'selectNewSessionAgent') { if (state.newSessionModal) { state.newSessionModal = { ...state.newSessionModal, selectedProvider: payload.provider }; publish(); } }
+      else if (action === 'setNewSessionTargetKind') { if (state.newSessionModal) { state.newSessionModal = { ...state.newSessionModal, targetKind: payload.targetKind === 'worktree' ? 'worktree' : 'directory' }; publish(); } }
+      else if (action === 'browseNewSessionDir') { if (state.newSessionModal) { try { const listing = await request(`/api/v1/hosts/${enc(state.newSessionModal.selectedHostId)}/fs${payload.path ? `?path=${enc(payload.path)}` : ''}`); if (state.newSessionModal) state.newSessionModal = { ...state.newSessionModal, currentDir: listing.path, dirCrumbs: listing.crumbs ?? [], dirEntries: listing.entries ?? [], error: null }; } catch (error) { if (state.newSessionModal) state.newSessionModal = { ...state.newSessionModal, error: error.message || String(error) }; } publish(); } }
+      else if (action === 'mkdirNewSessionDir') { if (state.newSessionModal) { const parentPath = payload.parentPath ?? state.newSessionModal.currentDir; const created = await request(`/api/v1/hosts/${enc(state.newSessionModal.selectedHostId)}/fs/mkdir`, { parentPath, name: payload.name }, 'POST'); const nextPath = created?.entry?.path || parentPath; const listing = await request(`/api/v1/hosts/${enc(state.newSessionModal.selectedHostId)}/fs?path=${enc(nextPath)}`).catch(() => null); if (state.newSessionModal) state.newSessionModal = { ...state.newSessionModal, currentDir: listing?.path ?? nextPath, dirCrumbs: listing?.crumbs ?? [], dirEntries: listing?.entries ?? [], error: null }; publish(); } }
+      else if (action === 'loadNewSessionWorktrees') { if (state.newSessionModal) { const repoPath = payload.repoPath ?? state.newSessionModal.currentDir; const resp = await request(`/api/v1/hosts/${enc(state.newSessionModal.selectedHostId)}/worktrees?repoPath=${enc(repoPath)}`); const worktrees = Array.isArray(resp?.worktrees) ? resp.worktrees : []; if (state.newSessionModal) state.newSessionModal = { ...state.newSessionModal, repoPath, worktrees, baseBranch: worktrees[0]?.branch || state.newSessionModal.baseBranch || '', error: null }; publish(); } }
+      else if (action === 'createNewSession') await createNewSession(payload);
       else if (action === 'send') await sendMessage(payload);
       else if (action === 'resolveApproval') await resolveApproval(payload);
       else if (action === 'resolveQuestion') await resolveQuestion(payload);
@@ -621,6 +808,9 @@
           if (event.eventType === 'question.resolved') loadAnsweredQuestions().catch(() => {}).then(publish);
         } else if (event.eventType === 'question.pending') {
           loadQuestions().catch(() => {}).then(publish);
+        } else if (event.eventType === 'sessionArchived' || event.eventType === 'sessionUnarchived' || event.eventType === 'sessionDeleted') {
+          if (event.eventType === 'sessionDeleted' && state.selection === event.sessionId) state.selection = null;
+          if (event.eventType !== 'sessionArchived' && state.archivedToast?.sessionId === event.sessionId) clearArchivedToast();
         }
       } catch { state.error = 'Invalid live event received'; publish(); }
       refresh().catch(error => { state.error = error.message; publish(); });
@@ -634,7 +824,7 @@
   }
   function start() {
     if (bridge || !document.getElementById('grok-ui-mockup')) return;
-    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], canBindThreadSession: false, threadBindingInFlight: false, error: null, submissionResults: {} };
+    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, error: null, submissionResults: {} };
     publish();
     loadApprovals().catch(error => { state.error = error.message || String(error); publish(); });
     loadQuestions().catch(error => { state.error = error.message || String(error); publish(); });

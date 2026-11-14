@@ -1,13 +1,15 @@
 //! Session service consuming `dyn SessionAdapter`.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pharos_api::{
-    CanonicalTurn, ClientEvent, NativeQuestionRequest, ResolveApprovalRequest,
-    SendSessionMessageRequest, SessionActivityStatus, SessionProgress, SessionSummary,
-    SteerSessionRequest, TurnPart, TurnStatus,
+    CanonicalTurn, ClientEvent, LIFECYCLE_VERSION, NativeQuestionRequest, ResolveApprovalRequest,
+    SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus, SessionLifecycleAction,
+    SessionLifecycleCapabilities, SessionLifecycleErrorCode, SessionLifecycleRequest,
+    SessionLifecycleResponse, SessionProgress, SessionSummary, SteerSessionRequest, TurnPart,
+    TurnStatus,
 };
 use pharos_codex_adapter::{
     AdapterError, PromptMode, SessionAdapter, StartSessionRequest, TurnStatus as AdapterTurnStatus,
@@ -18,8 +20,19 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::error::SessionError;
 use crate::events::{
-    EventSink, emit_progress, emit_session_updated, emit_turn_completed, emit_turn_started,
+    EventSink, emit_progress, emit_session_archived, emit_session_deleted, emit_session_unarchived,
+    emit_session_updated, emit_turn_completed, emit_turn_started,
 };
+use crate::lifecycle_store::{IdempotencyMatch, LifecycleStore, rfc3339_now};
+
+/// Three-way archive filter for `list_sessions_filtered`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArchivedFilter {
+    #[default]
+    HideArchived,
+    IncludeArchived,
+    ArchivedOnly,
+}
 
 /// Sync SessionService surface (S4 wraps into async HTTP handlers).
 ///
@@ -81,6 +94,58 @@ pub trait SessionService: Send + Sync {
     fn take_progress_updates(&self) -> Result<Vec<(String, SessionProgress)>, SessionError> {
         Ok(Vec::new())
     }
+
+    /// Honest session lifecycle capabilities (`archive`, `restore`, `delete`).
+    fn lifecycle_capabilities(&self) -> SessionLifecycleCapabilities {
+        SessionLifecycleCapabilities::default()
+    }
+
+    /// List sessions honoring the three-way archive filter.
+    fn list_sessions_filtered(
+        &self,
+        filter: ArchivedFilter,
+    ) -> Result<Vec<SessionSummary>, SessionError> {
+        let mut sessions = self.list_sessions()?;
+        match filter {
+            ArchivedFilter::HideArchived => sessions.retain(|s| !s.archived),
+            ArchivedFilter::IncludeArchived => {}
+            ArchivedFilter::ArchivedOnly => sessions.retain(|s| s.archived),
+        }
+        Ok(sessions)
+    }
+
+    fn archive_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, SessionError> {
+        Err(SessionError::UnsupportedOperation {
+            operation: "archive".into(),
+            message: "the configured session service does not support archiving sessions".into(),
+        })
+    }
+
+    fn restore_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, SessionError> {
+        Err(SessionError::UnsupportedOperation {
+            operation: "restore".into(),
+            message: "the configured session service does not support restoring sessions".into(),
+        })
+    }
+
+    fn delete_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, SessionError> {
+        Err(SessionError::UnsupportedOperation {
+            operation: "delete".into(),
+            message: "the configured session service does not support deleting sessions".into(),
+        })
+    }
 }
 
 struct SessionRecord {
@@ -90,11 +155,12 @@ struct SessionRecord {
     turns: Vec<CanonicalTurn>,
 }
 
-/// Concrete service: `Mutex<Box<dyn SessionAdapter>>` + goals store + event sink.
+/// Concrete service: `Mutex<Box<dyn SessionAdapter>>` + goals store + lifecycle store + event sink.
 pub struct AdapterSessionService {
     adapter: Mutex<Box<dyn SessionAdapter>>,
     sessions: Mutex<HashMap<String, SessionRecord>>,
     goals: Mutex<GoalsStore>,
+    lifecycle: Arc<LifecycleStore>,
     events: std::sync::Arc<dyn EventSink>,
     machine_id: String,
     agent_type: String,
@@ -108,13 +174,85 @@ impl AdapterSessionService {
         machine_id: impl Into<String>,
         agent_type: impl Into<String>,
     ) -> Self {
+        let lifecycle = Arc::new(
+            LifecycleStore::open_in_memory().expect("in-memory session lifecycle sqlite store"),
+        );
         Self {
             adapter: Mutex::new(adapter),
             sessions: Mutex::new(HashMap::new()),
             goals: Mutex::new(goals),
+            lifecycle,
             events,
             machine_id: machine_id.into(),
             agent_type: agent_type.into(),
+        }
+    }
+
+    pub fn with_lifecycle_store(mut self, store: Arc<LifecycleStore>) -> Self {
+        self.lifecycle = store;
+        self
+    }
+
+    pub fn set_lifecycle_store(&mut self, store: Arc<LifecycleStore>) {
+        self.lifecycle = store;
+    }
+
+    fn hydrate_summary(
+        &self,
+        mut summary: SessionSummary,
+    ) -> Result<Option<SessionSummary>, SessionError> {
+        if let Some(record) = self.lifecycle.get(&summary.session_id)? {
+            if record.deleted {
+                return Ok(None);
+            }
+            summary.archived = record.archived;
+            summary.archived_at = record.archived_at;
+        }
+        Ok(Some(summary))
+    }
+
+    fn validate_lifecycle_request(
+        session_id: &str,
+        expected: SessionLifecycleAction,
+        request: &SessionLifecycleRequest,
+    ) -> Result<String, SessionError> {
+        if request.action != expected || request.session_id != session_id {
+            return Err(SessionError::InvalidRequest(
+                "lifecycle request action/sessionId mismatch".into(),
+            ));
+        }
+        if let Err(code) = request.validate() {
+            let reason = match code {
+                SessionLifecycleErrorCode::InvalidRequest => "invalid lifecycle request",
+                _ => "lifecycle request validation failed",
+            };
+            return Err(SessionError::InvalidRequest(reason.into()));
+        }
+        Ok(format!(
+            "{}:{}:{}",
+            request.action.as_str(),
+            request.stop_activity,
+            request.confirm_session_id.as_deref().unwrap_or("")
+        ))
+    }
+
+    fn map_adapter_lifecycle_error(
+        operation: &str,
+        session_id: &str,
+        error: AdapterError,
+    ) -> SessionError {
+        match error.code {
+            Some("sessionActive") => SessionError::SessionActive {
+                session_id: session_id.to_owned(),
+                message: error.message,
+                activity: error.activity,
+            },
+            Some("unsupportedOperation") => SessionError::UnsupportedOperation {
+                operation: operation.to_owned(),
+                message: error.message,
+            },
+            Some("unknownSession") => SessionError::new(format!("session not found: {session_id}")),
+            _ => SessionError::Adapter(error.to_string()),
         }
     }
 
@@ -272,25 +410,48 @@ fn compose_turn_parts(user_text: &str, outcome_parts: &[TurnPart]) -> Vec<TurnPa
 
 impl SessionService for AdapterSessionService {
     fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionError> {
-        let guard = self
-            .sessions
-            .lock()
-            .map_err(|_| SessionError::new("sessions lock"))?;
-        Ok(guard.values().map(|r| r.summary.clone()).collect())
+        let raw_summaries: Vec<SessionSummary> = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            guard.values().map(|r| r.summary.clone()).collect()
+        };
+        let mut visible = Vec::with_capacity(raw_summaries.len());
+        for summary in raw_summaries {
+            if let Some(hydrated) = self.hydrate_summary(summary)? {
+                visible.push(hydrated);
+            }
+        }
+        Ok(visible)
     }
 
     fn get_session(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
-        let guard = self
-            .sessions
-            .lock()
-            .map_err(|_| SessionError::new("sessions lock"))?;
-        guard
-            .get(session_id)
-            .map(|r| r.summary.clone())
+        if self.lifecycle.is_deleted(session_id)? {
+            return Err(SessionError::new(format!(
+                "session not found: {session_id}"
+            )));
+        }
+        let summary = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            guard
+                .get(session_id)
+                .map(|r| r.summary.clone())
+                .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?
+        };
+        self.hydrate_summary(summary)?
             .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))
     }
 
     fn list_history(&self, session_id: &str) -> Result<Vec<CanonicalTurn>, SessionError> {
+        if self.lifecycle.is_deleted(session_id)? {
+            return Err(SessionError::new(format!(
+                "session not found: {session_id}"
+            )));
+        }
         let guard = self
             .sessions
             .lock()
@@ -317,6 +478,7 @@ impl SessionService for AdapterSessionService {
                 mode: mode.map(str::to_owned),
             })
             .map_err(|e| SessionError::Adapter(e.to_string()))?;
+        self.lifecycle.clear_tombstone(&started.session_id)?;
         let now = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
@@ -330,6 +492,8 @@ impl SessionService for AdapterSessionService {
             latest_message_preview: None,
             updated_at: now,
             avatar_seed: started.session_id.clone(),
+            archived: false,
+            archived_at: None,
             inventory_stale: None,
             connection_route: Some("local".into()),
         };
@@ -534,6 +698,420 @@ impl SessionService for AdapterSessionService {
         drop(goals);
         emit_progress(self.events.as_ref(), session_id, &stored);
         Ok(stored)
+    }
+
+    fn lifecycle_capabilities(&self) -> SessionLifecycleCapabilities {
+        self.adapter
+            .lock()
+            .map(|adapter| adapter.lifecycle_capabilities())
+            .unwrap_or_default()
+    }
+
+    fn archive_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, SessionError> {
+        let fingerprint = Self::validate_lifecycle_request(
+            session_id,
+            SessionLifecycleAction::Archive,
+            &request,
+        )?;
+        match self.lifecycle.check_idempotency(
+            session_id,
+            &request.idempotency_key,
+            &fingerprint,
+        )? {
+            IdempotencyMatch::Replay(response) => return Ok(response),
+            IdempotencyMatch::Conflict => {
+                return Err(SessionError::IdempotencyConflict(format!(
+                    "idempotencyKey `{}` reused with a different request body",
+                    request.idempotency_key
+                )));
+            }
+            IdempotencyMatch::NotFound => {}
+        }
+
+        let existing = self.lifecycle.get(session_id)?;
+        if existing.as_ref().is_some_and(|r| r.deleted) {
+            return Err(SessionError::new(format!(
+                "session not found: {session_id}"
+            )));
+        }
+
+        let (vendor_thread_id, already_archived, is_working) = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            let record = guard
+                .get(session_id)
+                .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?;
+            (
+                record.vendor_thread_id.clone(),
+                record.summary.archived || existing.as_ref().is_some_and(|r| r.archived),
+                record.summary.status == SessionActivityStatus::Working,
+            )
+        };
+
+        let caps = self.lifecycle_capabilities();
+        if !caps.archive.supported {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "archive".into(),
+                message: "the configured session adapter does not support archiving sessions"
+                    .into(),
+            });
+        }
+
+        if already_archived {
+            let response = SessionLifecycleResponse {
+                payload_version: LIFECYCLE_VERSION,
+                session_id: session_id.to_owned(),
+                action: SessionLifecycleAction::Archive,
+                applied: false,
+                archived: true,
+                deleted: false,
+                archived_session_ids: None,
+                activity: None,
+            };
+            let existing_ts = existing.and_then(|r| r.archived_at);
+            self.lifecycle.upsert_archived(
+                session_id,
+                &self.machine_id,
+                &self.agent_type,
+                true,
+                existing_ts.as_deref(),
+                Some(&request.idempotency_key),
+                Some(&fingerprint),
+                Some(&response),
+            )?;
+            return Ok(response);
+        }
+
+        if is_working && !request.stop_activity {
+            return Err(SessionError::SessionActive {
+                session_id: session_id.to_owned(),
+                message: "session has an active turn; pass stopActivity=true to stop and archive"
+                    .into(),
+                activity: vec![SessionActivityItem {
+                    kind: "turn".into(),
+                    id: None,
+                    label: "Active turn in progress".into(),
+                }],
+            });
+        }
+
+        {
+            let mut adapter = self
+                .adapter
+                .lock()
+                .map_err(|_| SessionError::new("adapter lock"))?;
+            adapter
+                .set_archived(&vendor_thread_id, true, request.stop_activity)
+                .map_err(|err| Self::map_adapter_lifecycle_error("archive", session_id, err))?;
+        }
+
+        let archived_at = rfc3339_now();
+        let response = SessionLifecycleResponse {
+            payload_version: LIFECYCLE_VERSION,
+            session_id: session_id.to_owned(),
+            action: SessionLifecycleAction::Archive,
+            applied: true,
+            archived: true,
+            deleted: false,
+            archived_session_ids: Some(vec![session_id.to_owned()]),
+            activity: None,
+        };
+        self.lifecycle.upsert_archived(
+            session_id,
+            &self.machine_id,
+            &self.agent_type,
+            true,
+            Some(&archived_at),
+            Some(&request.idempotency_key),
+            Some(&fingerprint),
+            Some(&response),
+        )?;
+
+        let updated_summary = {
+            let mut guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            if let Some(record) = guard.get_mut(session_id) {
+                record.summary.archived = true;
+                record.summary.archived_at = Some(archived_at.clone());
+                record.summary.updated_at = archived_at.clone();
+                if request.stop_activity && record.summary.status == SessionActivityStatus::Working
+                {
+                    record.summary.status = SessionActivityStatus::Idle;
+                }
+                Some(record.summary.clone())
+            } else {
+                None
+            }
+        };
+
+        emit_session_archived(self.events.as_ref(), session_id, &archived_at);
+        if let Some(summary) = updated_summary {
+            emit_session_updated(self.events.as_ref(), summary);
+        }
+        Ok(response)
+    }
+
+    fn restore_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, SessionError> {
+        let fingerprint = Self::validate_lifecycle_request(
+            session_id,
+            SessionLifecycleAction::Restore,
+            &request,
+        )?;
+        match self.lifecycle.check_idempotency(
+            session_id,
+            &request.idempotency_key,
+            &fingerprint,
+        )? {
+            IdempotencyMatch::Replay(response) => return Ok(response),
+            IdempotencyMatch::Conflict => {
+                return Err(SessionError::IdempotencyConflict(format!(
+                    "idempotencyKey `{}` reused with a different request body",
+                    request.idempotency_key
+                )));
+            }
+            IdempotencyMatch::NotFound => {}
+        }
+
+        let existing = self.lifecycle.get(session_id)?;
+        if existing.as_ref().is_some_and(|r| r.deleted) {
+            return Err(SessionError::new(format!(
+                "session not found: {session_id}"
+            )));
+        }
+
+        let (vendor_thread_id, already_archived) = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            let record = guard
+                .get(session_id)
+                .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?;
+            (
+                record.vendor_thread_id.clone(),
+                record.summary.archived || existing.as_ref().is_some_and(|r| r.archived),
+            )
+        };
+
+        let caps = self.lifecycle_capabilities();
+        if !caps.restore.supported {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "restore".into(),
+                message: "the configured session adapter does not support restoring sessions"
+                    .into(),
+            });
+        }
+
+        if !already_archived {
+            let response = SessionLifecycleResponse {
+                payload_version: LIFECYCLE_VERSION,
+                session_id: session_id.to_owned(),
+                action: SessionLifecycleAction::Restore,
+                applied: false,
+                archived: false,
+                deleted: false,
+                archived_session_ids: None,
+                activity: None,
+            };
+            self.lifecycle.upsert_archived(
+                session_id,
+                &self.machine_id,
+                &self.agent_type,
+                false,
+                None,
+                Some(&request.idempotency_key),
+                Some(&fingerprint),
+                Some(&response),
+            )?;
+            return Ok(response);
+        }
+
+        {
+            let mut adapter = self
+                .adapter
+                .lock()
+                .map_err(|_| SessionError::new("adapter lock"))?;
+            adapter
+                .set_archived(&vendor_thread_id, false, false)
+                .map_err(|err| Self::map_adapter_lifecycle_error("restore", session_id, err))?;
+        }
+
+        let response = SessionLifecycleResponse {
+            payload_version: LIFECYCLE_VERSION,
+            session_id: session_id.to_owned(),
+            action: SessionLifecycleAction::Restore,
+            applied: true,
+            archived: false,
+            deleted: false,
+            archived_session_ids: None,
+            activity: None,
+        };
+        self.lifecycle.upsert_archived(
+            session_id,
+            &self.machine_id,
+            &self.agent_type,
+            false,
+            None,
+            Some(&request.idempotency_key),
+            Some(&fingerprint),
+            Some(&response),
+        )?;
+
+        let updated_summary = {
+            let mut guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            if let Some(record) = guard.get_mut(session_id) {
+                record.summary.archived = false;
+                record.summary.archived_at = None;
+                record.summary.updated_at = rfc3339_now();
+                Some(record.summary.clone())
+            } else {
+                None
+            }
+        };
+
+        emit_session_unarchived(self.events.as_ref(), session_id);
+        if let Some(summary) = updated_summary {
+            emit_session_updated(self.events.as_ref(), summary);
+        }
+        Ok(response)
+    }
+
+    fn delete_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, SessionError> {
+        let fingerprint =
+            Self::validate_lifecycle_request(session_id, SessionLifecycleAction::Delete, &request)?;
+        let caps = self.lifecycle_capabilities();
+        if !caps.delete.supported {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "delete".into(),
+                message: "the configured session adapter does not support deleting sessions".into(),
+            });
+        }
+
+        match self.lifecycle.check_idempotency(
+            session_id,
+            &request.idempotency_key,
+            &fingerprint,
+        )? {
+            IdempotencyMatch::Replay(response) => return Ok(response),
+            IdempotencyMatch::Conflict => {
+                return Err(SessionError::IdempotencyConflict(format!(
+                    "idempotencyKey `{}` reused with a different request body",
+                    request.idempotency_key
+                )));
+            }
+            IdempotencyMatch::NotFound => {}
+        }
+
+        if self.lifecycle.is_deleted(session_id)? {
+            let response = SessionLifecycleResponse {
+                payload_version: LIFECYCLE_VERSION,
+                session_id: session_id.to_owned(),
+                action: SessionLifecycleAction::Delete,
+                applied: false,
+                archived: false,
+                deleted: true,
+                archived_session_ids: None,
+                activity: None,
+            };
+            self.lifecycle.mark_deleted(
+                session_id,
+                &self.machine_id,
+                &self.agent_type,
+                Some(&request.idempotency_key),
+                Some(&fingerprint),
+                Some(&response),
+            )?;
+            return Ok(response);
+        }
+
+        let (vendor_thread_id, is_working) = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            let record = guard
+                .get(session_id)
+                .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?;
+            (
+                record.vendor_thread_id.clone(),
+                record.summary.status == SessionActivityStatus::Working,
+            )
+        };
+
+        if is_working && !request.stop_activity {
+            return Err(SessionError::SessionActive {
+                session_id: session_id.to_owned(),
+                message: "session has an active turn; pass stopActivity=true to stop and delete"
+                    .into(),
+                activity: vec![SessionActivityItem {
+                    kind: "turn".into(),
+                    id: None,
+                    label: "Active turn in progress".into(),
+                }],
+            });
+        }
+
+        {
+            let mut adapter = self
+                .adapter
+                .lock()
+                .map_err(|_| SessionError::new("adapter lock"))?;
+            if is_working && request.stop_activity {
+                let _ = adapter.interrupt(&vendor_thread_id);
+            }
+            let _ = adapter
+                .delete_session(&vendor_thread_id, &vendor_thread_id)
+                .map_err(|err| Self::map_adapter_lifecycle_error("delete", session_id, err))?;
+        }
+
+        let response = SessionLifecycleResponse {
+            payload_version: LIFECYCLE_VERSION,
+            session_id: session_id.to_owned(),
+            action: SessionLifecycleAction::Delete,
+            applied: true,
+            archived: false,
+            deleted: true,
+            archived_session_ids: None,
+            activity: None,
+        };
+        self.lifecycle.mark_deleted(
+            session_id,
+            &self.machine_id,
+            &self.agent_type,
+            Some(&request.idempotency_key),
+            Some(&fingerprint),
+            Some(&response),
+        )?;
+
+        {
+            let mut guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            guard.remove(session_id);
+        }
+
+        emit_session_deleted(self.events.as_ref(), session_id, caps.delete.permanent);
+        Ok(response)
     }
 }
 
@@ -881,5 +1459,349 @@ mod tests {
                 TurnPart::Step { step: 1 },
             ]
         );
+    }
+
+    struct FakeLifecycleAdapter {
+        caps: SessionLifecycleCapabilities,
+        active: bool,
+        archived: bool,
+        deleted: bool,
+    }
+
+    impl FakeLifecycleAdapter {
+        fn new(caps: SessionLifecycleCapabilities) -> Self {
+            Self {
+                caps,
+                active: false,
+                archived: false,
+                deleted: false,
+            }
+        }
+    }
+
+    impl SessionAdapter for FakeLifecycleAdapter {
+        fn kind(&self) -> pharos_protocol::AdapterKind {
+            pharos_protocol::AdapterKind::Codex
+        }
+
+        fn manifest(&self) -> pharos_api::AdapterManifest {
+            pharos_api::AdapterManifest {
+                id: "pharos.fake.lifecycle".into(),
+                kind: pharos_protocol::AdapterKind::Codex,
+                capabilities: vec!["session.lifecycle".into()],
+            }
+        }
+
+        fn start_session(
+            &mut self,
+            _request: StartSessionRequest,
+        ) -> Result<pharos_codex_adapter::StartedSession, AdapterError> {
+            Ok(pharos_codex_adapter::StartedSession {
+                session_id: "sess-life-1".into(),
+                vendor_thread_id: "vendor-life-1".into(),
+            })
+        }
+
+        fn send_prompt(
+            &mut self,
+            session_id: &str,
+            _prompt: &str,
+            _mode: PromptMode,
+        ) -> Result<pharos_codex_adapter::StartedTurn, AdapterError> {
+            Ok(pharos_codex_adapter::StartedTurn {
+                session_id: session_id.to_owned(),
+                turn_id: "turn-1".into(),
+            })
+        }
+
+        fn interrupt(
+            &mut self,
+            session_id: &str,
+        ) -> Result<pharos_codex_adapter::InterruptOutcome, AdapterError> {
+            self.active = false;
+            Ok(pharos_codex_adapter::InterruptOutcome {
+                session_id: session_id.to_owned(),
+                turn_id: Some("turn-1".into()),
+                turn_status: Some(AdapterTurnStatus::Interrupted),
+            })
+        }
+
+        fn wait_turn(
+            &mut self,
+            _session_id: &str,
+            turn_id: &str,
+            _timeout: Duration,
+        ) -> Result<pharos_codex_adapter::TurnOutcome, AdapterError> {
+            Ok(pharos_codex_adapter::TurnOutcome {
+                turn_id: turn_id.to_owned(),
+                status: AdapterTurnStatus::Completed,
+                raw_status: "completed".into(),
+                assistant_text: "ok".into(),
+                vendor_error: None,
+                parts: Vec::new(),
+            })
+        }
+
+        fn read_turns(
+            &mut self,
+            _session_id: &str,
+        ) -> Result<Vec<pharos_codex_adapter::TurnOutcome>, AdapterError> {
+            Ok(Vec::new())
+        }
+
+        fn lifecycle_capabilities(&self) -> SessionLifecycleCapabilities {
+            self.caps
+        }
+
+        fn set_archived(
+            &mut self,
+            _session_id: &str,
+            archived: bool,
+            stop_activity: bool,
+        ) -> Result<(), AdapterError> {
+            if archived && self.active && !stop_activity {
+                return Err(AdapterError::new("session has active turn")
+                    .with_code("sessionActive")
+                    .with_activity(vec![SessionActivityItem {
+                        kind: "turn".into(),
+                        id: Some("turn-1".into()),
+                        label: "Running turn".into(),
+                    }]));
+            }
+            if stop_activity {
+                self.active = false;
+            }
+            self.archived = archived;
+            Ok(())
+        }
+
+        fn delete_session(
+            &mut self,
+            session_id: &str,
+            confirm_session_id: &str,
+        ) -> Result<bool, AdapterError> {
+            if confirm_session_id != session_id {
+                return Err(AdapterError::new("confirmation mismatch").with_code("invalidRequest"));
+            }
+            if self.active {
+                return Err(AdapterError::new("session has active turn")
+                    .with_code("sessionActive")
+                    .with_activity(vec![SessionActivityItem {
+                        kind: "turn".into(),
+                        id: Some("turn-1".into()),
+                        label: "Running turn".into(),
+                    }]));
+            }
+            self.active = false;
+            self.deleted = true;
+            Ok(true)
+        }
+
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn lifecycle_archive_restore_delete_idempotency_and_tombstones() {
+        let dir = tempdir().unwrap();
+        let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_under_data_dir(dir.path()).unwrap());
+        let sink = Arc::new(RecordingEventSink::new());
+        let caps = pharos_protocol::session_lifecycle::lifecycle_capabilities_for(
+            pharos_protocol::AdapterKind::Codex,
+        );
+        let service = AdapterSessionService::new(
+            Box::new(FakeLifecycleAdapter::new(caps)),
+            goals,
+            sink.clone(),
+            "mac-studio",
+            "codex",
+        )
+        .with_lifecycle_store(lifecycle);
+
+        let started = service.start_session("/tmp/ws", None).unwrap();
+        assert!(!started.archived);
+        assert_eq!(started.archived_at, None);
+
+        // Mark active work in adapter to verify 409 sessionActive before stopActivity=true.
+        {
+            let mut guard = service.sessions.lock().unwrap();
+            guard.get_mut(&started.session_id).unwrap().summary.status =
+                SessionActivityStatus::Working;
+        }
+        let err = service
+            .archive_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Archive,
+                    idempotency_key: "arch-active".into(),
+                    stop_activity: false,
+                    confirm_session_id: None,
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, SessionError::SessionActive { .. }));
+
+        // Stop + archive succeeds and hides from default list.
+        let archived = service
+            .archive_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Archive,
+                    idempotency_key: "arch-stop".into(),
+                    stop_activity: true,
+                    confirm_session_id: None,
+                },
+            )
+            .unwrap();
+        assert!(archived.applied);
+        assert!(archived.archived);
+
+        assert!(
+            service
+                .list_sessions_filtered(ArchivedFilter::HideArchived)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            service
+                .list_sessions_filtered(ArchivedFilter::ArchivedOnly)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Idempotent replay with same key & body returns applied: false.
+        let replay = service
+            .archive_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Archive,
+                    idempotency_key: "arch-stop".into(),
+                    stop_activity: true,
+                    confirm_session_id: None,
+                },
+            )
+            .unwrap();
+        assert!(!replay.applied);
+
+        // Reusing same key with different body returns IdempotencyConflict.
+        let conflict = service
+            .archive_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Archive,
+                    idempotency_key: "arch-stop".into(),
+                    stop_activity: false,
+                    confirm_session_id: None,
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(conflict, SessionError::IdempotencyConflict(_)));
+
+        // Restore brings it back, and restoring twice is applied: false.
+        let restored = service
+            .restore_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Restore,
+                    idempotency_key: "restore-1".into(),
+                    stop_activity: false,
+                    confirm_session_id: None,
+                },
+            )
+            .unwrap();
+        assert!(restored.applied);
+        assert!(!restored.archived);
+
+        let restored_again = service
+            .restore_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Restore,
+                    idempotency_key: "restore-2".into(),
+                    stop_activity: false,
+                    confirm_session_id: None,
+                },
+            )
+            .unwrap();
+        assert!(!restored_again.applied);
+
+        // Delete requires matching confirmSessionId.
+        let bad_delete = service
+            .delete_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Delete,
+                    idempotency_key: "del-bad".into(),
+                    stop_activity: false,
+                    confirm_session_id: Some("wrong-id".into()),
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(bad_delete, SessionError::InvalidRequest(_)));
+
+        let deleted = service
+            .delete_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Delete,
+                    idempotency_key: "del-1".into(),
+                    stop_activity: false,
+                    confirm_session_id: Some(started.session_id.clone()),
+                },
+            )
+            .unwrap();
+        assert!(deleted.applied);
+        assert!(deleted.deleted);
+        assert!(service.list_sessions().unwrap().is_empty());
+
+        // Second delete with new key stays idempotent (applied: false).
+        let deleted_twice = service
+            .delete_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Delete,
+                    idempotency_key: "del-2".into(),
+                    stop_activity: false,
+                    confirm_session_id: Some(started.session_id.clone()),
+                },
+            )
+            .unwrap();
+        assert!(!deleted_twice.applied);
+        assert!(deleted_twice.deleted);
+
+        // Archiving a deleted session fails with unknown-session style error.
+        let arch_deleted = service
+            .archive_session(
+                &started.session_id,
+                SessionLifecycleRequest {
+                    payload_version: LIFECYCLE_VERSION,
+                    session_id: started.session_id.clone(),
+                    action: SessionLifecycleAction::Archive,
+                    idempotency_key: "arch-after-del".into(),
+                    stop_activity: false,
+                    confirm_session_id: None,
+                },
+            )
+            .unwrap_err();
+        assert!(arch_deleted.to_string().contains("session not found"));
     }
 }

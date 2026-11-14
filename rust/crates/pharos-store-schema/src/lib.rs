@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 pub const CONTRACTS_VERSION: &str = "0.1.0";
 
 /// Monotonic on-disk schema integer. Bump with every incompatible DDL change.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Filename of the schema migrations bookkeeping table.
 pub const MIGRATIONS_TABLE: &str = "schema_migrations";
@@ -35,6 +35,8 @@ pub mod paths {
     /// Right-panel session-surface store root inside the Host data dir
     /// (REPORT §5.6; a file tree — no SQL table, no schema migration).
     pub const SURFACES_DIR: &str = "surfaces";
+    /// Durable session lifecycle SQLite DB inside `MESH_DIR` (schema v2, P13).
+    pub const SESSION_LIFECYCLE_DB: &str = "session-lifecycle.sqlite3";
 }
 
 /// Right-panel `SurfaceStore` file-tree contract (REPORT §5.6).
@@ -112,6 +114,7 @@ pub mod tables {
     pub const SESSION_GOALS: &str = "session_goals";
     pub const SESSION_TODOS: &str = "session_todos";
     pub const APPROVALS: &str = "approvals";
+    pub const SESSION_LIFECYCLE: &str = "session_lifecycle";
     // Projects (daemon-owned per RFC-007 Q8 default)
     pub const PROJECTS: &str = "projects";
     pub const PROJECT_CHECKOUTS: &str = "project_checkouts";
@@ -133,18 +136,47 @@ impl SchemaMeta {
     }
 }
 
-/// Ordered migrations for SCHEMA_VERSION = 1.
+/// Ordered migrations up to SCHEMA_VERSION = 2.
 pub struct Migration {
     pub version: u32,
     pub name: &'static str,
     pub sql: &'static str,
 }
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "phase0_core",
-    sql: PHASE0_DDL,
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "phase0_core",
+        sql: PHASE0_DDL,
+    },
+    Migration {
+        version: 2,
+        name: "session_lifecycle",
+        sql: SESSION_LIFECYCLE_DDL,
+    },
+];
+
+/// Additive schema v2 migration: durable session archive/tombstone/idempotency table.
+pub const SESSION_LIFECYCLE_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS session_lifecycle (
+    session_id          TEXT PRIMARY KEY NOT NULL,
+    machine_id          TEXT NOT NULL DEFAULT '',
+    agent_type          TEXT NOT NULL DEFAULT '',
+    archived            INTEGER NOT NULL DEFAULT 0,
+    archived_at         TEXT,
+    deleted             INTEGER NOT NULL DEFAULT 0,
+    deleted_at          TEXT,
+    origin              TEXT NOT NULL DEFAULT 'provider',
+    provider_ref        TEXT,
+    idempotency_key     TEXT,
+    request_fingerprint TEXT,
+    response_json       TEXT,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_lifecycle_archived ON session_lifecycle(archived);
+CREATE INDEX IF NOT EXISTS idx_session_lifecycle_deleted  ON session_lifecycle(deleted);
+"#;
 
 /// Canonical DDL streams may apply. Implementations must not rename columns
 /// without a schema_version bump.
@@ -295,15 +327,14 @@ mod tests {
     fn phase0_meta() {
         let meta = SchemaMeta::phase0();
         assert_eq!(meta.contracts_version, "0.1.0");
-        assert_eq!(meta.schema_version, 1);
+        assert_eq!(meta.schema_version, SCHEMA_VERSION);
     }
 
     #[test]
     fn surface_store_contract_is_additive_file_tree() {
-        // A file tree under the Host data dir: no SCHEMA_VERSION bump / migration.
-        assert_eq!(SCHEMA_VERSION, 1);
-        assert_eq!(MIGRATIONS.len(), 1);
+        // A file tree under the Host data dir: no migration needed for surfaces/.
         assert_eq!(paths::SURFACES_DIR, "surfaces");
+        assert_eq!(paths::SESSION_LIFECYCLE_DB, "session-lifecycle.sqlite3");
         assert_eq!(surface_store::INDEX_FILE, "index.json");
         assert_eq!(
             surface_store::MAX_TERMINAL_BYTES_PER_STREAM,
@@ -320,10 +351,13 @@ mod tests {
 
     #[test]
     fn migrations_cover_schema_version() {
-        assert_eq!(MIGRATIONS.len(), 1);
-        assert_eq!(MIGRATIONS[0].version, SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 2);
+        assert_eq!(MIGRATIONS.len(), 2);
+        assert_eq!(MIGRATIONS[0].version, 1);
+        assert_eq!(MIGRATIONS[1].version, SCHEMA_VERSION);
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS messages"));
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS deliveries"));
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS session_goals"));
+        assert!(SESSION_LIFECYCLE_DDL.contains("CREATE TABLE IF NOT EXISTS session_lifecycle"));
     }
 }

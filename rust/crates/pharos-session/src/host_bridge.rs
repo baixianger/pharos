@@ -145,6 +145,75 @@ impl HostSessionHandler for SessionServiceHostHandler {
                     )
                     .map_err(map_session_error)?;
             }
+            pharos_protocol::host_session::HostSessionActionPayload::Archive { stop_activity } => {
+                let result = self
+                    .service
+                    .archive_session(
+                        &request.session_id,
+                        pharos_api::SessionLifecycleRequest {
+                            payload_version: pharos_api::LIFECYCLE_VERSION,
+                            session_id: request.session_id.clone(),
+                            action: pharos_api::SessionLifecycleAction::Archive,
+                            idempotency_key: request.idempotency_key.clone(),
+                            stop_activity,
+                            confirm_session_id: None,
+                        },
+                    )
+                    .map_err(map_session_error)?;
+                response.archived = Some(result.archived);
+                response.deleted = Some(result.deleted);
+                response.archived_session_ids = result.archived_session_ids;
+                response.activity = result.activity.map(|items| {
+                    items
+                        .into_iter()
+                        .map(
+                            |item| pharos_protocol::host_session::HostSessionActivityItem {
+                                kind: item.kind,
+                                id: item.id,
+                                label: item.label,
+                            },
+                        )
+                        .collect()
+                });
+            }
+            pharos_protocol::host_session::HostSessionActionPayload::Restore => {
+                let result = self
+                    .service
+                    .restore_session(
+                        &request.session_id,
+                        pharos_api::SessionLifecycleRequest {
+                            payload_version: pharos_api::LIFECYCLE_VERSION,
+                            session_id: request.session_id.clone(),
+                            action: pharos_api::SessionLifecycleAction::Restore,
+                            idempotency_key: request.idempotency_key.clone(),
+                            stop_activity: false,
+                            confirm_session_id: None,
+                        },
+                    )
+                    .map_err(map_session_error)?;
+                response.archived = Some(result.archived);
+                response.deleted = Some(result.deleted);
+            }
+            pharos_protocol::host_session::HostSessionActionPayload::Delete {
+                confirm_session_id,
+            } => {
+                let result = self
+                    .service
+                    .delete_session(
+                        &request.session_id,
+                        pharos_api::SessionLifecycleRequest {
+                            payload_version: pharos_api::LIFECYCLE_VERSION,
+                            session_id: request.session_id.clone(),
+                            action: pharos_api::SessionLifecycleAction::Delete,
+                            idempotency_key: request.idempotency_key.clone(),
+                            stop_activity: false,
+                            confirm_session_id: Some(confirm_session_id),
+                        },
+                    )
+                    .map_err(map_session_error)?;
+                response.archived = Some(result.archived);
+                response.deleted = Some(result.deleted);
+            }
             pharos_protocol::host_session::HostSessionActionPayload::Stop { .. } => {
                 // This host cannot stop sessions over the wire. An explicit
                 // unsupported error is correct; a fabricated success is not.
@@ -161,6 +230,13 @@ impl HostSessionHandler for SessionServiceHostHandler {
 pub fn map_session_error(error: SessionError) -> HostSessionFault {
     match error {
         SessionError::Adapter(message) => HostSessionFault::AdapterUnavailable(message),
+        SessionError::UnsupportedOperation { message, .. } => {
+            HostSessionFault::Unsupported(message)
+        }
+        SessionError::SessionActive { message, .. } => HostSessionFault::SessionActive(message),
+        SessionError::InvalidRequest(message) | SessionError::IdempotencyConflict(message) => {
+            HostSessionFault::InvalidRequest(message)
+        }
         SessionError::Message(message) => match message.strip_prefix("session not found: ") {
             Some(id) => HostSessionFault::UnknownSession(id.trim().to_string()),
             None => HostSessionFault::Internal(message),
@@ -205,6 +281,8 @@ mod tests {
                 latest_message_preview: Some("hi".into()),
                 updated_at: "2026-11-11T00:00:00Z".into(),
                 avatar_seed: "seed".into(),
+                archived: false,
+                archived_at: None,
                 inventory_stale: None,
                 connection_route: Some("local".into()),
             };

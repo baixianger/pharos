@@ -284,7 +284,7 @@ fn replayed_dsh_surface_uses_full_replace_todos_and_plan_mode() {
         .expect("dsh todos captured");
     assert!(todos.full_replace);
     assert_eq!(todos.items.len(), 3);
-    assert!(todos.items.iter().all(|todo| todo.text.len() > 0));
+    assert!(todos.items.iter().all(|todo| !todo.text.is_empty()));
     let plan = snapshot
         .sections
         .plan

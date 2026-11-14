@@ -26,6 +26,8 @@ pub enum HostSessionFault {
     AdapterUnavailable(String),
     /// Malformed or unsupported request payload.
     InvalidRequest(String),
+    /// Session currently has active running work (pass `stopActivity`).
+    SessionActive(String),
     /// The operation is not implemented on this host (e.g. `stop`).
     Unsupported(String),
     /// Unexpected local failure.
@@ -39,6 +41,7 @@ impl HostSessionFault {
             Self::UnknownSession(_) => HostSessionErrorCode::UnknownSession,
             Self::AdapterUnavailable(_) => HostSessionErrorCode::AdapterUnavailable,
             Self::InvalidRequest(_) => HostSessionErrorCode::InvalidRequest,
+            Self::SessionActive(_) => HostSessionErrorCode::SessionActive,
             Self::Unsupported(_) => HostSessionErrorCode::UnsupportedOperation,
             Self::Internal(_) => HostSessionErrorCode::Internal,
         }
@@ -50,6 +53,7 @@ impl HostSessionFault {
             | Self::UnknownSession(message)
             | Self::AdapterUnavailable(message)
             | Self::InvalidRequest(message)
+            | Self::SessionActive(message)
             | Self::Unsupported(message)
             | Self::Internal(message) => message,
         }
@@ -118,6 +122,7 @@ struct ReplayEntry {
 }
 
 /// Result of checking an action against the replay cache.
+#[allow(clippy::large_enum_variant)] // Inline hit response avoids boxing for cache-hit matchers.
 pub enum ReplayCheck {
     /// Not seen before: perform and then call [`ActionReplayCache::record`].
     Fresh,

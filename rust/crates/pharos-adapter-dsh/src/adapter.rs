@@ -662,6 +662,27 @@ impl SessionAdapter for DshSessionAdapter {
         self.apply_mode(&vendor, Some(mode))
     }
 
+    fn lifecycle_capabilities(
+        &self,
+    ) -> pharos_protocol::session_lifecycle::SessionLifecycleCapabilities {
+        pharos_protocol::session_lifecycle::lifecycle_capabilities_for(AdapterKind::Dsh)
+    }
+
+    fn set_archived(
+        &mut self,
+        session_id: &str,
+        archived: bool,
+        stop_activity: bool,
+    ) -> Result<(), AdapterError> {
+        let vendor = self.vendor_session(session_id)?;
+        if archived {
+            let _ = self.transport.archive_session(&vendor, stop_activity)?;
+        } else {
+            let _ = self.transport.unarchive_session(&vendor)?;
+        }
+        Ok(())
+    }
+
     fn send_prompt(
         &mut self,
         session_id: &str,

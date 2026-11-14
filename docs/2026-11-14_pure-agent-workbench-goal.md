@@ -1,5 +1,5 @@
 ---
-summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): G1 DONE (stripped 35 legacy/project/menubar Swift files & switched top-level nav to Sessions/Threads/Machines); next G2 adopts MIT blob-avatar directly (no Rainbow/random friends branding) with Thread stack hover sweep + narrow-rail WeChat 2x2 square + crowded blob icon, then G3-G5.
+summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): G1, G2, and G3 DONE (legacy cleanup, MIT blob-avatar + Thread stack, Sessions multi-machine routing + P13/P14 lifecycle + P8/P9 New-Session flow); next G4 (Threads 1-on-1 & group chats with human auto-seeded) and G5.
 ---
 
 # Pharos Pure Remote Agent Workbench Goal (`G1`–`G5`)
@@ -96,7 +96,7 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
 
 ---
 
-### Batch G3 — `Sessions`: Multi-Machine Direct Agent Connection, New-Session Flow & Lifecycle
+### Batch G3 — `Sessions`: Multi-Machine Direct Agent Connection, New-Session Flow & Lifecycle (`DONE`)
 
 **Objective**: Make `Sessions` a unified control surface for connecting directly to any agent session on any host, plus full session lifecycle and creation flow.
 

@@ -149,6 +149,8 @@ fn session_summary() -> SessionSummary {
         latest_message_preview: Some("hello".into()),
         updated_at: "2026-11-11T00:00:00Z".into(),
         avatar_seed: "seed".into(),
+        archived: false,
+        archived_at: None,
         inventory_stale: None,
         connection_route: None,
     }

@@ -3,7 +3,7 @@
 //! DTOs and routes for streams S1–S6. No HTTP server lives here — S4 mounts
 //! these shapes. Swift ClientKit (S6) mirrors the same JSON.
 
-use pharos_protocol::{AdapterKind, DeliveryState, ThreadReceiptState};
+pub use pharos_protocol::{AdapterKind, DeliveryState, ThreadReceiptState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,6 +20,16 @@ pub use pharos_protocol::session_surface::{
     SurfaceCapability, SurfaceCapabilityEntry, SurfaceEvent, SurfaceSectionEvent,
     SurfaceSectionKind, SurfaceSections, all_surface_manifests, surface_capability,
     surface_capability_entries, surface_manifest,
+};
+
+pub use pharos_protocol::session_intent::{
+    AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor, HostId,
+    NewSessionIntent, NewSessionResult, NewSessionTarget,
+};
+pub use pharos_protocol::session_lifecycle::{
+    LIFECYCLE_VERSION, LifecycleVerbCapability, MAX_IDEMPOTENCY_KEY_BYTES, SessionActivityItem,
+    SessionLifecycleAction, SessionLifecycleCapabilities, SessionLifecycleErrorCode,
+    SessionLifecycleRequest, SessionLifecycleResponse, lifecycle_capabilities_for,
 };
 
 // ---------------------------------------------------------------------------
@@ -124,6 +134,38 @@ pub mod routes {
     pub fn session_surface_preview_open(id: &str) -> String {
         format!("{API_V1_PREFIX}/sessions/{id}/surface/preview/open")
     }
+    /// `POST /api/v1/sessions/{id}/archive` (P13).
+    pub fn session_archive(id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/archive")
+    }
+    /// `POST /api/v1/sessions/{id}/restore` (P13).
+    pub fn session_restore(id: &str) -> String {
+        format!("{API_V1_PREFIX}/sessions/{id}/restore")
+    }
+    /// `GET /api/v1/hosts` (P8).
+    pub fn hosts() -> String {
+        format!("{API_V1_PREFIX}/hosts")
+    }
+    /// `GET /api/v1/hosts/{hostId}` (P8).
+    pub fn host(host_id: &str) -> String {
+        format!("{API_V1_PREFIX}/hosts/{host_id}")
+    }
+    /// `GET /api/v1/hosts/{hostId}/agents` (P8).
+    pub fn host_agents(host_id: &str) -> String {
+        format!("{API_V1_PREFIX}/hosts/{host_id}/agents")
+    }
+    /// `GET /api/v1/hosts/{hostId}/fs` (P9).
+    pub fn host_fs(host_id: &str) -> String {
+        format!("{API_V1_PREFIX}/hosts/{host_id}/fs")
+    }
+    /// `POST /api/v1/hosts/{hostId}/fs/mkdir` (P9).
+    pub fn host_fs_mkdir(host_id: &str) -> String {
+        format!("{API_V1_PREFIX}/hosts/{host_id}/fs/mkdir")
+    }
+    /// `GET /api/v1/hosts/{hostId}/worktrees` (P9).
+    pub fn host_worktrees(host_id: &str) -> String {
+        format!("{API_V1_PREFIX}/hosts/{host_id}/worktrees")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -199,6 +241,10 @@ pub struct SessionSummary {
     pub inventory_stale: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_route: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1311,6 +1357,15 @@ pub struct SurfaceArtifactBlob {
 pub enum ClientEvent {
     #[serde(rename_all = "camelCase")]
     SessionUpdated { session: SessionSummary },
+    #[serde(rename_all = "camelCase")]
+    SessionArchived {
+        session_id: String,
+        archived_at: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SessionUnarchived { session_id: String },
+    #[serde(rename_all = "camelCase")]
+    SessionDeleted { session_id: String, permanent: bool },
     #[serde(rename_all = "camelCase")]
     SessionConnectionRestored { session_id: String },
     #[serde(rename_all = "camelCase")]

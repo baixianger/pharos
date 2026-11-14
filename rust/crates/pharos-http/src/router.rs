@@ -1,6 +1,6 @@
 //! Axum router mounting `pharos-api::routes` over S1/S2 service traits.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use pharos_api::{
@@ -37,7 +37,10 @@ pub fn api_router(state: AppState) -> Router {
             get(session_interactions),
         )
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
-        .route("/api/v1/sessions/{id}", get(get_session))
+        .route(
+            "/api/v1/sessions/{id}",
+            get(get_session).delete(web_routes::delete_session_route),
+        )
         .route("/api/v1/sessions/{id}/history", get(session_history))
         .route(
             "/api/v1/sessions/{id}/messages",
@@ -78,6 +81,14 @@ pub fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/sessions/{id}/revive",
             post(web_routes::revive_session),
+        )
+        .route(
+            "/api/v1/sessions/{id}/archive",
+            post(web_routes::archive_session),
+        )
+        .route(
+            "/api/v1/sessions/{id}/restore",
+            post(web_routes::restore_session),
         )
         .route(
             "/api/v1/sessions/{id}/attachments",
@@ -131,6 +142,21 @@ pub fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/sessions/{id}/terminal/{streamId}",
             get(surface::terminal_ws),
+        )
+        .route("/api/v1/hosts", get(crate::hosts::list_hosts))
+        .route("/api/v1/hosts/{hostId}", get(crate::hosts::get_host))
+        .route(
+            "/api/v1/hosts/{hostId}/agents",
+            get(crate::hosts::list_host_agents),
+        )
+        .route("/api/v1/hosts/{hostId}/fs", get(crate::hosts::list_host_fs))
+        .route(
+            "/api/v1/hosts/{hostId}/fs/mkdir",
+            post(crate::hosts::mkdir_host_fs),
+        )
+        .route(
+            "/api/v1/hosts/{hostId}/worktrees",
+            get(crate::hosts::list_host_worktrees),
         )
         // Base64 JSON uploads need headroom over the 2 MiB axum default; the
         // handlers enforce the real decoded limits (10 MiB attachment / 512 KiB
@@ -214,6 +240,20 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
                 "responses": {
                     "200": {"description": "SessionSummary"},
                     "404": {"description": "sessionNotFound"}
+                }
+            }),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}",
+            "delete",
+            serde_json::json!({
+                "operationId": "deleteSession",
+                "responses": {
+                    "200": {"description": "SessionLifecycleResponse"},
+                    "400": {"description": "invalidRequest"},
+                    "404": {"description": "sessionNotFound"},
+                    "409": {"description": "sessionActive | idempotencyConflict"},
+                    "502": {"description": "unsupportedOperation"}
                 }
             }),
         ),
@@ -375,6 +415,54 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
         }),
     );
     insert(
+        "/api/v1/sessions/{sessionId}/archive",
+        serde_json::json!({
+            "post": {"operationId": "archiveSession", "responses": {"200": {"description": "SessionLifecycleResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "409": {"description": "sessionActive | idempotencyConflict"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/sessions/{sessionId}/restore",
+        serde_json::json!({
+            "post": {"operationId": "restoreSession", "responses": {"200": {"description": "SessionLifecycleResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "409": {"description": "idempotencyConflict"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/hosts",
+        serde_json::json!({
+            "get": {"operationId": "listHosts", "responses": {"200": {"description": "HostDescriptor[]"}}}
+        }),
+    );
+    insert(
+        "/api/v1/hosts/{hostId}",
+        serde_json::json!({
+            "get": {"operationId": "getHost", "responses": {"200": {"description": "HostDescriptor"}, "404": {"description": "hostNotFound"}}}
+        }),
+    );
+    insert(
+        "/api/v1/hosts/{hostId}/agents",
+        serde_json::json!({
+            "get": {"operationId": "listHostAgents", "responses": {"200": {"description": "AgentPresence[]"}, "404": {"description": "hostNotFound"}, "502": {"description": "hostUnreachable"}}}
+        }),
+    );
+    insert(
+        "/api/v1/hosts/{hostId}/fs",
+        serde_json::json!({
+            "get": {"operationId": "listHostFs", "responses": {"200": {"description": "DirectoryListing"}, "400": {"description": "invalidRequest | directoryUnreadable"}, "404": {"description": "hostNotFound"}, "502": {"description": "hostUnreachable"}}}
+        }),
+    );
+    insert(
+        "/api/v1/hosts/{hostId}/fs/mkdir",
+        serde_json::json!({
+            "post": {"operationId": "mkdirHostFs", "responses": {"200": {"description": "DirectoryEntry"}, "400": {"description": "invalidRequest | directoryUnreadable"}, "404": {"description": "hostNotFound"}, "409": {"description": "directoryExists"}, "502": {"description": "hostUnreachable"}}}
+        }),
+    );
+    insert(
+        "/api/v1/hosts/{hostId}/worktrees",
+        serde_json::json!({
+            "get": {"operationId": "listHostWorktrees", "responses": {"200": {"description": "GitWorktree[]"}, "400": {"description": "invalidRequest | directoryUnreadable"}, "404": {"description": "hostNotFound"}, "502": {"description": "hostUnreachable"}}}
+        }),
+    );
+    insert(
         "/api/v1/sessions/{sessionId}/attachments",
         serde_json::json!({
             "get": {"operationId": "listSessionAttachments", "responses": {"200": {"description": "{attachments: AttachmentMetadata[]}"}, "404": {"description": "sessionNotFound"}}},
@@ -411,8 +499,27 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
     paths
 }
 
-async fn list_sessions(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    let sessions = state.sessions.list_sessions().await?;
+#[derive(Debug, Default, serde::Deserialize)]
+struct SessionsListQuery {
+    #[serde(default)]
+    archived: Option<String>,
+}
+
+async fn list_sessions(
+    State(state): State<AppState>,
+    Query(query): Query<SessionsListQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let filter = match query.archived.as_deref().map(str::trim) {
+        None | Some("") | Some("false") => pharos_session::ArchivedFilter::HideArchived,
+        Some("true") | Some("only") => pharos_session::ArchivedFilter::ArchivedOnly,
+        Some("all") => pharos_session::ArchivedFilter::IncludeArchived,
+        Some(other) => {
+            return Err(ApiError::invalid_request(format!(
+                "invalid archived filter `{other}`; expected false, true, only, or all"
+            )));
+        }
+    };
+    let sessions = state.sessions.list_sessions_filtered(filter).await?;
     Ok(Json(serde_json::to_value(sessions).expect("serialize")))
 }
 
@@ -746,8 +853,11 @@ mod tests {
             ("/api/v1/sessions/{sessionId}/progress", "get"),
             ("/api/v1/sessions/{sessionId}/config", "get"),
             ("/api/v1/sessions/{sessionId}/config", "patch"),
+            ("/api/v1/sessions/{sessionId}", "delete"),
             ("/api/v1/sessions/{sessionId}/stop", "post"),
             ("/api/v1/sessions/{sessionId}/revive", "post"),
+            ("/api/v1/sessions/{sessionId}/archive", "post"),
+            ("/api/v1/sessions/{sessionId}/restore", "post"),
             ("/api/v1/sessions/{sessionId}/attachments", "get"),
             ("/api/v1/sessions/{sessionId}/attachments", "post"),
             ("/api/v1/attachments/{attachmentId}", "get"),
@@ -790,6 +900,12 @@ mod tests {
             ("/api/v1/sessions/{sessionId}/surface/stream", "get"),
             ("/api/v1/sessions/{sessionId}/terminal/{streamId}", "get"),
             ("/api/v1/sessions/{sessionId}/surface/preview/open", "post"),
+            ("/api/v1/hosts", "get"),
+            ("/api/v1/hosts/{hostId}", "get"),
+            ("/api/v1/hosts/{hostId}/agents", "get"),
+            ("/api/v1/hosts/{hostId}/fs", "get"),
+            ("/api/v1/hosts/{hostId}/fs/mkdir", "post"),
+            ("/api/v1/hosts/{hostId}/worktrees", "get"),
         ];
         for (path, method) in expected {
             let documented = json["paths"]
@@ -841,6 +957,286 @@ mod tests {
         let json = body_json(response).await;
         assert_eq!(json["error"]["code"], "threadNotFound");
         assert_eq!(json["contractsVersion"], "0.1.0");
+    }
+
+    #[tokio::test]
+    async fn session_lifecycle_archive_filter_restore_delete_and_conflicts() {
+        let events = EventBus::new(32);
+        let threads = Arc::new(FakeThreadService::new(events.clone()));
+        let sessions = Arc::new(FakeSessionService::new(events.clone()));
+        let app = api_router(AppState::new(threads, sessions.clone(), events));
+
+        let (bad_status, bad_body) = get(&app, "/api/v1/sessions?archived=bogus").await;
+        assert_eq!(bad_status, StatusCode::BAD_REQUEST);
+        assert_eq!(bad_body["error"]["code"], "invalidRequest");
+
+        let (blank_status, blank_body) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/archive",
+            serde_json::json!({ "idempotencyKey": "   " }),
+        )
+        .await;
+        assert_eq!(blank_status, StatusCode::BAD_REQUEST);
+        assert_eq!(blank_body["error"]["code"], "invalidRequest");
+
+        // Archive idle session.
+        let (arc_status, arc_body) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/archive",
+            serde_json::json!({ "idempotencyKey": "arch-1" }),
+        )
+        .await;
+        assert_eq!(arc_status, StatusCode::OK);
+        assert_eq!(arc_body["applied"], true);
+        assert_eq!(arc_body["archived"], true);
+
+        // Idempotent replay with same key & options.
+        let (replay_status, replay_body) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/archive",
+            serde_json::json!({ "idempotencyKey": "arch-1" }),
+        )
+        .await;
+        assert_eq!(replay_status, StatusCode::OK);
+        assert_eq!(replay_body["applied"], false);
+
+        // Same key with mismatched payload triggers 409 idempotencyConflict.
+        let (conflict_status, conflict_body) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/archive",
+            serde_json::json!({ "idempotencyKey": "arch-1", "stopActivity": true }),
+        )
+        .await;
+        assert_eq!(conflict_status, StatusCode::CONFLICT);
+        assert_eq!(conflict_body["error"]["code"], "idempotencyConflict");
+
+        // ?archived filter checks
+        let (_, active_list) = get(&app, "/api/v1/sessions").await;
+        assert!(
+            active_list
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["sessionId"] != "fake-session-1")
+        );
+        let (_, only_archived) = get(&app, "/api/v1/sessions?archived=true").await;
+        assert!(
+            only_archived
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["sessionId"] == "fake-session-1")
+        );
+        let (_, all_list) = get(&app, "/api/v1/sessions?archived=all").await;
+        assert!(
+            all_list
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["sessionId"] == "fake-session-1")
+        );
+
+        // Restore session.
+        let (rest_status, rest_body) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/restore",
+            serde_json::json!({ "idempotencyKey": "rest-1" }),
+        )
+        .await;
+        assert_eq!(rest_status, StatusCode::OK);
+        assert_eq!(rest_body["applied"], true);
+        assert_eq!(rest_body["archived"], false);
+
+        // Mark session working -> archive refuses with 409 sessionActive unless stopActivity: true.
+        sessions
+            .set_status("fake-session-1", pharos_api::SessionActivityStatus::Working)
+            .await
+            .unwrap();
+        let (active_err_status, active_err_body) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/archive",
+            serde_json::json!({ "idempotencyKey": "arch-while-working" }),
+        )
+        .await;
+        assert_eq!(active_err_status, StatusCode::CONFLICT);
+        assert_eq!(active_err_body["error"]["code"], "sessionActive");
+
+        let (force_status, force_body) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/archive",
+            serde_json::json!({ "idempotencyKey": "arch-force", "stopActivity": true }),
+        )
+        .await;
+        assert_eq!(force_status, StatusCode::OK);
+        assert_eq!(force_body["archived"], true);
+
+        // Delete requires matching confirmSessionId.
+        let missing_confirm = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sessions/fake-session-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_confirm.status(), StatusCode::BAD_REQUEST);
+
+        let del_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sessions/fake-session-1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "idempotencyKey": "del-1",
+                            "confirmSessionId": "fake-session-1"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_ok.status(), StatusCode::OK);
+        let del_json = body_json(del_ok).await;
+        assert_eq!(del_json["applied"], true);
+
+        // Deleted session becomes 404 everywhere.
+        let (get_after_del, err_after_del) = get(&app, "/api/v1/sessions/fake-session-1").await;
+        assert_eq!(get_after_del, StatusCode::NOT_FOUND);
+        assert_eq!(err_after_del["error"]["code"], "sessionNotFound");
+
+        let (arch_after_del, _) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/archive",
+            serde_json::json!({ "idempotencyKey": "arch-after-del" }),
+        )
+        .await;
+        assert_eq!(arch_after_del, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn hosts_agents_fs_mkdir_worktrees_and_new_session_intent() {
+        let events = EventBus::new(32);
+        let threads = Arc::new(FakeThreadService::new(events.clone()));
+        let sessions = Arc::new(FakeSessionService::new(events.clone()));
+        let hosts = Arc::new(crate::hosts::HostRegistry::with_local_host());
+        hosts.upsert_host(pharos_api::HostDescriptor {
+            host_id: "remote-down".into(),
+            display_name: "Remote Offline".into(),
+            hostname: Some("remote.internal".into()),
+            platform: Some("linux".into()),
+            arch: Some("x86_64".into()),
+            roles: vec!["worker".into()],
+            agents: Vec::new(),
+            reachable: false,
+            last_seen_at: None,
+            is_this_host: false,
+        });
+        let app = api_router(AppState::new(threads, sessions, events).with_hosts(hosts));
+
+        let (hosts_status, hosts_body) = get(&app, "/api/v1/hosts").await;
+        assert_eq!(hosts_status, StatusCode::OK);
+        assert!(
+            hosts_body["hosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["hostId"] == "local" && h["isThisHost"] == true)
+        );
+
+        let (local_status, local_body) = get(&app, "/api/v1/hosts/local").await;
+        assert_eq!(local_status, StatusCode::OK);
+        assert_eq!(local_body["hostId"], "local");
+
+        let (missing_status, missing_body) = get(&app, "/api/v1/hosts/missing/agents").await;
+        assert_eq!(missing_status, StatusCode::NOT_FOUND);
+        assert_eq!(missing_body["error"]["code"], "hostNotFound");
+
+        let (down_status, down_body) = get(&app, "/api/v1/hosts/remote-down/agents").await;
+        assert_eq!(down_status, StatusCode::BAD_GATEWAY);
+        assert_eq!(down_body["error"]["code"], "hostUnreachable");
+
+        let temp = tempfile::tempdir().unwrap();
+        let parent_str = temp.path().to_str().unwrap();
+
+        let (fs_status, fs_body) =
+            get(&app, &format!("/api/v1/hosts/local/fs?path={}", parent_str)).await;
+        assert_eq!(fs_status, StatusCode::OK);
+        assert_eq!(fs_body["path"], parent_str);
+
+        let (trav_status, trav_body) = get(&app, "/api/v1/hosts/local/fs?path=/tmp/../etc").await;
+        assert_eq!(trav_status, StatusCode::BAD_REQUEST);
+        assert_eq!(trav_body["error"]["code"], "invalidRequest");
+
+        let (unreadable_status, unreadable_body) = get(
+            &app,
+            "/api/v1/hosts/local/fs?path=/tmp/pharos-definitely-missing-dir-999999",
+        )
+        .await;
+        assert_eq!(unreadable_status, StatusCode::BAD_REQUEST);
+        assert_eq!(unreadable_body["error"]["code"], "directoryUnreadable");
+
+        let (mkdir_status, mkdir_body) = post(
+            &app,
+            "/api/v1/hosts/local/fs/mkdir",
+            serde_json::json!({ "parentPath": parent_str, "name": "new-repo" }),
+        )
+        .await;
+        assert_eq!(mkdir_status, StatusCode::OK);
+        let created_path = temp.path().join("new-repo");
+        assert_eq!(mkdir_body["entry"]["path"], created_path.to_str().unwrap());
+
+        let (dup_mkdir_status, dup_mkdir_body) = post(
+            &app,
+            "/api/v1/hosts/local/fs/mkdir",
+            serde_json::json!({ "parentPath": parent_str, "name": "new-repo" }),
+        )
+        .await;
+        assert_eq!(dup_mkdir_status, StatusCode::CONFLICT);
+        assert_eq!(dup_mkdir_body["error"]["code"], "directoryExists");
+
+        let init_status = std::process::Command::new("git")
+            .args(["init", created_path.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(init_status.success());
+
+        let (wt_status, wt_body) = get(
+            &app,
+            &format!(
+                "/api/v1/hosts/local/worktrees?repoPath={}",
+                created_path.to_str().unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(wt_status, StatusCode::OK);
+        assert!(wt_body["worktrees"].as_array().is_some());
+
+        let (create_status, create_body) = post(
+            &app,
+            "/api/v1/sessions",
+            serde_json::json!({
+                "hostId": "local",
+                "provider": "codex",
+                "permissionPreset": "safe",
+                "target": {
+                    "kind": "directory",
+                    "path": created_path.to_str().unwrap()
+                }
+            }),
+        )
+        .await;
+        assert!(
+            create_status.is_success(),
+            "unexpected status {create_status}: {create_body}"
+        );
+        assert_eq!(create_body["workspacePath"], created_path.to_str().unwrap());
     }
 
     #[tokio::test]

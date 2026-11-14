@@ -28,6 +28,12 @@
   let threadBindingDraft = { sessionId: "", nickname: "" };
   let overflowAnchor;
   let overflowTimer;
+  let openSessionMenuId = null;
+  let mkdirNameInput = null;
+  let repoPathInput = null;
+  let baseBranchInput = null;
+  let branchNameInput = null;
+  let permissionPresetSelect = null;
 
   function refreshThreadBindingButton() {
     const button = $('[data-action=bindThreadSession]');
@@ -209,9 +215,75 @@
     }
   }
 
+  function lifecycleCap(verb) {
+    const lc = state?.capabilities?.lifecycle;
+    if (!lc || typeof lc !== "object") {
+      return verb === "delete" ? state?.capabilities?.delete !== false : true;
+    }
+    const entry = lc[verb];
+    if (entry && typeof entry === "object" && "supported" in entry) return entry.supported === true;
+    const legacyKey = "can" + verb[0].toUpperCase() + verb.slice(1);
+    if (legacyKey in lc) return lc[legacyKey] === true;
+    return verb !== "delete";
+  }
+
+  function hideSessionRowMenu() {
+    openSessionMenuId = null;
+    const rowMenu = $("#session-row-menu");
+    if (!rowMenu) return;
+    rowMenu.hidden = true;
+    rowMenu.replaceChildren();
+  }
+
+  function openSessionRowMenu(anchor, row) {
+    const rowMenu = $("#session-row-menu");
+    if (!rowMenu) return;
+    if (openSessionMenuId === row.id && !rowMenu.hidden) {
+      hideSessionRowMenu();
+      return;
+    }
+    openSessionMenuId = row.id;
+    rowMenu.replaceChildren();
+
+    const toggleItem = el("button", "gb-menuitem", row.archived ? "Restore session" : "Archive session");
+    toggleItem.type = "button";
+    toggleItem.setAttribute("role", "menuitem");
+    toggleItem.dataset.action = row.archived ? "restoreSession" : "archiveSession";
+    toggleItem.dataset.sessionId = row.id;
+    toggleItem.dataset.sessionTitle = row.title;
+    toggleItem.disabled = row.archived ? !lifecycleCap("restore") : !lifecycleCap("archive");
+
+    const divider = el("hr", "gb-menu-divider");
+    divider.setAttribute("role", "separator");
+
+    const deleteItem = el("button", "gb-menuitem is-destructive", "Delete session…");
+    deleteItem.type = "button";
+    deleteItem.classList.add("is-destructive");
+    deleteItem.setAttribute("role", "menuitem");
+    deleteItem.dataset.action = "promptDeleteSession";
+    deleteItem.dataset.sessionId = row.id;
+    deleteItem.dataset.sessionTitle = row.title;
+    deleteItem.disabled = !lifecycleCap("delete");
+
+    rowMenu.append(toggleItem, divider, deleteItem);
+    rowMenu.hidden = false;
+    const rect = anchor?.getBoundingClientRect?.();
+    if (rect) {
+      rowMenu.style.left = Math.max(8, Math.min(rect.right - 160, innerWidth - 180)) + "px";
+      rowMenu.style.top = Math.max(8, Math.min(rect.bottom + 4, innerHeight - 130)) + "px";
+    }
+  }
+
   function renderSidebar() {
+    const sidebarControls = $("#session-sidebar-controls");
+    if (sidebarControls) sidebarControls.hidden = state.tab !== "sessions";
+    for (const filterValue of ["active", "archived", "all"]) {
+      const filterBtn = $("#session-archive-filter [data-filter=" + filterValue + "]");
+      if (filterBtn) filterBtn.setAttribute("aria-pressed", String((state.sessionArchiveFilter ?? "active") === filterValue));
+    }
     const list = $(".gb-bot-list");
     hideOverflow();
+    hideSessionRowMenu();
     detachChildren(list);
     list.replaceChildren();
     for (const row of state.rows) {
@@ -228,6 +300,33 @@
       if (row.subtitle) copy.append(el("span", "gb-muted gb-small", row.subtitle));
       if (state.tab === "threads" && row.members?.length) {
         list.append(threadRow(button, copy, row.members));
+        continue;
+      }
+      if (state.tab === "sessions") {
+        if (row.archived) copy.append(el("span", "gb-archived-badge", "Archived"));
+        button.append(host, copy);
+        const wrapper = el("div", "session-roster-row" + (selected ? " selected" : ""));
+        const actions = el("div", "session-row-actions");
+        if (row.archived || lifecycleCap("archive")) {
+          const quick = el("button", "gb-icon session-row-action", row.archived ? "↺" : "⊟");
+          quick.type = "button";
+          quick.dataset.action = row.archived ? "restoreSession" : "archiveSession";
+          quick.dataset.sessionId = row.id;
+          quick.dataset.sessionTitle = row.title;
+          quick.setAttribute("aria-label", row.archived ? "Restore session" : "Archive session");
+          quick.disabled = row.archived ? !lifecycleCap("restore") : !lifecycleCap("archive");
+          actions.append(quick);
+        }
+        const more = el("button", "gb-icon session-row-action", "⋯");
+        more.type = "button";
+        more.dataset.action = "sessionRowMenu";
+        more.dataset.sessionId = row.id;
+        more.dataset.sessionTitle = row.title;
+        more.setAttribute("aria-label", "Session actions");
+        actions.append(more);
+        wrapper.append(button, actions);
+        list.append(wrapper);
+        mount(host, row.identity, 36, row.id);
         continue;
       }
       button.append(host, copy);
@@ -668,6 +767,158 @@
     return !!sessionPane && !!current?.selection && !sessionHasContent(current);
   }
 
+  function renderLifecycleConfirmModal() {
+    const dialog = $("#permission-confirm");
+    if (!dialog) return;
+    const modal = state?.lifecycleConfirmModal;
+    const titleEl = $("#permission-confirm-title");
+    const descEl = $("#permission-confirm-description");
+    const confirmBtn = $("#permission-confirm [data-action=confirmPermission]");
+    if (modal) {
+      if (modal.kind === "archive-active") {
+        titleEl.textContent = "Stop and archive this session?";
+        descEl.textContent = (modal.title || modal.sessionId) + " is currently active. Stop running work and archive it?";
+        confirmBtn.textContent = "Stop & archive";
+        confirmBtn.classList.remove("is-destructive");
+      } else {
+        titleEl.textContent = "Delete session?";
+        descEl.textContent = "Permanently delete \"" + (modal.title || modal.sessionId) + "\" (" + modal.sessionId + ")? This cannot be undone.";
+        confirmBtn.textContent = "Delete permanently";
+        confirmBtn.classList.add("is-destructive");
+      }
+      dialog.hidden = false;
+      return;
+    }
+    if (!pendingPermission) {
+      titleEl.textContent = "Change permissions";
+      confirmBtn.textContent = "Continue";
+      confirmBtn.classList.remove("is-destructive");
+      dialog.hidden = true;
+    }
+  }
+
+  function renderArchivedToast() {
+    const toast = $("#session-archive-toast");
+    if (!toast) return;
+    toast.hidden = !state?.archivedToast;
+  }
+
+  function renderNewSessionModal() {
+    const modalEl = $("#new-session-modal");
+    const body = $("#new-session-body");
+    if (!modalEl || !body) return;
+    const modal = state?.newSessionModal;
+    if (!modal || !modal.open) {
+      modalEl.hidden = true;
+      body.replaceChildren();
+      mkdirNameInput = repoPathInput = baseBranchInput = branchNameInput = permissionPresetSelect = null;
+      return;
+    }
+    body.replaceChildren();
+
+    const hostLabel = el("label", "new-session-field");
+    hostLabel.append(el("span", "", "Machine"));
+    const hostSelect = el("select", "gb-select");
+    hostSelect.dataset.action = "newSessionHost";
+    for (const host of modal.hosts ?? []) {
+      const opt = el("option", "", host.displayName + (host.isThisHost ? " (this machine)" : "") + (host.reachable === false ? " · offline" : ""));
+      opt.value = host.hostId;
+      opt.disabled = host.reachable === false;
+      hostSelect.append(opt);
+    }
+    hostSelect.value = modal.selectedHostId || "";
+    hostLabel.append(hostSelect);
+    body.append(hostLabel);
+
+    const agentLabel = el("label", "new-session-field");
+    agentLabel.append(el("span", "", "Agent"));
+    const agentSelect = el("select", "gb-select");
+    agentSelect.dataset.action = "newSessionAgent";
+    for (const agent of modal.agents ?? []) {
+      const reason = !agent.installed ? " · not installed" : agent.loggedIn === false ? " · not signed in" : "";
+      const opt = el("option", "", (agent.displayName || agent.provider) + reason);
+      opt.value = agent.provider;
+      opt.disabled = !agent.installed || agent.loggedIn === false;
+      agentSelect.append(opt);
+    }
+    agentSelect.value = modal.selectedProvider || "";
+    agentLabel.append(agentSelect);
+    body.append(agentLabel);
+
+    const targetToggle = el("div", "new-session-target-toggle");
+    for (const [kind, label] of [["directory", "Directory"], ["worktree", "Git Worktree"]]) {
+      const btn = el("button", "gb-button", label);
+      btn.type = "button";
+      btn.dataset.action = "setNewSessionTargetKind";
+      btn.dataset.targetKind = kind;
+      btn.setAttribute("aria-pressed", String((modal.targetKind || "directory") === kind));
+      targetToggle.append(btn);
+    }
+    body.append(targetToggle);
+
+    if ((modal.targetKind || "directory") === "directory") {
+      body.append(el("div", "gb-muted gb-small new-session-path", modal.currentDir || "Choose directory"));
+      const entriesList = el("div", "new-session-dir-list");
+      for (const entry of modal.dirEntries ?? []) {
+        const dirBtn = el("button", "gb-button new-session-dir-entry", entry.name + (entry.isGitRepo ? " (git)" : ""));
+        dirBtn.type = "button";
+        dirBtn.dataset.action = "browseNewSessionDir";
+        dirBtn.dataset.path = entry.path;
+        entriesList.append(dirBtn);
+      }
+      body.append(entriesList);
+      const mkdirRow = el("div", "new-session-mkdir-row");
+      mkdirNameInput = el("input", "gb-select");
+      mkdirNameInput.type = "text";
+      mkdirNameInput.placeholder = "New folder name";
+      mkdirNameInput.setAttribute("aria-label", "New folder name");
+      const mkdirBtn = el("button", "gb-button", "New Folder");
+      mkdirBtn.type = "button";
+      mkdirBtn.dataset.action = "mkdirNewSessionDir";
+      mkdirRow.append(mkdirNameInput, mkdirBtn);
+      body.append(mkdirRow);
+    } else {
+      const repoRow = el("div", "new-session-mkdir-row");
+      repoPathInput = el("input", "gb-select");
+      repoPathInput.type = "text";
+      repoPathInput.placeholder = "Repository path";
+      repoPathInput.value = modal.repoPath || modal.currentDir || "";
+      const loadWtBtn = el("button", "gb-button", "Load worktrees");
+      loadWtBtn.type = "button";
+      loadWtBtn.dataset.action = "loadNewSessionWorktrees";
+      repoRow.append(repoPathInput, loadWtBtn);
+      body.append(repoRow);
+
+      baseBranchInput = el("input", "gb-select");
+      baseBranchInput.type = "text";
+      baseBranchInput.placeholder = "Base branch (e.g. main)";
+      baseBranchInput.value = modal.baseBranch || "";
+      branchNameInput = el("input", "gb-select");
+      branchNameInput.type = "text";
+      branchNameInput.placeholder = "New worktree branch";
+      branchNameInput.value = modal.branchName || "";
+      body.append(baseBranchInput, branchNameInput);
+    }
+
+    const permLabel = el("label", "new-session-field");
+    permLabel.append(el("span", "", "Permissions"));
+    permissionPresetSelect = el("select", "gb-select");
+    for (const [val, text] of [["safe", "Safe (ask before tools)"], ["yolo", "Autonomous (YOLO)"]]) {
+      const opt = el("option", "", text);
+      opt.value = val;
+      permissionPresetSelect.append(opt);
+    }
+    permissionPresetSelect.value = modal.permissionPreset || "safe";
+    permLabel.append(permissionPresetSelect);
+    body.append(permLabel);
+
+    if (modal.error) body.append(el("div", "gb-attachment-error", modal.error));
+
+    const createBtn = $("#new-session-modal [data-action=createNewSession]");
+    if (createBtn) createBtn.disabled = Boolean(modal.loading || !modal.selectedProvider);
+    modalEl.hidden = false;
+  }
+
   function update(next) {
     const previous = state;
     const changed = key => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]);
@@ -704,7 +955,10 @@
     }
     renderAttachments();
     root.dataset.theme = state.theme;
-    if (reset || changed("rows") || changed("theme")) renderSidebar();
+    if (reset || changed("rows") || changed("theme") || changed("sessionArchiveFilter") || changed("capabilities")) renderSidebar();
+    if (reset || changed("lifecycleConfirmModal")) renderLifecycleConfirmModal();
+    if (reset || changed("archivedToast")) renderArchivedToast();
+    if (reset || changed("newSessionModal")) renderNewSessionModal();
     if (reset || changed("sessionConfiguration") || changed("configurationInFlight")) renderSessionConfiguration();
     if (reset || changed("inventoryIssues")) {
       const issues = $("#session-inventory-issues");
@@ -797,6 +1051,7 @@
     if (button !== rail) rail.setAttribute("aria-expanded", "false");
     if (!button) {
       if (!menu.contains(event.target)) setMenu(false);
+      if (!$("#session-row-menu")?.contains(event.target)) hideSessionRowMenu();
       return;
     }
     const { action, tab, select, detail, mention, shape, color } = button.dataset;
@@ -817,13 +1072,71 @@
     if (shape || color) command("avatar", { id: state.selection, tab: state.tab, shape: shape ?? state.identity.shape, color: color ?? state.identity.color });
     switch (action) {
       case "cancelPermission":
-        pendingPermission = null; $("#permission-confirm").hidden = true; input.focus(); break;
+        if (state.lifecycleConfirmModal) command("dismissLifecycleModal");
+        else { pendingPermission = null; $("#permission-confirm").hidden = true; input.focus(); }
+        break;
       case "confirmPermission": {
+        if (state.lifecycleConfirmModal) {
+          command("confirmLifecycleModal");
+          break;
+        }
         const pending = pendingPermission;
         pendingPermission = null; $("#permission-confirm").hidden = true;
         if (pending && state.tab === "sessions" && state.selection === pending.id) command("sessionConfig", { tab: "sessions", ...pending });
         break;
       }
+      case "setSessionArchiveFilter":
+        command("setSessionArchiveFilter", { filter: button.dataset.filter });
+        break;
+      case "sessionRowMenu": {
+        const targetRow = (state.rows ?? []).find(r => r.id === button.dataset.sessionId);
+        if (targetRow) openSessionRowMenu(button, targetRow);
+        break;
+      }
+      case "archiveSession":
+        hideSessionRowMenu();
+        command("archiveSession", { id: button.dataset.sessionId || state.selection, title: button.dataset.sessionTitle });
+        break;
+      case "restoreSession":
+        hideSessionRowMenu();
+        command("restoreSession", { id: button.dataset.sessionId || state.selection });
+        break;
+      case "undoArchiveSession":
+        command("undoArchiveSession");
+        break;
+      case "dismissArchivedToast":
+        command("dismissArchivedToast");
+        break;
+      case "promptDeleteSession":
+        hideSessionRowMenu();
+        command("promptDeleteSession", { id: button.dataset.sessionId || state.selection, title: button.dataset.sessionTitle });
+        break;
+      case "openNewSessionModal":
+        command("openNewSessionModal");
+        break;
+      case "closeNewSessionModal":
+        command("closeNewSessionModal");
+        break;
+      case "setNewSessionTargetKind":
+        command("setNewSessionTargetKind", { targetKind: button.dataset.targetKind });
+        break;
+      case "browseNewSessionDir":
+        command("browseNewSessionDir", { path: button.dataset.path });
+        break;
+      case "mkdirNewSessionDir":
+        if (mkdirNameInput?.value.trim()) command("mkdirNewSessionDir", { name: mkdirNameInput.value.trim() });
+        break;
+      case "loadNewSessionWorktrees":
+        command("loadNewSessionWorktrees", { repoPath: repoPathInput?.value.trim() || state.newSessionModal?.currentDir });
+        break;
+      case "createNewSession":
+        command("createNewSession", {
+          repoPath: repoPathInput?.value.trim() || state.newSessionModal?.repoPath || state.newSessionModal?.currentDir,
+          baseBranch: baseBranchInput?.value.trim() || "",
+          branchName: branchNameInput?.value.trim() || "",
+          permissionPreset: permissionPresetSelect?.value || "safe"
+        });
+        break;
       case "open-project-session":
         command("openProjectSession", { sessionId: button.dataset.sessionId });
         break;
@@ -874,6 +1187,8 @@
   });
 
   root.addEventListener("change", event => {
+    if (event.target.dataset.action === "newSessionHost") { command("selectNewSessionHost", { hostId: event.target.value }); return; }
+    if (event.target.dataset.action === "newSessionAgent") { command("selectNewSessionAgent", { provider: event.target.value }); return; }
     if (event.target.dataset.action === "threadBindingSession") { threadBindingDraft.sessionId = event.target.value; refreshThreadBindingButton(); return; }
     if (event.target.dataset.action === "sessionConfig") {
       const control = event.target;
@@ -983,6 +1298,9 @@
       return;
     }
     if (event.key !== "Escape") return;
+    if (state?.lifecycleConfirmModal) { command("dismissLifecycleModal"); event.preventDefault(); return; }
+    if (state?.newSessionModal?.open) { command("closeNewSessionModal"); event.preventDefault(); return; }
+    if (openSessionMenuId) { hideSessionRowMenu(); event.preventDefault(); return; }
     if (pendingPermission) { pendingPermission = null; $("#permission-confirm").hidden = true; input.focus(); event.preventDefault(); return; }
     if (overflowAnchor) {
       hideOverflow();

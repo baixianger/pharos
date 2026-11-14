@@ -122,7 +122,10 @@ impl HostSessionHandler for RecordingHostSessions {
                 self.actions.lock().unwrap().push(request);
                 Ok(response)
             }
-            HostSessionActionPayload::Stop { .. } => Err(HostSessionFault::Unsupported(
+            HostSessionActionPayload::Stop { .. }
+            | HostSessionActionPayload::Archive { .. }
+            | HostSessionActionPayload::Restore
+            | HostSessionActionPayload::Delete { .. } => Err(HostSessionFault::Unsupported(
                 "session stop is not supported by this host".into(),
             )),
         }
@@ -140,6 +143,8 @@ fn summary(session_id: &str) -> HostSessionSummary {
         latest_message_preview: Some("hello".into()),
         updated_at: "2026-11-11T00:00:00Z".into(),
         avatar_seed: "seed".into(),
+        archived: false,
+        archived_at: None,
         inventory_stale: None,
         connection_route: None,
     }

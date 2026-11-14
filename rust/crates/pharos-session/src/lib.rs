@@ -13,6 +13,7 @@
 mod error;
 mod events;
 pub mod host_bridge;
+pub mod lifecycle_store;
 pub mod remote;
 mod service;
 pub mod surface;
@@ -25,11 +26,12 @@ pub use events::{
     EventSink, RecordingEventSink, emit_approval_required, emit_approval_resolved, emit_progress,
 };
 pub use host_bridge::SessionServiceHostHandler;
+pub use lifecycle_store::{IdempotencyMatch, LifecycleRecord, LifecycleStore};
 pub use remote::{
     MeshRemoteHostSessionSource, REMOTE_SESSION_PREFIX, RemoteSessionSource, is_remote_session_id,
     remote_session_id, split_remote_session_id,
 };
-pub use service::{AdapterSessionService, SessionService};
+pub use service::{AdapterSessionService, ArchivedFilter, SessionService};
 pub use surface::{
     HIGH_FREQUENCY_SECTIONS, MAX_UPDATES_PER_TURN_SECOND, SurfaceProjection,
     SurfaceProjectionError, SurfaceUpdate,

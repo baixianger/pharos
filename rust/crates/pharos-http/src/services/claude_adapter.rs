@@ -63,10 +63,19 @@ struct ClaudeProcess {
 }
 
 impl ClaudeProcess {
-    fn spawn(executable: &Path) -> Result<Self, AdapterError> {
+    fn spawn(executable: &Path, cwd: Option<&Path>) -> Result<Self, AdapterError> {
+        if let Some(dir) = cwd
+            && !dir.is_dir()
+        {
+            return Err(AdapterError::new(format!(
+                "claude session directory does not exist: {}",
+                dir.display()
+            )));
+        }
         // The documented headless streaming mode that exposes the control
         // protocol (`control_request`/`control_response`) on stdio.
-        let mut child = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .arg("--print")
             .arg("--verbose")
             .arg("--input-format")
@@ -74,7 +83,11 @@ impl ClaudeProcess {
             .arg("--output-format")
             .arg("stream-json")
             .arg("--permission-mode")
-            .arg("default")
+            .arg("default");
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -328,6 +341,7 @@ fn push(queue: &mut VecDeque<Value>, value: Value) {
 pub struct ClaudeCliAdapter {
     executable: PathBuf,
     process: Option<ClaudeProcess>,
+    current_cwd: Option<PathBuf>,
     sessions: HashMap<String, String>,
     active: HashMap<String, String>,
     history: HashMap<String, Vec<TurnOutcome>>,
@@ -340,10 +354,11 @@ impl ClaudeCliAdapter {
     }
 
     pub fn connect_executable(executable: &Path) -> Result<Self, AdapterError> {
-        let process = ClaudeProcess::spawn(executable)?;
+        let process = ClaudeProcess::spawn(executable, None)?;
         Ok(Self {
             executable: executable.to_path_buf(),
             process: Some(process),
+            current_cwd: None,
             sessions: HashMap::new(),
             active: HashMap::new(),
             history: HashMap::new(),
@@ -388,8 +403,25 @@ impl SessionAdapter for ClaudeCliAdapter {
 
     fn start_session(
         &mut self,
-        _request: StartSessionRequest,
+        request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError> {
+        let requested_dir = request.workspace_path.trim();
+        if !requested_dir.is_empty() {
+            let dir = PathBuf::from(requested_dir);
+            if !dir.is_dir() {
+                return Err(AdapterError::new(format!(
+                    "claude session directory does not exist: {}",
+                    dir.display()
+                )));
+            }
+            if self.current_cwd.as_ref() != Some(&dir) {
+                if let Some(mut old) = self.process.take() {
+                    old.close();
+                }
+                self.process = Some(ClaudeProcess::spawn(&self.executable, Some(&dir))?);
+                self.current_cwd = Some(dir);
+            }
+        }
         // The CLI keeps one conversation per process; the vendor id is this
         // session's stable Pharos-side key (no invented CLI session id).
         let vendor = local_id("claude");
@@ -662,5 +694,56 @@ mod tests {
         };
         assert!(error.message.contains("claude"), "{}", error.message);
         assert!(error.message.contains("not installed") || error.message.contains("not available"));
+    }
+
+    #[test]
+    fn start_session_honors_workspace_cwd_and_rejects_missing_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("project-ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let pwd_log = dir.path().join("spawn-pwd.txt");
+        let shim = dir.path().join("fake-claude.sh");
+        std::fs::write(
+            &shim,
+            format!("#!/bin/sh\npwd > \"{}\"\nsleep 2\n", pwd_log.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&shim).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&shim, perms).unwrap();
+
+        let mut adapter = ClaudeCliAdapter::connect_executable(&shim).unwrap();
+        let missing = adapter.start_session(StartSessionRequest {
+            workspace_path: dir.path().join("missing-dir").display().to_string(),
+            mode: None,
+            model: None,
+        });
+        assert!(missing.is_err());
+
+        let started = adapter
+            .start_session(StartSessionRequest {
+                workspace_path: workspace.display().to_string(),
+                mode: Some("safe".into()),
+                model: None,
+            })
+            .unwrap();
+        assert!(started.session_id.starts_with("claude-"));
+        // Give child shell a brief moment to write pwd.
+        for _ in 0..20 {
+            if pwd_log.exists()
+                && !std::fs::read_to_string(&pwd_log)
+                    .unwrap_or_default()
+                    .is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let observed = std::fs::read_to_string(&pwd_log).unwrap();
+        let expected = std::fs::canonicalize(&workspace).unwrap();
+        let actual = std::fs::canonicalize(observed.trim()).unwrap();
+        assert_eq!(actual, expected);
     }
 }

@@ -56,6 +56,9 @@ pub mod action_kind {
     pub const STEER: &str = "steer";
     pub const RESOLVE_APPROVAL: &str = "resolveApproval";
     pub const STOP: &str = "stop";
+    pub const ARCHIVE: &str = "archive";
+    pub const RESTORE: &str = "restore";
+    pub const DELETE: &str = "delete";
 }
 
 // ---------------------------------------------------------------------------
@@ -203,6 +206,7 @@ impl HostSessionQueryResponse {
 }
 
 /// Typed payload of a query response (internally tagged with `type`).
+#[allow(clippy::large_enum_variant)] // Single-session query payload; keeps callers matching `Session { session }` clean.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum HostSessionQueryData {
@@ -229,6 +233,10 @@ pub struct HostSessionSummary {
     pub inventory_stale: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_route: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
 }
 
 /// Wire mirror of `pharos_api::SessionActivityStatus`.
@@ -294,6 +302,15 @@ pub enum HostSessionActionPayload {
         #[serde(default)]
         force: bool,
     },
+    Archive {
+        #[serde(default)]
+        stop_activity: bool,
+    },
+    Restore,
+    #[serde(rename_all = "camelCase")]
+    Delete {
+        confirm_session_id: String,
+    },
 }
 
 impl HostSessionActionPayload {
@@ -303,6 +320,9 @@ impl HostSessionActionPayload {
             Self::Steer { .. } => HostSessionActionKind::Steer,
             Self::ResolveApproval { .. } => HostSessionActionKind::ResolveApproval,
             Self::Stop { .. } => HostSessionActionKind::Stop,
+            Self::Archive { .. } => HostSessionActionKind::Archive,
+            Self::Restore => HostSessionActionKind::Restore,
+            Self::Delete { .. } => HostSessionActionKind::Delete,
         }
     }
 
@@ -320,7 +340,10 @@ impl HostSessionActionPayload {
                 approval_id,
                 decision: _,
             } => validate_identifier("approvalId", approval_id),
-            Self::Stop { .. } => Ok(()),
+            Self::Stop { .. } | Self::Archive { .. } | Self::Restore => Ok(()),
+            Self::Delete { confirm_session_id } => {
+                validate_identifier("confirmSessionId", confirm_session_id)
+            }
         }
     }
 }
@@ -332,6 +355,9 @@ pub enum HostSessionActionKind {
     Steer,
     ResolveApproval,
     Stop,
+    Archive,
+    Restore,
+    Delete,
 }
 
 impl HostSessionActionKind {
@@ -341,6 +367,9 @@ impl HostSessionActionKind {
             Self::Steer => action_kind::STEER,
             Self::ResolveApproval => action_kind::RESOLVE_APPROVAL,
             Self::Stop => action_kind::STOP,
+            Self::Archive => action_kind::ARCHIVE,
+            Self::Restore => action_kind::RESTORE,
+            Self::Delete => action_kind::DELETE,
         }
     }
 }
@@ -411,6 +440,16 @@ impl HostSessionActionRequest {
     }
 }
 
+/// Active work item reported on cross-host session refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSessionActivityItem {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub label: String,
+}
+
 /// `host.session.action.v1` response body. Failures never use this body: they
 /// are returned as a `ReplicaRpcDisposition::Error` header with an
 /// [`HostSessionErrorBody`] body.
@@ -424,6 +463,14 @@ pub struct HostSessionActionResponse {
     /// The turn created by `sendMessage`, when the host has one to report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<HostSessionTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_session_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Vec<HostSessionActivityItem>>,
 }
 
 impl HostSessionActionResponse {
@@ -438,6 +485,10 @@ impl HostSessionActionResponse {
             host_device_id: host_device_id.into(),
             session_id: session_id.into(),
             turn: None,
+            archived: None,
+            deleted: None,
+            archived_session_ids: None,
+            activity: None,
         }
     }
 
@@ -481,6 +532,8 @@ pub enum HostSessionErrorCode {
     AdapterUnavailable,
     /// Malformed or unsupported request (bad payload version, missing fields).
     InvalidRequest,
+    /// Target session currently has active running work (use `stopActivity`).
+    SessionActive,
     /// Operation is not implemented by this host (e.g. `stop`).
     UnsupportedOperation,
     /// Unexpected target-side failure.
@@ -495,6 +548,7 @@ impl HostSessionErrorCode {
             Self::HostUnreachable => "host-unreachable",
             Self::AdapterUnavailable => "adapter-unavailable",
             Self::InvalidRequest => "invalid-request",
+            Self::SessionActive => "session-active",
             Self::UnsupportedOperation => "unsupported-operation",
             Self::Internal => "internal",
         }
@@ -507,6 +561,7 @@ impl HostSessionErrorCode {
             "host-unreachable" => Some(Self::HostUnreachable),
             "adapter-unavailable" => Some(Self::AdapterUnavailable),
             "invalid-request" => Some(Self::InvalidRequest),
+            "session-active" => Some(Self::SessionActive),
             "unsupported-operation" => Some(Self::UnsupportedOperation),
             "internal" => Some(Self::Internal),
             _ => None,
@@ -681,6 +736,8 @@ mod tests {
             avatar_seed: "seed".into(),
             inventory_stale: None,
             connection_route: Some("mesh".into()),
+            archived: false,
+            archived_at: None,
         };
         let value = serde_json::to_value(&summary).unwrap();
         assert_eq!(value["sessionId"], "s1");

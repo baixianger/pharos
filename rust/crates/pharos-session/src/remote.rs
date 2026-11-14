@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use pharos_api::{
-    ApprovalDecision, CanonicalTurn, PharosApiError, ResolveApprovalRequest,
-    SendSessionMessageRequest, SessionActivityStatus, SessionSummary, SteerSessionRequest,
+    ApprovalDecision, CanonicalTurn, LIFECYCLE_VERSION, PharosApiError, ResolveApprovalRequest,
+    SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus, SessionLifecycleAction,
+    SessionLifecycleRequest, SessionLifecycleResponse, SessionSummary, SteerSessionRequest,
     TurnStatus,
 };
 use pharos_protocol::host_session::{
@@ -140,6 +141,8 @@ pub fn session_summary_to_wire(summary: &SessionSummary) -> HostSessionSummary {
         avatar_seed: summary.avatar_seed.clone(),
         inventory_stale: summary.inventory_stale,
         connection_route: summary.connection_route.clone(),
+        archived: summary.archived,
+        archived_at: summary.archived_at.clone(),
     }
 }
 
@@ -163,6 +166,8 @@ pub fn session_summary_from_wire(
         avatar_seed: summary.avatar_seed,
         inventory_stale: summary.inventory_stale,
         connection_route: Some("mesh".to_string()),
+        archived: summary.archived,
+        archived_at: summary.archived_at,
     }
 }
 
@@ -238,6 +243,39 @@ pub trait RemoteSessionSource: Send + Sync {
         session_id: &str,
         request: ResolveApprovalRequest,
     ) -> Result<(), PharosApiError>;
+
+    /// Archive a remote session. Default returns honest unsupported error.
+    async fn archive_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "remote session source does not support archiving sessions".into(),
+        })
+    }
+
+    /// Restore a remote archived session. Default returns honest unsupported error.
+    async fn restore_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "remote session source does not support restoring sessions".into(),
+        })
+    }
+
+    /// Delete a remote session. Default returns honest unsupported error.
+    async fn delete_session(
+        &self,
+        _session_id: &str,
+        _request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "remote session source does not support deleting sessions".into(),
+        })
+    }
 }
 
 /// [`RemoteSessionSource`] over the mesh `host.session.query.v1` /
@@ -420,6 +458,108 @@ impl RemoteSessionSource for MeshRemoteHostSessionSource {
         self.action(wire, &prefixed).await?;
         Ok(())
     }
+
+    async fn archive_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        let prefixed = self.prefixed(session_id);
+        let wire = HostSessionActionRequest::new(
+            Uuid::new_v4().to_string(),
+            self.host_device_id.clone(),
+            session_id.to_string(),
+            request.idempotency_key,
+            HostSessionActionPayload::Archive {
+                stop_activity: request.stop_activity,
+            },
+        );
+        let resp = self.action(wire, &prefixed).await?;
+        Ok(lifecycle_response_from_wire(
+            prefixed,
+            SessionLifecycleAction::Archive,
+            resp,
+        ))
+    }
+
+    async fn restore_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        let prefixed = self.prefixed(session_id);
+        let wire = HostSessionActionRequest::new(
+            Uuid::new_v4().to_string(),
+            self.host_device_id.clone(),
+            session_id.to_string(),
+            request.idempotency_key,
+            HostSessionActionPayload::Restore,
+        );
+        let resp = self.action(wire, &prefixed).await?;
+        Ok(lifecycle_response_from_wire(
+            prefixed,
+            SessionLifecycleAction::Restore,
+            resp,
+        ))
+    }
+
+    async fn delete_session(
+        &self,
+        session_id: &str,
+        request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        let prefixed = self.prefixed(session_id);
+        let confirm = request
+            .confirm_session_id
+            .unwrap_or_else(|| session_id.to_string());
+        let wire = HostSessionActionRequest::new(
+            Uuid::new_v4().to_string(),
+            self.host_device_id.clone(),
+            session_id.to_string(),
+            request.idempotency_key,
+            HostSessionActionPayload::Delete {
+                confirm_session_id: confirm,
+            },
+        );
+        let resp = self.action(wire, &prefixed).await?;
+        Ok(lifecycle_response_from_wire(
+            prefixed,
+            SessionLifecycleAction::Delete,
+            resp,
+        ))
+    }
+}
+
+fn lifecycle_response_from_wire(
+    prefixed_session_id: String,
+    action: SessionLifecycleAction,
+    resp: HostSessionActionResponse,
+) -> SessionLifecycleResponse {
+    let archived = resp
+        .archived
+        .unwrap_or(matches!(action, SessionLifecycleAction::Archive));
+    let deleted = resp
+        .deleted
+        .unwrap_or(matches!(action, SessionLifecycleAction::Delete));
+    SessionLifecycleResponse {
+        payload_version: LIFECYCLE_VERSION,
+        session_id: prefixed_session_id,
+        action,
+        applied: true,
+        archived,
+        deleted,
+        archived_session_ids: resp.archived_session_ids,
+        activity: resp.activity.map(|items| {
+            items
+                .into_iter()
+                .map(|item| SessionActivityItem {
+                    kind: item.kind,
+                    id: item.id,
+                    label: item.label,
+                })
+                .collect()
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +605,7 @@ pub(crate) fn map_rpc_error(
                     message: format!("remote host does not support {reason}"),
                 }
             }
+            HostSessionErrorCode::SessionActive => PharosApiError::Conflict { message },
             HostSessionErrorCode::Internal => PharosApiError::OperationFailed {
                 message: format!("remote host internal error: {message}"),
             },
@@ -506,6 +647,8 @@ mod tests {
             latest_message_preview: Some("hi".into()),
             updated_at: "2026-11-11T00:00:00Z".into(),
             avatar_seed: "seed".into(),
+            archived: false,
+            archived_at: None,
             inventory_stale: None,
             connection_route: Some("mesh".into()),
         }

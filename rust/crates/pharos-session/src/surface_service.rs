@@ -1082,8 +1082,10 @@ mod tests {
     #[test]
     fn truncated_command_log_does_not_loop_on_a_no_progress_page() {
         let dir = TempDir::new().expect("tempdir");
-        let mut limits = crate::surface_store::SurfaceStoreLimits::default();
-        limits.max_command_output_bytes = 2;
+        let limits = crate::surface_store::SurfaceStoreLimits {
+            max_command_output_bytes: 2,
+            ..Default::default()
+        };
         let store = SurfaceStore::open_with_limits(dir.path(), limits).expect("store");
         let hub = SurfaceHub::with_store(store);
         hub.open_session("sess-1", SurfaceAdapterKind::Dsh)

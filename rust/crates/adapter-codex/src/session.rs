@@ -207,5 +207,34 @@ pub trait SessionAdapter: Send {
         ))
     }
 
+    /// Honest lifecycle capability flags (`archive`, `restore`, `delete`,
+    /// `list_archived`) for this adapter.
+    fn lifecycle_capabilities(
+        &self,
+    ) -> pharos_protocol::session_lifecycle::SessionLifecycleCapabilities {
+        Default::default()
+    }
+
+    /// Archive or restore a provider session (`archived: true` = archive,
+    /// `false` = restore). Default: honest unsupported error.
+    fn set_archived(
+        &mut self,
+        _session_id: &str,
+        _archived: bool,
+        _stop_activity: bool,
+    ) -> Result<(), AdapterError> {
+        Err(AdapterError::new("adapter cannot archive sessions").with_code("unsupportedOperation"))
+    }
+
+    /// Permanently delete a session from the provider. Default: honest
+    /// unsupported error (never fake deletion).
+    fn delete_session(
+        &mut self,
+        _session_id: &str,
+        _confirm_session_id: &str,
+    ) -> Result<bool, AdapterError> {
+        Err(AdapterError::new("adapter cannot delete sessions").with_code("unsupportedOperation"))
+    }
+
     fn close(&mut self);
 }

@@ -53,6 +53,8 @@ struct APISessionSummary: Decodable, Sendable {
     let avatarSeed: String
     let inventoryStale: Bool?
     let connectionRoute: String?
+    let archived: Bool?
+    let archivedAt: String?
 
     func asClient() -> ClientSessionSummary {
         ClientSessionSummary(
@@ -64,7 +66,11 @@ struct APISessionSummary: Decodable, Sendable {
             status: SessionActivityStatus(apiValue: status),
             latestMessagePreview: latestMessagePreview,
             updatedAt: APIDate.parse(updatedAt),
-            avatarSeed: avatarSeed, inventoryStale: inventoryStale, connectionRoute: connectionRoute
+            avatarSeed: avatarSeed,
+            inventoryStale: inventoryStale,
+            connectionRoute: connectionRoute,
+            archived: archived ?? false,
+            archivedAt: archivedAt
         )
     }
 }

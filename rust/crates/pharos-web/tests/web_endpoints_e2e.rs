@@ -766,6 +766,8 @@ impl UnsupportedCapabilitySession {
             latest_message_preview: None,
             updated_at: "2026-11-11T00:00:00Z".to_string(),
             avatar_seed: "codex".to_string(),
+            archived: false,
+            archived_at: None,
             inventory_stale: None,
             connection_route: Some("stdio".to_string()),
         }

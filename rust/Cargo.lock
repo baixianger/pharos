@@ -2672,6 +2672,7 @@ dependencies = [
  "pharos-protocol",
  "pharos-replica",
  "pharos-store-schema",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

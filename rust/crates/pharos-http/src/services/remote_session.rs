@@ -19,10 +19,15 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use pharos_api::{
     CanonicalTurn, HostInventorySnapshot, PharosApiError, ProjectSummary, ResolveApprovalRequest,
-    SendSessionMessageRequest, SessionProgress, SessionSummary, SteerSessionRequest,
+    SendSessionMessageRequest, SessionLifecycleRequest, SessionLifecycleResponse, SessionProgress,
+    SessionSummary, SteerSessionRequest,
 };
-use pharos_session::remote::{
-    RemoteSessionSource, is_remote_session_id, prefix_remote_session_id, split_remote_session_id,
+use pharos_session::{
+    ArchivedFilter,
+    remote::{
+        RemoteSessionSource, is_remote_session_id, prefix_remote_session_id,
+        split_remote_session_id,
+    },
 };
 
 use super::SessionService;
@@ -218,6 +223,70 @@ impl SessionService for RemoteSessionMergedService {
         // New sessions are always started on this host.
         self.local.create_session(request).await
     }
+
+    async fn list_sessions_filtered(
+        &self,
+        filter: ArchivedFilter,
+    ) -> Result<Vec<SessionSummary>, PharosApiError> {
+        let mut sessions = self.list_sessions().await?;
+        match filter {
+            ArchivedFilter::HideArchived => sessions.retain(|s| !s.archived),
+            ArchivedFilter::IncludeArchived => {}
+            ArchivedFilter::ArchivedOnly => sessions.retain(|s| s.archived),
+        }
+        Ok(sessions)
+    }
+
+    async fn archive_session(
+        &self,
+        session_id: &str,
+        mut request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some((source, remote_session_id)) => {
+                request.session_id = remote_session_id.to_owned();
+                let mut response = source.archive_session(remote_session_id, request).await?;
+                response.session_id = session_id.to_owned();
+                Ok(response)
+            }
+            None => self.local.archive_session(session_id, request).await,
+        }
+    }
+
+    async fn restore_session(
+        &self,
+        session_id: &str,
+        mut request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some((source, remote_session_id)) => {
+                request.session_id = remote_session_id.to_owned();
+                let mut response = source.restore_session(remote_session_id, request).await?;
+                response.session_id = session_id.to_owned();
+                Ok(response)
+            }
+            None => self.local.restore_session(session_id, request).await,
+        }
+    }
+
+    async fn delete_session(
+        &self,
+        session_id: &str,
+        mut request: SessionLifecycleRequest,
+    ) -> Result<SessionLifecycleResponse, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some((source, remote_session_id)) => {
+                request.session_id = remote_session_id.to_owned();
+                if request.confirm_session_id.as_deref() == Some(session_id) {
+                    request.confirm_session_id = Some(remote_session_id.to_owned());
+                }
+                let mut response = source.delete_session(remote_session_id, request).await?;
+                response.session_id = session_id.to_owned();
+                Ok(response)
+            }
+            None => self.local.delete_session(session_id, request).await,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +321,8 @@ mod tests {
                 latest_message_preview: None,
                 updated_at: "2026-11-11T00:00:00Z".into(),
                 avatar_seed: "remote".into(),
+                archived: false,
+                archived_at: None,
                 inventory_stale: None,
                 connection_route: Some("mesh".into()),
             };
@@ -486,6 +557,7 @@ mod tests {
             .create_session(CreateSessionRequest {
                 workspace_path: "/tmp/new-ws".into(),
                 mode: None,
+                ..Default::default()
             })
             .await
             .unwrap();

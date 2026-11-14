@@ -1,0 +1,709 @@
+//! Host inventory, agent presence probes (60s TTL), directory browser, and
+//! Git worktree discovery routes (REPORT §11.3–11.7, P8/P9).
+//!
+//! Security & honesty boundaries:
+//! - Never read, log, or transmit raw credential/token contents; login checks
+//!   are strict `stat`-only existence checks or env-var presence checks.
+//! - Directory browsing stays 1-level, rejects relative paths and `..`
+//!   traversal with `400 invalidRequest`, and caps responses at `MAX_FS_ENTRIES`.
+//! - `mkdir` creates a single child directory (`create_dir`, non-recursive) and
+//!   answers `409 directoryExists` when the target already exists.
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::RwLock;
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, Query, State};
+use pharos_api::{
+    AdapterKind, AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor,
+    PharosApiError,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+
+/// Default TTL for cached per-host agent presence probes (P8).
+pub const AGENT_CACHE_TTL: Duration = Duration::from_secs(60);
+/// Hard cap for one single-level directory listing response (P9).
+pub const MAX_FS_ENTRIES: usize = 1_000;
+/// Stable id reserved for the machine running `pharos-web`.
+pub const LOCAL_HOST_ID: &str = "local";
+
+#[derive(Debug, Clone)]
+struct CachedPresence {
+    probed_at: Instant,
+    agents: Vec<AgentPresence>,
+}
+
+/// Thread-safe registry of known hosts and cached agent presence snapshots.
+#[derive(Debug)]
+pub struct HostRegistry {
+    hosts: RwLock<HashMap<String, HostDescriptor>>,
+    cache: RwLock<HashMap<String, CachedPresence>>,
+    overrides: RwLock<HashMap<String, Vec<AgentPresence>>>,
+}
+
+impl Default for HostRegistry {
+    fn default() -> Self {
+        Self::with_local_host()
+    }
+}
+
+impl HostRegistry {
+    /// Construct a registry seeded with the current machine as `"local"`.
+    pub fn with_local_host() -> Self {
+        let mut hosts = HashMap::new();
+        let hostname = detect_hostname();
+        let display_name = hostname.clone().unwrap_or_else(|| "This Mac".to_string());
+        hosts.insert(
+            LOCAL_HOST_ID.to_string(),
+            HostDescriptor {
+                host_id: LOCAL_HOST_ID.to_string(),
+                display_name,
+                hostname,
+                platform: Some(std::env::consts::OS.to_string()),
+                arch: Some(std::env::consts::ARCH.to_string()),
+                roles: vec!["local".to_string(), "workbench".to_string()],
+                reachable: true,
+                last_seen_at: Some(rfc3339_now()),
+                is_this_host: true,
+                agents: Vec::new(),
+            },
+        );
+        Self {
+            hosts: RwLock::new(hosts),
+            cache: RwLock::new(HashMap::new()),
+            overrides: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Insert or replace a host descriptor (e.g. remote peers or test fixtures).
+    pub fn upsert_host(&self, descriptor: HostDescriptor) {
+        if let Ok(mut guard) = self.hosts.write() {
+            guard.insert(descriptor.host_id.clone(), descriptor);
+        }
+    }
+
+    /// Override probed agent presence for a host (deterministic tests).
+    pub fn set_agent_override(&self, host_id: &str, agents: Vec<AgentPresence>) {
+        if let Ok(mut guard) = self.overrides.write() {
+            guard.insert(host_id.to_owned(), agents);
+        }
+        if let Ok(mut cache) = self.cache.write() {
+            cache.remove(host_id);
+        }
+    }
+
+    /// List all registered hosts (local host first, then sorted by `host_id`).
+    pub fn list_hosts(&self) -> Vec<HostDescriptor> {
+        let mut list: Vec<HostDescriptor> = self
+            .hosts
+            .read()
+            .map(|guard| guard.values().cloned().collect())
+            .unwrap_or_default();
+        list.sort_by(|a, b| {
+            b.is_this_host
+                .cmp(&a.is_this_host)
+                .then_with(|| a.host_id.cmp(&b.host_id))
+        });
+        list
+    }
+
+    /// Look up one registered host descriptor by id.
+    pub fn get_host(&self, host_id: &str) -> Result<HostDescriptor, ApiError> {
+        self.hosts
+            .read()
+            .map_err(|_| ApiError::backend_error("host registry lock poisoned"))?
+            .get(host_id)
+            .cloned()
+            .ok_or_else(|| ApiError::host_not_found(host_id))
+    }
+
+    /// Inspect or probe agent presence on `host_id` (60s TTL unless `refresh`).
+    pub fn host_agents(
+        &self,
+        host_id: &str,
+        refresh: bool,
+    ) -> Result<Vec<AgentPresence>, ApiError> {
+        let descriptor = self.get_host(host_id)?;
+        if !descriptor.reachable {
+            return Err(ApiError::host_unreachable(
+                host_id,
+                format!("host `{host_id}` is unreachable"),
+            ));
+        }
+        if let Ok(overrides) = self.overrides.read()
+            && let Some(agents) = overrides.get(host_id)
+        {
+            return Ok(agents.clone());
+        }
+        if !refresh
+            && let Ok(cache) = self.cache.read()
+            && let Some(entry) = cache.get(host_id)
+            && entry.probed_at.elapsed() < AGENT_CACHE_TTL
+        {
+            return Ok(entry.agents.clone());
+        }
+        let agents = if descriptor.is_this_host {
+            probe_local_agents()
+        } else if !descriptor.agents.is_empty() {
+            descriptor.agents
+        } else {
+            return Err(ApiError::host_unreachable(
+                host_id,
+                format!("remote agent probe is unavailable for host `{host_id}`"),
+            ));
+        };
+        if let Ok(mut cache) = self.cache.write() {
+            cache.insert(
+                host_id.to_owned(),
+                CachedPresence {
+                    probed_at: Instant::now(),
+                    agents: agents.clone(),
+                },
+            );
+        }
+        Ok(agents)
+    }
+
+    fn require_local_host(&self, host_id: &str) -> Result<HostDescriptor, ApiError> {
+        let descriptor = self.get_host(host_id)?;
+        if !descriptor.reachable {
+            return Err(ApiError::host_unreachable(
+                host_id,
+                format!("host `{host_id}` is unreachable"),
+            ));
+        }
+        if !descriptor.is_this_host {
+            return Err(ApiError::host_unreachable(
+                host_id,
+                format!("remote filesystem browsing for `{host_id}` is not connected"),
+            ));
+        }
+        Ok(descriptor)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsQuery {
+    #[serde(default)]
+    pub refresh: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsListQuery {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub include_hidden: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MkdirRequest {
+    pub parent_path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreesQuery {
+    #[serde(default)]
+    pub repo_path: Option<String>,
+}
+
+pub async fn list_hosts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let hosts = state.hosts.list_hosts();
+    Ok(Json(json!({ "hosts": hosts })))
+}
+
+pub async fn get_host(
+    State(state): State<AppState>,
+    AxumPath(host_id): AxumPath<String>,
+) -> ApiResult<Json<HostDescriptor>> {
+    Ok(Json(state.hosts.get_host(&host_id)?))
+}
+
+pub async fn list_host_agents(
+    State(state): State<AppState>,
+    AxumPath(host_id): AxumPath<String>,
+    Query(query): Query<AgentsQuery>,
+) -> ApiResult<Json<Value>> {
+    let refresh = matches!(
+        query.refresh.as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    );
+    let agents = tokio::task::spawn_blocking(move || state.hosts.host_agents(&host_id, refresh))
+        .await
+        .map_err(|error| {
+            ApiError::backend_error(format!("agent probe worker panicked: {error}"))
+        })??;
+    Ok(Json(json!({ "agents": agents })))
+}
+
+pub async fn list_host_fs(
+    State(state): State<AppState>,
+    AxumPath(host_id): AxumPath<String>,
+    Query(query): Query<FsListQuery>,
+) -> ApiResult<Json<DirectoryListing>> {
+    state.hosts.require_local_host(&host_id)?;
+    let include_hidden = matches!(
+        query.include_hidden.as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    );
+    let listing = tokio::task::spawn_blocking(move || {
+        browse_local_directory(query.path.as_deref(), include_hidden)
+    })
+    .await
+    .map_err(|error| ApiError::backend_error(format!("fs worker panicked: {error}")))??;
+    Ok(Json(listing))
+}
+
+pub async fn mkdir_host_fs(
+    State(state): State<AppState>,
+    AxumPath(host_id): AxumPath<String>,
+    Json(body): Json<MkdirRequest>,
+) -> ApiResult<Json<Value>> {
+    state.hosts.require_local_host(&host_id)?;
+    let entry = tokio::task::spawn_blocking(move || {
+        create_local_subdirectory(&body.parent_path, &body.name)
+    })
+    .await
+    .map_err(|error| ApiError::backend_error(format!("mkdir worker panicked: {error}")))??;
+    Ok(Json(json!({ "entry": entry })))
+}
+
+pub async fn list_host_worktrees(
+    State(state): State<AppState>,
+    AxumPath(host_id): AxumPath<String>,
+    Query(query): Query<WorktreesQuery>,
+) -> ApiResult<Json<Value>> {
+    state.hosts.require_local_host(&host_id)?;
+    let repo_path = query.repo_path.unwrap_or_default();
+    let repo = resolve_existing_directory(&repo_path)?;
+    let worktrees = tokio::task::spawn_blocking(move || list_git_worktrees(&repo))
+        .await
+        .map_err(|error| ApiError::backend_error(format!("worktree worker panicked: {error}")))??;
+    Ok(Json(json!({ "worktrees": worktrees })))
+}
+
+fn rfc3339_now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+}
+
+fn detect_hostname() -> Option<String> {
+    std::env::var("HOSTNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            Command::new("scutil")
+                .args(["--get", "ComputerName"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn validate_absolute_no_parent_traversal(raw: &str) -> Result<PathBuf, ApiError> {
+    let trimmed = raw.trim();
+    let expanded = if trimmed.is_empty() || trimmed == "~" {
+        home_dir()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        home_dir().join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if !expanded.is_absolute() {
+        return Err(ApiError::Contract(PharosApiError::InvalidRequest {
+            message: format!("path must be absolute, got {raw:?}"),
+        }));
+    }
+    if expanded
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(ApiError::Contract(PharosApiError::InvalidRequest {
+            message: format!("path must not contain `..` traversal: {raw:?}"),
+        }));
+    }
+    Ok(expanded)
+}
+
+fn resolve_existing_directory(raw: &str) -> Result<PathBuf, ApiError> {
+    let candidate = validate_absolute_no_parent_traversal(raw)?;
+    if !candidate.is_dir() {
+        return Err(ApiError::directory_unreadable(
+            &candidate.display().to_string(),
+            "directory does not exist or is not a directory",
+        ));
+    }
+    Ok(candidate)
+}
+
+fn build_crumbs(path: &Path) -> Vec<DirectoryEntry> {
+    let mut crumbs = Vec::new();
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => {
+                current.push("/");
+                crumbs.push(DirectoryEntry {
+                    name: "/".into(),
+                    path: "/".into(),
+                    hidden: false,
+                    is_git_repo: false,
+                });
+            }
+            Component::Normal(part) => {
+                current.push(part);
+                let name = part.to_string_lossy().to_string();
+                let is_git_repo = current.join(".git").exists();
+                crumbs.push(DirectoryEntry {
+                    name: name.clone(),
+                    path: current.display().to_string(),
+                    hidden: name.starts_with('.'),
+                    is_git_repo,
+                });
+            }
+            _ => {}
+        }
+    }
+    crumbs
+}
+
+pub fn browse_local_directory(
+    raw_path: Option<&str>,
+    include_hidden: bool,
+) -> Result<DirectoryListing, ApiError> {
+    let home = home_dir();
+    let target = match raw_path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => resolve_existing_directory(raw)?,
+        None => resolve_existing_directory(&home.display().to_string())?,
+    };
+
+    let dir_iter = std::fs::read_dir(&target).map_err(|error| {
+        ApiError::directory_unreadable(
+            &target.display().to_string(),
+            format!("cannot read directory: {error}"),
+        )
+    })?;
+
+    let mut entries = Vec::new();
+    for item in dir_iter {
+        let Ok(entry) = item else { continue };
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let hidden = name.starts_with('.');
+        if hidden && !include_hidden {
+            continue;
+        }
+        let is_git_repo = path.join(".git").exists();
+        entries.push(DirectoryEntry {
+            name,
+            path: path.display().to_string(),
+            hidden,
+            is_git_repo,
+        });
+    }
+
+    entries.sort_by_key(|a| a.name.to_lowercase());
+    let truncated = entries.len() > MAX_FS_ENTRIES;
+    entries.truncate(MAX_FS_ENTRIES);
+
+    Ok(DirectoryListing {
+        path: target.display().to_string(),
+        home: home.display().to_string(),
+        crumbs: build_crumbs(&target),
+        entries,
+        truncated,
+    })
+}
+
+pub fn create_local_subdirectory(
+    parent_path: &str,
+    raw_name: &str,
+) -> Result<DirectoryEntry, ApiError> {
+    let parent = resolve_existing_directory(parent_path)?;
+    let name = raw_name.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(ApiError::Contract(PharosApiError::InvalidRequest {
+            message: format!("invalid directory name {raw_name:?}"),
+        }));
+    }
+    let target = parent.join(name);
+    if target.exists() {
+        return Err(ApiError::directory_exists(&target.display().to_string()));
+    }
+    std::fs::create_dir(&target).map_err(|error| {
+        ApiError::directory_unreadable(
+            &target.display().to_string(),
+            format!("mkdir failed: {error}"),
+        )
+    })?;
+    Ok(DirectoryEntry {
+        name: name.to_string(),
+        path: target.display().to_string(),
+        hidden: name.starts_with('.'),
+        is_git_repo: false,
+    })
+}
+
+pub fn list_git_worktrees(repo: &Path) -> Result<Vec<GitWorktree>, ApiError> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .map_err(|error| {
+            ApiError::directory_unreadable(
+                &repo.display().to_string(),
+                format!("git worktree list failed: {error}"),
+            )
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(ApiError::directory_unreadable(
+            &repo.display().to_string(),
+            if stderr.is_empty() {
+                "directory is not a git repository".to_string()
+            } else {
+                stderr
+            },
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let repo_root = repo
+        .canonicalize()
+        .unwrap_or_else(|_| repo.to_path_buf())
+        .display()
+        .to_string();
+    Ok(parse_git_worktrees(&stdout, &repo_root))
+}
+
+fn parse_git_worktrees(stdout: &str, repo_root: &str) -> Vec<GitWorktree> {
+    let mut result = Vec::new();
+    let mut current: Option<GitWorktree> = None;
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            if let Some(wt) = current.take() {
+                result.push(wt);
+            }
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("worktree ") {
+            if let Some(prev) = current.take() {
+                result.push(prev);
+            }
+            current = Some(GitWorktree {
+                path: path.trim().to_string(),
+                branch: None,
+                commit: None,
+                linked: !result.is_empty(),
+                base_commit: None,
+                repository_root: Some(repo_root.to_string()),
+            });
+        } else if let Some(entry) = current.as_mut() {
+            if let Some(sha) = line.strip_prefix("HEAD ") {
+                entry.commit = Some(sha.trim().to_string());
+            } else if let Some(branch_ref) = line.strip_prefix("branch ") {
+                let branch = branch_ref
+                    .trim()
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(branch_ref.trim())
+                    .to_string();
+                entry.branch = Some(branch);
+            }
+        }
+    }
+    if let Some(wt) = current.take() {
+        result.push(wt);
+    }
+    result
+}
+
+fn find_in_path(binary: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(binary);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn stat_any(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|path| std::fs::metadata(path).is_ok())
+}
+
+fn probe_local_agents() -> Vec<AgentPresence> {
+    let home = home_dir();
+
+    let codex_bin = find_in_path("codex").is_some();
+    let codex_auth = stat_any(&[
+        home.join(".codex/auth.json"),
+        home.join(".config/codex/auth.json"),
+    ]) || std::env::var_os("OPENAI_API_KEY").is_some();
+
+    let claude_bin = find_in_path("claude").is_some();
+    let claude_auth = stat_any(&[
+        home.join(".claude/.credentials.json"),
+        home.join(".claude.json"),
+    ]) || std::env::var_os("ANTHROPIC_API_KEY").is_some();
+
+    let dsh_bin = find_in_path("dsh").is_some();
+    let dsh_auth = stat_any(&[
+        home.join(".dsh/.credentials.yaml"),
+        home.join(".config/dsh/credentials.yaml"),
+    ]);
+
+    let cursor_bin = find_in_path("agent").is_some();
+    let cursor_auth = stat_any(&[
+        home.join(".cursor/cli-config.json"),
+        home.join(".cursor/auth.json"),
+    ]);
+
+    let agy_bin = find_in_path("agy").is_some();
+    let agy_auth = agy_bin
+        && stat_any(&[
+            home.join(".gemini/antigravity"),
+            home.join(".config/antigravity"),
+        ]);
+
+    let specs = [
+        (
+            AdapterKind::Codex,
+            "codex",
+            codex_bin,
+            codex_auth,
+            "stat:codex",
+        ),
+        (
+            AdapterKind::Claude,
+            "claude",
+            claude_bin,
+            claude_auth,
+            "stat:claude",
+        ),
+        (AdapterKind::Dsh, "dsh", dsh_bin, dsh_auth, "stat:dsh"),
+        (
+            AdapterKind::Cursor,
+            "cursor-acp",
+            cursor_bin,
+            cursor_auth,
+            "stat:cursor-acp",
+        ),
+        (AdapterKind::Agy, "agy", agy_bin, agy_auth, "stat:agy"),
+    ];
+
+    specs
+        .into_iter()
+        .map(|(kind, provider, installed, logged_in, probe)| {
+            let caps = pharos_api::lifecycle_capabilities_for(kind);
+            let mut capabilities = Vec::new();
+            if caps.archive.supported {
+                capabilities.push("session.archive".into());
+            }
+            if caps.restore.supported {
+                capabilities.push("session.restore".into());
+            }
+            if caps.delete.supported {
+                capabilities.push("session.delete".into());
+            }
+            AgentPresence {
+                provider: provider.to_string(),
+                installed,
+                version: None,
+                logged_in: installed && logged_in,
+                auth_method: (installed && logged_in).then(|| "local-credentials".to_string()),
+                capabilities,
+                probe: probe.to_string(),
+                detail: (!installed).then(|| format!("binary `{provider}` not on PATH")),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn parse_git_worktrees_marks_main_and_linked() {
+        let porcelain = "\
+worktree /repo/main
+HEAD 1111111111111111111111111111111111111111
+branch refs/heads/main
+
+worktree /repo/feat
+HEAD 2222222222222222222222222222222222222222
+branch refs/heads/feat/p9
+";
+        let parsed = parse_git_worktrees(porcelain, "/repo/main");
+        assert_eq!(parsed.len(), 2);
+        assert!(!parsed[0].linked);
+        assert_eq!(parsed[0].branch.as_deref(), Some("main"));
+        assert!(parsed[1].linked);
+        assert_eq!(parsed[1].branch.as_deref(), Some("feat/p9"));
+    }
+
+    #[test]
+    fn browse_and_mkdir_enforce_bounds_and_collision() {
+        let dir = TempDir::new().unwrap();
+        let parent = dir.path().display().to_string();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::create_dir(dir.path().join("alpha")).unwrap();
+
+        let listed = browse_local_directory(Some(&parent), false).unwrap();
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].name, "alpha");
+
+        let created = create_local_subdirectory(&parent, "beta").unwrap();
+        assert_eq!(created.name, "beta");
+
+        let err = create_local_subdirectory(&parent, "beta").unwrap_err();
+        assert!(matches!(
+            err,
+            ApiError::WebDetailed {
+                code: "directoryExists",
+                ..
+            }
+        ));
+
+        let invalid = browse_local_directory(Some("../escape"), false).unwrap_err();
+        assert_eq!(invalid.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+}

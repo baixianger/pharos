@@ -56,8 +56,11 @@ pub use real_session::RealSessionService;
 pub use real_thread::RealThreadService;
 pub use remote_session::RemoteSessionMergedService;
 pub use session::{
-    ConfigModeOption, CreateSessionRequest, SESSION_MODES, SessionCapabilities, SessionConfigPatch,
-    SessionConfigView, SessionLifecycleResponse, SessionService, UNSUPPORTED_FIELD_PREFIX,
-    UNSUPPORTED_OPERATION_PREFIX, standard_modes, unsupported_field, unsupported_operation,
+    ConfigModeOption, CreateSessionRequest, DIRECTORY_UNREADABLE_PREFIX,
+    IDEMPOTENCY_CONFLICT_PREFIX, SESSION_ACTIVE_PREFIX, SESSION_MODES, SessionActivePayload,
+    SessionCapabilities, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
+    SessionService, UNSUPPORTED_FIELD_PREFIX, UNSUPPORTED_OPERATION_PREFIX,
+    directory_unreadable_error, idempotency_conflict_error, session_active_error, standard_modes,
+    unsupported_field, unsupported_operation,
 };
 pub use thread::{CreateThreadRequest, ThreadService};
