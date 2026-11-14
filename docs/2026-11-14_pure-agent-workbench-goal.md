@@ -66,7 +66,7 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
 
 ---
 
-### Batch G2 — `blob-avatar@2.2.0` (MIT) Avatar & Expression System + Thread Blob Stack + App Icon
+### Batch G2 — `blob-avatar@2.2.0` (MIT) Avatar & Expression System + Thread Blob Stack + App Icon (`DONE`)
 
 **Objective**: Replace all Grok Bot extracted avatar code with MIT `blob-avatar@2.2.0` directly (retiring "Rainbow Friends / random friends" naming in favor of direct blob avatars with deterministic/random colors and live expressions), upgrade Thread member blob stacking & narrow-rail WeChat-style square grouping, and replace the app icon with the crowded multi-blob design.
 

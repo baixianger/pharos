@@ -7,10 +7,42 @@ struct WorkspaceWebState: Encodable, Equatable {
         let shape: String
         let color: String
 
-        static let shapes = ["sphere", "cloud", "square", "sparkle", "clover", "heartChubby",
-                             "starFlower", "teardrop", "tablet", "wedge", "house", "star6", "hex"]
-        static let colors = ["black", "brown", "red", "orange", "yellow", "green",
-                             "cyan", "blue", "violet", "magenta", "gray"]
+        static let blobShapes = [
+            "circle", "pebble", "squircle", "capsule", "triangle", "diamond", "hexagon",
+            "star", "cloud", "droplet", "heart", "ghost", "cat", "bear", "bunny",
+            "amoeba", "flower", "clover", "leaf", "gem", "bubble"
+        ]
+        static let legacyShapes = [
+            "sphere", "square", "sparkle", "heartChubby", "starFlower",
+            "teardrop", "tablet", "wedge", "house", "star6", "hex"
+        ]
+        static let shapes = blobShapes + legacyShapes
+
+        static let seedColors = [
+            "purple", "green", "yellow", "pink", "blue",
+            "cyan", "orange", "red", "violet", "magenta"
+        ]
+        static let colors = seedColors + ["brown", "gray", "black"]
+
+        static let lightHexMap: [String: String] = [
+            "purple": "#8B5CF6",
+            "green": "#10C971",
+            "yellow": "#FFAF38",
+            "pink": "#FF5EB1",
+            "blue": "#2A92FE",
+            "cyan": "#1CC3B0",
+            "orange": "#FF781C",
+            "red": "#FF3E51",
+            "violet": "#A97EFE",
+            "magenta": "#FF5EB1",
+            "brown": "#A27952",
+            "gray": "#959595",
+            "black": "#1C1C1C"
+        ]
+
+        var lightHex: String {
+            Self.lightHexMap[color] ?? "#2A92FE"
+        }
 
         init(shape: String, color: String) {
             self.shape = shape
@@ -19,8 +51,8 @@ struct WorkspaceWebState: Encodable, Equatable {
 
         init(seed: String) {
             let hash = seed.unicodeScalars.reduce(UInt32(2_166_136_261)) { ($0 ^ $1.value) &* 16_777_619 }
-            self.init(shape: Self.shapes[Int(hash) % Self.shapes.count],
-                      color: Self.colors[Int(hash >> 8) % Self.colors.count])
+            self.init(shape: Self.blobShapes[Int(hash) % Self.blobShapes.count],
+                      color: Self.seedColors[Int(hash >> 8) % Self.seedColors.count])
         }
     }
 

@@ -80,11 +80,16 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 }
 #grok-ui-mockup .thread-roster-row:is(.selected, :hover, :focus-within) { background: var(--gb-hover); }
 #grok-ui-mockup .thread-roster-row .gb-bot { background: transparent; }
-#grok-ui-mockup .thread-member-stack { display: flex; align-items: center; padding-inline-start: 6px; }
+#grok-ui-mockup .thread-member-stack { display: flex; align-items: center; padding-inline-start: 6px; position: relative; }
 #grok-ui-mockup .gb-avatar.thread-member-avatar {
     width: var(--member-size); height: var(--member-size); flex: none;
 }
-#grok-ui-mockup .thread-member-stack > * { margin-inline-start: -6px; }
+#grok-ui-mockup .thread-member-stack > * {
+    margin-inline-start: var(--stack-overlap, -6px);
+    transition: transform 140ms cubic-bezier(.22,1,.36,1), margin-inline-start 140ms cubic-bezier(.22,1,.36,1);
+    transform: translateX(var(--member-shift, 0px)) scale(var(--member-scale, 1));
+}
+#grok-ui-mockup .thread-member-stack.is-spreading > * { margin-inline-start: -2px; }
 #grok-ui-mockup .thread-member-stack > :first-child { margin-inline-start: 0; }
 #grok-ui-mockup .thread-member-stack > .gb-avatar {
     border-radius: 50%; background: var(--gb-sidebar);
@@ -97,6 +102,7 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 #grok-ui-mockup button.thread-members-overflow { width: 24px; height: 24px; z-index: 1; }
 #grok-ui-mockup .thread-member-grid {
     display: none; width: 39px; height: 39px; flex: none; border-radius: 10px;
+    border: 0.5px solid var(--gb-border); padding: 2px;
     background: var(--gb-hover); place-content: center; grid-template-columns: repeat(2, 17px); gap: 2px;
 }
 #grok-ui-mockup .thread-member-grid[data-count="1"] { grid-template-columns: 17px; }

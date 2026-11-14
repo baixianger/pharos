@@ -112,8 +112,9 @@ public struct PharosMainShellView: View {
             return threads.map { thread in
                 let members = ThreadConversationViewModel.visibleAgentIDs(in: thread).map { id in
                     let member = rosterMembers[id]
+                    let memberSeed = member?.sessionId ?? member?.avatarSeed ?? id
                     return WorkspaceWebState.RosterAvatar(id: id, name: member?.displayName ?? member?.name ?? id,
-                                                          identity: rosterIdentity(for: member, seed: member?.avatarSeed ?? id))
+                                                          identity: rosterIdentity(for: member, seed: memberSeed))
                 }
                 var result = row(id: thread.id, title: thread.title,
                                  subtitle: "\(members.count) \(members.count == 1 ? "member" : "members")", seed: thread.id)
@@ -370,7 +371,7 @@ public struct PharosMainShellView: View {
                     try await clientService.setMemberAvatar(
                         name: "human",
                         avatar: .init(seed: "human",
-                                      colorHex: AvatarPaletteColor(rawValue: next.color)?.lightHex,
+                                      colorHex: next.lightHex,
                                       shape: next.shape,
                                       color: next.color)
                     )

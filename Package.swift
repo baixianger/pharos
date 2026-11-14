@@ -34,7 +34,6 @@ let packageTargets: [Target] = {
                 // those duplicates; SwiftPM loads it via
                 // Bundle.module.url(..., subdirectory: "WebCanvas").
                 .copy("Resources/WebCanvas"),
-                .process("Resources/Avatars"),
             ],
             swiftSettings: [
                 // Phase 0: relax strict concurrency to keep the scaffold building.

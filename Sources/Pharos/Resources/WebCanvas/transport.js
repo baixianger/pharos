@@ -53,7 +53,9 @@
   }
   function seededIdentity(seed) {
     const avatars = window.pharosAvatars;
-    const colors = avatars?.colors && typeof avatars.colors === 'object' ? Object.keys(avatars.colors) : [];
+    const colors = Array.isArray(avatars?.seedColors) && avatars.seedColors.length
+      ? avatars.seedColors
+      : (avatars?.colors && typeof avatars.colors === 'object' ? Object.keys(avatars.colors) : []);
     if (!avatars?.shapes?.length || !colors.length) return { ...identity };
     const hash = stableHash(String(seed ?? ''));
     return { shape: avatars.shapes[hash % avatars.shapes.length], color: colors[(hash >>> 8) % colors.length] };
@@ -205,6 +207,7 @@
   function memberView(member) {
     const name = member?.nick || member?.memberId || '';
     const settings = member?.settings && typeof member.settings === 'object' ? member.settings : null;
+    const avatarSeed = member?.sessionId || member?.memberId || name;
     const view = {
       id: member?.memberId ?? name,
       name,
@@ -212,8 +215,8 @@
       machine: member?.machineId ?? '',
       status: member?.status ?? '',
       sessionId: member?.sessionId ?? null,
-      avatarSeed: name,
-      identity: seededIdentity(name),
+      avatarSeed,
+      identity: seededIdentity(avatarSeed),
       settings
     };
     if (typeof settings?.avatarShape === 'string' && settings.avatarShape) view.identity.shape = settings.avatarShape;

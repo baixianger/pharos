@@ -29,12 +29,19 @@ function classList() {
 function element(tag = 'div') {
   const children = [];
   const attributes = {};
+  const listeners = new Map();
+  const styleProps = new Map();
   const node = {
     tagName: tag.toUpperCase(),
     children,
     classList: classList(),
     dataset: {},
-    style: { setProperty() {}, height: '', left: '', top: '', background: '' },
+    style: {
+      setProperty(k, v) { styleProps.set(k, String(v)); },
+      getPropertyValue(k) { return styleProps.get(k) ?? ''; },
+      removeProperty(k) { styleProps.delete(k); },
+      height: '', left: '', top: '', background: ''
+    },
     attributes,
     hidden: false,
     disabled: false,
@@ -67,8 +74,17 @@ function element(tag = 'div') {
       return node._children.get(selector);
     },
     querySelectorAll() { return []; },
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners.get(type);
+      if (arr) listeners.set(type, arr.filter(x => x !== fn));
+    },
+    dispatchEvent(event) {
+      for (const fn of listeners.get(event.type) ?? []) fn(event);
+    },
     setAttribute(key, value) { attributes[key] = String(value); },
     getAttribute(key) { return Object.hasOwn(attributes, key) ? attributes[key] : null; },
     removeAttribute(key) { delete attributes[key]; },
@@ -77,7 +93,7 @@ function element(tag = 'div') {
     remove() {},
     closest() { return null; },
     contains() { return false; },
-    getBoundingClientRect() { return { width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 }; },
+    getBoundingClientRect() { return { width: 120, height: 28, top: 0, right: 120, bottom: 28, left: 0 }; },
     setRangeText() {},
     requestSubmit() {}
   };
@@ -242,11 +258,56 @@ test('sessionHasContent/sessionIsHero are the helpers update() uses', () => {
 });
 
 test('webui and packaged WebCanvas assets stay byte-identical (asset_sync)', async () => {
-  for (const name of ['workspace.js', 'transport.js', 'workspace.html', 'workspace.css', 'dsh-stream.css']) {
+  for (const name of ['blob-avatar.js', 'blob-avatar-mount.js', 'pharos-layout.css', 'workspace.js', 'transport.js', 'workspace.html', 'workspace.css', 'dsh-stream.css']) {
     const webui = await readFile(new URL(`../../webui/${name}`, import.meta.url));
     const packaged = await readFile(canvas(name));
     assert.ok(webui.equals(packaged), `${name} must be identical in webui/ and Sources/.../WebCanvas/`);
   }
+});
+
+test('Threads stack all member blobs with hover sweep reveal and WeChat 2x2 narrow grid', () => {
+  const harness = boot();
+  const fourMembers = ['a', 'b', 'c', 'd'].map(id => ({ id, name: id, identity: { shape: 'circle', color: 'purple' } }));
+  const sixMembers = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => ({ id, name: id, identity: { shape: 'circle', color: 'green' } }));
+
+  harness.update(state({
+    tab: 'threads',
+    selection: 't1',
+    rows: [
+      { id: 't1', title: 'Quad', subtitle: '4 members', identity: { shape: 'circle', color: 'blue' }, members: fourMembers },
+      { id: 't2', title: 'Family', subtitle: '6 members', identity: { shape: 'circle', color: 'orange' }, members: sixMembers }
+    ]
+  }));
+
+  const botList = harness.root.querySelector('.gb-bot-list');
+  assert.equal(botList.children.length, 2);
+
+  // Quad row: narrow grid has 4 member tiles and no '…' overflow dot.
+  const quadButton = botList.children[0].children[0];
+  const quadGrid = quadButton.children[0];
+  assert.equal(quadGrid.children.length, 4);
+  assert.equal(quadGrid.children.some(c => c.className === 'thread-grid-overflow'), false);
+
+  // Family row: narrow grid has 3 member tiles + '…' (total 4), expanded stack has all 6 members.
+  const familyRow = botList.children[1];
+  const familyGrid = familyRow.children[0].children[0];
+  assert.equal(familyGrid.children.length, 4);
+  assert.equal(familyGrid.children[3].className, 'thread-grid-overflow');
+  assert.equal(familyGrid.children[3].textContent, '…');
+
+  const stack = familyRow.children[1];
+  assert.equal(stack.children.length, 6, 'all 6 session blobs stay stacked in the expanded row');
+  assert.match(stack.style.getPropertyValue('--stack-overlap'), /^-\d+px$/);
+
+  // Hover + pointer sweep horizontally spreads stacked members and highlights focused member.
+  stack.dispatchEvent({ type: 'pointermove', clientX: 60 });
+  assert.equal(stack.classList.contains('is-spreading'), true);
+  assert.ok(stack.children[0].style.getPropertyValue('--member-shift') !== '');
+  assert.ok(stack.children[5].style.getPropertyValue('--member-scale') !== '');
+
+  stack.dispatchEvent({ type: 'pointerleave' });
+  assert.equal(stack.classList.contains('is-spreading'), false);
+  assert.equal(stack.children[0].style.getPropertyValue('--member-shift'), '');
 });
 
 test('Navigation tabs render Sessions, Threads, and Machines with no addProject buttons', () => {

@@ -1,18 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <clipPath id="tile"><rect width="1024" height="1024" rx="220"/></clipPath>
-    <radialGradient id="cyan"><stop stop-color="#5bdcff"/><stop offset="1" stop-color="#49b7e5" stop-opacity="0"/></radialGradient>
-    <radialGradient id="pink"><stop stop-color="#f06ad8"/><stop offset="1" stop-color="#a07ee9" stop-opacity="0"/></radialGradient>
-    <linearGradient id="base" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#67caff"/><stop offset=".5" stop-color="#54bad7"/><stop offset="1" stop-color="#79bdf7"/></linearGradient>
-    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff" stop-opacity=".84"/><stop offset=".45" stop-color="#fff" stop-opacity=".18"/><stop offset="1" stop-color="#b3f0ff" stop-opacity=".78"/></linearGradient>
-    <filter id="blur"><feGaussianBlur stdDeviation="45"/></filter>
+    <clipPath id="squircle">
+      <rect width="1024" height="1024" rx="224" ry="224"/>
+    </clipPath>
+    <filter id="soft-shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="-3" stdDeviation="8" flood-color="#2a1d12" flood-opacity="0.14"/>
+    </filter>
   </defs>
-  <g clip-path="url(#tile)">
-    <rect width="1024" height="1024" fill="url(#base)"/>
-    <ellipse cx="290" cy="260" rx="390" ry="330" fill="url(#pink)" filter="url(#blur)"/>
-    <ellipse cx="780" cy="760" rx="370" ry="330" fill="url(#pink)" filter="url(#blur)"/>
-    <path d="M425 -90 C610 110 620 330 450 535 C330 680 260 810 105 1070 L-80 1070 C120 710 240 580 330 435 C440 255 420 100 425 -90Z" fill="#001b24" opacity=".8" filter="url(#blur)"/>
-    <path d="M-80 330 C220 140 540 150 1100 25 L1100 240 C610 390 250 325 -80 520Z" fill="#ffffff" opacity=".13"/>
-    <rect x="3" y="3" width="1018" height="1018" rx="217" fill="none" stroke="url(#edge)" stroke-width="6"/>
+
+  <g clip-path="url(#squircle)">
+    <!-- Base fill prevents transparent seams where blobs meet -->
+    <rect width="1024" height="1024" fill="#7D62A6"/>
+
+    <!-- 1. Back top-center: Muted Purple -->
+    <g id="blob-purple">
+      <ellipse cx="556" cy="108" rx="220" ry="188" fill="#7D62A6"/>
+      <!-- Both squinting eyes & small frown clearly visible -->
+      <path d="M490 66 L528 70" stroke="#362847" stroke-width="16" stroke-linecap="round"/>
+      <path d="M568 70 L606 66" stroke="#362847" stroke-width="16" stroke-linecap="round"/>
+      <path d="M530 112 Q548 96 566 112" fill="none" stroke="#362847" stroke-width="15" stroke-linecap="round"/>
+    </g>
+
+    <!-- 2. Back top-right: Spring Green -->
+    <g id="blob-spring-green">
+      <path d="M565 245 C635 18 885 -65 1075 18 L1075 510 C940 505 700 410 565 245 Z" fill="#42EA6D"/>
+      <!-- Slanted sleepy eyes & tiny dot -->
+      <path d="M775 130 L816 140" stroke="#184C27" stroke-width="16" stroke-linecap="round"/>
+      <path d="M876 146 L915 136" stroke="#184C27" stroke-width="16" stroke-linecap="round"/>
+      <circle cx="848" cy="186" r="10.5" fill="#184C27"/>
+    </g>
+
+    <!-- 3. Back top-left: Lime Green -->
+    <g id="blob-lime">
+      <path d="M-40 -30 L452 -30 C495 155 445 385 278 490 C130 578 -35 550 -40 430 Z" fill="#9ECA4F"/>
+      <!-- Calm closed eyes & sweet U smile -->
+      <path d="M118 118 L178 130" stroke="#394B1A" stroke-width="21" stroke-linecap="round"/>
+      <path d="M294 118 L354 100" stroke="#394B1A" stroke-width="21" stroke-linecap="round"/>
+      <path d="M214 144 C213 198 274 196 274 140" fill="none" stroke="#394B1A" stroke-width="21" stroke-linecap="round"/>
+    </g>
+
+    <!-- 4. Mid center: Warm Orange (furrowed & energetic) -->
+    <g id="blob-orange" filter="url(#soft-shadow)">
+      <path d="M202 520 C198 285 385 162 612 178 C832 194 1030 335 1068 545 L1068 830 L202 830 Z" fill="#FF6D38"/>
+      <!-- Two little brow furrow marks above center -->
+      <path d="M518 264 L521 304" stroke="#4D2114" stroke-width="20" stroke-linecap="round"/>
+      <path d="M578 268 L572 308" stroke="#4D2114" stroke-width="20" stroke-linecap="round"/>
+      <!-- Pinched > < eyes -->
+      <path d="M402 350 L466 378 L422 414" fill="none" stroke="#4D2114" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M686 350 L622 378" stroke="#4D2114" stroke-width="21" stroke-linecap="round"/>
+      <!-- Tiny upside-down ^ mouth -->
+      <path d="M482 478 L516 420 L548 480" fill="none" stroke="#4D2114" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- 5. Foreground bottom-right: Teal Blue (nervous wink + sweat drop) -->
+    <g id="blob-teal" filter="url(#soft-shadow)">
+      <path d="M482 885 C468 595 628 455 832 455 C972 455 1065 552 1072 705 L1072 1065 L502 1065 Z" fill="#0299C7"/>
+      <!-- Left eye: tilted ^ -->
+      <path d="M682 652 L726 604 L744 662" fill="none" stroke="#18323B" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Right brow, horizontal eye & clean semicolon sweat drop -->
+      <path d="M832 574 L890 600" stroke="#18323B" stroke-width="20" stroke-linecap="round"/>
+      <path d="M812 658 L866 652" stroke="#18323B" stroke-width="20" stroke-linecap="round"/>
+      <circle cx="896" cy="690" r="12" fill="#18323B"/>
+      <path d="M898 726 C908 728 910 756 888 770" fill="none" stroke="#18323B" stroke-width="19" stroke-linecap="round"/>
+    </g>
+
+    <!-- 6. Foreground bottom-left hero: Sunny Yellow (big cheerful smile) -->
+    <g id="blob-yellow" filter="url(#soft-shadow)">
+      <path d="M-40 388 C195 322 455 398 595 572 C706 710 728 905 680 1068 L-40 1068 Z" fill="#FCE267"/>
+      <!-- Tilted cheerful ^ ^ eyes & bold open D smile -->
+      <path d="M128 576 L152 512 L212 552" fill="none" stroke="#4D411D" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M412 612 L476 574 L484 644" fill="none" stroke="#4D411D" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M242 578 L384 606 C378 682 288 708 242 648 Z" fill="#4D411D" stroke="#4D411D" stroke-width="10" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Subtle top-left glass rim inside squircle for crisp dark/light Dock contrast -->
+    <rect x="3" y="3" width="1018" height="1018" rx="221" ry="221" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6"/>
   </g>
 </svg>

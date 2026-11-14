@@ -64,7 +64,7 @@
 
   function identity(seed) {
     const hash = stableHash(seed);
-    const colors = Object.keys(avatar.colors);
+    const colors = avatar.seedColors ?? Object.keys(avatar.colors);
     return { shape: avatar.shapes[hash % avatar.shapes.length], color: colors[(hash >>> 8) % colors.length] };
   }
 
@@ -149,23 +149,43 @@
     const stack = el("div", "thread-member-stack");
     stack.setAttribute("role", "group");
     stack.setAttribute("aria-label", "Members: " + members.map(member => member.name).join(", "));
-    const shown = members.length > 5 ? 4 : members.length;
-    for (const member of members.slice(0, shown)) stack.append(memberAvatar(member, 24));
-    const remaining = members.slice(shown);
-    if (remaining.length) {
-      const more = el("button", "thread-members-overflow", "…");
-      more.type = "button";
-      more.setAttribute("aria-label", "Show " + remaining.length + " more members");
-      more.setAttribute("aria-expanded", "false");
-      more.setAttribute("aria-controls", "thread-overflow");
-      const show = () => showOverflow(more, remaining);
-      more.addEventListener("pointerenter", show);
-      more.addEventListener("pointerleave", scheduleOverflowClose);
-      more.addEventListener("focus", show);
-      more.addEventListener("blur", scheduleOverflowClose);
-      more.addEventListener("click", show);
-      stack.append(more);
-    }
+    const overlap = members.length <= 4 ? "-6px" : Math.max(-16, Math.round(-6 - (members.length - 4) * 1.8)) + "px";
+    stack.style.setProperty("--stack-overlap", overlap);
+    const items = [];
+    members.forEach((member, index) => {
+      const item = memberAvatar(member, 24);
+      item.dataset.memberIndex = String(index);
+      items.push(item);
+      stack.append(item);
+    });
+    const spreadAt = event => {
+      if (items.length <= 1) return;
+      const rect = stack.getBoundingClientRect();
+      const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0.5;
+      const focus = ratio * Math.max(0, items.length - 1);
+      stack.classList.add("is-spreading");
+      stack.dataset.activeMember = members[Math.round(focus)]?.name ?? "";
+      items.forEach((item, index) => {
+        const dist = index - focus;
+        const spread = Math.abs(dist) < 0.01 ? 0 : Math.sign(dist) * Math.min(Math.abs(dist) * 6, 18);
+        const scale = Math.max(0.88, 1.18 - Math.abs(dist) * 0.14);
+        item.style.setProperty("--member-shift", spread.toFixed(1) + "px");
+        item.style.setProperty("--member-scale", scale.toFixed(3));
+        item.style.zIndex = String(100 - Math.round(Math.abs(dist) * 10));
+      });
+    };
+    const clearSpread = () => {
+      stack.classList.remove("is-spreading");
+      delete stack.dataset.activeMember;
+      for (const item of items) {
+        item.style.removeProperty("--member-shift");
+        item.style.removeProperty("--member-scale");
+        item.style.removeProperty("z-index");
+      }
+    };
+    stack.addEventListener("pointerenter", spreadAt);
+    stack.addEventListener("pointermove", spreadAt);
+    stack.addEventListener("pointerleave", clearSpread);
     group.append(button, stack);
     return group;
   }
@@ -178,7 +198,7 @@
     root.style.setProperty("--gb-on-accent", darkNeutral ? "#161616" : "#ffffff");
     root.style.setProperty("--gb-on-bubble", "#ffffff");
     // The reference uses one persistent animation stream per avatar role.
-    mount($("#main-avatar"), { shape: "sphere", color: "black" }, 60, "ui-mark-0", true);
+    mount($("#main-avatar"), { shape: "circle", color: "purple" }, 60, "ui-mark-0", true);
     const activity = state.activity ?? "idle";
     mount($(".gb-chat-pill .gb-avatar"), state.identity, 30, "ui-mark-5", activity !== "idle", activity);
     const profile = $(".gb-profile .gb-avatar");
@@ -269,8 +289,8 @@
         author.append(host, el("span", "", message.senderName));
         if (member) author.append(el("span", "gb-inline-code", member.agent.toUpperCase()));
         bubble.append(author);
-        const seed = message.senderAvatarSeed ?? member?.avatarSeed ?? message.senderId;
-        mount(host, identity(seed), 22, seed);
+        const seed = message.senderAvatarSeed ?? member?.sessionId ?? member?.avatarSeed ?? message.senderId;
+        mount(host, member?.identity ?? identity(seed), 22, seed);
       }
       if (message.replyTo) {
         const quote = el("div", "gb-reply");

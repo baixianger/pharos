@@ -4,24 +4,37 @@ Pharos incorporates design patterns, token schemas, color palettes, and procedur
 
 ---
 
-### Grok Bot (Desktop Client & Avatar Kernel)
+### blob-avatar (2.2.0)
 
-Portions of the user interface architecture, responsive 3-pane layout geometry, design tokens, color palette, and procedural avatar rendering in Pharos are ported from the Grok Bot open-source project.
+Pharos renders procedural animated agent, member, and session avatars using `blob-avatar` (`https://github.com/c0le0ni/blob-avatar`), bundled at `webui/blob-avatar.js` (adapted from `blob-avatar@2.2.0`).
 
-- **Source Reference**: Grok Bot desktop application (version 0.78.5) and research archives at `~/brainstorm/collections/design/grok-bot/` and `~/brainstorm/collections/attempts/grok-bot-ui/`.
-- **Components Ported / Adapted**:
-  - Semantic theme palette (`sand` theme color formulas, light/dark mode contrast scales).
-  - 3-pane responsive desktop geometry: 280px left roster (88px compact icon rail collapsing at `expandedWidth + 424px`), 424px minimum conversation canvas, 280–320px docked/overlay details inspector.
-  - Window constraints (minimum size 512 x 520 DIP).
-  - Composer geometry, variable-height expand physics, and message bubble radius formulas.
-  - Procedural vector geometry, eye expressions, and activity state machine adapted for native SwiftUI `Canvas` and `TimelineView`.
-- **Notices**:
-  - Copyright (c) Grok Bot contributors.
-  - Used in accordance with open-source licensing.
+```
+MIT License
+
+Copyright (c) 2026 Michel Coleoni, Coleoni Soluções Digitais (https://coleoni.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ### DeepSeek Harness and Markdown-it
 
-The Session transcript chrome now reuses the DeepSeek Harness web client directly (see the DeepSeek Harness (dsh) frontend section below). The bundled Markdown-it 15.0.2 browser build carries its MIT license in `markdown-it.LICENSE.txt`. The workspace also includes the Grok Bot 0.78.5 avatar kernel and related mockup CSS.
+The Session transcript chrome now reuses the DeepSeek Harness web client directly (see the DeepSeek Harness (dsh) frontend section below). The bundled Markdown-it 15.0.2 browser build carries its MIT license in `markdown-it.LICENSE.txt`. The workspace also uses `webui/pharos-layout.css` for the 3-pane workbench shell.
 
 ### DeepSeek Harness (dsh) frontend
 

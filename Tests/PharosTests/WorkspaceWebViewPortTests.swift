@@ -274,13 +274,17 @@ final class WorkspaceWebViewPortTests: XCTestCase {
         let inspect = """
             return JSON.stringify({
               addProjectCount: document.querySelectorAll('[data-action="addProject"]').length,
-              visibleTabs: [...document.querySelectorAll('[data-tab]')].filter(tab => !tab.hidden).map(tab => tab.dataset.tab)
+              visibleTabs: [...document.querySelectorAll('[data-tab]')].filter(tab => !tab.hidden).map(tab => tab.dataset.tab),
+              hasBlobAvatar: Boolean(window.blobAvatar),
+              avatarSvgs: document.querySelectorAll('.gb-avatar svg').length
             });
             """
 
         let snapshot = try await render(workspaceState(), in: webView, inspect: inspect)
         XCTAssertEqual(snapshot["visibleTabs"] as? [String], ["sessions", "threads", "machines"])
         XCTAssertEqual(snapshot["addProjectCount"] as? Int, 0)
+        XCTAssertEqual(snapshot["hasBlobAvatar"] as? Bool, true)
+        XCTAssertGreaterThan(snapshot["avatarSvgs"] as? Int ?? 0, 0)
         withExtendedLifetime((delegate, bridge)) {}
     }
 

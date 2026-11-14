@@ -1,4 +1,4 @@
-/* Layout and component rules from brainstorm/collections/attempts/grok-bot-ui/2026-11-05_ui-mockup.html. */
+/* Pharos three-pane workbench layout and theme rules. */
 #grok-ui-mockup {
     --gb-pane:light-dark(#fff,#161616);
     --gb-sidebar:light-dark(#f5f5f5,#0e0e0e);
