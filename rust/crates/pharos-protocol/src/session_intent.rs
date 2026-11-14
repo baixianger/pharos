@@ -130,3 +130,51 @@ pub struct NewSessionResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
 }
+
+/// One time-window quota bucket (e.g. `"5h"` or `"Week"`) on a machine for an agent platform.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineUsageWindow {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+}
+
+/// Usage & status for a single platform/account on one specific machine (never carries secrets).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineProviderUsage {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    pub installed: bool,
+    pub logged_in: bool,
+    /// `"connected" | "not_logged_in" | "not_installed" | "stale" | "unreachable"`
+    pub status: String,
+    #[serde(default)]
+    pub windows: Vec<MachineUsageWindow>,
+    #[serde(default)]
+    pub session_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Per-machine platform usage snapshot (`GET /api/v1/machines/{hostId}/usage`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineUsageSnapshot {
+    pub machine_id: String,
+    pub display_name: String,
+    pub reachable: bool,
+    pub updated_at: String,
+    #[serde(default)]
+    pub providers: Vec<MachineProviderUsage>,
+}

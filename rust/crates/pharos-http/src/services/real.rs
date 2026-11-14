@@ -232,11 +232,13 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     };
     // Attach the right-panel hub so 2b adapter ingestion reaches the same
     // durable store the HTTP/WS routes read from.
-    let lifecycle = pharos_session::LifecycleStore::open_under_data_dir(&data_dir)
-        .map_err(|error| RealServiceError::DataDir(format!("open lifecycle store: {error}")))?;
+    let lifecycle = Arc::new(
+        pharos_session::LifecycleStore::open_under_data_dir(&data_dir)
+            .map_err(|error| RealServiceError::DataDir(format!("open lifecycle store: {error}")))?,
+    );
     let real_sessions = Arc::new(
         real_sessions
-            .with_lifecycle_store(Arc::new(lifecycle))
+            .with_lifecycle_store(lifecycle.clone())
             .attach_surface_hub(surfaces.clone()),
     );
     // Background poller: provider questions/permission prompts become
@@ -256,6 +258,8 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     let attachments: Arc<dyn AttachmentService> =
         Arc::new(FileAttachmentService::open_in(&data_dir)?);
 
+    let hosts =
+        Arc::new(crate::hosts::HostRegistry::with_local_host().with_lifecycle_store(lifecycle));
     Ok(AppState::with_surfaces(
         threads,
         sessions,
@@ -268,7 +272,8 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         members,
         attachments,
         surfaces,
-    ))
+    )
+    .with_hosts(hosts))
 }
 
 #[cfg(test)]

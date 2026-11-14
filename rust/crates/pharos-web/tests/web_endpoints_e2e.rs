@@ -770,6 +770,9 @@ impl UnsupportedCapabilitySession {
             archived_at: None,
             inventory_stale: None,
             connection_route: Some("stdio".to_string()),
+            provenance: None,
+            native_id: None,
+            resume_command: None,
         }
     }
 

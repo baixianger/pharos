@@ -170,6 +170,55 @@ install_binary() {
 
 install_binary "$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 
+# Bundle PharosWidget.appex inside Contents/PlugIns/ when built.
+WIDGET_APPEX="$APP/Contents/PlugIns/PharosWidget.appex"
+WIDGET_BUILT=0
+for arch in "${ARCH_LIST[@]}"; do
+  if [[ -f "$(build_product_path "PharosWidget" "$arch")" ]]; then
+    WIDGET_BUILT=1
+    break
+  fi
+done
+if [[ "$WIDGET_BUILT" -eq 1 ]]; then
+  mkdir -p "$WIDGET_APPEX/Contents/MacOS"
+  install_binary "PharosWidget" "$WIDGET_APPEX/Contents/MacOS/PharosWidget"
+  cat > "$WIDGET_APPEX/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Pharos Quota</string>
+    <key>CFBundleExecutable</key>
+    <string>PharosWidget</string>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}.widget</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>PharosWidget</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${MARKETING_VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${BUILD_NUMBER}</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>${MACOS_MIN_VERSION}</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.widgetkit-extension</string>
+    </dict>
+    <key>NSHumanReadableCopyright</key>
+    <string>© 2026 Pai</string>
+</dict>
+</plist>
+PLIST
+fi
+
 # Phase E: Swift pharos-mesh is gone. Bundle Rust CLI + daemon helpers.
 install_rust_helper() {
   local bin_name="$1"
@@ -305,6 +354,12 @@ codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/pharos"
 codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/pharos-codex-adapter"
 codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/pharos-meshd"
 codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/pharos-web"
+
+if [[ -d "$WIDGET_APPEX" ]]; then
+  codesign "${CODESIGN_ARGS[@]}" \
+    --entitlements "$ROOT/Sources/PharosWidget/PharosWidget.entitlements" \
+    "$WIDGET_APPEX"
+fi
 
 codesign "${CODESIGN_ARGS[@]}" \
   --entitlements "$APP_ENTITLEMENTS" \

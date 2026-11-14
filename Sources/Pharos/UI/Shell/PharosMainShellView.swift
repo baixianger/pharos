@@ -1,5 +1,8 @@
 import SwiftUI
 import PharosClientKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 /// Native owner of workspace selection and actions. WebKit renders the view state.
 public struct PharosMainShellView: View {
@@ -11,6 +14,11 @@ public struct PharosMainShellView: View {
     @State private var selectedMachineId: String?
 
     @State private var sessions: [ClientSessionSummary] = []
+    @State private var hosts: [ClientHostDescriptor] = []
+    @State private var machineUsage: ClientMachineUsageSnapshot?
+    @State private var machineSessionsSnapshot: ClientMachineSessionsSnapshot?
+    @State private var machineSessionFilter = "all"
+    @State private var machineResumeHint: String?
     @State private var inventoryIssues: [ClientSessionInventoryIssue] = []
     @State private var threads: [ClientThreadSummary] = []
     @State private var session: SessionConversationViewModel?
@@ -46,11 +54,19 @@ public struct PharosMainShellView: View {
                         sessions = try await clientService.fetchSessions()
                         backgroundError = nil
                     } catch { backgroundError = await backgroundErrorText(error) }
+                    if let fetchedHosts = try? await clientService.fetchHosts() {
+                        hosts = fetchedHosts
+                    }
                     canBindThreadSession = await clientService.supportsThreadSessionBinding()
                     inventoryIssues = await clientService.fetchSessionInventoryIssues()
                     if selectedSessionId == nil { selectedSessionId = sessions.first?.id }
                     if selectedMachineId == nil || !(selectedMachineId.map(machineIDs.contains) ?? false) {
                         selectedMachineId = machineIDs.first
+                    }
+                    if selectedTab == .machines, let machineId = selectedMachineId {
+                        await loadMachineData(for: machineId)
+                    } else if let primaryMachineId = hosts.first(where: \.isThisHost)?.hostId ?? machineIDs.first {
+                        await refreshQuotaSnapshot(for: primaryMachineId)
                     }
                     try? await Task.sleep(for: .seconds(10))
                 }
@@ -68,13 +84,38 @@ public struct PharosMainShellView: View {
             .task { await loadHumanIdentity() }
             .task(id: selectedSessionId) { await loadSession() }
             .task(id: selectedThreadId) { await loadThread() }
+            .task(id: selectedMachineId) {
+                guard let selectedMachineId else {
+                    machineUsage = nil
+                    machineSessionsSnapshot = nil
+                    return
+                }
+                await loadMachineData(for: selectedMachineId)
+            }
+            .task(id: selectedTab) {
+                if selectedTab == .machines, let selectedMachineId {
+                    await loadMachineData(for: selectedMachineId)
+                }
+            }
             .task(id: rosterMemberIDs) { await loadRosterMembers() }
     }
 
     private var tabID: String { selectedTab.rawValue.lowercased() }
 
     private var machineIDs: [String] {
-        Set(sessions.map(\.machineId)).sorted()
+        var seen = Set<String>()
+        var ordered: [String] = []
+        let sortedHosts = hosts.sorted {
+            if $0.isThisHost != $1.isThisHost { return $0.isThisHost }
+            return $0.hostId < $1.hostId
+        }
+        for host in sortedHosts where seen.insert(host.hostId).inserted {
+            ordered.append(host.hostId)
+        }
+        for id in sessions.map(\.machineId).sorted() where seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        return ordered
     }
 
     private var selection: String? {
@@ -135,9 +176,18 @@ public struct PharosMainShellView: View {
             }
         case .machines:
             return machineIDs.map { machineId in
-                let count = sessions.filter { $0.machineId == machineId }.count
-                return row(id: machineId, title: machineId,
-                           subtitle: "\(count) \(count == 1 ? "session" : "sessions")",
+                let host = hosts.first { $0.hostId == machineId }
+                let title = host?.displayName ?? machineId
+                let count = (selectedMachineId == machineId && machineSessionsSnapshot?.machineId == machineId
+                    ? machineSessionsSnapshot?.sessions.count
+                    : nil)
+                    ?? sessions.filter { $0.machineId == machineId }.count
+                var parts: [String] = []
+                if host?.isThisHost == true { parts.append("This machine") }
+                if host?.reachable == false { parts.append("Offline") }
+                parts.append("\(count) \(count == 1 ? "session" : "sessions")")
+                return row(id: machineId, title: title,
+                           subtitle: parts.joined(separator: " · "),
                            seed: machineId)
             }
         }
@@ -172,11 +222,26 @@ public struct PharosMainShellView: View {
 
     private var details: WorkspaceWebState.Details? {
         if selectedTab == .machines, let selectedMachineId {
-            return .init(host: selectedMachineId, workspace: selectedMachineId)
+            let host = hosts.first { $0.hostId == selectedMachineId }
+            let platformLabel = [host?.platform, host?.arch].compactMap { $0 }.joined(separator: "/")
+            return .init(
+                host: host?.displayName ?? selectedMachineId,
+                status: (host?.reachable ?? true) ? "online" : "offline",
+                workspace: host?.hostname ?? platformLabel
+            )
         }
         guard selectedTab == .sessions, let activeSession else { return nil }
         let configuration = session?.sessionId == activeSession.id ? session?.configuration : nil
         return WorkspaceWebState.details(for: activeSession, configuration: configuration)
+    }
+
+    private var activeMachineSessions: [ClientSessionSummary] {
+        guard let selection = selectedMachineId else { return [] }
+        if machineSessionsSnapshot?.machineId == selection,
+           let snapshotSessions = machineSessionsSnapshot?.sessions {
+            return snapshotSessions
+        }
+        return sessions.filter { $0.machineId == selection }
     }
 
     private var webState: WorkspaceWebState {
@@ -184,13 +249,14 @@ public struct PharosMainShellView: View {
         let row = rows.first { $0.id == selection }
         let sessionViewModel = selectedTab == .sessions && session?.sessionId == selection ? session : nil
         let activeThread = selectedTab == .threads && thread?.threadId == selection ? thread : nil
-        let machineSessions = selectedTab == .machines ? sessions.filter { $0.machineId == selection } : []
+        let machineSessions = selectedTab == .machines ? activeMachineSessions : []
         let configuration = sessionViewModel?.configuration
         let activity = switch (sessionViewModel?.activeApproval != nil, sessionViewModel?.isTurnInProgress == true) {
         case (true, _): "waiting"
         case (_, true): "working"
         default: "idle"
         }
+        let matchesSelectedMachine = selectedTab == .machines && selection != nil
         return WorkspaceWebState(
             tab: tabID, selection: selection, title: row?.title ?? selectedTab.rawValue,
             theme: colorScheme == .dark ? "dark" : "light", rows: rows,
@@ -212,7 +278,7 @@ public struct PharosMainShellView: View {
             configurationInFlight: sessionViewModel?.configurationInFlight ?? false,
             inventoryIssues: inventoryIssues, commandResult: sessionViewModel?.commandResult, submissionResults: submissionResults,
             projectSessions: machineSessions.map(WorkspaceWebState.ProjectSession.init),
-            projectInventoryLoaded: true,
+            projectInventoryLoaded: selectedTab != .machines || machineSessionsSnapshot?.machineId == selection || !sessions.isEmpty,
             canBindThreadSession: selectedTab == .threads && canBindThreadSession,
             threadBindingInFlight: threadBindingInFlight,
             // Every Session is a valid PUT target for a Thread binding.
@@ -222,8 +288,46 @@ public struct PharosMainShellView: View {
             // A background navigation error must not hide a failed prompt or
             // command in the conversation the user is actively working in.
             error: (sessionViewModel?.activeError ?? activeThread?.activeError).map(describe)
-                ?? actionError ?? backgroundError
+                ?? actionError ?? backgroundError,
+            machineUsage: matchesSelectedMachine && machineUsage?.machineId == selection ? machineUsage : nil,
+            machineInventoryStale: matchesSelectedMachine && machineSessionsSnapshot?.machineId == selection
+                ? (machineSessionsSnapshot?.inventoryStale ?? false)
+                : false,
+            machineStaleProviders: matchesSelectedMachine && machineSessionsSnapshot?.machineId == selection
+                ? (machineSessionsSnapshot?.staleProviders ?? [])
+                : [],
+            machineSessionFilter: machineSessionFilter,
+            machineResumeHint: selectedTab == .machines ? machineResumeHint : nil
         )
+    }
+
+    private func loadMachineData(for machineId: String) async {
+        async let fetchedUsage = try? clientService.fetchMachineUsage(machineId: machineId)
+        async let fetchedSessions = try? clientService.fetchMachineSessions(machineId: machineId)
+        let (usage, sessionsSnap) = await (fetchedUsage, fetchedSessions)
+        guard !Task.isCancelled else { return }
+        if let usage {
+            machineUsage = usage
+            persistQuotaSnapshot(usage)
+        }
+        if let sessionsSnap {
+            machineSessionsSnapshot = sessionsSnap
+        }
+    }
+
+    private func refreshQuotaSnapshot(for machineId: String) async {
+        guard let usage = try? await clientService.fetchMachineUsage(machineId: machineId),
+              !Task.isCancelled else { return }
+        persistQuotaSnapshot(usage)
+    }
+
+    private func persistQuotaSnapshot(_ usage: ClientMachineUsageSnapshot) {
+        try? QuotaSnapshotStore.save(usage.asQuotaSnapshot())
+        #if canImport(WidgetKit)
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        #endif
     }
 
     private func loadSession() async {
@@ -255,6 +359,7 @@ public struct PharosMainShellView: View {
         case "selectTab":
             if let tab = NavigationTab.enabledCases.first(where: { $0.rawValue.lowercased() == payload["tab"] as? String }) {
                 selectedTab = tab
+                machineResumeHint = nil
                 actionError = nil
             }
         case "selectRow":
@@ -263,7 +368,9 @@ public struct PharosMainShellView: View {
             switch selectedTab {
             case .sessions: selectedSessionId = id
             case .threads: selectedThreadId = id
-            case .machines: selectedMachineId = id
+            case .machines:
+                selectedMachineId = id
+                machineResumeHint = nil
             }
             actionError = nil
         case "resolveApproval":
@@ -273,13 +380,23 @@ public struct PharosMainShellView: View {
                   let rawChoice = payload["choice"] as? String, let choice = ApprovalChoice(rawValue: rawChoice) else { return }
             let answers = payload["answers"] as? [String: [String]]
             Task { await session.resolveApproval(decision: .init(choice: choice, answers: answers)) }
+        case "setMachineSessionFilter":
+            guard selectedTab == .machines, let filter = payload["filter"] as? String else { return }
+            machineSessionFilter = ["all", "live", "discovered"].contains(filter) ? filter : "all"
         case "openProjectSession":
             guard selectedTab == .machines,
-                  let id = payload["sessionId"] as? String,
-                  sessions.contains(where: { $0.id == id }) else { return }
-            selectedSessionId = id
-            selectedTab = .sessions
-            actionError = nil
+                  let id = payload["sessionId"] as? String else { return }
+            let provenance = payload["provenance"] as? String
+            if provenance != "discovered", sessions.contains(where: { $0.id == id }) {
+                selectedSessionId = id
+                selectedTab = .sessions
+                machineResumeHint = nil
+                actionError = nil
+            } else {
+                let payloadCmd = (payload["resumeCommand"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let rowCmd = activeMachineSessions.first(where: { $0.id == id })?.resumeCommand
+                machineResumeHint = payloadCmd ?? rowCmd ?? "Session \(id) is historical on this machine."
+            }
         case "bindThreadSession":
             guard selectedTab == .threads, canBindThreadSession, !threadBindingInFlight,
                   let threadID = selectedThreadId, payload["id"] as? String == threadID,

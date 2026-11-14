@@ -65,6 +65,23 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         return wire.map { $0.asClient() }
     }
 
+    public func fetchHosts() async throws -> [ClientHostDescriptor] {
+        let wire: APIHostsResponse = try await getJSON(path: "api/v1/hosts")
+        return wire.hosts.map { $0.asClient() }
+    }
+
+    public func fetchMachineUsage(machineId: String) async throws -> ClientMachineUsageSnapshot {
+        let encoded = Self.encodePathComponent(machineId)
+        let wire: APIMachineUsageSnapshot = try await getJSON(path: "api/v1/machines/\(encoded)/usage")
+        return wire.asClient()
+    }
+
+    public func fetchMachineSessions(machineId: String) async throws -> ClientMachineSessionsSnapshot {
+        let encoded = Self.encodePathComponent(machineId)
+        let wire: APIMachineSessionsResponse = try await getJSON(path: "api/v1/machines/\(encoded)/sessions")
+        return wire.asClient()
+    }
+
     public func fetchSessionHistory(sessionId: String) async throws -> [CanonicalTurn] {
         let encoded = Self.encodePathComponent(sessionId)
         let wire: [APICanonicalTurn] = try await getJSON(path: "api/v1/sessions/\(encoded)/history")

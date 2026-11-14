@@ -127,7 +127,11 @@
       const subtitle = `${threadKind === 'direct' ? '1-on-1' : 'Group'} · ${count} ${count === 1 ? 'member' : 'members'}`;
       return { id, title: item.title || item.name || id, subtitle, identity: { ...identity }, members, threadKind };
     }
-    const subtitle = tab === 'sessions' ? item.agentType : tab === 'machines' ? `${item.sessionCount} ${item.sessionCount === 1 ? 'session' : 'sessions'}` : '';
+    const subtitle = tab === 'sessions'
+      ? item.agentType
+      : tab === 'machines'
+        ? `${item.sessionCount} ${item.sessionCount === 1 ? 'session' : 'sessions'}${item.reachable === false ? ' · offline' : ''}`
+        : '';
     const extra = tab === 'sessions'
       ? { archived: Boolean(item.archived), archivedAt: item.archivedAt ?? null, status: item.status ?? null, machineId: item.machineId ?? null }
       : {};
@@ -356,16 +360,30 @@
       : state.sessionArchiveFilter === 'all'
         ? '/api/v1/sessions?archived=all'
         : '/api/v1/sessions';
-    const [sessions, threads] = await Promise.all([request(sessionsPath), request('/api/v1/threads')]);
+    const [sessions, threads, hostsResp] = await Promise.all([
+      request(sessionsPath),
+      request('/api/v1/threads'),
+      request('/api/v1/hosts').catch(() => null)
+    ]);
     if (current !== generation) return;
     const machineMap = new Map();
+    for (const host of Array.isArray(hostsResp?.hosts) ? hostsResp.hosts : []) {
+      if (!host?.hostId) continue;
+      machineMap.set(host.hostId, {
+        machineId: host.hostId,
+        title: host.displayName || host.hostId,
+        reachable: host.reachable !== false,
+        isThisHost: Boolean(host.isThisHost),
+        sessionCount: 0
+      });
+    }
     for (const s of sessions) {
       const m = s.machineId || 'local';
-      machineMap.set(m, (machineMap.get(m) || 0) + 1);
+      const existing = machineMap.get(m);
+      if (existing) existing.sessionCount += 1;
+      else machineMap.set(m, { machineId: m, title: m, reachable: true, isThisHost: m === 'local', sessionCount: 1 });
     }
-    const machines = [...machineMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([machineId, sessionCount]) => ({
-      machineId, title: machineId, sessionCount
-    }));
+    const machines = [...machineMap.values()].sort((a, b) => Number(b.isThisHost) - Number(a.isThisHost) || a.machineId.localeCompare(b.machineId));
     collections = { sessions, threads, machines };
     const visibleItems = tab === 'threads'
       ? visibleThreads(collections.threads, state.threadKindFilter)
@@ -375,6 +393,7 @@
     if (!rows.some(x => x.id === selection)) selection = rows[0]?.id ?? null;
     let turns = [], messages = [], progress = { goal: null, todos: [] };
     let config = null, attachments = [], members = [], bindings = [], viewError = null;
+    let machineUsage = null, machineSessions = null;
     if (selection && tab === 'sessions') {
       const [history, sessionProgress] = await Promise.all([request(`/api/v1/sessions/${enc(selection)}/history`), request(`/api/v1/sessions/${enc(selection)}/progress`)]);
       turns = (history ?? []).map(turn);
@@ -405,6 +424,11 @@
         viewError ??= error.message || String(error);
       }
       rows = visibleItems.map(x => row(x, tab, x.threadId === selection ? members : null));
+    } else if (selection && tab === 'machines') {
+      [machineUsage, machineSessions] = await Promise.all([
+        request(`/api/v1/machines/${enc(selection)}/usage`).catch(() => null),
+        request(`/api/v1/machines/${enc(selection)}/sessions`).catch(() => null)
+      ]);
     }
     if (current !== generation) return;
     const selected = visibleItems.find(x => row(x, tab).id === selection);
@@ -441,7 +465,13 @@
       availableThreadSessions,
       canBindThreadSession: tab === 'threads',
       projectInventoryLoaded: true,
-      projectSessions: tab === 'machines' && selection ? sessions.filter(s => (s.machineId || 'local') === selection) : [] });
+      machineUsage: tab === 'machines' ? machineUsage : null,
+      machineInventoryStale: tab === 'machines' && Boolean(machineSessions?.inventoryStale),
+      machineStaleProviders: tab === 'machines' && Array.isArray(machineSessions?.staleProviders) ? machineSessions.staleProviders : [],
+      machineResumeHint: tab === 'machines' ? (state.selection === selection ? state.machineResumeHint ?? null : null) : null,
+      projectSessions: tab === 'machines' && selection
+        ? (Array.isArray(machineSessions?.sessions) ? machineSessions.sessions : sessions.filter(s => (s.machineId || 'local') === selection))
+        : [] });
     syncApproval();
     syncQuestion();
     if (state.selection !== previousSelection) { await loadInteractions(); await loadAnswered(); await loadAnsweredQuestions(); }
@@ -913,9 +943,24 @@
   async function dispatch(action, payload = {}) {
     if (bridge) { bridge.postMessage({ action, payload }); return; }
     try {
-      if (action === 'selectTab') { state.error = null; state.tab = payload.tab; state.selection = null; await refresh(); }
-      else if (action === 'selectRow') { state.error = null; state.selection = payload.id; await refresh(); }
-      else if (action === 'openProjectSession') { state.tab = 'sessions'; state.selection = payload.sessionId; await refresh(); }
+      if (action === 'selectTab') { state.error = null; state.machineResumeHint = null; state.tab = payload.tab; state.selection = null; await refresh(); }
+      else if (action === 'selectRow') { state.error = null; state.machineResumeHint = null; state.selection = payload.id; await refresh(); }
+      else if (action === 'openProjectSession') {
+        const isLive = collections.sessions.some(item => item.sessionId === payload.sessionId) && payload.provenance !== 'discovered';
+        if (isLive) {
+          state.machineResumeHint = null;
+          state.tab = 'sessions';
+          state.selection = payload.sessionId;
+          await refresh();
+        } else {
+          state.machineResumeHint = payload.resumeCommand || `Session ${payload.sessionId} is historical on this machine.`;
+          publish();
+        }
+      }
+      else if (action === 'setMachineSessionFilter') {
+        state.machineSessionFilter = ['all', 'live', 'discovered'].includes(payload.filter) ? payload.filter : 'all';
+        publish();
+      }
       else if (action === 'dismissError') { state.error = null; publish(); }
       else if (action === 'setSessionArchiveFilter') { state.error = null; state.sessionArchiveFilter = ['active', 'archived', 'all'].includes(payload.filter) ? payload.filter : 'active'; await refresh(); }
       else if (action === 'setThreadKindFilter') { state.error = null; state.threadKindFilter = ['all', 'direct', 'group'].includes(payload.filter) ? payload.filter : 'all'; await refresh(); }
@@ -1035,7 +1080,7 @@
   }
   function start() {
     if (bridge || !document.getElementById('grok-ui-mockup')) return;
-    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], availableThreadSessions: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', threadKindFilter: 'all', archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, newThreadModal: null, error: null, submissionResults: {} };
+    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], threadBindings: [], threadBindingCandidates: [], availableThreadSessions: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', threadKindFilter: 'all', machineSessionFilter: 'all', machineUsage: null, machineInventoryStale: false, machineStaleProviders: [], machineResumeHint: null, archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, newThreadModal: null, error: null, submissionResults: {} };
     publish();
     loadApprovals().catch(error => { state.error = error.message || String(error); publish(); });
     loadQuestions().catch(error => { state.error = error.message || String(error); publish(); });

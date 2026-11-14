@@ -295,6 +295,9 @@ impl FakeSessionService {
                 archived_at: None,
                 inventory_stale: Some(false),
                 connection_route: Some("fake".into()),
+                provenance: None,
+                native_id: None,
+                resume_command: None,
             },
         );
         let mut history = HashMap::new();
@@ -496,6 +499,9 @@ impl SessionService for FakeSessionService {
             archived_at: None,
             inventory_stale: Some(false),
             connection_route: Some("fake".into()),
+            provenance: None,
+            native_id: None,
+            resume_command: None,
         };
         guard.sessions.insert(session_id.clone(), summary.clone());
         guard.history.entry(session_id.clone()).or_default();

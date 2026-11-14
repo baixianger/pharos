@@ -24,7 +24,8 @@ pub use pharos_protocol::session_surface::{
 
 pub use pharos_protocol::session_intent::{
     AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor, HostId,
-    NewSessionIntent, NewSessionResult, NewSessionTarget,
+    MachineProviderUsage, MachineUsageSnapshot, MachineUsageWindow, NewSessionIntent,
+    NewSessionResult, NewSessionTarget,
 };
 pub use pharos_protocol::session_lifecycle::{
     LIFECYCLE_VERSION, LifecycleVerbCapability, MAX_IDEMPOTENCY_KEY_BYTES, SessionActivityItem,
@@ -166,6 +167,14 @@ pub mod routes {
     pub fn host_worktrees(host_id: &str) -> String {
         format!("{API_V1_PREFIX}/hosts/{host_id}/worktrees")
     }
+    /// `GET /api/v1/machines/{hostId}/usage` (P11).
+    pub fn machine_usage(host_id: &str) -> String {
+        format!("{API_V1_PREFIX}/machines/{host_id}/usage")
+    }
+    /// `GET /api/v1/machines/{hostId}/sessions` (P10).
+    pub fn machine_sessions(host_id: &str) -> String {
+        format!("{API_V1_PREFIX}/machines/{host_id}/sessions")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +254,26 @@ pub struct SessionSummary {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<String>,
+    /// `"live" | "discovered" | "both"` (additive for P10 discovery merge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
+    /// Vendor-native session identifier when discovered or attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<String>,
+    /// CLI command that resumes a discovered session (`codex resume ...`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_command: Option<String>,
+}
+
+/// Combined live + discovered session listing for a single machine (`GET /api/v1/machines/{id}/sessions`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineSessionsResponse {
+    pub machine_id: String,
+    pub inventory_stale: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_providers: Vec<String>,
+    pub sessions: Vec<SessionSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

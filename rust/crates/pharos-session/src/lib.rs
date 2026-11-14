@@ -26,7 +26,9 @@ pub use events::{
     EventSink, RecordingEventSink, emit_approval_required, emit_approval_resolved, emit_progress,
 };
 pub use host_bridge::SessionServiceHostHandler;
-pub use lifecycle_store::{IdempotencyMatch, LifecycleRecord, LifecycleStore};
+pub use lifecycle_store::{
+    DiscoveredSessionRecord, IdempotencyMatch, LifecycleRecord, LifecycleStore,
+};
 pub use remote::{
     MeshRemoteHostSessionSource, REMOTE_SESSION_PREFIX, RemoteSessionSource, is_remote_session_id,
     remote_session_id, split_remote_session_id,

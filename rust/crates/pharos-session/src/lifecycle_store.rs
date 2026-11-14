@@ -13,6 +13,22 @@ use time::format_description::well_known::Rfc3339;
 use crate::error::SessionError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredSessionRecord {
+    pub agent: String,
+    pub machine_id: String,
+    pub native_id: String,
+    pub cwd: String,
+    pub title: String,
+    pub model: Option<String>,
+    pub updated_at: String,
+    pub source_path: String,
+    pub size: u64,
+    pub mtime: i64,
+    pub parse_offset: u64,
+    pub tokens_used: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LifecycleRecord {
     pub session_id: String,
     pub machine_id: String,
@@ -104,6 +120,28 @@ impl LifecycleStore {
                 .map_err(|error| SessionError::new(format!("lifecycle migration insert: {error}")))?;
             }
         }
+        conn.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {} (
+                    agent        TEXT NOT NULL,
+                    machine_id   TEXT NOT NULL,
+                    native_id    TEXT NOT NULL,
+                    cwd          TEXT NOT NULL DEFAULT '',
+                    title        TEXT NOT NULL,
+                    model        TEXT,
+                    updated_at   TEXT NOT NULL,
+                    source_path  TEXT NOT NULL,
+                    size         INTEGER NOT NULL DEFAULT 0,
+                    mtime        INTEGER NOT NULL DEFAULT 0,
+                    parse_offset INTEGER NOT NULL DEFAULT 0,
+                    tokens_used  INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (agent, machine_id, native_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_discovered_sessions_machine
+                    ON {}(machine_id, updated_at);",
+            tables::DISCOVERED_SESSIONS,
+            tables::DISCOVERED_SESSIONS
+        ))
+        .map_err(|error| SessionError::new(format!("discovered_sessions ddl: {error}")))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -302,6 +340,150 @@ impl LifecycleStore {
         .map_err(|error| SessionError::new(format!("lifecycle clear_tombstone: {error}")))?;
         Ok(())
     }
+
+    pub fn upsert_discovered_session(
+        &self,
+        record: &DiscoveredSessionRecord,
+    ) -> Result<(), SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.execute(
+            &format!(
+                "INSERT INTO {} (
+                    agent, machine_id, native_id, cwd, title, model, updated_at,
+                    source_path, size, mtime, parse_offset, tokens_used
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                ON CONFLICT(agent, machine_id, native_id) DO UPDATE SET
+                    cwd = excluded.cwd,
+                    title = excluded.title,
+                    model = excluded.model,
+                    updated_at = excluded.updated_at,
+                    source_path = excluded.source_path,
+                    size = excluded.size,
+                    mtime = excluded.mtime,
+                    parse_offset = excluded.parse_offset,
+                    tokens_used = excluded.tokens_used",
+                tables::DISCOVERED_SESSIONS
+            ),
+            params![
+                record.agent,
+                record.machine_id,
+                record.native_id,
+                record.cwd,
+                record.title,
+                record.model,
+                record.updated_at,
+                record.source_path,
+                record.size as i64,
+                record.mtime,
+                record.parse_offset as i64,
+                record.tokens_used as i64,
+            ],
+        )
+        .map_err(|error| {
+            SessionError::new(format!("lifecycle upsert_discovered_session: {error}"))
+        })?;
+        Ok(())
+    }
+
+    pub fn get_discovered_session(
+        &self,
+        agent: &str,
+        machine_id: &str,
+        native_id: &str,
+    ) -> Result<Option<DiscoveredSessionRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.query_row(
+            &format!(
+                "SELECT agent, machine_id, native_id, cwd, title, model, updated_at, \
+                 source_path, size, mtime, parse_offset, tokens_used \
+                 FROM {} WHERE agent = ?1 AND machine_id = ?2 AND native_id = ?3",
+                tables::DISCOVERED_SESSIONS
+            ),
+            params![agent, machine_id, native_id],
+            row_to_discovered_record,
+        )
+        .optional()
+        .map_err(|error| SessionError::new(format!("lifecycle get_discovered_session: {error}")))
+    }
+
+    pub fn list_discovered_sessions(
+        &self,
+        machine_id: Option<&str>,
+    ) -> Result<Vec<DiscoveredSessionRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let base_select = format!(
+            "SELECT d.agent, d.machine_id, d.native_id, d.cwd, d.title, d.model, d.updated_at, \
+             d.source_path, d.size, d.mtime, d.parse_offset, d.tokens_used \
+             FROM {} d \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM {} l WHERE l.deleted = 1 AND ( \
+                     l.session_id = d.native_id OR \
+                     l.session_id = ('discovered:' || d.agent || ':' || d.machine_id || ':' || d.native_id) \
+                 ) \
+             )",
+            tables::DISCOVERED_SESSIONS,
+            tables::SESSION_LIFECYCLE
+        );
+        if let Some(mid) = machine_id {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "{base_select} AND d.machine_id = ?1 ORDER BY d.updated_at DESC"
+                ))
+                .map_err(|error| {
+                    SessionError::new(format!("lifecycle list_discovered prepare: {error}"))
+                })?;
+            let rows = stmt
+                .query_map(params![mid], row_to_discovered_record)
+                .map_err(|error| {
+                    SessionError::new(format!("lifecycle list_discovered query: {error}"))
+                })?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+                SessionError::new(format!("lifecycle list_discovered collect: {error}"))
+            })
+        } else {
+            let mut stmt = conn
+                .prepare(&format!("{base_select} ORDER BY d.updated_at DESC"))
+                .map_err(|error| {
+                    SessionError::new(format!("lifecycle list_discovered prepare: {error}"))
+                })?;
+            let rows = stmt
+                .query_map([], row_to_discovered_record)
+                .map_err(|error| {
+                    SessionError::new(format!("lifecycle list_discovered query: {error}"))
+                })?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+                SessionError::new(format!("lifecycle list_discovered collect: {error}"))
+            })
+        }
+    }
+}
+
+fn row_to_discovered_record(
+    row: &rusqlite::Row<'_>,
+) -> Result<DiscoveredSessionRecord, rusqlite::Error> {
+    Ok(DiscoveredSessionRecord {
+        agent: row.get(0)?,
+        machine_id: row.get(1)?,
+        native_id: row.get(2)?,
+        cwd: row.get(3)?,
+        title: row.get(4)?,
+        model: row.get(5)?,
+        updated_at: row.get(6)?,
+        source_path: row.get(7)?,
+        size: row.get::<_, i64>(8)?.max(0) as u64,
+        mtime: row.get(9)?,
+        parse_offset: row.get::<_, i64>(10)?.max(0) as u64,
+        tokens_used: row.get::<_, i64>(11)?.max(0) as u64,
+    })
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> Result<LifecycleRecord, rusqlite::Error> {

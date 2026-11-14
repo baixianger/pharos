@@ -325,6 +325,9 @@ mod tests {
                 archived_at: None,
                 inventory_stale: None,
                 connection_route: Some("mesh".into()),
+                provenance: None,
+                native_id: None,
+                resume_command: None,
             };
             let mut sessions = HashMap::new();
             sessions.insert("rs1".to_string(), summary);

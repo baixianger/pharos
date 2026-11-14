@@ -473,3 +473,77 @@ test('Threads sidebar filter controls (All / 1-on-1 / Group) and New Thread moda
   assert.equal(participantsList.children[1].getAttribute('aria-pressed'), 'true');
   assert.equal(participantsList.children[2].getAttribute('aria-pressed'), 'true');
 });
+
+test('Machines stream renders per-machine platform usage cards, stale banner, provenance badges, and session filter pills', () => {
+  const harness = boot();
+  const futureReset = new Date(Date.now() + 3 * 3600 * 1000 + 120 * 1000).toISOString();
+  harness.update(state({
+    tab: 'machines',
+    selection: 'mini',
+    detail: { workspace: 'mini' },
+    projectInventoryLoaded: true,
+    machineInventoryStale: true,
+    machineStaleProviders: ['claude'],
+    machineSessionFilter: 'all',
+    machineUsage: {
+      machineId: 'mini',
+      displayName: 'Mac Mini',
+      reachable: true,
+      providers: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          accountLabel: 'Mac Mini · local',
+          status: 'connected',
+          sessionCount: 2,
+          tokensUsed: 42000,
+          windows: [{ label: '5h', usedPercent: 64, resetsAt: futureReset }]
+        },
+        {
+          id: 'claude',
+          name: 'Claude',
+          status: 'not_logged_in',
+          sessionCount: 0,
+          windows: []
+        }
+      ]
+    },
+    projectSessions: [
+      { sessionId: 's-live', title: 'Live Task', agentType: 'codex', machineId: 'mini', status: 'working', provenance: 'live', workspacePath: '/repo/a' },
+      { sessionId: 'discovered:codex:mini:old-1', title: 'Past Codex', agentType: 'codex', machineId: 'mini', status: 'stopped', provenance: 'discovered', resumeCommand: 'codex resume old-1', workspacePath: '/repo/b' }
+    ]
+  }));
+
+  const stream = harness.root.querySelector('#project-stream');
+  assert.equal(stream.hidden, false);
+  // Stale banner, usage section label + grid, sessions header + filter, session list
+  assert.equal(stream.children[0].className, 'gb-machine-stale-banner');
+  assert.match(stream.children[0].textContent, /claude/);
+  const usageGrid = stream.children[2];
+  assert.equal(usageGrid.className, 'gb-machine-usage-grid');
+  assert.equal(usageGrid.children.length, 2);
+  assert.equal(usageGrid.children[0].dataset.providerId, 'codex');
+  assert.equal(usageGrid.children[1].dataset.status, 'not_logged_in');
+
+  const sessionList = stream.children[4];
+  assert.equal(sessionList.children.length, 2);
+  assert.equal(sessionList.children[0].dataset.provenance, 'live');
+  assert.equal(sessionList.children[1].dataset.provenance, 'discovered');
+  assert.equal(sessionList.children[1].dataset.resumeCommand, 'codex resume old-1');
+
+  // Filtering to discovered hides live-only row
+  harness.update(state({
+    tab: 'machines',
+    selection: 'mini',
+    detail: { workspace: 'mini' },
+    projectInventoryLoaded: true,
+    machineSessionFilter: 'discovered',
+    projectSessions: [
+      { sessionId: 's-live', title: 'Live Task', agentType: 'codex', machineId: 'mini', status: 'working', provenance: 'live' },
+      { sessionId: 'discovered:codex:mini:old-1', title: 'Past Codex', agentType: 'codex', machineId: 'mini', status: 'stopped', provenance: 'discovered', resumeCommand: 'codex resume old-1' }
+    ]
+  }));
+  assert.equal(stream.children[1].className, 'gb-settings-group');
+  assert.equal(stream.children[1].children.length, 1);
+  assert.equal(stream.children[1].children[0].dataset.provenance, 'discovered');
+});

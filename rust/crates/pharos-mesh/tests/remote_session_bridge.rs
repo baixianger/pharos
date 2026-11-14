@@ -153,6 +153,9 @@ fn session_summary() -> SessionSummary {
         archived_at: None,
         inventory_stale: None,
         connection_route: None,
+        provenance: None,
+        native_id: None,
+        resume_command: None,
     }
 }
 

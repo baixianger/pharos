@@ -56,6 +56,12 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
     public let archived: Bool
     /// ISO-8601 timestamp when the session was archived, if any.
     public let archivedAt: String?
+    /// Origin of this session entry: `"live"`, `"discovered"`, or `"both"`.
+    public let provenance: String?
+    /// Native vendor session identifier discovered on the machine, if any.
+    public let nativeId: String?
+    /// Suggested resume CLI command for discovered historical sessions.
+    public let resumeCommand: String?
 
     private enum CodingKeys: String, CodingKey {
         case sessionId
@@ -72,6 +78,9 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
         case connectionRoute
         case archived
         case archivedAt
+        case provenance
+        case nativeId
+        case resumeCommand
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,6 +99,9 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
         connectionRoute = try container.decodeIfPresent(String.self, forKey: .connectionRoute)
         archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         archivedAt = try container.decodeIfPresent(String.self, forKey: .archivedAt)
+        provenance = try container.decodeIfPresent(String.self, forKey: .provenance)
+        nativeId = try container.decodeIfPresent(String.self, forKey: .nativeId)
+        resumeCommand = try container.decodeIfPresent(String.self, forKey: .resumeCommand)
     }
 
     public init(
@@ -106,7 +118,10 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
         inventoryStale: Bool? = nil,
         connectionRoute: String? = nil,
         archived: Bool = false,
-        archivedAt: String? = nil
+        archivedAt: String? = nil,
+        provenance: String? = nil,
+        nativeId: String? = nil,
+        resumeCommand: String? = nil
     ) {
         self.sessionId = sessionId
         self.machineId = machineId
@@ -122,6 +137,9 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
         self.connectionRoute = connectionRoute
         self.archived = archived
         self.archivedAt = archivedAt
+        self.provenance = provenance
+        self.nativeId = nativeId
+        self.resumeCommand = resumeCommand
     }
 }
 

@@ -353,21 +353,157 @@
     });
   }
 
+  function compactResetCountdown(resetsAt) {
+    if (!resetsAt) return "";
+    const diffMs = new Date(resetsAt).getTime() - Date.now();
+    if (!Number.isFinite(diffMs) || diffMs <= 0) return "00m";
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 60) return String(mins).padStart(2, "0") + "m";
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return String(hours).padStart(2, "0") + "h";
+    const days = Math.floor(hours / 24);
+    return String(days).padStart(2, "0") + "d";
+  }
+
+  function providerStatusLabel(status) {
+    switch (status) {
+      case "connected": return "Connected";
+      case "not_logged_in": return "Not signed in";
+      case "not_installed": return "Not installed";
+      case "stale": return "Store unreadable";
+      case "unreachable": return "Offline";
+      default: return status || "Unknown";
+    }
+  }
+
+  function provenanceLabel(provenance) {
+    switch (provenance) {
+      case "both": return "LIVE + DISCOVERED";
+      case "discovered": return "DISCOVERED";
+      case "live": return "LIVE";
+      default: return "";
+    }
+  }
+
   function renderProject() {
     const content = $("#project-stream");
     content.replaceChildren();
-    content.append(el("div", "gb-settings-label", "Sessions on this machine"));
+
+    if (state.machineInventoryStale) {
+      const providers = Array.isArray(state.machineStaleProviders) && state.machineStaleProviders.length
+        ? state.machineStaleProviders.join(", ")
+        : "local store";
+      content.append(el("div", "gb-machine-stale-banner", "Some session stores could not be read (" + providers + ") · showing last known inventory."));
+    }
+
+    const providers = Array.isArray(state.machineUsage?.providers) ? state.machineUsage.providers : [];
+    if (providers.length) {
+      content.append(el("div", "gb-settings-label", "Platform usage"));
+      const grid = el("div", "gb-machine-usage-grid");
+      for (const provider of providers) {
+        const card = el("div", "gb-machine-provider-card");
+        card.dataset.providerId = provider.id || "";
+        card.dataset.status = provider.status || "unknown";
+
+        const header = el("div", "gb-machine-provider-header");
+        const titleWrap = el("div", "gb-machine-provider-title");
+        titleWrap.append(el("strong", "", provider.name || provider.id || "Agent"));
+        if (provider.accountLabel || provider.plan) {
+          titleWrap.append(el("span", "gb-muted gb-small", provider.accountLabel || provider.plan));
+        }
+        const statusPill = el("span", "gb-machine-status-pill is-" + (provider.status || "unknown"), providerStatusLabel(provider.status));
+        header.append(titleWrap, statusPill);
+        card.append(header);
+
+        for (const win of Array.isArray(provider.windows) ? provider.windows : []) {
+          const pct = Math.max(0, Math.min(100, Number(win.usedPercent ?? 0)));
+          const level = pct >= 85 ? "danger" : pct >= 60 ? "warn" : "ok";
+          const row = el("div", "gb-machine-quota-row");
+          const label = el("span", "gb-machine-quota-label", win.group ? `${win.group} ${win.label}` : (win.label || "Usage"));
+          const track = el("div", "gb-machine-quota-bar");
+          const fill = el("div", "gb-machine-quota-fill is-" + level);
+          fill.style.width = `${pct}%`;
+          track.append(fill);
+          const pctText = el("span", "gb-machine-quota-pct", `${Math.round(pct)}%`);
+          const resetText = el("span", "gb-machine-quota-reset", compactResetCountdown(win.resetsAt));
+          row.append(label, track, pctText, resetText);
+          card.append(row);
+        }
+
+        const foot = el("div", "gb-machine-provider-foot gb-muted gb-small");
+        const count = Number(provider.sessionCount ?? 0);
+        const tokenLabel = Number(provider.tokensUsed) > 0 ? ` · ${Number(provider.tokensUsed).toLocaleString()} tok` : "";
+        foot.textContent = provider.error
+          ? provider.error
+          : `${count} ${count === 1 ? "session" : "sessions"}${tokenLabel}`;
+        card.append(foot);
+        grid.append(card);
+      }
+      content.append(grid);
+    }
+
+    const headerRow = el("div", "gb-machine-sessions-header");
+    headerRow.append(el("div", "gb-settings-label", "Sessions on this machine"));
+    const filterBar = el("div", "gb-machine-filter-bar");
+    const activeFilter = state.machineSessionFilter || "all";
+    for (const [filterKey, filterLabel] of [["all", "All"], ["live", "Live"], ["discovered", "Discovered"]]) {
+      const btn = el("button", "gb-pill-filter");
+      btn.type = "button";
+      btn.dataset.action = "setMachineSessionFilter";
+      btn.dataset.filter = filterKey;
+      btn.setAttribute("aria-pressed", String(activeFilter === filterKey));
+      btn.textContent = filterLabel;
+      filterBar.append(btn);
+    }
+    headerRow.append(filterBar);
+    content.append(headerRow);
+
+    if (state.machineResumeHint) {
+      const hint = el("div", "gb-machine-resume-hint");
+      hint.append(el("span", "gb-small", "Resume command: "), el("code", "gb-inline-code", state.machineResumeHint));
+      content.append(hint);
+    }
+
     if (!state.projectInventoryLoaded) {
       content.append(el("div", "gb-muted gb-small", "Loading session inventory…"));
       return;
     }
+
+    const allSessions = state.projectSessions ?? [];
+    const filteredSessions = allSessions.filter(session => {
+      if (activeFilter === "live") return session.provenance !== "discovered";
+      if (activeFilter === "discovered") return session.provenance === "discovered" || session.provenance === "both";
+      return true;
+    });
+
     const list = el("div", "gb-settings-group");
-    for (const session of state.projectSessions ?? []) {
+    for (const session of filteredSessions) {
       const button = el("button", "gb-project-session");
       button.type = "button";
       button.dataset.action = "open-project-session";
       button.dataset.sessionId = session.sessionId;
-      button.append(el("span", "", session.title), el("span", "gb-muted gb-small", session.agentType.toUpperCase() + " · " + session.machineId + (session.connectionRoute ? " · " + session.connectionRoute.toUpperCase() : "") + " · " + (session.inventoryStale ? "inventory unavailable · last known" : session.status.replaceAll("_", " "))));
+      button.dataset.provenance = session.provenance || "live";
+      if (session.resumeCommand) button.dataset.resumeCommand = session.resumeCommand;
+
+      const left = el("div", "gb-project-session-main");
+      left.append(el("span", "gb-project-session-title", session.title));
+      const statusText = session.inventoryStale ? "inventory unavailable · last known" : String(session.status || "idle").replaceAll("_", " ");
+      const meta = (session.agentType || "agent").toUpperCase()
+        + " · " + (session.machineId || "local")
+        + (session.connectionRoute ? " · " + session.connectionRoute.toUpperCase() : "")
+        + " · " + statusText
+        + (session.workspacePath ? " · " + session.workspacePath : "");
+      left.append(el("span", "gb-muted gb-small", meta));
+
+      const right = el("div", "gb-project-session-badges");
+      const provText = provenanceLabel(session.provenance);
+      if (provText) {
+        right.append(el("span", "gb-provenance-badge is-" + session.provenance, provText));
+      }
+      if (session.resumeCommand) {
+        right.append(el("code", "gb-inline-code gb-small", session.resumeCommand));
+      }
+      button.append(left, right);
       list.append(button);
     }
     content.append(list.childElementCount ? list : el("div", "gb-muted gb-small", "No sessions discovered on this machine"));
@@ -1103,7 +1239,7 @@
     error.hidden = state.tab === "sessions" || !state.error;
     error.querySelector("span").textContent = state.error ?? "";
     if (state.tab === "threads" && (reset || changed("messages") || changed("theme"))) renderThread(reset);
-    if (state.tab === "machines" && (reset || changed("projectSessions") || changed("projectInventoryLoaded") || changed("selection"))) renderProject();
+    if (state.tab === "machines" && (reset || changed("projectSessions") || changed("projectInventoryLoaded") || changed("machineUsage") || changed("machineInventoryStale") || changed("machineSessionFilter") || changed("machineResumeHint") || changed("selection"))) renderProject();
     if (state.tab === "sessions") {
       const renderer = window.pharosAPI;
       if (changed("theme")) renderer.setTheme(state.theme === "dark");
@@ -1248,8 +1384,15 @@
           permissionPreset: permissionPresetSelect?.value || "safe"
         });
         break;
+      case "setMachineSessionFilter":
+        command("setMachineSessionFilter", { filter: button.dataset.filter });
+        break;
       case "open-project-session":
-        command("openProjectSession", { sessionId: button.dataset.sessionId });
+        command("openProjectSession", {
+          sessionId: button.dataset.sessionId,
+          provenance: button.dataset.provenance || "",
+          resumeCommand: button.dataset.resumeCommand || ""
+        });
         break;
       case "compact":
         app.classList.toggle("gb-compact");

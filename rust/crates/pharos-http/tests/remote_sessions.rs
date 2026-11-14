@@ -61,6 +61,9 @@ impl FakeRemoteHost {
             archived_at: None,
             inventory_stale: None,
             connection_route: Some("mesh".into()),
+            provenance: None,
+            native_id: None,
+            resume_command: None,
         };
         let mut sessions = HashMap::new();
         sessions.insert(REMOTE_SESSION.to_string(), summary);

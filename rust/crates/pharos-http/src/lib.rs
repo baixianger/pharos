@@ -10,6 +10,7 @@
 pub mod approvals;
 pub mod error;
 pub mod hosts;
+pub mod machine_discovery;
 pub mod questions;
 pub mod router;
 pub mod services;

@@ -798,3 +798,71 @@ test('web transport seeds human in thread rows, filters 1-on-1 vs group threads,
   assert.equal(snapshots.at(-1).newThreadModal, null);
   assert.equal(snapshots.at(-1).selection, 'release-room');
 });
+
+test('web transport loads /api/v1/hosts, /api/v1/machines/{id}/usage, and /api/v1/machines/{id}/sessions on Machines tab', async () => {
+  const data = webData({
+    '/api/v1/sessions': [session('live-s1', { machineId: 'mini', agentType: 'codex', title: 'Live Mini' })],
+    '/api/v1/threads': [],
+    '/api/v1/hosts': {
+      hosts: [
+        { hostId: 'mini', displayName: 'Mac Mini', reachable: true, isThisHost: true },
+        { hostId: 'air', displayName: 'MacBook Air', reachable: false, isThisHost: false }
+      ]
+    },
+    '/api/v1/machines/mini/usage': {
+      machineId: 'mini',
+      displayName: 'Mac Mini',
+      reachable: true,
+      providers: [
+        { id: 'codex', name: 'Codex', status: 'connected', sessionCount: 2, windows: [{ label: '5h', usedPercent: 28, resetsAt: '2026-11-15T00:00:00Z' }] }
+      ]
+    },
+    '/api/v1/machines/mini/sessions': {
+      machineId: 'mini',
+      inventoryStale: true,
+      staleProviders: ['claude'],
+      sessions: [
+        session('live-s1', { machineId: 'mini', agentType: 'codex', provenance: 'both', resumeCommand: 'codex resume live-s1' }),
+        { sessionId: 'discovered:codex:mini:old-1', machineId: 'mini', agentType: 'codex', title: 'Old Codex', status: 'stopped', provenance: 'discovered', resumeCommand: 'codex resume old-1', workspacePath: '/repo/old' }
+      ]
+    }
+  });
+
+  const { window, calls, snapshots } = boot({ data });
+  window.pharosTransport.start();
+  await settle();
+
+  await window.pharosTransport.dispatch('selectTab', { tab: 'machines' });
+  await settle();
+
+  const s = snapshots.at(-1);
+  assert.ok(calls.some(c => c.path === '/api/v1/hosts'));
+  assert.ok(calls.some(c => c.path === '/api/v1/machines/mini/usage'));
+  assert.ok(calls.some(c => c.path === '/api/v1/machines/mini/sessions'));
+  assert.equal(s.rows.length, 2);
+  assert.equal(s.rows[0].title, 'Mac Mini');
+  assert.match(s.rows[1].subtitle, /offline/);
+  assert.equal(s.machineInventoryStale, true);
+  assert.deepEqual(plain(s.machineStaleProviders), ['claude']);
+  assert.equal(s.machineUsage.providers[0].id, 'codex');
+  assert.equal(s.projectSessions.length, 2);
+
+  await window.pharosTransport.dispatch('setMachineSessionFilter', { filter: 'discovered' });
+  assert.equal(snapshots.at(-1).machineSessionFilter, 'discovered');
+
+  await window.pharosTransport.dispatch('openProjectSession', {
+    sessionId: 'discovered:codex:mini:old-1',
+    provenance: 'discovered',
+    resumeCommand: 'codex resume old-1'
+  });
+  assert.equal(snapshots.at(-1).machineResumeHint, 'codex resume old-1');
+
+  await window.pharosTransport.dispatch('openProjectSession', {
+    sessionId: 'live-s1',
+    provenance: 'both',
+    resumeCommand: 'codex resume live-s1'
+  });
+  await settle();
+  assert.equal(snapshots.at(-1).tab, 'sessions');
+  assert.equal(snapshots.at(-1).selection, 'live-s1');
+});

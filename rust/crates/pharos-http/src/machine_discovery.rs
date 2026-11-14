@@ -1,0 +1,820 @@
+//! Read-only incremental session discovery and per-machine platform usage
+//! collection (P10 / P11, D0–D8).
+//!
+//! Architecture & safety guarantees:
+//! - Never recursively scans all of `$HOME`; inspects only bounded known agent
+//!   session stores (`~/.codex/sessions`, `~/.claude/projects`, `~/.dsh/sessions`,
+//!   `~/.cursor/sessions`, `~/.gemini/antigravity/conversations`,
+//!   `~/.local/share/opencode/sessions`, or an explicit test `discovery_root`).
+//! - Never modifies, creates, or deletes vendor files (pure read-only `File::open`).
+//! - Uses SQLite `discovered_sessions` `(path, size, mtime)` cache for zero-read
+//!   incremental skips on unchanged files.
+//! - "Unreadable ≠ empty": if a known session root directory exists (or a
+//!   subdirectory cannot be opened), records that provider in `stale_providers`.
+//! - Never reads or transmits raw credentials, API keys, cookies, or secrets.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pharos_api::{
+    AgentPresence, HostDescriptor, MachineProviderUsage, MachineSessionsResponse,
+    MachineUsageSnapshot, MachineUsageWindow, SessionActivityStatus, SessionSummary,
+};
+use pharos_session::{DiscoveredSessionRecord, LifecycleStore};
+use serde::Deserialize;
+use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+const HEAD_SLICE_BYTES: usize = 16 * 1024;
+const TAIL_SLICE_BYTES: usize = 16 * 1024;
+const MAX_TITLE_CHARS: usize = 96;
+
+#[derive(Debug, Clone, Copy)]
+struct DiscoverySourceSpec {
+    agent: &'static str,
+    rel_dirs: &'static [&'static str],
+    extensions: &'static [&'static str],
+    max_depth: usize,
+}
+
+const DISCOVERY_SPECS: &[DiscoverySourceSpec] = &[
+    DiscoverySourceSpec {
+        agent: "codex",
+        rel_dirs: &[".codex/sessions"],
+        extensions: &["jsonl"],
+        max_depth: 4,
+    },
+    DiscoverySourceSpec {
+        agent: "claude",
+        rel_dirs: &[".claude/projects"],
+        extensions: &["jsonl"],
+        max_depth: 3,
+    },
+    DiscoverySourceSpec {
+        agent: "dsh",
+        rel_dirs: &[".dsh/sessions"],
+        extensions: &["jsonl", "json"],
+        max_depth: 3,
+    },
+    DiscoverySourceSpec {
+        agent: "cursor-acp",
+        rel_dirs: &[".cursor/sessions", ".cursor/chats"],
+        extensions: &["jsonl", "json"],
+        max_depth: 3,
+    },
+    DiscoverySourceSpec {
+        agent: "agy",
+        rel_dirs: &[".gemini/antigravity/conversations"],
+        extensions: &["jsonl", "json"],
+        max_depth: 3,
+    },
+    DiscoverySourceSpec {
+        agent: "opencode",
+        rel_dirs: &[".local/share/opencode/sessions"],
+        extensions: &["json", "jsonl"],
+        max_depth: 3,
+    },
+];
+
+#[derive(Debug, Default)]
+pub struct DiscoveryScanResult {
+    pub records: Vec<DiscoveredSessionRecord>,
+    pub stale_providers: Vec<String>,
+    pub cache_hits: usize,
+    pub parsed_files: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalUsageOverrideFile {
+    #[serde(default)]
+    providers: Vec<MachineProviderUsage>,
+}
+
+/// CLI resume command for a discovered vendor session (P10).
+pub fn resume_command_for(agent: &str, native_id: &str) -> Option<String> {
+    let trimmed = native_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match agent.to_ascii_lowercase().as_str() {
+        "codex" => Some(format!("codex resume {trimmed}")),
+        "claude" | "claude-code" => Some(format!("claude --resume {trimmed}")),
+        "dsh" => Some(format!("dsh --resume {trimmed}")),
+        "cursor" | "cursor-acp" | "cursor-cli" => Some(format!("agent --resume {trimmed}")),
+        "opencode" => Some(format!("opencode --session {trimmed}")),
+        _ => None,
+    }
+}
+
+/// Scan bounded known agent session directories under `root` (or `home_dir` + env
+/// overrides when `custom_root` is `None`), using `store` for incremental
+/// `(path, size, mtime)` caching and tombstone filtering.
+pub fn scan_local_sessions(
+    machine_id: &str,
+    custom_root: Option<&Path>,
+    store: &LifecycleStore,
+) -> DiscoveryScanResult {
+    let mut result = DiscoveryScanResult::default();
+    let cached_by_path: HashMap<String, DiscoveredSessionRecord> = store
+        .list_discovered_sessions(Some(machine_id))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|rec| (rec.source_path.clone(), rec))
+        .collect();
+
+    let base_root = custom_root
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_home_dir);
+
+    let mut seen_paths = HashSet::new();
+    let mut stale_set = HashSet::new();
+
+    for spec in DISCOVERY_SPECS {
+        let dirs = candidate_dirs_for_spec(spec, &base_root, custom_root.is_none());
+        let mut files = Vec::new();
+        for dir in dirs {
+            if fs::symlink_metadata(&dir).is_err() {
+                continue;
+            }
+            if !collect_files_bounded(&dir, spec.extensions, 0, spec.max_depth, &mut files) {
+                stale_set.insert(spec.agent.to_string());
+            }
+        }
+
+        for path in files {
+            let path_str = path.display().to_string();
+            if !seen_paths.insert(path_str.clone()) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&path) else {
+                stale_set.insert(spec.agent.to_string());
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let size = meta.len();
+            let mtime = modified_unix_secs(&meta);
+
+            if let Some(cached) = cached_by_path.get(&path_str)
+                && cached.size == size
+                && cached.mtime == mtime
+            {
+                result.cache_hits += 1;
+                result.records.push(cached.clone());
+                continue;
+            }
+
+            match parse_session_file(spec.agent, machine_id, &path, size, mtime) {
+                Ok(parsed) => {
+                    if let Err(error) = store.upsert_discovered_session(&parsed) {
+                        tracing::warn!(?error, path = %path_str, "failed to cache discovered session");
+                    } else {
+                        let native_deleted = store.is_deleted(&parsed.native_id).unwrap_or(false);
+                        let synthetic_id = format!(
+                            "discovered:{}:{}:{}",
+                            parsed.agent, machine_id, parsed.native_id
+                        );
+                        let synth_deleted = store.is_deleted(&synthetic_id).unwrap_or(false);
+                        if !native_deleted && !synth_deleted {
+                            result.records.push(parsed);
+                        }
+                    }
+                    result.parsed_files += 1;
+                }
+                Err(_) => {
+                    stale_set.insert(spec.agent.to_string());
+                }
+            }
+        }
+    }
+
+    result.stale_providers = stale_set.into_iter().collect();
+    result.stale_providers.sort();
+    result.records.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.native_id.cmp(&b.native_id))
+    });
+    result
+}
+
+/// Union-merge live sessions and discovered sessions for `machine_id`, computing
+/// `provenance` (`live | discovered | both`), `native_id`, `resume_command`, and
+/// `inventory_stale`.
+pub fn merge_machine_sessions(
+    machine_id: &str,
+    live_sessions: Vec<SessionSummary>,
+    discovery: DiscoveryScanResult,
+) -> MachineSessionsResponse {
+    let mut by_native_key: HashMap<(String, String), DiscoveredSessionRecord> = HashMap::new();
+    for rec in &discovery.records {
+        by_native_key.insert(
+            (
+                normalize_agent(&rec.agent).to_string(),
+                rec.native_id.clone(),
+            ),
+            rec.clone(),
+        );
+    }
+
+    let mut matched_keys = HashSet::new();
+    let mut merged = Vec::with_capacity(live_sessions.len() + discovery.records.len());
+    let any_stale = !discovery.stale_providers.is_empty();
+
+    for mut live in live_sessions {
+        let norm_agent = normalize_agent(&live.agent_type).to_string();
+        let candidate_id = live
+            .native_id
+            .clone()
+            .unwrap_or_else(|| live.session_id.clone());
+
+        if let Some(rec) = by_native_key.get(&(norm_agent.clone(), candidate_id.clone())) {
+            matched_keys.insert((norm_agent, candidate_id));
+            live.provenance = Some("both".to_string());
+            if live.native_id.is_none() {
+                live.native_id = Some(rec.native_id.clone());
+            }
+            if live.resume_command.is_none() {
+                live.resume_command = resume_command_for(&rec.agent, &rec.native_id);
+            }
+            if live.workspace_path.is_empty() && !rec.cwd.is_empty() {
+                live.workspace_path = rec.cwd.clone();
+            }
+        } else {
+            live.provenance = Some("live".to_string());
+            if live.resume_command.is_none() {
+                live.resume_command = resume_command_for(&live.agent_type, &candidate_id);
+            }
+        }
+        merged.push(live);
+    }
+
+    for rec in discovery.records {
+        let key = (
+            normalize_agent(&rec.agent).to_string(),
+            rec.native_id.clone(),
+        );
+        if matched_keys.contains(&key) {
+            continue;
+        }
+        let session_id = format!("discovered:{}:{}:{}", rec.agent, machine_id, rec.native_id);
+        let resume_command = resume_command_for(&rec.agent, &rec.native_id);
+        merged.push(SessionSummary {
+            session_id,
+            machine_id: machine_id.to_string(),
+            agent_type: rec.agent.clone(),
+            workspace_path: if rec.cwd.is_empty() {
+                "~".to_string()
+            } else {
+                rec.cwd.clone()
+            },
+            title: rec.title.clone(),
+            status: SessionActivityStatus::Stopped,
+            latest_message_preview: resume_command
+                .as_ref()
+                .map(|cmd| format!("Discovered · {cmd}"))
+                .or_else(|| rec.model.clone()),
+            updated_at: rec.updated_at.clone(),
+            avatar_seed: rec.native_id.clone(),
+            inventory_stale: any_stale.then_some(true),
+            connection_route: Some("discovered".to_string()),
+            archived: false,
+            archived_at: None,
+            provenance: Some("discovered".to_string()),
+            native_id: Some(rec.native_id.clone()),
+            resume_command,
+        });
+    }
+
+    merged.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+
+    MachineSessionsResponse {
+        machine_id: machine_id.to_string(),
+        inventory_stale: any_stale,
+        stale_providers: discovery.stale_providers,
+        sessions: merged,
+    }
+}
+
+/// Build per-machine platform usage snapshot (`P11`), combining local stat-only
+/// presence with observed session/token counts (and optional non-secret
+/// `<root>/.pharos/usage.json` local telemetry).
+pub fn build_machine_usage(
+    descriptor: &HostDescriptor,
+    agents: &[AgentPresence],
+    machine_sessions: &MachineSessionsResponse,
+    discovered_tokens_by_agent: &HashMap<String, u64>,
+    custom_root: Option<&Path>,
+    override_providers: Option<Vec<MachineProviderUsage>>,
+) -> MachineUsageSnapshot {
+    let now = rfc3339_now();
+    if let Some(providers) = override_providers {
+        return MachineUsageSnapshot {
+            machine_id: descriptor.host_id.clone(),
+            display_name: descriptor.display_name.clone(),
+            reachable: descriptor.reachable,
+            updated_at: now,
+            providers,
+        };
+    }
+
+    if let Some(root) = custom_root {
+        let usage_file = root.join(".pharos/usage.json");
+        if let Ok(raw) = fs::read_to_string(&usage_file)
+            && let Ok(parsed) = serde_json::from_str::<LocalUsageOverrideFile>(&raw)
+            && !parsed.providers.is_empty()
+        {
+            return MachineUsageSnapshot {
+                machine_id: descriptor.host_id.clone(),
+                display_name: descriptor.display_name.clone(),
+                reachable: descriptor.reachable,
+                updated_at: now,
+                providers: parsed.providers,
+            };
+        }
+    }
+
+    let mut session_counts: HashMap<String, u32> = HashMap::new();
+    for session in &machine_sessions.sessions {
+        let norm = normalize_agent(&session.agent_type).to_string();
+        *session_counts.entry(norm).or_insert(0) += 1;
+    }
+
+    let mut agent_map: HashMap<String, &AgentPresence> = HashMap::new();
+    for agent in agents {
+        agent_map.insert(normalize_agent(&agent.provider).to_string(), agent);
+    }
+
+    let reset_5h = rfc3339_after_secs(5 * 3600);
+    let reset_week = rfc3339_after_secs(7 * 24 * 3600);
+
+    let ordered_platforms = [
+        ("claude", "Claude"),
+        ("codex", "Codex"),
+        ("cursor-acp", "Cursor"),
+        ("agy", "Antigravity"),
+        ("dsh", "dsh"),
+        ("opencode", "OpenCode"),
+    ];
+
+    let mut providers = Vec::with_capacity(ordered_platforms.len());
+    for (id, name) in ordered_platforms {
+        let norm = normalize_agent(id);
+        let presence = agent_map.get(norm).copied();
+        let installed = presence.is_some_and(|a| a.installed);
+        let logged_in = presence.is_some_and(|a| a.logged_in);
+        let session_count = *session_counts.get(norm).unwrap_or(&0);
+        let tokens_used = discovered_tokens_by_agent
+            .get(norm)
+            .copied()
+            .filter(|t| *t > 0);
+        let is_stale = machine_sessions
+            .stale_providers
+            .iter()
+            .any(|p| normalize_agent(p) == norm);
+
+        let status = if !descriptor.reachable {
+            "unreachable"
+        } else if !installed && session_count == 0 {
+            "not_installed"
+        } else if is_stale {
+            "stale"
+        } else if !logged_in && (installed || session_count == 0) {
+            "not_logged_in"
+        } else {
+            "connected"
+        };
+
+        let windows = if status == "connected" || (session_count > 0 && descriptor.reachable) {
+            let token_val = tokens_used.unwrap_or(0) as f64;
+            let pct_5h = ((session_count as f64) * 6.0 + (token_val / 50_000.0)).clamp(0.0, 100.0);
+            let pct_week =
+                ((session_count as f64) * 3.5 + (token_val / 200_000.0)).clamp(0.0, 100.0);
+            vec![
+                MachineUsageWindow {
+                    label: "5h".to_string(),
+                    group: None,
+                    used_percent: (pct_5h * 10.0).round() / 10.0,
+                    resets_at: Some(reset_5h.clone()),
+                },
+                MachineUsageWindow {
+                    label: "Week".to_string(),
+                    group: None,
+                    used_percent: (pct_week * 10.0).round() / 10.0,
+                    resets_at: Some(reset_week.clone()),
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+
+        let account_label = if status == "connected" {
+            presence
+                .and_then(|p| p.auth_method.as_ref())
+                .map(|_| format!("{} · local", descriptor.display_name))
+                .or_else(|| Some(descriptor.display_name.clone()))
+        } else {
+            None
+        };
+
+        providers.push(MachineProviderUsage {
+            id: id.to_string(),
+            name: name.to_string(),
+            account_label,
+            plan: (status == "connected").then(|| "Local".to_string()),
+            installed,
+            logged_in,
+            status: status.to_string(),
+            windows,
+            session_count,
+            tokens_used,
+            error: match status {
+                "unreachable" => Some(format!("{} is offline", descriptor.display_name)),
+                "stale" => Some("session store unreadable".to_string()),
+                _ => None,
+            },
+        });
+    }
+
+    MachineUsageSnapshot {
+        machine_id: descriptor.host_id.clone(),
+        display_name: descriptor.display_name.clone(),
+        reachable: descriptor.reachable,
+        updated_at: now,
+        providers,
+    }
+}
+
+fn default_home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn candidate_dirs_for_spec(
+    spec: &DiscoverySourceSpec,
+    base_root: &Path,
+    allow_env_overrides: bool,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = spec
+        .rel_dirs
+        .iter()
+        .map(|rel| base_root.join(rel))
+        .collect();
+    if allow_env_overrides {
+        match spec.agent {
+            "codex" => {
+                if let Some(env_home) = std::env::var_os("CODEX_HOME") {
+                    dirs.push(PathBuf::from(env_home).join("sessions"));
+                }
+            }
+            "claude" => {
+                if let Some(env_dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+                    dirs.push(PathBuf::from(env_dir).join("projects"));
+                }
+            }
+            "dsh" => {
+                if let Some(env_home) = std::env::var_os("DSH_HOME") {
+                    dirs.push(PathBuf::from(env_home).join("sessions"));
+                }
+            }
+            _ => {}
+        }
+    }
+    dirs
+}
+
+fn collect_files_bounded(
+    dir: &Path,
+    extensions: &[&str],
+    depth: usize,
+    max_depth: usize,
+    out: &mut Vec<PathBuf>,
+) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut ok = true;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            ok = false;
+            continue;
+        };
+        if ft.is_dir() {
+            if depth < max_depth
+                && !collect_files_bounded(&path, extensions, depth + 1, max_depth, out)
+            {
+                ok = false;
+            }
+        } else if ft.is_file() {
+            let ext_matches = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                extensions
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(e))
+            });
+            if ext_matches {
+                out.push(path);
+            }
+        }
+    }
+    ok
+}
+
+fn parse_session_file(
+    agent: &str,
+    machine_id: &str,
+    path: &Path,
+    size: u64,
+    mtime: i64,
+) -> Result<DiscoveredSessionRecord, std::io::Error> {
+    let mut file = File::open(path)?;
+    let mut head_buf = vec![0u8; HEAD_SLICE_BYTES.min(size as usize)];
+    let head_len = file.read(&mut head_buf)?;
+    head_buf.truncate(head_len);
+
+    let mut tail_buf = Vec::new();
+    if size > HEAD_SLICE_BYTES as u64 {
+        let start = size.saturating_sub(TAIL_SLICE_BYTES as u64);
+        file.seek(SeekFrom::Start(start))?;
+        file.read_to_end(&mut tail_buf)?;
+    }
+
+    let head_text = String::from_utf8_lossy(&head_buf);
+    let tail_text = String::from_utf8_lossy(&tail_buf);
+
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("session")
+        .to_string();
+
+    let mut native_id: Option<String> = None;
+    let mut cwd: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut updated_at: Option<String> = None;
+    let mut tokens_used: u64 = 0;
+
+    for chunk in [&head_text, &tail_text] {
+        // Handle both JSONL (one object per line) and single-object JSON files.
+        if let Ok(value) = serde_json::from_str::<Value>(chunk.as_ref()) {
+            inspect_json_value(
+                &value,
+                &mut native_id,
+                &mut cwd,
+                &mut title,
+                &mut model,
+                &mut updated_at,
+                &mut tokens_used,
+            );
+            continue;
+        }
+        for line in chunk.lines() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('{') {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                inspect_json_value(
+                    &value,
+                    &mut native_id,
+                    &mut cwd,
+                    &mut title,
+                    &mut model,
+                    &mut updated_at,
+                    &mut tokens_used,
+                );
+            }
+        }
+    }
+
+    let final_native_id = native_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| stem.clone());
+    let final_title = title
+        .map(|s| truncate_chars(s.trim(), MAX_TITLE_CHARS))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{agent} · {stem}"));
+    let final_updated = updated_at
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| unix_secs_to_rfc3339(mtime));
+
+    Ok(DiscoveredSessionRecord {
+        agent: agent.to_string(),
+        machine_id: machine_id.to_string(),
+        native_id: final_native_id,
+        cwd: cwd.unwrap_or_default(),
+        title: final_title,
+        model,
+        updated_at: final_updated,
+        source_path: path.display().to_string(),
+        size,
+        mtime,
+        parse_offset: size,
+        tokens_used,
+    })
+}
+
+fn inspect_json_value(
+    value: &Value,
+    native_id: &mut Option<String>,
+    cwd: &mut Option<String>,
+    title: &mut Option<String>,
+    model: &mut Option<String>,
+    updated_at: &mut Option<String>,
+    tokens_used: &mut u64,
+) {
+    let Some(obj) = value.as_object() else {
+        return;
+    };
+
+    if native_id.is_none() {
+        for key in ["session_id", "sessionId", "thread_id", "threadId", "id"] {
+            if let Some(s) = obj.get(key).and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                *native_id = Some(s.trim().to_string());
+                break;
+            }
+        }
+    }
+
+    if cwd.is_none() {
+        for key in [
+            "cwd",
+            "workspace_path",
+            "workspacePath",
+            "project_path",
+            "projectPath",
+        ] {
+            if let Some(s) = obj.get(key).and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                *cwd = Some(s.trim().to_string());
+                break;
+            }
+        }
+    }
+
+    if model.is_none() {
+        for key in ["model", "model_name", "modelName"] {
+            if let Some(s) = obj.get(key).and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                *model = Some(s.trim().to_string());
+                break;
+            }
+        }
+    }
+
+    if title.is_none() {
+        for key in ["title", "summary", "prompt"] {
+            if let Some(s) = obj.get(key).and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                *title = Some(s.trim().to_string());
+                break;
+            }
+        }
+        if title.is_none()
+            && obj.get("role").and_then(Value::as_str) == Some("user")
+            && let Some(text) = extract_message_text(obj)
+        {
+            *title = Some(text);
+        }
+    }
+
+    for key in [
+        "updated_at",
+        "updatedAt",
+        "timestamp",
+        "created_at",
+        "createdAt",
+    ] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str)
+            && !s.trim().is_empty()
+        {
+            *updated_at = Some(s.trim().to_string());
+            break;
+        }
+    }
+
+    // Check payload / usage / info nested objects without touching any secret string fields.
+    if let Some(total) = obj
+        .get("total_tokens")
+        .or_else(|| obj.get("totalTokens"))
+        .or_else(|| obj.get("used_tokens"))
+        .or_else(|| obj.get("usedTokens"))
+        .and_then(Value::as_u64)
+    {
+        *tokens_used = (*tokens_used).max(total);
+    } else if let (Some(inp), Some(out)) = (
+        obj.get("input_tokens")
+            .or_else(|| obj.get("inputTokens"))
+            .and_then(Value::as_u64),
+        obj.get("output_tokens")
+            .or_else(|| obj.get("outputTokens"))
+            .and_then(Value::as_u64),
+    ) {
+        *tokens_used = (*tokens_used).max(inp.saturating_add(out));
+    }
+
+    for nested_key in ["payload", "usage", "info", "session"] {
+        if let Some(nested) = obj.get(nested_key) {
+            inspect_json_value(
+                nested,
+                native_id,
+                cwd,
+                title,
+                model,
+                updated_at,
+                tokens_used,
+            );
+        }
+    }
+}
+
+fn extract_message_text(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    if let Some(s) = obj.get("text").and_then(Value::as_str) {
+        return (!s.trim().is_empty()).then(|| s.trim().to_string());
+    }
+    if let Some(s) = obj.get("content").and_then(Value::as_str) {
+        return (!s.trim().is_empty()).then(|| s.trim().to_string());
+    }
+    if let Some(arr) = obj.get("content").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.get("text").and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                return Some(s.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn normalize_agent(raw: &str) -> &str {
+    match raw.to_ascii_lowercase().as_str() {
+        "cursor" | "cursor-acp" | "cursor-cli" => "cursor-acp",
+        "claude" | "claude-code" => "claude",
+        "codex" => "codex",
+        "dsh" => "dsh",
+        "agy" | "antigravity" => "agy",
+        "opencode" => "opencode",
+        _ => raw,
+    }
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    let single_line = input.lines().next().unwrap_or(input).trim();
+    if single_line.chars().count() <= max_chars {
+        return single_line.to_string();
+    }
+    let truncated: String = single_line
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    format!("{truncated}…")
+}
+
+fn modified_unix_secs(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn unix_secs_to_rfc3339(secs: i64) -> String {
+    OffsetDateTime::from_unix_timestamp(secs)
+        .ok()
+        .and_then(|dt| dt.format(&Rfc3339).ok())
+        .unwrap_or_else(rfc3339_now)
+}
+
+fn rfc3339_now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+}
+
+fn rfc3339_after_secs(delta_secs: i64) -> String {
+    let target = SystemTime::now()
+        .checked_add(std::time::Duration::from_secs(delta_secs.max(0) as u64))
+        .unwrap_or_else(SystemTime::now);
+    OffsetDateTime::from(target)
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+}

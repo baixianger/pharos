@@ -168,6 +168,9 @@ pub fn session_summary_from_wire(
         connection_route: Some("mesh".to_string()),
         archived: summary.archived,
         archived_at: summary.archived_at,
+        provenance: None,
+        native_id: None,
+        resume_command: None,
     }
 }
 

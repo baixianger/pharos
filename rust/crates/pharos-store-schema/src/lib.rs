@@ -115,6 +115,7 @@ pub mod tables {
     pub const SESSION_TODOS: &str = "session_todos";
     pub const APPROVALS: &str = "approvals";
     pub const SESSION_LIFECYCLE: &str = "session_lifecycle";
+    pub const DISCOVERED_SESSIONS: &str = "discovered_sessions";
     // Projects (daemon-owned per RFC-007 Q8 default)
     pub const PROJECTS: &str = "projects";
     pub const PROJECT_CHECKOUTS: &str = "project_checkouts";
@@ -176,6 +177,24 @@ CREATE TABLE IF NOT EXISTS session_lifecycle (
 
 CREATE INDEX IF NOT EXISTS idx_session_lifecycle_archived ON session_lifecycle(archived);
 CREATE INDEX IF NOT EXISTS idx_session_lifecycle_deleted  ON session_lifecycle(deleted);
+
+CREATE TABLE IF NOT EXISTS discovered_sessions (
+    agent        TEXT NOT NULL,
+    machine_id   TEXT NOT NULL,
+    native_id    TEXT NOT NULL,
+    cwd          TEXT NOT NULL DEFAULT '',
+    title        TEXT NOT NULL,
+    model        TEXT,
+    updated_at   TEXT NOT NULL,
+    source_path  TEXT NOT NULL,
+    size         INTEGER NOT NULL DEFAULT 0,
+    mtime        INTEGER NOT NULL DEFAULT 0,
+    parse_offset INTEGER NOT NULL DEFAULT 0,
+    tokens_used  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (agent, machine_id, native_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_discovered_sessions_machine ON discovered_sessions(machine_id, updated_at);
 "#;
 
 /// Canonical DDL streams may apply. Implementations must not rename columns

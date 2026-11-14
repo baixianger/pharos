@@ -1026,6 +1026,117 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
         XCTAssertNil(PharosBackendDiagnostics.guidance(baseURL: url, probe: healthy))
     }
 
+    func testFetchHostsMachineUsageAndMachineSessions() async throws {
+        let hostsJSON = #"""
+        {
+          "hosts": [
+            {
+              "hostId": "local",
+              "displayName": "This Mac",
+              "hostname": "studio.local",
+              "platform": "darwin",
+              "arch": "arm64",
+              "roles": ["coordinator"],
+              "reachable": true,
+              "lastSeenAt": "2026-11-14T22:00:00Z",
+              "isThisHost": true,
+              "agents": [
+                {
+                  "provider": "codex",
+                  "installed": true,
+                  "version": "0.1.0",
+                  "loggedIn": true,
+                  "capabilities": ["chat"],
+                  "probe": "binary"
+                }
+              ]
+            }
+          ]
+        }
+        """#
+        let usageJSON = #"""
+        {
+          "machineId": "local",
+          "displayName": "This Mac",
+          "reachable": true,
+          "updatedAt": "2026-11-14T22:00:00Z",
+          "providers": [
+            {
+              "id": "codex",
+              "name": "Codex",
+              "accountLabel": "pai",
+              "plan": "Plus",
+              "installed": true,
+              "loggedIn": true,
+              "status": "connected",
+              "windows": [
+                {
+                  "label": "5h",
+                  "usedPercent": 42.5,
+                  "resetsAt": "2026-11-15T01:00:00Z"
+                }
+              ],
+              "sessionCount": 2,
+              "tokensUsed": 1200
+            }
+          ]
+        }
+        """#
+        let machineSessionsJSON = #"""
+        {
+          "machineId": "local",
+          "inventoryStale": true,
+          "staleProviders": ["gemini"],
+          "sessions": [
+            {
+              "sessionId": "discovered:codex:n1",
+              "machineId": "local",
+              "agentType": "codex",
+              "workspacePath": "/tmp/ws",
+              "title": "Historical Task",
+              "status": "stopped",
+              "updatedAt": "2026-11-14T21:00:00Z",
+              "avatarSeed": "n1",
+              "provenance": "discovered",
+              "nativeId": "n1",
+              "resumeCommand": "codex resume n1"
+            }
+          ]
+        }
+        """#
+        let client = makeClient { request in
+            switch request.path {
+            case "/api/v1/hosts":
+                return self.json(hostsJSON)
+            case "/api/v1/machines/local/usage":
+                return self.json(usageJSON)
+            case "/api/v1/machines/local/sessions":
+                return self.json(machineSessionsJSON)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let hosts = try await client.fetchHosts()
+        XCTAssertEqual(hosts.count, 1)
+        XCTAssertEqual(hosts[0].hostId, "local")
+        XCTAssertTrue(hosts[0].isThisHost)
+        XCTAssertEqual(hosts[0].agents.first?.provider, "codex")
+
+        let usage = try await client.fetchMachineUsage(machineId: "local")
+        XCTAssertEqual(usage.machineId, "local")
+        XCTAssertEqual(usage.providers.first?.windows.first?.usedPercent, 42.5)
+        XCTAssertEqual(usage.providers.first?.tokensUsed, 1200)
+
+        let sessionsSnap = try await client.fetchMachineSessions(machineId: "local")
+        XCTAssertEqual(sessionsSnap.machineId, "local")
+        XCTAssertTrue(sessionsSnap.inventoryStale)
+        XCTAssertEqual(sessionsSnap.staleProviders, ["gemini"])
+        XCTAssertEqual(sessionsSnap.sessions.first?.provenance, "discovered")
+        XCTAssertEqual(sessionsSnap.sessions.first?.nativeId, "n1")
+        XCTAssertEqual(sessionsSnap.sessions.first?.resumeCommand, "codex resume n1")
+    }
+
     // MARK: - Honest gaps
 
     func testExecuteSessionCommandIsHonestlyUnavailable() async {

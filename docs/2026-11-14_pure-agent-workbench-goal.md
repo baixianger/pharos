@@ -1,5 +1,5 @@
 ---
-summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): G1, G2, G3, and G4 DONE (legacy cleanup, MIT blob-avatar + Thread stack, Sessions multi-machine routing + P13/P14 lifecycle + P8/P9 New-Session flow, Threads 1-on-1 & group chats with human auto-seeded); next G5 (Machines + Magpie discovery + native usage + PharosWidget).
+summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): ALL BATCHES G1-G5 DONE (legacy cleanup, MIT blob-avatar + Thread stack, Sessions multi-machine routing + P13/P14 lifecycle + P8/P9 New-Session flow, Threads 1-on-1 & group chats with human auto-seeded, Machines Magpie discovery + Rust native per-machine usage + embedded PharosWidget.appex).
 ---
 
 # Pharos Pure Remote Agent Workbench Goal (`G1`–`G5`)
@@ -138,7 +138,7 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
 
 ---
 
-### Batch G5 — `Machines` Tab: Magpie Session Discovery + Native Per-Machine Usage Collector + Embedded WidgetKit
+### Batch G5 — `Machines` Tab: Magpie Session Discovery + Native Per-Machine Usage Collector + Embedded WidgetKit (`DONE`)
 
 **Objective**: Deliver the complete `Machines` experience: full cross-agent session discovery per machine, Rust-native per-machine platform quota/usage aggregation, and the embedded macOS desktop WidgetKit extension absorbed from `AdLibitum` (no menu bar utility).
 

@@ -252,3 +252,59 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 #grok-ui-mockup .new-thread-participant.is-locked { opacity: 0.92; cursor: default; }
 #grok-ui-mockup .new-thread-participant-meta { margin-left: auto; font-size: 11px; color: var(--gb-muted); }
 #grok-ui-mockup .gb-thread-member-row { display: flex; align-items: center; gap: 8px; }
+#grok-ui-mockup .gb-machine-stale-banner {
+    padding: 8px 12px; border-radius: 10px; font-size: 12px;
+    border: 1px solid #f59e0b55; background: #f59e0b18; color: var(--gb-text);
+}
+#grok-ui-mockup .gb-machine-usage-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px;
+}
+#grok-ui-mockup .gb-machine-provider-card {
+    display: grid; gap: 8px; padding: 12px; border-radius: 14px;
+    border: 1px solid var(--gb-border); background: var(--gb-elevated);
+}
+#grok-ui-mockup .gb-machine-provider-header {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+}
+#grok-ui-mockup .gb-machine-provider-title { display: grid; gap: 2px; min-width: 0; }
+#grok-ui-mockup .gb-machine-status-pill {
+    padding: 2px 7px; border-radius: 999px; font-size: 10px; line-height: 14px;
+    border: 0.5px solid var(--gb-border); background: var(--gb-hover); color: var(--gb-muted); white-space: nowrap;
+}
+#grok-ui-mockup .gb-machine-status-pill.is-connected { color: #16a34a; border-color: #16a34a44; background: #16a34a14; }
+#grok-ui-mockup .gb-machine-status-pill.is-not_logged_in,
+#grok-ui-mockup .gb-machine-status-pill.is-stale { color: #d97706; border-color: #f59e0b44; background: #f59e0b14; }
+#grok-ui-mockup .gb-machine-quota-row {
+    display: grid; grid-template-columns: 44px minmax(0, 1fr) 36px 32px; align-items: center; gap: 6px; font-size: 11px;
+}
+#grok-ui-mockup .gb-machine-quota-bar {
+    height: 6px; border-radius: 999px; overflow: hidden; background: var(--gb-hover);
+}
+#grok-ui-mockup .gb-machine-quota-fill { height: 100%; border-radius: 999px; background: #22c55e; }
+#grok-ui-mockup .gb-machine-quota-fill.is-warn { background: #f59e0b; }
+#grok-ui-mockup .gb-machine-quota-fill.is-danger { background: #ef4444; }
+#grok-ui-mockup .gb-machine-quota-pct,
+#grok-ui-mockup .gb-machine-quota-reset { font-variant-numeric: tabular-nums; text-align: right; color: var(--gb-muted); }
+#grok-ui-mockup .gb-machine-sessions-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px;
+}
+#grok-ui-mockup .gb-machine-filter-bar { display: inline-flex; gap: 4px; }
+#grok-ui-mockup .gb-pill-filter {
+    border: 0.5px solid var(--gb-border); background: transparent; color: var(--gb-muted);
+    padding: 3px 9px; border-radius: 999px; font-size: 11px; cursor: pointer;
+}
+#grok-ui-mockup .gb-pill-filter[aria-pressed="true"] {
+    background: var(--gb-elevated); color: var(--gb-text); font-weight: 600;
+}
+#grok-ui-mockup .gb-project-session-main { display: grid; gap: 2px; min-width: 0; }
+#grok-ui-mockup .gb-project-session-badges { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+#grok-ui-mockup .gb-provenance-badge {
+    padding: 2px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; letter-spacing: 0.03em;
+    border: 0.5px solid var(--gb-border); background: var(--gb-hover); color: var(--gb-muted);
+}
+#grok-ui-mockup .gb-provenance-badge.is-live,
+#grok-ui-mockup .gb-provenance-badge.is-both { color: #2563eb; border-color: #2563eb44; background: #2563eb14; }
+#grok-ui-mockup .gb-machine-resume-hint {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px;
+    border: 0.5px solid var(--gb-border); background: var(--gb-elevated);
+}

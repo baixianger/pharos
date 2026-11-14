@@ -75,18 +75,26 @@ struct WorkspaceWebState: Encodable, Equatable {
         let title: String
         let agentType: String
         let machineId: String
+        let workspacePath: String?
         let status: SessionActivityStatus
         let inventoryStale: Bool?
         let connectionRoute: String?
+        let provenance: String?
+        let nativeId: String?
+        let resumeCommand: String?
 
         init(_ session: ClientSessionSummary) {
             sessionId = session.id
             title = session.title
             agentType = session.agentType
             machineId = session.machineId
+            workspacePath = session.workspacePath
             status = session.status
             inventoryStale = session.inventoryStale
             connectionRoute = session.connectionRoute
+            provenance = session.provenance
+            nativeId = session.nativeId
+            resumeCommand = session.resumeCommand
         }
     }
 
@@ -137,6 +145,11 @@ struct WorkspaceWebState: Encodable, Equatable {
     let messages: [ClientThreadMessage]
     let members: [ClientMemberDetail]
     let error: String?
+    var machineUsage: ClientMachineUsageSnapshot? = nil
+    var machineInventoryStale = false
+    var machineStaleProviders: [String] = []
+    var machineSessionFilter = "all"
+    var machineResumeHint: String? = nil
 }
 
 struct WorkspaceWebView: NSViewRepresentable {

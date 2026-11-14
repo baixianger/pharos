@@ -166,6 +166,9 @@ public protocol PharosClientService: Sendable {
     func threadSessionBindingCandidates() async -> [ClientSessionSummary]
     func bindThreadSession(threadId: String, sessionId: String, nickname: String) async throws
     func fetchProjects() async throws -> [ClientProjectSummary]
+    func fetchHosts() async throws -> [ClientHostDescriptor]
+    func fetchMachineUsage(machineId: String) async throws -> ClientMachineUsageSnapshot
+    func fetchMachineSessions(machineId: String) async throws -> ClientMachineSessionsSnapshot
     func fetchSessionHistory(sessionId: String) async throws -> [CanonicalTurn]
     func fetchSessionConfiguration(sessionId: String) async throws -> ClientSessionConfiguration?
     func supportsSessionTextAttachments(sessionId: String) async -> Bool
@@ -240,6 +243,25 @@ public extension PharosClientService {
         throw PharosClientError.operationFailed("Attachment content is unavailable")
     }
     func fetchSessionInventoryIssues() async -> [ClientSessionInventoryIssue] { [] }
+    func fetchHosts() async throws -> [ClientHostDescriptor] { [] }
+    func fetchMachineUsage(machineId: String) async throws -> ClientMachineUsageSnapshot {
+        ClientMachineUsageSnapshot(
+            machineId: machineId,
+            displayName: machineId,
+            reachable: true,
+            updatedAt: ISO8601DateFormatter().string(from: Date()),
+            providers: []
+        )
+    }
+    func fetchMachineSessions(machineId: String) async throws -> ClientMachineSessionsSnapshot {
+        let all = (try? await fetchSessions()) ?? []
+        return ClientMachineSessionsSnapshot(
+            machineId: machineId,
+            inventoryStale: false,
+            staleProviders: [],
+            sessions: all.filter { $0.machineId == machineId }
+        )
+    }
     func executeSessionCommand(sessionId: String, line: String) async throws -> SessionCommandResult? {
         throw PharosClientError.operationFailed(
             "Session commands are unavailable: the Rust API exposes no command endpoint"

@@ -12,21 +12,25 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use pharos_api::{
     AdapterKind, AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor,
-    PharosApiError,
+    MachineProviderUsage, MachineSessionsResponse, MachineUsageSnapshot, PharosApiError,
 };
+use pharos_session::{ArchivedFilter, DiscoveredSessionRecord, LifecycleStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::error::{ApiError, ApiResult};
+use crate::machine_discovery::{
+    DiscoveryScanResult, build_machine_usage, merge_machine_sessions, scan_local_sessions,
+};
 use crate::state::AppState;
 
 /// Default TTL for cached per-host agent presence probes (P8).
@@ -42,12 +46,21 @@ struct CachedPresence {
     agents: Vec<AgentPresence>,
 }
 
-/// Thread-safe registry of known hosts and cached agent presence snapshots.
-#[derive(Debug)]
+/// Thread-safe registry of known hosts, cached agent presence snapshots,
+/// incremental session discovery, and per-machine usage computation.
 pub struct HostRegistry {
     hosts: RwLock<HashMap<String, HostDescriptor>>,
     cache: RwLock<HashMap<String, CachedPresence>>,
     overrides: RwLock<HashMap<String, Vec<AgentPresence>>>,
+    usage_overrides: RwLock<HashMap<String, Vec<MachineProviderUsage>>>,
+    discovery_root: RwLock<Option<PathBuf>>,
+    lifecycle: Arc<LifecycleStore>,
+}
+
+impl std::fmt::Debug for HostRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostRegistry").finish_non_exhaustive()
+    }
 }
 
 impl Default for HostRegistry {
@@ -81,7 +94,54 @@ impl HostRegistry {
             hosts: RwLock::new(hosts),
             cache: RwLock::new(HashMap::new()),
             overrides: RwLock::new(HashMap::new()),
+            usage_overrides: RwLock::new(HashMap::new()),
+            discovery_root: RwLock::new(None),
+            lifecycle: Arc::new(
+                LifecycleStore::open_in_memory().expect("in-memory lifecycle store"),
+            ),
         }
+    }
+
+    /// Share the durable `LifecycleStore` so `discovered_sessions` and delete
+    /// tombstones persist across restarts.
+    pub fn with_lifecycle_store(mut self, lifecycle: Arc<LifecycleStore>) -> Self {
+        self.lifecycle = lifecycle;
+        self
+    }
+
+    /// Pin an explicit home/root directory for session discovery (isolated tests).
+    pub fn set_discovery_root(&self, root: impl Into<PathBuf>) {
+        if let Ok(mut guard) = self.discovery_root.write() {
+            *guard = Some(root.into());
+        }
+    }
+
+    /// Override computed per-machine platform usage (deterministic tests).
+    pub fn set_usage_override(&self, host_id: &str, providers: Vec<MachineProviderUsage>) {
+        if let Ok(mut guard) = self.usage_overrides.write() {
+            guard.insert(host_id.to_owned(), providers);
+        }
+    }
+
+    pub fn lifecycle(&self) -> &Arc<LifecycleStore> {
+        &self.lifecycle
+    }
+
+    pub fn discovery_root_path(&self) -> Option<PathBuf> {
+        self.discovery_root.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Scan local vendor session stores incrementally for `machine_id`.
+    pub fn discover_local_sessions(&self, machine_id: &str) -> DiscoveryScanResult {
+        let custom_root = self.discovery_root_path();
+        scan_local_sessions(machine_id, custom_root.as_deref(), &self.lifecycle)
+    }
+
+    /// List already-cached discovered sessions for `machine_id` (tombstone-filtered).
+    pub fn list_cached_discovered(&self, machine_id: &str) -> Vec<DiscoveredSessionRecord> {
+        self.lifecycle
+            .list_discovered_sessions(Some(machine_id))
+            .unwrap_or_default()
     }
 
     /// Insert or replace a host descriptor (e.g. remote peers or test fixtures).
@@ -294,6 +354,141 @@ pub async fn list_host_worktrees(
         .await
         .map_err(|error| ApiError::backend_error(format!("worktree worker panicked: {error}")))??;
     Ok(Json(json!({ "worktrees": worktrees })))
+}
+
+async fn resolve_machine_descriptor(
+    state: &AppState,
+    host_id: &str,
+) -> Result<(HostDescriptor, Vec<pharos_api::SessionSummary>), ApiError> {
+    let all_sessions = state
+        .sessions
+        .list_sessions_filtered(ArchivedFilter::HideArchived)
+        .await
+        .unwrap_or_default();
+
+    let descriptor = match state.hosts.get_host(host_id) {
+        Ok(host) => host,
+        Err(err) => {
+            if all_sessions.iter().any(|s| s.machine_id == host_id) {
+                HostDescriptor {
+                    host_id: host_id.to_string(),
+                    display_name: host_id.to_string(),
+                    hostname: None,
+                    platform: None,
+                    arch: None,
+                    roles: vec!["session-host".to_string()],
+                    reachable: true,
+                    last_seen_at: None,
+                    is_this_host: false,
+                    agents: Vec::new(),
+                }
+            } else {
+                return Err(err);
+            }
+        }
+    };
+
+    let machine_sessions: Vec<pharos_api::SessionSummary> = all_sessions
+        .into_iter()
+        .filter(|s| {
+            s.machine_id == host_id
+                || (descriptor.is_this_host
+                    && host_id == LOCAL_HOST_ID
+                    && (s.machine_id == "local"
+                        || descriptor.hostname.as_deref() == Some(s.machine_id.as_str())))
+        })
+        .collect();
+
+    Ok((descriptor, machine_sessions))
+}
+
+async fn build_machine_sessions_internal(
+    state: &AppState,
+    host_id: &str,
+    descriptor: &HostDescriptor,
+    live_sessions: Vec<pharos_api::SessionSummary>,
+) -> ApiResult<(MachineSessionsResponse, HashMap<String, u64>)> {
+    let discovery = if descriptor.is_this_host && descriptor.reachable {
+        let hosts = Arc::clone(&state.hosts);
+        let machine_id = host_id.to_string();
+        tokio::task::spawn_blocking(move || hosts.discover_local_sessions(&machine_id))
+            .await
+            .map_err(|error| {
+                ApiError::backend_error(format!("session discovery worker panicked: {error}"))
+            })?
+    } else {
+        DiscoveryScanResult::default()
+    };
+
+    let mut tokens_by_agent: HashMap<String, u64> = HashMap::new();
+    for rec in &discovery.records {
+        let key = match rec.agent.to_ascii_lowercase().as_str() {
+            "cursor" | "cursor-acp" | "cursor-cli" => "cursor-acp".to_string(),
+            "claude" | "claude-code" => "claude".to_string(),
+            other => other.to_string(),
+        };
+        *tokens_by_agent.entry(key).or_insert(0) += rec.tokens_used;
+    }
+
+    let response = merge_machine_sessions(host_id, live_sessions, discovery);
+    Ok((response, tokens_by_agent))
+}
+
+/// `GET /api/v1/machines/{hostId}/sessions` — merged live + discovered sessions (P10).
+pub async fn list_machine_sessions(
+    State(state): State<AppState>,
+    AxumPath(host_id): AxumPath<String>,
+) -> ApiResult<Json<MachineSessionsResponse>> {
+    let (descriptor, live_sessions) = resolve_machine_descriptor(&state, &host_id).await?;
+    let (response, _) =
+        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
+    Ok(Json(response))
+}
+
+/// `GET /api/v1/machines/{hostId}/usage` — per-machine platform usage snapshot (P11).
+pub async fn get_machine_usage(
+    State(state): State<AppState>,
+    AxumPath(host_id): AxumPath<String>,
+) -> ApiResult<Json<MachineUsageSnapshot>> {
+    let (descriptor, live_sessions) = resolve_machine_descriptor(&state, &host_id).await?;
+    let (machine_sessions, tokens_by_agent) =
+        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
+
+    let agents = if descriptor.reachable {
+        let hosts = Arc::clone(&state.hosts);
+        let id_clone = host_id.to_string();
+        let fallback_agents = descriptor.agents.clone();
+        let is_registered = state.hosts.get_host(&host_id).is_ok();
+        if is_registered {
+            tokio::task::spawn_blocking(move || hosts.host_agents(&id_clone, false))
+                .await
+                .map_err(|error| {
+                    ApiError::backend_error(format!("agent probe worker panicked: {error}"))
+                })?
+                .unwrap_or(fallback_agents)
+        } else {
+            fallback_agents
+        }
+    } else {
+        descriptor.agents.clone()
+    };
+
+    let usage_override = state
+        .hosts
+        .usage_overrides
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(&host_id).cloned());
+    let custom_root = state.hosts.discovery_root_path();
+    let snapshot = build_machine_usage(
+        &descriptor,
+        &agents,
+        &machine_sessions,
+        &tokens_by_agent,
+        custom_root.as_deref(),
+        usage_override,
+    );
+    Ok(Json(snapshot))
 }
 
 fn rfc3339_now() -> String {
@@ -705,5 +900,60 @@ branch refs/heads/feat/p9
 
         let invalid = browse_local_directory(Some("../escape"), false).unwrap_err();
         assert_eq!(invalid.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn incremental_discovery_caches_and_honors_tombstones_and_stale_dirs() {
+        let dir = TempDir::new().unwrap();
+        let codex_dir = dir.path().join(".codex/sessions/2026/11");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        let rollout_path = codex_dir.join("rollout-abc-123.jsonl");
+        std::fs::write(
+            &rollout_path,
+            concat!(
+                r#"{"session_id":"codex-native-1","cwd":"/repo/pharos","model":"gpt-5.3-codex"}"#,
+                "\n",
+                r#"{"role":"user","content":"Implement machine usage tab","total_tokens":12500}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let claude_dir = dir.path().join(".claude/projects");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let claude_file = claude_dir.join("claude-s1.jsonl");
+        std::fs::write(
+            &claude_file,
+            r#"{"sessionId":"claude-native-1","cwd":"/repo/other","title":"Claude task"}"#,
+        )
+        .unwrap();
+
+        let registry = HostRegistry::with_local_host();
+        registry.set_discovery_root(dir.path());
+
+        let first = registry.discover_local_sessions(LOCAL_HOST_ID);
+        assert_eq!(first.parsed_files, 2);
+        assert_eq!(first.cache_hits, 0);
+        assert_eq!(first.records.len(), 2);
+
+        // Second scan on unmodified files hits SQLite cache without re-reading.
+        let second = registry.discover_local_sessions(LOCAL_HOST_ID);
+        assert_eq!(second.cache_hits, 2);
+        assert_eq!(second.parsed_files, 0);
+
+        // Tombstone hides the deleted session even when the vendor file remains on disk.
+        registry
+            .lifecycle()
+            .mark_deleted("claude-native-1", LOCAL_HOST_ID, "claude", None, None, None)
+            .unwrap();
+        let cached_after_delete = registry.list_cached_discovered(LOCAL_HOST_ID);
+        assert_eq!(cached_after_delete.len(), 1);
+        assert_eq!(cached_after_delete[0].native_id, "codex-native-1");
+
+        // Replacing a vendor dir with an unreadable regular file triggers inventory_stale ("unreadable != empty").
+        std::fs::remove_dir_all(dir.path().join(".claude/projects")).unwrap();
+        std::fs::write(dir.path().join(".claude/projects"), b"not-a-directory").unwrap();
+        let third = registry.discover_local_sessions(LOCAL_HOST_ID);
+        assert!(third.stale_providers.contains(&"claude".to_string()));
     }
 }

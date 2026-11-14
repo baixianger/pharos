@@ -496,6 +496,9 @@ impl SessionService for AdapterSessionService {
             archived_at: None,
             inventory_stale: None,
             connection_route: Some("local".into()),
+            provenance: None,
+            native_id: None,
+            resume_command: None,
         };
         {
             let mut sessions = self

@@ -46,6 +46,22 @@ let packageTargets: [Target] = {
         )
     )
     targets.append(
+        .executableTarget(
+            name: "PharosWidget",
+            dependencies: [
+                "PharosClientKit",
+            ],
+            path: "Sources/PharosWidget",
+            exclude: [
+                "Info.plist",
+                "PharosWidget.entitlements",
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v5),
+            ]
+        )
+    )
+    targets.append(
         .testTarget(
             name: "PharosTests",
             dependencies: [
@@ -66,6 +82,7 @@ let packageProducts: [Product] = {
     ]
     #if os(macOS)
     products.insert(.executable(name: "Pharos", targets: ["Pharos"]), at: 0)
+    products.insert(.executable(name: "PharosWidget", targets: ["PharosWidget"]), at: 1)
     #endif
     return products
 }()

@@ -158,6 +158,14 @@ pub fn api_router(state: AppState) -> Router {
             "/api/v1/hosts/{hostId}/worktrees",
             get(crate::hosts::list_host_worktrees),
         )
+        .route(
+            "/api/v1/machines/{hostId}/usage",
+            get(crate::hosts::get_machine_usage),
+        )
+        .route(
+            "/api/v1/machines/{hostId}/sessions",
+            get(crate::hosts::list_machine_sessions),
+        )
         // Base64 JSON uploads need headroom over the 2 MiB axum default; the
         // handlers enforce the real decoded limits (10 MiB attachment / 512 KiB
         // avatar) and answer 400, not the extractor's opaque 413.
@@ -460,6 +468,18 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
         "/api/v1/hosts/{hostId}/worktrees",
         serde_json::json!({
             "get": {"operationId": "listHostWorktrees", "responses": {"200": {"description": "GitWorktree[]"}, "400": {"description": "invalidRequest | directoryUnreadable"}, "404": {"description": "hostNotFound"}, "502": {"description": "hostUnreachable"}}}
+        }),
+    );
+    insert(
+        "/api/v1/machines/{hostId}/usage",
+        serde_json::json!({
+            "get": {"operationId": "getMachineUsage", "responses": {"200": {"description": "MachineUsageSnapshot"}, "404": {"description": "hostNotFound"}}}
+        }),
+    );
+    insert(
+        "/api/v1/machines/{hostId}/sessions",
+        serde_json::json!({
+            "get": {"operationId": "listMachineSessions", "responses": {"200": {"description": "MachineSessionsResponse"}, "404": {"description": "hostNotFound"}}}
         }),
     );
     insert(
@@ -928,6 +948,8 @@ mod tests {
             ("/api/v1/hosts/{hostId}/fs", "get"),
             ("/api/v1/hosts/{hostId}/fs/mkdir", "post"),
             ("/api/v1/hosts/{hostId}/worktrees", "get"),
+            ("/api/v1/machines/{hostId}/usage", "get"),
+            ("/api/v1/machines/{hostId}/sessions", "get"),
         ];
         for (path, method) in expected {
             let documented = json["paths"]
@@ -1835,5 +1857,115 @@ mod tests {
             .filter_map(|m| m["memberId"].as_str())
             .collect();
         assert_eq!(member_ids, vec!["human", "codex@mini", "reviewer@air"]);
+    }
+
+    #[tokio::test]
+    async fn machine_sessions_and_usage_endpoints() {
+        use crate::services::{SessionService, ThreadService};
+        use pharos_api::AdapterKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let codex_dir = dir.path().join(".codex/sessions/2026/11");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        // Discovered session matching the live session we will create ("both")
+        std::fs::write(
+            codex_dir.join("rollout-live.jsonl"),
+            concat!(
+                r#"{"session_id":"fake-session-2","cwd":"/tmp/codex-live","title":"Live & Discovered","total_tokens":42000}"#,
+                "\n",
+                r#"{"api_key":"secret-should-never-leak"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        // Discovered-only session
+        std::fs::write(
+            codex_dir.join("rollout-only.jsonl"),
+            r#"{"session_id":"codex-hist-9","cwd":"/tmp/codex-hist","title":"Past Codex Work","total_tokens":8000}"#,
+        )
+        .unwrap();
+
+        let events = EventBus::new(16);
+        let threads: Arc<dyn ThreadService> = Arc::new(FakeThreadService::new(events.clone()));
+        let sessions: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
+        // Create a live codex session on host "local" whose session_id matches "fake-session-2"
+        sessions
+            .create_session(CreateSessionRequest {
+                host_id: Some("local".into()),
+                provider: Some(AdapterKind::Codex),
+                agent_preset: None,
+                permission_preset: None,
+                target: Some(pharos_api::NewSessionTarget::Directory {
+                    path: "/tmp/codex-live".into(),
+                }),
+                workspace_path: "/tmp/codex-live".into(),
+                mode: None,
+                model: None,
+            })
+            .await
+            .unwrap();
+
+        let hosts = Arc::new(crate::hosts::HostRegistry::with_local_host());
+        hosts.set_discovery_root(dir.path());
+        hosts.set_agent_override(
+            "local",
+            vec![
+                pharos_api::AgentPresence {
+                    provider: "codex".into(),
+                    installed: true,
+                    version: None,
+                    logged_in: true,
+                    auth_method: Some("local-credentials".into()),
+                    capabilities: vec![],
+                    probe: "stat:codex".into(),
+                    detail: None,
+                },
+                pharos_api::AgentPresence {
+                    provider: "claude".into(),
+                    installed: true,
+                    version: None,
+                    logged_in: false,
+                    auth_method: None,
+                    capabilities: vec![],
+                    probe: "stat:claude".into(),
+                    detail: None,
+                },
+            ],
+        );
+
+        let app = api_router(AppState::new(threads, sessions, events).with_hosts(hosts));
+
+        let (sess_status, sess_body) = get(&app, "/api/v1/machines/local/sessions").await;
+        assert_eq!(sess_status, StatusCode::OK, "got {sess_body}");
+        assert_eq!(sess_body["machineId"], "local");
+        assert_eq!(sess_body["inventoryStale"], false);
+        let listed = sess_body["sessions"].as_array().unwrap();
+        assert!(listed.iter().any(|s| {
+            s["sessionId"] == "fake-session-2"
+                && s["provenance"] == "both"
+                && s["resumeCommand"] == "codex resume fake-session-2"
+        }));
+        assert!(listed.iter().any(|s| {
+            s["nativeId"] == "codex-hist-9"
+                && s["provenance"] == "discovered"
+                && s["resumeCommand"] == "codex resume codex-hist-9"
+        }));
+
+        let (usage_status, usage_body) = get(&app, "/api/v1/machines/local/usage").await;
+        assert_eq!(usage_status, StatusCode::OK, "got {usage_body}");
+        let raw_usage = serde_json::to_string(&usage_body).unwrap();
+        assert!(!raw_usage.contains("secret-should-never-leak"));
+        let providers = usage_body["providers"].as_array().unwrap();
+        let codex = providers.iter().find(|p| p["id"] == "codex").unwrap();
+        assert_eq!(codex["status"], "connected");
+        assert_eq!(codex["sessionCount"], 2);
+        assert_eq!(codex["tokensUsed"], 50000);
+        assert_eq!(codex["windows"].as_array().unwrap().len(), 2);
+        let claude = providers.iter().find(|p| p["id"] == "claude").unwrap();
+        assert_eq!(claude["status"], "not_logged_in");
+
+        let (missing_status, missing_body) = get(&app, "/api/v1/machines/missing/usage").await;
+        assert_eq!(missing_status, StatusCode::NOT_FOUND);
+        assert_eq!(missing_body["error"]["code"], "hostNotFound");
     }
 }

@@ -55,6 +55,9 @@ struct APISessionSummary: Decodable, Sendable {
     let connectionRoute: String?
     let archived: Bool?
     let archivedAt: String?
+    let provenance: String?
+    let nativeId: String?
+    let resumeCommand: String?
 
     func asClient() -> ClientSessionSummary {
         ClientSessionSummary(
@@ -70,7 +73,146 @@ struct APISessionSummary: Decodable, Sendable {
             inventoryStale: inventoryStale,
             connectionRoute: connectionRoute,
             archived: archived ?? false,
-            archivedAt: archivedAt
+            archivedAt: archivedAt,
+            provenance: provenance,
+            nativeId: nativeId,
+            resumeCommand: resumeCommand
+        )
+    }
+}
+
+struct APIAgentPresence: Decodable, Sendable {
+    let provider: String
+    let installed: Bool
+    let version: String?
+    let loggedIn: Bool
+    let authMethod: String?
+    let capabilities: [String]?
+    let probe: String
+    let detail: String?
+
+    func asClient() -> ClientAgentPresence {
+        ClientAgentPresence(
+            provider: provider,
+            installed: installed,
+            version: version,
+            loggedIn: loggedIn,
+            authMethod: authMethod,
+            capabilities: capabilities ?? [],
+            probe: probe,
+            detail: detail
+        )
+    }
+}
+
+struct APIHostDescriptor: Decodable, Sendable {
+    let hostId: String
+    let displayName: String
+    let hostname: String?
+    let platform: String?
+    let arch: String?
+    let roles: [String]?
+    let reachable: Bool
+    let lastSeenAt: String?
+    let isThisHost: Bool?
+    let agents: [APIAgentPresence]?
+
+    func asClient() -> ClientHostDescriptor {
+        ClientHostDescriptor(
+            hostId: hostId,
+            displayName: displayName,
+            hostname: hostname,
+            platform: platform,
+            arch: arch,
+            roles: roles ?? [],
+            reachable: reachable,
+            lastSeenAt: lastSeenAt,
+            isThisHost: isThisHost ?? false,
+            agents: (agents ?? []).map { $0.asClient() }
+        )
+    }
+}
+
+struct APIHostsResponse: Decodable, Sendable {
+    let hosts: [APIHostDescriptor]
+}
+
+struct APIMachineUsageWindow: Decodable, Sendable {
+    let label: String
+    let group: String?
+    let usedPercent: Double
+    let resetsAt: String?
+
+    func asClient() -> ClientMachineUsageWindow {
+        ClientMachineUsageWindow(
+            label: label,
+            group: group,
+            usedPercent: usedPercent,
+            resetsAt: resetsAt
+        )
+    }
+}
+
+struct APIMachineProviderUsage: Decodable, Sendable {
+    let id: String
+    let name: String
+    let accountLabel: String?
+    let plan: String?
+    let installed: Bool
+    let loggedIn: Bool
+    let status: String
+    let windows: [APIMachineUsageWindow]?
+    let sessionCount: Int?
+    let tokensUsed: UInt64?
+    let error: String?
+
+    func asClient() -> ClientMachineProviderUsage {
+        ClientMachineProviderUsage(
+            id: id,
+            name: name,
+            accountLabel: accountLabel,
+            plan: plan,
+            installed: installed,
+            loggedIn: loggedIn,
+            status: status,
+            windows: (windows ?? []).map { $0.asClient() },
+            sessionCount: sessionCount ?? 0,
+            tokensUsed: tokensUsed,
+            error: error
+        )
+    }
+}
+
+struct APIMachineUsageSnapshot: Decodable, Sendable {
+    let machineId: String
+    let displayName: String
+    let reachable: Bool
+    let updatedAt: String
+    let providers: [APIMachineProviderUsage]?
+
+    func asClient() -> ClientMachineUsageSnapshot {
+        ClientMachineUsageSnapshot(
+            machineId: machineId,
+            displayName: displayName,
+            reachable: reachable,
+            updatedAt: updatedAt,
+            providers: (providers ?? []).map { $0.asClient() }
+        )
+    }
+}
+
+struct APIMachineSessionsResponse: Decodable, Sendable {
+    let machineId: String
+    let inventoryStale: Bool?
+    let staleProviders: [String]?
+    let sessions: [APISessionSummary]
+
+    func asClient() -> ClientMachineSessionsSnapshot {
+        ClientMachineSessionsSnapshot(
+            machineId: machineId,
+            inventoryStale: inventoryStale ?? false,
+            staleProviders: staleProviders ?? [],
+            sessions: sessions.map { $0.asClient() }
         )
     }
 }
