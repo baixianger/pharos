@@ -1,5 +1,5 @@
 ---
-summary: 右栏(dsh 视觉对齐)已合入 main；P7 隐藏 Projects、P12 侧栏图标网格已在 rust/sidebar-p7-p12 上提交待合并；下一步按 P13→P14→P8→P9→P10→P11 推进，UI-5 像素验收可并行。本文是给接手 agent 的完整工作说明。
+summary: 右栏(dsh 视觉对齐)、P7 隐藏 Projects、P12 侧栏图标网格及默认端口 18790 已全部合入 main，并修复了 right-panel 测试依赖与建会话 ingest 竞态、清理了旧 worktree 与 8 个未挂载旧视图；下一步按 P13→P14→P8→P9→P10→P11 推进，UI-5 像素验收可并行。本文是给接手 agent 的完整工作说明。
 ---
 
 # Pharos 下一步工作计划（交接给执行 agent）
@@ -15,11 +15,11 @@ summary: 右栏(dsh 视觉对齐)已合入 main；P7 隐藏 Projects、P12 侧�
 |---|---|
 | 项目 | Pharos：个人 macOS 应用（SwiftUI + WKWebView），一个"项目管理 + 编码 agent 启动器" |
 | 仓库 | `~/personal/pharos`（主 checkout），worktree 在 `~/personal/pharos-wt/<名字>/` |
-| `main` | `55c7c4d`（含本文档），比 `origin/main`（`dece319`）**领先 55 个提交**，**没有推送** |
-| 待合并分支 | `rust/sidebar-p7-p12`，`6aeea02`（在 `2aaa0c0` 之上 +2）：P7 隐藏 Projects（`27f35e1`）+ P12 侧栏图标网格（`6aeea02`） |
+| `main` | 基于 `5492cc4`（含本交接文档刷新共领先 `origin/main` `dece319` 63 个提交），**没有推送** |
+| 待合并分支 | 无（`rust/sidebar-p7-p12` 与 `rust/default-port-18790` 已于 2026-11-14 合入 `main`，`~/personal/pharos-wt` 已清理） |
 | 证据目录 | `~/personal/pharos-evidence/2026-11-13_dsh-right-panel/`（166 MB，报告/需求/截图/日志全在这） |
-| 磁盘 | 47 GB 可用（92% → 76%，今天清掉 34 GB cargo 缓存） |
-| 已完成 | 右栏后端 P0–P2、前端 3a/3b/3c（消息渲染 + 右栏）、P7、P12 |
+| 磁盘 | 已清理 `.build`、`rust/target`、旧 worktree 与孤儿进程 |
+| 已完成 | 右栏后端 P0–P2、前端 3a/3b/3c（消息渲染 + 右栏）、P7、P12、默认端口 18790、review P0 修复与死代码清理 |
 | 下一步 | P13 生命周期 API → P14 行操作 UI → P8 主机清单 → P9 新会话 → P10 会话发现 → P11 Hosts 页签；UI-5 可并行 |
 
 ---
@@ -51,8 +51,8 @@ summary: 右栏(dsh 视觉对齐)已合入 main；P7 隐藏 Projects、P12 侧�
 ## 2. 开工前先验证现状（约 1 分钟）
 
 ```bash
-cd ~/personal/pharos && git log --oneline -1 && git status -s      # 应显示 55c7c4d（或其后继），工作区干净
-git -C ~/personal/pharos-wt/sidebar-p7-p12 log --oneline -2        # 应显示 6aeea02 / 27f35e1
+cd ~/personal/pharos && git log --oneline -3 && git status -s      # 应位于 main 最新提交，工作区干净
+git worktree list                                                  # 仅主仓库 ~/personal/pharos
 du -sh ~/personal/pharos-evidence/2026-11-13_dsh-right-panel       # 应为 166M
 ```
 
@@ -79,10 +79,11 @@ du -sh ~/personal/pharos-evidence/2026-11-13_dsh-right-panel       # 应为 166M
 | 右栏后端 P2 | 同上 | HTTP/WS surface 路由（`pharos-http/src/surface.rs`）+ 各 adapter 摄入 |
 | 前端 3a/3b | `31aea3c`、`f5e8d3f` | React 18 + Vite 流水线（`webui-build/` → `webui/` → `WebCanvas`）、真实 Host 传输、dsh 同款消息渲染（工具卡片、审批/提问卡片、答案回传） |
 | 前端 3c | `f0aaea1`、`2aaa0c0` | 能力门控的右栏（终端/文件/git/产物/计划/用量/成本/模型/MCP/子 agent），真实 Codex 回合的 live E2E |
-| P7 隐藏 Projects | `27f35e1` | 默认关的 `PharosFeatureFlags.projectsUI`；web + Swift 都隐藏页签与入口，后端/路由/数据不动 |
-| P12 侧栏图标网格 | `6aeea02` | 16×16 图标库、1.25 描边、28/24/36 点击区、40 px 行高、24 px 头像、2 px 间距；WKWebView 里实测 DOM 的几何测试 |
+| P7 隐藏 Projects | `4eae375` | 默认关的 `PharosFeatureFlags.projectsUI`；web + Swift 都隐藏页签与入口，后端/路由/数据不动 |
+| P12 侧栏图标网格 | `8a87c85` | 16×16 图标库、1.25 描边、28/24/36 点击区、40 px 行高、24 px 头像、2 px 间距；WKWebView 里实测 DOM 的几何测试 |
+| 18790 默认端口与 P0 修复 | `09e8d8e`、`4bff6e4`、`9d611ef`、`5492cc4` | 默认端口改为 18790；拆出零依赖 `right-panel-plan.js`；修复建会话 `drain_surface_ingest` 竞态；清理 8 个未挂载旧 SwiftUI 视图 |
 
-`main` = 右栏全部工作 + 本文档，`rust/sidebar-p7-p12` = 再加 P7/P12 两个提交（**等合并**）。
+`main` 已包含以上全部提交（`~/personal/pharos-wt` 次级 worktree 已清理）。
 
 ---
 
@@ -222,7 +223,7 @@ UI-5 像素验收脚本化  ←── 可随时并行，不阻塞
 
 ### 顺手要修的小债（谁做谁提交，别拖）
 
-1. **Phase-2 ingest 竞态**：建会话时会打 `surface ingest item rejected … NotFound` 警告（drain 与注册竞态，3c 之前就有，不丢数据但日志脏）。先复现，再修，加一个能挡住它的测试。
+1. ~~**Phase-2 ingest 竞态**~~：已于 `9d611ef` 修复（`drain_surface_ingest` 在 `hub.ingest` 前为已注册会话调用幂等 `open_surface_session`，并附 `drain_surface_ingest_opens_known_session_before_ingesting` 单测）。
 2. **右栏宽度差**：Pharos 480 px vs dsh 648 px，原因是 Pharos 自己的左侧栏；已文档化，别当 bug 修，除非用户改主意。
 
 ---
@@ -242,12 +243,10 @@ UI-5 像素验收脚本化  ←── 可随时并行，不阻塞
 
 ```bash
 # --- Web ---
-cd ~/personal/pharos-wt/<phase>
+cd ~/personal/pharos
 ./Scripts/sync-webcanvas.sh                     # webui/ → Sources/.../WebCanvas，必须 byte-identical
 diff -r webui Sources/Pharos/Resources/WebCanvas   # 必须为空
-cd webui-build && npm ci --no-audit --no-fund   # 仅 node 测试需要（right-panel.test.mjs 要 react）；跑完删掉
-cd .. && node --test Tests/WebCanvas/*.test.mjs  # 期望 151+ 全绿
-rm -rf webui-build/node_modules
+node --test Tests/WebCanvas/*.test.mjs            # 期望 151+ 全绿（零外部依赖，无需 node_modules）
 
 # --- Swift ---
 swift build
@@ -269,9 +268,9 @@ cd rust
 ## 9. 已知的坑（省你一天）
 
 - **`webui/` 是唯一真源**，`Sources/Pharos/Resources/WebCanvas/` 是同步出来的，**永远不要直接改 WebCanvas**；测试读的是 WebCanvas 副本，所以改完先 `sync-webcanvas.sh` 再跑测试。
-- `right-panel.test.mjs` 从 `webui-build/src` 里 import react，没有 `node_modules` 就报 `ERR_MODULE_NOT_FOUND`；`npm ci` 一下即可（约 114 MB，跑完删）。
+- `right-panel.test.mjs` 从 `right-panel-plan.js`（零依赖）导入纯函数，**无需** `webui-build/node_modules` 即可跑通 `node --test`。
 - 非交互 shell 里 `cargo` 不在 PATH，用 `~/.cargo/bin/cargo`。
-- `swift test` 的 WK 测试曾经因为 `pageURL` 拿不到资源全红（`XCTUnwrap` nil）；`27f35e1` 已修（`Bundle.module` 要带 `WebCanvas` 子目录）。别退回旧写法。
+- `swift test` 的 WK 测试曾经因为 `pageURL` 拿不到资源全红（`XCTUnwrap` nil）；`4eae375` 已合入 `main`（`Bundle.module` 要带 `WebCanvas` 子目录）。别退回旧写法。
 - 侧栏几何有测试钉住（28/24/36、40 px 行、2 px 间距）。改 CSS 前先看 `Tests/PharosTests/WorkspaceWebViewPortTests.swift` 的 `testSidebarIconGridGeometry`。
 - 不要碰端口 `3080`（用户的 dsh Host）、`8787`、`18791`；Pharos 用 `18790`，隔离 dsh 用 3093/3094/3198 这类。
 - 千万别 `git push` / `merge` / `rebase` / `amend`；`main` 已经领先远端 54 个提交，推不推是用户的决定。
@@ -279,10 +278,9 @@ cd rust
 
 ---
 
-## 10. 需要人拍板的两件事（agent 不要自己决定）
+## 10. 需要人拍板的事（agent 不要自己决定）
 
-1. **要不要把 `main`（领先 55 个提交）和 `rust/sidebar-p7-p12`（再 2 个）推到 GitHub？** 目前只在本地。
-2. **`main` 与 `rust/sidebar-p7-p12` 何时合并？** 建议 P13 开工前先合，避免分支越拉越远。
+1. **要不要把 `main`（基于 `5492cc4`，含本交接提交共领先 `origin/main` 63 个提交）推到 GitHub？** 目前只在本地（`rust/sidebar-p7-p12` 与 `rust/default-port-18790` 已合入 `main`）。
 
 ---
 
