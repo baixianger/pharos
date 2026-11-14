@@ -8,12 +8,11 @@ public struct PharosMainShellView: View {
     @State private var selectedTab: NavigationTab = .sessions
     @State private var selectedSessionId: String?
     @State private var selectedThreadId: String?
-    @State private var selectedProjectId: String?
+    @State private var selectedMachineId: String?
 
     @State private var sessions: [ClientSessionSummary] = []
     @State private var inventoryIssues: [ClientSessionInventoryIssue] = []
     @State private var threads: [ClientThreadSummary] = []
-    @State private var projects: [ClientProjectSummary] = []
     @State private var session: SessionConversationViewModel?
     @State private var thread: ThreadConversationViewModel?
     @State private var rosterMembers: [String: ClientMemberDetail] = [:]
@@ -31,20 +30,9 @@ public struct PharosMainShellView: View {
     @State private var threadBindingInFlight = false
 
     public let clientService: PharosClientService
-    var onAddProject: () -> Void = {}
 
     public init(clientService: PharosClientService = HttpPharosClientService()) {
         self.clientService = clientService
-    }
-
-    init(onAddProject: @escaping () -> Void) {
-        self.init()
-        self.onAddProject = onAddProject
-    }
-
-    init(clientService: PharosClientService, onAddProject: @escaping () -> Void) {
-        self.init(clientService: clientService)
-        self.onAddProject = onAddProject
     }
 
     public var body: some View {
@@ -61,6 +49,9 @@ public struct PharosMainShellView: View {
                     canBindThreadSession = await clientService.supportsThreadSessionBinding()
                     inventoryIssues = await clientService.fetchSessionInventoryIssues()
                     if selectedSessionId == nil { selectedSessionId = sessions.first?.id }
+                    if selectedMachineId == nil || !(selectedMachineId.map(machineIDs.contains) ?? false) {
+                        selectedMachineId = machineIDs.first
+                    }
                     try? await Task.sleep(for: .seconds(10))
                 }
             }
@@ -74,16 +65,6 @@ public struct PharosMainShellView: View {
                     try? await Task.sleep(for: .seconds(5))
                 }
             }
-            .task {
-                while !Task.isCancelled {
-                    do {
-                        projects = try await clientService.fetchProjects()
-                        backgroundError = nil
-                    } catch { backgroundError = await backgroundErrorText(error) }
-                    if selectedProjectId == nil { selectedProjectId = projects.first?.id }
-                    try? await Task.sleep(for: .seconds(5))
-                }
-            }
             .task { await loadHumanIdentity() }
             .task(id: selectedSessionId) { await loadSession() }
             .task(id: selectedThreadId) { await loadThread() }
@@ -92,11 +73,15 @@ public struct PharosMainShellView: View {
 
     private var tabID: String { selectedTab.rawValue.lowercased() }
 
+    private var machineIDs: [String] {
+        Set(sessions.map(\.machineId)).sorted()
+    }
+
     private var selection: String? {
         switch selectedTab {
         case .sessions: selectedSessionId
         case .threads: selectedThreadId
-        case .projects: selectedProjectId
+        case .machines: selectedMachineId
         }
     }
 
@@ -135,10 +120,13 @@ public struct PharosMainShellView: View {
                 result.members = members
                 return result
             }
-        case .projects:
-            return projects.map { row(id: $0.id, title: $0.name,
-                                      subtitle: $0.relatedSessionIds.map { "\($0.count) discovered sessions" } ?? "Loading sessions…",
-                                      seed: $0.id, legacyID: $0.projectPath.isEmpty ? nil : $0.projectPath) }
+        case .machines:
+            return machineIDs.map { machineId in
+                let count = sessions.filter { $0.machineId == machineId }.count
+                return row(id: machineId, title: machineId,
+                           subtitle: "\(count) \(count == 1 ? "session" : "sessions")",
+                           seed: machineId)
+            }
         }
     }
 
@@ -170,8 +158,8 @@ public struct PharosMainShellView: View {
     }
 
     private var details: WorkspaceWebState.Details? {
-        if selectedTab == .projects, let project = projects.first(where: { $0.id == selectedProjectId }) {
-            return .init(workspace: project.projectPath.hasPrefix("/") ? project.projectPath : "")
+        if selectedTab == .machines, let selectedMachineId {
+            return .init(host: selectedMachineId, workspace: selectedMachineId)
         }
         guard selectedTab == .sessions, let activeSession else { return nil }
         let configuration = session?.sessionId == activeSession.id ? session?.configuration : nil
@@ -183,8 +171,7 @@ public struct PharosMainShellView: View {
         let row = rows.first { $0.id == selection }
         let sessionViewModel = selectedTab == .sessions && session?.sessionId == selection ? session : nil
         let activeThread = selectedTab == .threads && thread?.threadId == selection ? thread : nil
-        let selectedProject = selectedTab == .projects ? projects.first(where: { $0.id == selection }) : nil
-        let projectSessionIDs = Set(selectedProject?.relatedSessionIds ?? [])
+        let machineSessions = selectedTab == .machines ? sessions.filter { $0.machineId == selection } : []
         let configuration = sessionViewModel?.configuration
         let activity = switch (sessionViewModel?.activeApproval != nil, sessionViewModel?.isTurnInProgress == true) {
         case (true, _): "waiting"
@@ -211,11 +198,8 @@ public struct PharosMainShellView: View {
             supportsTextAttachments: configuration?.capabilities.attachments == true,
             configurationInFlight: sessionViewModel?.configurationInFlight ?? false,
             inventoryIssues: inventoryIssues, commandResult: sessionViewModel?.commandResult, submissionResults: submissionResults,
-            projectSessions: sessions.filter { projectSessionIDs.contains($0.id) }.map(WorkspaceWebState.ProjectSession.init),
-            projectInventoryLoaded: selectedProject?.relatedSessionIds != nil,
-            projectHosts: selectedProject?.trackedDevices ?? [],
-            projectCheckoutUnavailableHosts: selectedProject?.checkoutUnavailableHosts ?? [],
-            showsProjectsTab: PharosFeatureFlags.projectsUI,
+            projectSessions: machineSessions.map(WorkspaceWebState.ProjectSession.init),
+            projectInventoryLoaded: true,
             canBindThreadSession: selectedTab == .threads && canBindThreadSession,
             threadBindingInFlight: threadBindingInFlight,
             // Every Session is a valid PUT target for a Thread binding.
@@ -255,13 +239,7 @@ public struct PharosMainShellView: View {
     private func handleAction(_ action: String, _ payload: [String: Any]) {
         switch action {
         case "settings": openSettings()
-        case "addProject":
-            // R4.1: the entry points are hidden while the Projects UI is off;
-            // the action stays wired so turning the flag back on needs no code.
-            if PharosFeatureFlags.projectsUI { onAddProject() }
         case "selectTab":
-            // `enabledCases` excludes the flag-hidden Projects tab, so a stale
-            // click or a restored tab can never open a hidden surface.
             if let tab = NavigationTab.enabledCases.first(where: { $0.rawValue.lowercased() == payload["tab"] as? String }) {
                 selectedTab = tab
                 actionError = nil
@@ -272,7 +250,7 @@ public struct PharosMainShellView: View {
             switch selectedTab {
             case .sessions: selectedSessionId = id
             case .threads: selectedThreadId = id
-            case .projects: selectedProjectId = id
+            case .machines: selectedMachineId = id
             }
             actionError = nil
         case "resolveApproval":
@@ -283,8 +261,8 @@ public struct PharosMainShellView: View {
             let answers = payload["answers"] as? [String: [String]]
             Task { await session.resolveApproval(decision: .init(choice: choice, answers: answers)) }
         case "openProjectSession":
-            guard selectedTab == .projects, let project = projects.first(where: { $0.id == selectedProjectId }),
-                  let id = payload["sessionId"] as? String, project.relatedSessionIds?.contains(id) == true,
+            guard selectedTab == .machines,
+                  let id = payload["sessionId"] as? String,
                   sessions.contains(where: { $0.id == id }) else { return }
             selectedSessionId = id
             selectedTab = .sessions

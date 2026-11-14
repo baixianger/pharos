@@ -1,56 +1,23 @@
 import SwiftUI
 import PharosClientKit
 
-/// Guards the launch-count increment so it fires once per PROCESS, not once per
-/// `ContentView` lifetime. SwiftUI can recreate `ContentView` (window reopen,
-/// state restoration) within the same app launch; a per-`@State` flag would
-/// re-fire and inflate the count, making the star prompt appear too early.
-/// Only touched from the main actor (`onAppear`), so the unchecked access is safe.
-private nonisolated(unsafe) var launchCountedThisProcess = false
-
-enum ContentRouteState {
-    /// Child room views load asynchronously. Once their parent route is nil,
-    /// a late child write is stale and must not reopen Chat Rooms.
-    static func applyingRoomWrite(current: String?, next: String) -> String? {
-        current == nil ? nil : next
-    }
-}
-
-enum WorkspaceSurface: Equatable {
-    case dashboard
-    case sessions
-}
-
-/// The unified content view for Pharos, presenting the 3-pane client shell.
-/// Phase E: always uses the Rust HTTP/WS API via PharosClientKit.
 struct ContentView: View {
-    @Environment(ProjectStore.self) private var store
-    @State private var snapSettingsTab: Int?
     @State private var clientService: (any PharosClientService)?
 
     var body: some View {
-        @Bindable var store = store
         Group {
-            if let t = snapSettingsTab {
-                SettingsView(initialTab: t)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let clientService {
-                PharosMainShellView(clientService: clientService, onAddProject: store.requestAdd)
+            if let service = clientService {
+                PharosMainShellView(clientService: service)
             } else {
                 ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .sheet(isPresented: $store.addRequested) { AddProjectSheet() }
+        .frame(minWidth: 920, minHeight: 600)
         .task {
             if clientService == nil {
                 clientService = PharosClientBackend.makeHTTPClient()
             }
-            await SnapshotMode.run(
-                store: store,
-                select: { _ in },
-                openRoom: { _ in },
-                showSettings: { snapSettingsTab = $0 }
-            )
         }
     }
 }

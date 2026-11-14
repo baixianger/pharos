@@ -2,7 +2,7 @@
 (() => {
   const bridge = window.webkit?.messageHandlers?.pharosBridge;
   let state;
-  let collections = { sessions: [], threads: [], projects: [] };
+  let collections = { sessions: [], threads: [], machines: [] };
   let generation = 0;
   let socketGeneration = 0;
   let reconnectTimer = null;
@@ -59,8 +59,9 @@
     return { shape: avatars.shapes[hash % avatars.shapes.length], color: colors[(hash >>> 8) % colors.length] };
   }
   function row(item, tab) {
-    const id = tab === 'sessions' ? item.sessionId : tab === 'threads' ? item.threadId : (item.projectId || item.projectPath);
-    return { id, title: item.title || item.name || id, subtitle: tab === 'sessions' ? item.agentType : '', identity: { ...identity }, members: [] };
+    const id = tab === 'sessions' ? item.sessionId : tab === 'threads' ? item.threadId : item.machineId;
+    const subtitle = tab === 'sessions' ? item.agentType : tab === 'machines' ? `${item.sessionCount} ${item.sessionCount === 1 ? 'session' : 'sessions'}` : '';
+    return { id, title: item.title || item.name || id, subtitle, identity: { ...identity }, members: [] };
   }
   function turn(t) {
     return { ...t, steps: (t.assistantText || []).length ? [{ stepId: `${t.turnId}-step1`, stepNumber: 1, status: 'completed', blocks: t.assistantText.map((text, i) => ({ blockId: `${t.turnId}-${i}`, kind: { type: 'assistantText', text } })) }] : [] };
@@ -270,9 +271,17 @@
     const current = ++generation;
     const previousSelection = state.selection;
     const tab = state.tab;
-    const [sessions, threads, projects] = await Promise.all(['sessions', 'threads', 'projects'].map(x => request(`/api/v1/${x}`)));
+    const [sessions, threads] = await Promise.all(['sessions', 'threads'].map(x => request(`/api/v1/${x}`)));
     if (current !== generation) return;
-    collections = { sessions, threads, projects };
+    const machineMap = new Map();
+    for (const s of sessions) {
+      const m = s.machineId || 'local';
+      machineMap.set(m, (machineMap.get(m) || 0) + 1);
+    }
+    const machines = [...machineMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([machineId, sessionCount]) => ({
+      machineId, title: machineId, sessionCount
+    }));
+    collections = { sessions, threads, machines };
     const rows = collections[tab].map(x => row(x, tab));
     let selection = state.selection;
     if (!rows.some(x => x.id === selection)) selection = rows[0]?.id ?? null;
@@ -332,8 +341,8 @@
       threadBindings: tab === 'threads' ? bindings : [],
       threadBindingCandidates: candidates,
       canBindThreadSession: tab === 'threads',
-      projectHosts: selected?.trackedDevices || [], projectInventoryLoaded: !!selected?.relatedSessionIds,
-      projectSessions: sessions.filter(s => selected?.relatedSessionIds?.includes(s.sessionId)) });
+      projectInventoryLoaded: true,
+      projectSessions: tab === 'machines' && selection ? sessions.filter(s => (s.machineId || 'local') === selection) : [] });
     syncApproval();
     syncQuestion();
     if (state.selection !== previousSelection) { await loadInteractions(); await loadAnswered(); await loadAnsweredQuestions(); }

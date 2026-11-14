@@ -249,13 +249,23 @@ test('webui and packaged WebCanvas assets stay byte-identical (asset_sync)', asy
   }
 });
 
-test('Projects tab is hidden until the shell enables it', () => {
+test('Navigation tabs render Sessions, Threads, and Machines with no addProject buttons', () => {
   const harness = boot();
-  const tab = harness.root.querySelector('[data-tab="projects"]');
-  // The markup still ships the Projects tab; the flag alone decides whether it shows.
-  assert.match(html, /data-tab="projects"/);
-  harness.update(state());
-  assert.equal(tab.hidden, true, 'hidden while the flag is off');
-  harness.update(state({ showsProjectsTab: true }));
-  assert.equal(tab.hidden, false, 'visible when the shell enables it');
+  assert.match(html, /data-tab="sessions"/);
+  assert.match(html, /data-tab="threads"/);
+  assert.match(html, /data-tab="machines"/);
+  assert.doesNotMatch(html, /data-tab="projects"/);
+  assert.doesNotMatch(html, /data-action="addProject"/);
+
+  harness.update(state({
+    tab: 'machines',
+    selection: 'mac-mini',
+    detail: { workspace: 'mac-mini' },
+    projectInventoryLoaded: true,
+    projectSessions: [{ sessionId: 's1', title: 'Repo session', agentType: 'codex', machineId: 'mac-mini', status: 'idle' }]
+  }));
+  assert.equal(harness.root.querySelector('#project-stream').hidden, false);
+  assert.equal(harness.root.querySelector('#session-stream').hidden, true);
+  assert.equal(harness.root.querySelector('#thread-stream').hidden, true);
+  assert.equal(harness.root.querySelector('#empty-stream').hidden, true);
 });

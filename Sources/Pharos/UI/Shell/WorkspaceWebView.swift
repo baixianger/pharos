@@ -99,12 +99,6 @@ struct WorkspaceWebState: Encodable, Equatable {
     var submissionResults: [String: SubmissionResult] = [:]
     var projectSessions: [ProjectSession] = []
     var projectInventoryLoaded = false
-    var projectHosts: [String] = []
-    var projectCheckoutUnavailableHosts: [String] = []
-    /// R4.1: the Projects UI sits behind the default-off `projectsUI` flag. When
-    /// false the page hides the Projects tab and its add-project entry points;
-    /// the project routes and stored data stay untouched.
-    var showsProjectsTab = false
     var canBindThreadSession = false
     var threadBindingInFlight = false
     var threadBindingCandidates: [ProjectSession] = []

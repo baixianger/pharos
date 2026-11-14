@@ -22,7 +22,7 @@ struct AboutView: View {
                 .font(.system(size: 22, weight: .bold))
                 .padding(.top, 14)
 
-            Text("Your vibe coding project manager")
+            Text("Remote agent workbench")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.top, 5)

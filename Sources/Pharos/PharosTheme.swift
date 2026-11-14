@@ -1,5 +1,22 @@
 import SwiftUI
 
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 /// Pharos visual theme, derived from the DeepSeek Harness Web design tokens
 /// (dsh-core/packages/client/ui-theme/src/styles/design-platform.css).
 ///

@@ -1,67 +1,47 @@
 import SwiftUI
 import AppKit
 
-/// Phase E: GUI-only Swift client. Mesh/Runtime CLI lives in the Rust `pharos` binary.
 @main
 struct PharosApp: App {
-    @NSApplicationDelegateAdaptor(PharosApplicationDelegate.self)
-    private var applicationDelegate
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @AppStorage("pharos.appearance", store: PharosPrefs.shared)
+    private var appearance: AppearanceMode = .system
     @Environment(\.openWindow) private var openWindow
-    @State private var store = ProjectStore()
-    private let updaterController = UpdaterController()
-
-    init() {
-        if ProcessInfo.processInfo.environment["PHAROS_SNAPSHOT"]?.isEmpty == false {
-            NSApplication.shared.setActivationPolicy(.accessory)
-        }
-    }
 
     var body: some Scene {
-        WindowGroup("Pharos") {
+        WindowGroup("Pharos", id: "main") {
             ContentView()
-                .environment(store)
-                .tint(PharosTheme.accent)
-                .preferredColorScheme(store.appearance.colorScheme)
+                .preferredColorScheme(appearance.colorScheme)
         }
-        .defaultSize(width: 1180, height: 760)
         .windowStyle(.hiddenTitleBar)
-        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 1120, height: 740)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("About Pharos") { openWindow(id: "about") }
-            }
-            CommandGroup(after: .appInfo) {
-                CheckForUpdatesView(updater: updaterController.updater)
-            }
-            CommandGroup(after: .newItem) {
-                Button("Add Project…") { store.requestAdd() }
-                    .keyboardShortcut("n", modifiers: [.command])
-                Button("Command Palette…") { store.requestPalette() }
-                    .keyboardShortcut("k", modifiers: [.command])
+                Button("About Pharos") {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "about")
+                }
             }
         }
 
         Window("About Pharos", id: "about") {
             AboutView()
+                .preferredColorScheme(appearance.colorScheme)
         }
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
 
         Settings {
             SettingsView()
-                .environment(store)
+                .preferredColorScheme(appearance.colorScheme)
         }
-
-        MenuBarExtra {
-            MenuBarView(store: store)
-        } label: {
-            Image(nsImage: LighthouseIcon.menuBar)
-        }
-        .menuBarExtraStyle(.menu)
     }
 }
 
-final class PharosApplicationDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
     }
 }

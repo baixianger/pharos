@@ -1,5 +1,5 @@
 ---
-summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): strip Projects/MenuBarExtra/Swift dead code, adopt MIT blob-avatar Rainbow Friends avatars & crowded blob app icon, unify top-level Sessions/Threads/Machines tabs, add Magpie-style cross-machine session discovery, Rust-native per-machine platform usage stats, human-by-default group/1:1 Threads, and an embedded WidgetKit extension absorbed from AdLibitum.
+summary: Pharos Pure Remote Agent Workbench Goal (G1-G5): G1 DONE (stripped 35 legacy/project/menubar Swift files & switched top-level nav to Sessions/Threads/Machines); next G2 adopts MIT blob-avatar directly (no Rainbow/random friends branding) with Thread stack hover sweep + narrow-rail WeChat 2x2 square + crowded blob icon, then G3-G5.
 ---
 
 # Pharos Pure Remote Agent Workbench Goal (`G1`–`G5`)
@@ -14,10 +14,11 @@ Pharos is a **pure remote agent workbench**: it connects directly to agent sessi
 
 Agreed structural decisions:
 1. **Top-level Navigation (`Sessions` | `Threads` | `Machines`)**: Permanently remove `Projects` project management and remove the `MenuBarExtra` menu bar utility.
-2. **Avatar & App Icon (`blob-avatar@2.2.0` MIT + Rainbow Friends)**:
+2. **Avatar & App Icon (`blob-avatar@2.2.0` MIT)**:
    - Remove extracted Grok Bot 0.78.5 avatar assets (`webui/grok-avatar.js`, `webui/grok-avatar-mount.js`, `webui/grok-mockup.css`, `Sources/Pharos/UI/Avatar/*`).
-   - Adopt the MIT open-source **`blob-avatar@2.2.0`** (`https://github.com/c0le0ni/blob-avatar`, Copyright (c) 2026 Michel Coleoni) with randomized/deterministic **Rainbow Friends** color assignment and status-driven expressions/animations.
-   - Replace `assets/icon-source.png` / `Icon.icns` with a crowded multi-blob "Rainbow Friends squeezed together" app icon.
+   - Retire "Rainbow Friends / random friends" branding and adopt the MIT open-source **`blob-avatar@2.2.0`** (`https://github.com/c0le0ni/blob-avatar`, Copyright (c) 2026 Michel Coleoni) directly with randomized/deterministic blob colors and status-driven expressions/animations.
+   - In `Threads`, each session/member maps to one `blob-avatar`: expanded sidebar rows stack all member blobs and smoothly spread horizontally on pointer sweep (`pointermove`) so hidden/overlapped members reveal dynamically; narrow/compact sidebar rails render a WeChat-style 2×2 square (`1..4` blobs, or first 3 blobs + `…` when >4).
+   - Replace `assets/icon-source.png` / `Icon.icns` with a crowded multi-blob squeezed-together app icon.
 3. **Sessions**: Direct connection to live and discovered sessions across different agents and different machines, plus archive/restore/delete lifecycle and machine → agent → directory/worktree creation flow.
 4. **Threads**: Support both 1-on-1 and multi-agent group chats; the human user (`human`) is automatically included as a default member of every thread.
 5. **Machines + Usage + Desktop Widget**:
@@ -38,7 +39,7 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
 
 ## 3. Execution Batches & Acceptance Gates
 
-### Batch G1 — Remove Project Management (`Projects`), Menu Bar Utility, and Legacy Swift Dead Code
+### Batch G1 — Remove Project Management (`Projects`), Menu Bar Utility, and Legacy Swift Dead Code (`DONE`)
 
 **Objective**: Strip all unmounted/legacy SwiftUI views, project management (`Projects`), and `MenuBarExtra` code across Swift, Web UI, and Rust APIs so top-level navigation becomes `Sessions` | `Threads` | `Machines`.
 
@@ -65,29 +66,33 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
 
 ---
 
-### Batch G2 — `blob-avatar@2.2.0` (MIT) Avatar & Expression System + Random Rainbow Palette + App Icon
+### Batch G2 — `blob-avatar@2.2.0` (MIT) Avatar & Expression System + Thread Blob Stack + App Icon
 
-**Objective**: Replace all Grok Bot extracted avatar code with MIT `blob-avatar@2.2.0` + Rainbow Friends color palette, and replace the app icon with the crowded Rainbow Friends design.
+**Objective**: Replace all Grok Bot extracted avatar code with MIT `blob-avatar@2.2.0` directly (retiring "Rainbow Friends / random friends" naming in favor of direct blob avatars with deterministic/random colors and live expressions), upgrade Thread member blob stacking & narrow-rail WeChat-style square grouping, and replace the app icon with the crowded multi-blob design.
 
 **Scope & Paths**:
 - **Web Avatar Engine**:
   - Add `"blob-avatar": "2.2.0"` (`MIT`, `https://github.com/c0le0ni/blob-avatar`) to `webui-build/package.json`.
   - Build a Pharos avatar adapter module in `webui-build/src/` exposed to `webui/workspace.js` (`window.pharosAvatars` / `<blob-avatar>` custom element or bundled helper) supporting:
-    - Random/deterministic **Rainbow Friends** color assignment per agent/session/human seed (purple `#8B5CF6`, green `#10C971`, yellow `#FFAF38`, pink `#FF5EB1`, blue `#2A92FE`, cyan `#1CC3B0`, orange `#FF671C`, red `#FF3E51`, contrast-safe in light & dark themes).
-    - Deterministic/selectable shapes across `blob-avatar`'s 21 shapes (`circle`, `capsule`, `triangle`, `pebble`, `squircle`, `ghost`, `cat`, `bear`, `bunny`, `cloud`, `heart`, etc.).
+    - Direct `blob-avatar` rendering with deterministic/random blob color assignment per session/agent/human seed across a bright multi-color palette (`#8B5CF6`, `#10C971`, `#FFAF38`, `#FF5EB1`, `#2A92FE`, `#1CC3B0`, `#FF671C`, `#FF3E51`, contrast-safe in light & dark themes).
+    - Deterministic/selectable shapes across `blob-avatar`'s shapes (`circle`, `capsule`, `triangle`, `pebble`, `squircle`, `ghost`, `cat`, `bear`, `bunny`, `cloud`, `heart`, etc.).
     - Live expression & animation mapping from Pharos status (`idle` → `neutral`/`attentive` + `idle`, `working` → `focused`/`curious` + `thinking`/`loading`, `needs_human` → `surprised`/`pleading` + `alert`/`question`, `stopped` → `sleepy`/`tired` + `paused`) with pointer `gaze` and click `reaction` (honoring `prefers-reduced-motion`).
+- **Threads Member Blob Stacking & Narrow-Rail WeChat Grid**:
+  - In `Threads`, each session/member corresponds to one `blob-avatar`.
+  - **Expanded sidebar row**: Render **all** thread members' blob avatars squeezed/stacked together in `.thread-member-stack` ("相亲相爱一家人" overlap) so the user immediately sees the whole family in the sidebar row; moving the pointer across `.thread-member-stack` horizontally (`pointermove`) smoothly spreads/pans the stacked blobs to reveal and inspect every hidden or overlapped member (plus keep hover overflow fallback).
+  - **Narrow / compact sidebar rail (`.gb-compact` / narrow breakpoint)**: Enclose the thread's blobs inside a WeChat-style rounded square tile (`.thread-member-grid`): up to 4 members display inside the 2×2 square (`1..4`), and when there are more than 4 members, display the first 3 blobs plus `…` (three dots) in the 4th slot.
 - **Delete Extracted Grok Bot Assets & Old Native Avatar Views**:
   - Remove `webui/grok-avatar.js`, `webui/grok-avatar-mount.js`, `webui/grok-mockup.css` (after migrating any generic layout rules into `webui/workspace.css` without Grok Bot attribution/naming).
   - Remove `Sources/Pharos/UI/Avatar/AvatarParameters.swift`, `PharosAvatarShape.swift`, `PharosAvatarView.swift`, and update/replace `Tests/PharosTests/AvatarTests.swift` and `Sources/Pharos/Resources/Avatars/` if superseded.
   - Update `THIRD_PARTY_NOTICES.md` and `webui/THIRD_PARTY_NOTICES.md`: remove Grok Bot avatar entries and add MIT attribution for `blob-avatar@2.2.0` (`Copyright (c) 2026 Michel Coleoni`).
 - **App Icon**:
-  - Author the new crowded "Rainbow Friends squeezed together" vector/raster artwork at `assets/icon-source.svg` & `assets/icon-source.png` (matching the squircle group composition from the user's reference), run `./Scripts/make_icns.sh` to verify `Icon.icns` generation across macOS icon sizes, then delete build output `Icon.icns` before commit.
+  - Author the crowded multi-blob squeezed-together vector/raster artwork at `assets/icon-source.svg` & `assets/icon-source.png` (matching the squircle group composition from the user's reference), run `./Scripts/make_icns.sh` to verify `Icon.icns` generation across macOS icon sizes, then delete build output `Icon.icns` before commit.
 
 **Acceptance Gate**:
 - `webui-build` bundles cleanly via Vite into `webui/`, `./Scripts/sync-webcanvas.sh && diff -r webui Sources/Pharos/Resources/WebCanvas` is empty.
-- `node --test Tests/WebCanvas/*.test.mjs` and `swift test` pass (including WKWebView DOM verification of `<blob-avatar>` SVG rendering and random Rainbow palette assignment).
+- `node --test Tests/WebCanvas/*.test.mjs` and `swift test` pass (including WKWebView DOM verification of `<blob-avatar>` SVG rendering, random/deterministic blob colors, Thread member stack horizontal hover spread, and narrow-rail 2×2 square `<=4` vs `>4` `…` tiling).
 - Zero remaining references to `grok-avatar`, `grokAvatar`, or `Grok Bot avatar` in active code or `THIRD_PARTY_NOTICES.md`.
-- `./Scripts/make_icns.sh assets/icon-source.png` succeeds cleanly and visually matches the crowded Rainbow Friends squircle icon.
+- `./Scripts/make_icns.sh assets/icon-source.png` succeeds cleanly and visually matches the crowded multi-blob squircle icon.
 
 ---
 
@@ -123,7 +128,8 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5`**:
   - Support creating and filtering 1-on-1 threads (`[human, agent@machine]`) and group threads (`[human, agentA@mini, agentB@air, ...]`).
   - Ensure `@mention` targeting, broadcast/multi-agent replies, and delivery receipts (`queued`, `delivered`, `consumed`, `replied`, `unknown`) preserve accurate machine/agent attribution.
 - **Web & Swift Thread UI**:
-  - Group & 1-on-1 thread creation/composer UI showing all participants (human + agents with their Rainbow Friends `blob-avatar` identities and host tags).
+  - Group & 1-on-1 thread creation/composer UI showing all participants (human + agents with their `blob-avatar` identities and host tags).
+  - Each session/member inside a Thread maps to one `blob-avatar`; expanded sidebar rows stack all member blobs and spread horizontally on pointer sweep (`pointermove`), while narrow/compact sidebar rails group up to 4 blobs in a WeChat-style 2×2 rounded square (3 blobs + `…` when >4).
   - Update `Sources/PharosClientKit/` and `webui/workspace.js` as needed.
 
 **Acceptance Gate**:

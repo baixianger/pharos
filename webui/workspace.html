@@ -45,7 +45,6 @@
         <div class="gb-window-drag"></div>
         <button type="button" class="gb-icon" aria-label="Collapse sidebar" data-action="compact"><svg><use href="#sidebar"/></svg></button>
         <button type="button" class="gb-icon gb-search" aria-label="Search conversations" data-action="search"><svg><use href="#search"/></svg></button>
-        <button type="button" class="gb-icon gb-new" aria-label="Add project" data-action="addProject"><svg><use href="#plus"/></svg></button>
       </div>
       <button type="button" class="gb-mainbot" data-action="main-bot">
         <span class="gb-avatar" id="main-avatar"></span><span>Main Bot</span>
@@ -53,14 +52,13 @@
       <div class="gb-tabs pharos-nav" aria-label="Workspace views">
         <button type="button" data-tab="sessions" aria-selected="true">Sessions</button>
         <button type="button" data-tab="threads" aria-selected="false">Threads</button>
-        <button type="button" data-tab="projects" aria-selected="false">Projects</button>
+        <button type="button" data-tab="machines" aria-selected="false">Machines</button>
       </div>
       <input type="search" id="roster-search" aria-label="Search conversations" placeholder="Search…" hidden>
       <div id="session-inventory-issues" role="status" hidden></div>
       <div class="gb-bot-list" aria-label="Conversations"></div>
       <div class="gb-rail-actions">
         <button type="button" class="gb-icon" aria-label="Toggle sidebar" data-action="compact"><svg><use href="#sidebar"/></svg></button>
-        <button type="button" class="gb-icon" aria-label="Add project" data-action="addProject"><svg><use href="#plus"/></svg></button>
         <button type="button" class="gb-icon" aria-label="Workspace views" aria-expanded="false" data-action="rail-nav"><svg><use href="#views"/></svg></button>
       </div>
       <div class="gb-user">
@@ -92,7 +90,7 @@
         </div>
       </div>
       <div class="gb-transcript" id="empty-stream"><div class="gb-timestamp"></div></div>
-      <div class="gb-transcript gb-project-stream" id="project-stream" aria-label="Project sessions" hidden></div>
+      <div class="gb-transcript gb-project-stream" id="project-stream" aria-label="Machine sessions" hidden></div>
       <div id="permission-confirm" class="gb-permission-confirm" role="dialog" aria-modal="true" aria-labelledby="permission-confirm-title" hidden>
         <div class="gb-permission-confirm-card">
           <strong id="permission-confirm-title">Change permissions</strong>

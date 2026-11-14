@@ -230,15 +230,7 @@
   function renderProject() {
     const content = $("#project-stream");
     content.replaceChildren();
-    content.append(el("div", "gb-settings-label", "Sessions from known checkouts"));
-    if (state.projectCheckoutUnavailableHosts?.length) {
-      const warning = el("div", "gb-muted gb-small", "Checkout mapping unavailable: " + state.projectCheckoutUnavailableHosts.join(", ") + ". Sessions on these hosts may be missing.");
-      warning.setAttribute("role", "status"); content.append(warning);
-    }
-    if (!(state.projectHosts?.length)) {
-      content.append(el("div", "gb-muted gb-small", "No checkout paths available"));
-      return;
-    }
+    content.append(el("div", "gb-settings-label", "Sessions on this machine"));
     if (!state.projectInventoryLoaded) {
       content.append(el("div", "gb-muted gb-small", "Loading session inventory…"));
       return;
@@ -252,7 +244,7 @@
       button.append(el("span", "", session.title), el("span", "gb-muted gb-small", session.agentType.toUpperCase() + " · " + session.machineId + (session.connectionRoute ? " · " + session.connectionRoute.toUpperCase() : "") + " · " + (session.inventoryStale ? "inventory unavailable · last known" : session.status.replaceAll("_", " "))));
       list.append(button);
     }
-    content.append(list.childElementCount ? list : el("div", "gb-muted gb-small", "No matches in the current inventory"));
+    content.append(list.childElementCount ? list : el("div", "gb-muted gb-small", "No sessions discovered on this machine"));
   }
 
   function renderThread(reset) {
@@ -692,12 +684,6 @@
     }
     renderAttachments();
     root.dataset.theme = state.theme;
-    // R4.1: the Projects surface is behind the default-off `projectsUI` flag the
-    // shell publishes as `showsProjectsTab`. Hiding the tab and its entry points
-    // is presentation only — the project routes and stored data stay untouched.
-    const projectsTab = $('[data-tab="projects"]');
-    if (projectsTab) projectsTab.hidden = !state.showsProjectsTab;
-    for (const button of $$('[data-action="addProject"]')) button.hidden = !state.showsProjectsTab;
     if (reset || changed("rows") || changed("theme")) renderSidebar();
     if (reset || changed("sessionConfiguration") || changed("configurationInFlight")) renderSessionConfiguration();
     if (reset || changed("inventoryIssues")) {
@@ -717,13 +703,13 @@
     if (!state.selection && !app.classList.contains("gb-no-details")) openDetails(false);
     $("#thread-stream").hidden = state.tab !== "threads" || !state.selection;
     $("#session-stream").hidden = state.tab !== "sessions";
-    $("#project-stream").hidden = state.tab !== "projects" || !state.selection;
+    $("#project-stream").hidden = state.tab !== "machines" || !state.selection;
     $("#dsh-composer-dock").hidden = state.tab !== "sessions"
       || !(state.goal || state.todos?.length);
-    $("#empty-stream").hidden = state.tab === "sessions" || ((state.tab === "threads" || state.tab === "projects") && !!state.selection);
-    $("#empty-stream .gb-timestamp").textContent = state.tab === "projects" && state.detail
+    $("#empty-stream").hidden = state.tab === "sessions" || ((state.tab === "threads" || state.tab === "machines") && !!state.selection);
+    $("#empty-stream .gb-timestamp").textContent = state.tab === "machines" && state.detail
       ? state.detail.workspace : "Choose a conversation";
-    input.disabled = !state.selection || state.tab === "projects" || state.canSend === false;
+    input.disabled = !state.selection || state.tab === "machines" || state.canSend === false;
     composer.querySelector("[data-action=composer-menu]").disabled = input.disabled;
     const sessionPane = state.tab === "sessions";
     const chat = $(".gb-chat");
@@ -739,7 +725,7 @@
     if (jump && !sessionPane) jump.hidden = true;
     if (!sessionPane) window.pharosAPI?.setQueue?.([]);
     if (input.disabled) {
-      input.placeholder = state.selection && state.tab !== "projects" ? "Loading conversation…" : "No conversation selected";
+      input.placeholder = state.selection && state.tab !== "machines" ? "Loading conversation…" : "No conversation selected";
     } else if (isSteering) {
       input.placeholder = "Steer " + state.title + "…";
     } else if (sessionPane) {
@@ -753,7 +739,7 @@
     error.hidden = state.tab === "sessions" || !state.error;
     error.querySelector("span").textContent = state.error ?? "";
     if (state.tab === "threads" && (reset || changed("messages") || changed("theme"))) renderThread(reset);
-    if (state.tab === "projects" && (reset || changed("projectHosts") || changed("projectCheckoutUnavailableHosts") || changed("projectSessions") || changed("projectInventoryLoaded"))) renderProject();
+    if (state.tab === "machines" && (reset || changed("projectSessions") || changed("projectInventoryLoaded") || changed("selection"))) renderProject();
     if (state.tab === "sessions") {
       const renderer = window.pharosAPI;
       if (changed("theme")) renderer.setTheme(state.theme === "dark");
@@ -794,7 +780,7 @@
       return;
     }
     const { action, tab, select, detail, mention, shape, color } = button.dataset;
-    if (tab && (tab !== "projects" || state.showsProjectsTab)) command("selectTab", { tab });
+    if (tab) command("selectTab", { tab });
     if (select) command("selectRow", { id: select, tab: state.tab });
     if (detail) {
       detailTab = detail;
@@ -863,9 +849,6 @@
       case "stop":
       case "revive":
       case "dismissError": command(action, { id: state.selection, tab: state.tab }); break;
-      case "addProject":
-        if (state.showsProjectsTab) command(action);
-        break;
       case "settings": command(action); break;
     }
   });
