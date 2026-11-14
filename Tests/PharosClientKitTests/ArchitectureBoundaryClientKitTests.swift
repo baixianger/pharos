@@ -83,9 +83,9 @@ final class ArchitectureBoundaryClientKitTests: XCTestCase {
         ]
         let paths = [
             "Sources/Pharos/UI/Shell/PharosClientBackend.swift",
-            "Sources/Pharos/UI/Canvas/PharosWebCanvasView.swift",
+            "Sources/Pharos/UI/Shell/WorkspaceWebView.swift",
             "Sources/Pharos/UI/Shell/PharosMainShellView.swift",
-            "Sources/Pharos/UI/Canvas/ConversationCanvasView.swift",
+            "Sources/Pharos/UI/Shell/WorkspaceStateMapping.swift",
             "Sources/Pharos/UI/Canvas/SessionConversationViewModel.swift",
             "Sources/Pharos/UI/Canvas/ThreadConversationViewModel.swift",
             "Sources/Pharos/ContentView.swift",
