@@ -19,7 +19,7 @@ import {
   sectionsContract,
   shownSections,
   shownTabNames,
-} from '../../webui-build/src/pharos-host/pharos-right-panel.js';
+} from '../../webui-build/src/pharos-host/right-panel-plan.js';
 import { rightPanelTabs, visibleSections } from '../../webui-build/src/pharos-host/map-surface.js';
 
 const fixture = name =>
