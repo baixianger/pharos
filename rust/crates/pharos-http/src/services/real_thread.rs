@@ -130,6 +130,9 @@ impl ThreadService for RealThreadService {
         thread_id: &str,
         request: ReplyThreadMessageRequest,
     ) -> Result<ReplyThreadMessageResponse, PharosApiError> {
+        if request.as_member == "superagent" {
+            let _ = self.join_member(thread_id, "superagent");
+        }
         let response = self
             .store
             .reply_message(thread_id, request)
@@ -262,6 +265,12 @@ fn member_identity(member_id: &str) -> (String, String, Option<&'static str>) {
             grokbot::MEMBER_ID.to_string(),
             grokbot::DISPLAY_NICK.to_string(),
             Some(grokbot::AGENT_KIND),
+        )
+    } else if member_id == "superagent" {
+        (
+            "superagent".to_string(),
+            "SuperAgent".to_string(),
+            Some("agent"),
         )
     } else {
         (member_id.to_string(), member_id.to_string(), None)

@@ -24,7 +24,8 @@ use crate::events::{
     emit_session_updated, emit_turn_completed, emit_turn_started,
 };
 use crate::lifecycle_store::{
-    IdempotencyMatch, LifecycleStore, SessionMetadataRecord, rfc3339_now,
+    IdempotencyMatch, LifecycleStore, SessionMetadataRecord, ThreadKanbanCardPatch,
+    ThreadKanbanCardRecord, rfc3339_now,
 };
 
 /// Three-way archive filter for `list_sessions_filtered`.
@@ -610,6 +611,177 @@ impl AdapterSessionService {
             .map_err(|_| SessionError::new("adapter lock"))?;
         Ok(adapter.take_surface_ingest())
     }
+
+    pub fn record_provider_hook(
+        &self,
+        session_id: &str,
+        provider: Option<&str>,
+        status: SessionActivityStatus,
+        note: Option<&str>,
+    ) -> Result<SessionSummary, SessionError> {
+        let clean_note = note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let now = rfc3339_now();
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            if let Some(rec) = sessions.get_mut(session_id) {
+                rec.summary.status = status;
+                rec.summary.updated_at = now;
+                if let Some(text) = clean_note {
+                    rec.summary.latest_message_preview = Some(text);
+                }
+                let summary = rec.summary.clone();
+                drop(sessions);
+                emit_session_updated(self.events.as_ref(), summary.clone());
+                return Ok(summary);
+            }
+        }
+
+        let summary = if let Some(meta) = self.lifecycle.get_session_metadata(session_id)? {
+            let agent_type = provider
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| meta.agent_type.clone());
+            SessionSummary {
+                session_id: session_id.to_owned(),
+                machine_id: if meta.host_id.trim().is_empty() {
+                    self.machine_id.clone()
+                } else {
+                    meta.host_id
+                },
+                agent_type: agent_type.clone(),
+                workspace_path: meta.workspace_path,
+                title: if meta.title.trim().is_empty() {
+                    format!("{agent_type} session")
+                } else {
+                    meta.title
+                },
+                status,
+                latest_message_preview: clean_note,
+                updated_at: now,
+                avatar_seed: session_id.to_owned(),
+                archived: false,
+                archived_at: None,
+                inventory_stale: None,
+                connection_route: Some("local".into()),
+                provenance: None,
+                native_id: meta.native_id,
+                resume_command: None,
+            }
+        } else {
+            let discovered = self
+                .lifecycle
+                .list_discovered_sessions(None)?
+                .into_iter()
+                .find(|rec| {
+                    rec.native_id == session_id
+                        || format!(
+                            "discovered:{}:{}:{}",
+                            rec.agent, rec.machine_id, rec.native_id
+                        ) == session_id
+                })
+                .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?;
+            let agent_type = provider
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| discovered.agent.clone());
+            SessionSummary {
+                session_id: session_id.to_owned(),
+                machine_id: discovered.machine_id,
+                agent_type: agent_type.clone(),
+                workspace_path: discovered.cwd,
+                title: if discovered.title.trim().is_empty() {
+                    format!("{agent_type} session")
+                } else {
+                    discovered.title
+                },
+                status,
+                latest_message_preview: clean_note,
+                updated_at: now,
+                avatar_seed: session_id.to_owned(),
+                archived: false,
+                archived_at: None,
+                inventory_stale: None,
+                connection_route: Some("local".into()),
+                provenance: None,
+                native_id: Some(discovered.native_id),
+                resume_command: None,
+            }
+        };
+
+        let vendor_thread_id = summary
+            .native_id
+            .clone()
+            .unwrap_or_else(|| session_id.to_owned());
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            sessions.insert(
+                session_id.to_owned(),
+                SessionRecord {
+                    summary: summary.clone(),
+                    vendor_thread_id,
+                    adapter_session_id: String::new(),
+                    turns: Vec::new(),
+                },
+            );
+        }
+        emit_session_updated(self.events.as_ref(), summary.clone());
+        Ok(summary)
+    }
+
+    pub fn list_thread_kanban_cards(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<ThreadKanbanCardRecord>, SessionError> {
+        self.lifecycle.list_thread_kanban_cards(thread_id)
+    }
+
+    pub fn create_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        title: &str,
+        status: Option<&str>,
+        assignee_member_id: Option<&str>,
+        session_id: Option<&str>,
+        blocker_reason: Option<&str>,
+    ) -> Result<ThreadKanbanCardRecord, SessionError> {
+        self.lifecycle.create_thread_kanban_card(
+            thread_id,
+            title,
+            status,
+            assignee_member_id,
+            session_id,
+            blocker_reason,
+        )
+    }
+
+    pub fn update_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+        patch: ThreadKanbanCardPatch,
+    ) -> Result<Option<ThreadKanbanCardRecord>, SessionError> {
+        self.lifecycle
+            .update_thread_kanban_card(thread_id, card_id, patch)
+    }
+
+    pub fn delete_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+    ) -> Result<bool, SessionError> {
+        self.lifecycle.delete_thread_kanban_card(thread_id, card_id)
+    }
 }
 
 fn normalize_agent_label(raw: &str) -> &str {
@@ -797,7 +969,10 @@ impl SessionService for AdapterSessionService {
                 .map_err(|_| SessionError::new("sessions lock"))?;
             match guard.get(session_id) {
                 None => true,
-                Some(rec) => rec.summary.status == SessionActivityStatus::Stopped,
+                Some(rec) => {
+                    rec.summary.status == SessionActivityStatus::Stopped
+                        || rec.adapter_session_id.is_empty()
+                }
             }
         };
         if needs_wake && self.supports_resume() {

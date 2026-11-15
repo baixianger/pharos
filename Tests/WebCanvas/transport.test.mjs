@@ -939,3 +939,109 @@ test('web transport syncs session queue reorder/delete and worktree git commit/p
   await settle();
   assert.ok(calls.some(c => c.path === '/api/v1/sessions/s/worktree' && c.method === 'DELETE'));
 });
+
+test('web transport refreshes machine hardware metrics via ?refresh=1 without background polling', async () => {
+  const data = webData({
+    '/api/v1/hosts': {
+      hosts: [{ hostId: 'local', displayName: 'This Mac', reachable: true, isThisHost: true }]
+    },
+    '/api/v1/machines/local/sessions': { machineId: 'local', inventoryStale: false, staleProviders: [], sessions: [] },
+    '/api/v1/machines/local/usage': {
+      machineId: 'local',
+      displayName: 'This Mac',
+      reachable: true,
+      providers: [],
+      systemMetrics: { cpuPercent: 10, gpuPercent: null, memoryPercent: 40, diskPercent: 55, sampledAt: '2026-11-15T00:00:00Z' }
+    },
+    '/api/v1/machines/local/usage?refresh=1': {
+      machineId: 'local',
+      displayName: 'This Mac',
+      reachable: true,
+      providers: [],
+      systemMetrics: { cpuPercent: 25, gpuPercent: 18, memoryPercent: 45, diskPercent: 55, sampledAt: '2026-11-15T00:05:00Z' }
+    }
+  });
+
+  const { window, calls, snapshots } = boot({ data });
+  window.pharosTransport.start();
+  await settle();
+  await window.pharosTransport.dispatch('selectTab', { tab: 'machines' });
+  await settle();
+
+  assert.equal(snapshots.at(-1).machineUsage.systemMetrics.cpuPercent, 10);
+  assert.equal(calls.some(c => c.path === '/api/v1/machines/local/usage?refresh=1'), false);
+
+  await window.pharosTransport.dispatch('refreshMachineUsage', { id: 'local' });
+  await settle();
+
+  assert.ok(calls.some(c => c.path === '/api/v1/machines/local/usage?refresh=1' && c.method === 'GET'));
+  assert.equal(snapshots.at(-1).machineUsageRefreshing, false);
+  assert.equal(snapshots.at(-1).machineUsage.systemMetrics.cpuPercent, 25);
+  assert.equal(snapshots.at(-1).machineUsage.systemMetrics.gpuPercent, 18);
+});
+
+test('web transport drives thread Kanban CRUD, SuperAgent dispatch, and join prompt generation', async () => {
+  const cards = [
+    { cardId: 'c1', threadId: 't1', title: 'Initial task', status: 'backlog', position: 0 }
+  ];
+  const data = webData({
+    '/api/v1/threads': [{ threadId: 't1', title: 'Squad', memberIds: ['human', 'codex@mini'] }],
+    '/api/v1/threads/t1/messages': [],
+    '/api/v1/threads/t1/members': { members: [{ memberId: 'human', nick: 'Human' }, { memberId: 'codex@mini', nick: 'codex@mini' }] },
+    '/api/v1/threads/t1/bindings': { bindings: [{ threadId: 't1', member: 'codex@mini', sessionId: 's' }] }
+  });
+  const respond = call => {
+    if (call.path === '/api/v1/threads/t1/kanban' && call.method === 'GET') {
+      return ok({ threadId: 't1', cards: [...cards] });
+    }
+    if (call.path === '/api/v1/threads/t1/kanban' && call.method === 'POST') {
+      const body = jsonBody(call);
+      const created = { cardId: 'c2', threadId: 't1', title: body.title, status: body.status || 'backlog', position: 1 };
+      cards.push(created);
+      return ok(created);
+    }
+    if (call.path === '/api/v1/threads/t1/kanban/c1' && call.method === 'PATCH') {
+      cards[0] = { ...cards[0], ...jsonBody(call) };
+      return ok(cards[0]);
+    }
+    if (call.path === '/api/v1/threads/t1/kanban/c2' && call.method === 'DELETE') {
+      const idx = cards.findIndex(c => c.cardId === 'c2');
+      if (idx >= 0) cards.splice(idx, 1);
+      return ok({ threadId: 't1', cards: [...cards] });
+    }
+    if (call.path === '/api/v1/threads/t1/superagent/dispatch' && call.method === 'POST') {
+      return ok({ threadId: 't1', objective: jsonBody(call).objective, maxRounds: jsonBody(call).maxRounds, roundsExecuted: 1, summaryMessageId: 'msg-sa', cards: [...cards] });
+    }
+  };
+
+  const { window, calls, snapshots } = boot({ data, respond });
+  window.pharosTransport.start();
+  await settle();
+  await window.pharosTransport.dispatch('selectTab', { tab: 'threads' });
+  await settle();
+
+  assert.equal(snapshots.at(-1).threadKanbanCards.length, 1);
+
+  await window.pharosTransport.dispatch('createKanbanCard', { id: 't1', title: 'Add smoke test' });
+  await settle();
+  assert.equal(snapshots.at(-1).threadKanbanCards.length, 2);
+
+  await window.pharosTransport.dispatch('updateKanbanCard', { id: 't1', cardId: 'c1', status: 'in_progress' });
+  await settle();
+  assert.equal(snapshots.at(-1).threadKanbanCards[0].status, 'in_progress');
+
+  await window.pharosTransport.dispatch('deleteKanbanCard', { id: 't1', cardId: 'c2' });
+  await settle();
+  assert.equal(snapshots.at(-1).threadKanbanCards.length, 1);
+
+  await window.pharosTransport.dispatch('dispatchSuperAgent', { id: 't1', objective: 'Ship release', maxRounds: 8 });
+  await settle();
+  const saCall = calls.find(c => c.path === '/api/v1/threads/t1/superagent/dispatch');
+  assert.equal(jsonBody(saCall).maxRounds, 5);
+  assert.equal(snapshots.at(-1).threadSuperAgentInFlight, false);
+
+  await window.pharosTransport.dispatch('copyThreadJoinPrompt', { id: 't1' });
+  await settle();
+  assert.match(snapshots.at(-1).threadJoinPrompt, /\/api\/v1\/threads\/t1\/kanban/);
+  assert.match(snapshots.at(-1).threadJoinPrompt, /\/hooks/);
+});

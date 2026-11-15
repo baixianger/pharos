@@ -36,6 +36,9 @@
   let permissionPresetSelect = null;
   let newThreadTitleInput = null;
   let gitCommitMessage = "";
+  let superAgentObjective = "";
+  let superAgentMaxRounds = 2;
+  let kanbanCardTitle = "";
 
   function refreshThreadBindingButton() {
     const button = $('[data-action=bindThreadSession]');
@@ -397,6 +400,44 @@
       content.append(el("div", "gb-machine-stale-banner", "Some session stores could not be read (" + providers + ") · showing last known inventory."));
     }
 
+    const hwHeader = el("div", "gb-machine-hw-header");
+    hwHeader.append(el("div", "gb-settings-label", "Hardware"));
+    const refreshHwBtn = el("button", "gb-button", state.machineUsageRefreshing ? "Refreshing…" : "Refresh");
+    refreshHwBtn.type = "button";
+    refreshHwBtn.dataset.action = "refreshMachineUsage";
+    refreshHwBtn.disabled = !!state.machineUsageRefreshing;
+    hwHeader.append(refreshHwBtn);
+    content.append(hwHeader);
+
+    const metrics = state.machineUsage?.systemMetrics ?? null;
+    const hwGrid = el("div", "gb-machine-hw-grid");
+    const hwItems = [
+      { label: "CPU", pct: metrics?.cpuPercent, detail: null },
+      { label: "GPU", pct: metrics?.gpuPercent, detail: null },
+      {
+        label: "Memory",
+        pct: metrics?.memoryPercent,
+        detail: formatHwBytes(metrics?.memoryUsedBytes, metrics?.memoryTotalBytes)
+      },
+      {
+        label: "Disk",
+        pct: metrics?.diskPercent,
+        detail: formatHwBytes(metrics?.diskUsedBytes, metrics?.diskTotalBytes)
+      }
+    ];
+    for (const item of hwItems) {
+      const card = el("div", "gb-machine-hw-card");
+      card.dataset.metric = item.label.toLowerCase();
+      card.append(el("span", "gb-machine-hw-label", item.label));
+      const pctText = typeof item.pct === "number" && Number.isFinite(item.pct)
+        ? Math.round(item.pct) + "%"
+        : "Unavailable";
+      card.append(el("span", "gb-machine-hw-value", pctText));
+      if (item.detail) card.append(el("span", "gb-machine-hw-detail", item.detail));
+      hwGrid.append(card);
+    }
+    content.append(hwGrid);
+
     const providers = Array.isArray(state.machineUsage?.providers) ? state.machineUsage.providers : [];
     if (providers.length) {
       content.append(el("div", "gb-settings-label", "Platform usage"));
@@ -510,10 +551,65 @@
     content.append(list.childElementCount ? list : el("div", "gb-muted gb-small", "No sessions discovered on this machine"));
   }
 
+  function formatHwBytes(used, total) {
+    if (typeof used !== "number" || typeof total !== "number" || total <= 0) return null;
+    const gb = 1024 * 1024 * 1024;
+    return (used / gb).toFixed(1) + " / " + (total / gb).toFixed(1) + " GB";
+  }
+
+  const KANBAN_COLUMNS = [
+    { key: "backlog", label: "Backlog" },
+    { key: "in_progress", label: "In Progress" },
+    { key: "blocked", label: "Blocked" },
+    { key: "review", label: "Review" },
+    { key: "done", label: "Done" }
+  ];
+
   function renderThread(reset) {
     const pinned = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 70;
     detachChildren(transcript);
     transcript.replaceChildren();
+    const kanbanCards = Array.isArray(state.threadKanbanCards) ? state.threadKanbanCards : [];
+    if (kanbanCards.length) {
+      const strip = el("div", "gb-kanban-strip");
+      for (const col of KANBAN_COLUMNS) {
+        const cards = kanbanCards.filter(card => card.status === col.key);
+        if (!cards.length) continue;
+        const colEl = el("div", "gb-kanban-col");
+        colEl.dataset.column = col.key;
+        colEl.append(el("div", "gb-kanban-col-title", col.label));
+        for (const card of cards) {
+          const cardEl = el("div", "gb-kanban-card");
+          cardEl.dataset.cardId = card.cardId;
+          cardEl.dataset.status = card.status;
+          cardEl.append(el("div", "gb-kanban-card-title", card.title));
+          if (card.assigneeMemberId) cardEl.append(el("span", "gb-kanban-owner", card.assigneeMemberId));
+          if (card.status === "blocked" && card.blockerReason) {
+            cardEl.append(el("div", "gb-kanban-blocker", card.blockerReason));
+          }
+          const controls = el("div", "gb-kanban-card-controls");
+          const select = el("select", "gb-select");
+          select.dataset.action = "kanbanCardStatus";
+          select.dataset.cardId = card.cardId;
+          for (const opt of KANBAN_COLUMNS) {
+            const option = el("option", "", opt.label);
+            option.value = opt.key;
+            option.selected = opt.key === card.status;
+            select.append(option);
+          }
+          const del = el("button", "gb-kanban-del", "×");
+          del.type = "button";
+          del.dataset.action = "deleteKanbanCard";
+          del.dataset.cardId = card.cardId;
+          del.setAttribute("aria-label", "Delete card");
+          controls.append(select, del);
+          cardEl.append(controls);
+          colEl.append(cardEl);
+        }
+        strip.append(colEl);
+      }
+      if (strip.children.length) transcript.append(strip);
+    }
     let previousDate;
     for (const message of state.messages) {
       const date = new Date(message.timestamp);
@@ -654,6 +750,55 @@
           group.append(select, name, add); content.append(group);
           refreshThreadBindingButton();
         }
+      }
+      if (state.selection) {
+        content.append(el("div", "gb-settings-label", "SuperAgent"));
+        const saGroup = el("div", "gb-settings-group");
+        const objInput = el("input", "gb-input");
+        objInput.type = "text";
+        objInput.placeholder = "SuperAgent objective…";
+        objInput.dataset.action = "superAgentObjective";
+        objInput.value = superAgentObjective;
+        const roundsSelect = el("select", "gb-select");
+        roundsSelect.dataset.action = "superAgentRounds";
+        for (const r of [1, 2, 3, 4, 5]) {
+          const opt = el("option", "", `${r} round${r > 1 ? "s" : ""}`);
+          opt.value = String(r);
+          opt.selected = r === superAgentMaxRounds;
+          roundsSelect.append(opt);
+        }
+        const dispatchBtn = el("button", "gb-button", state.threadSuperAgentInFlight ? "Dispatching…" : "Dispatch");
+        dispatchBtn.type = "button";
+        dispatchBtn.dataset.action = "dispatchSuperAgent";
+        dispatchBtn.disabled = !!state.threadSuperAgentInFlight || !superAgentObjective.trim();
+        saGroup.append(objInput, roundsSelect, dispatchBtn);
+        content.append(saGroup);
+
+        content.append(el("div", "gb-settings-label", "Kanban"));
+        const kbGroup = el("div", "gb-settings-group");
+        const kbInput = el("input", "gb-input");
+        kbInput.type = "text";
+        kbInput.placeholder = "New Kanban card…";
+        kbInput.dataset.action = "kanbanCardTitle";
+        kbInput.value = kanbanCardTitle;
+        const addCardBtn = el("button", "gb-button", "Add Card");
+        addCardBtn.type = "button";
+        addCardBtn.dataset.action = "createKanbanCard";
+        addCardBtn.disabled = !kanbanCardTitle.trim();
+        kbGroup.append(kbInput, addCardBtn);
+        content.append(kbGroup);
+
+        content.append(el("div", "gb-settings-label", "Join"));
+        const joinGroup = el("div", "gb-settings-group");
+        const copyBtn = el("button", "gb-button", "Copy Join Prompt");
+        copyBtn.type = "button";
+        copyBtn.dataset.action = "copyThreadJoinPrompt";
+        joinGroup.append(copyBtn);
+        if (state.threadJoinPrompt) {
+          const preview = el("code", "gb-join-prompt", state.threadJoinPrompt);
+          joinGroup.append(preview);
+        }
+        content.append(joinGroup);
       }
       return;
     }
@@ -1314,8 +1459,8 @@
     const error = $("#conversation-error");
     error.hidden = state.tab === "sessions" || !state.error;
     error.querySelector("span").textContent = state.error ?? "";
-    if (state.tab === "threads" && (reset || changed("messages") || changed("theme"))) renderThread(reset);
-    if (state.tab === "machines" && (reset || changed("projectSessions") || changed("projectInventoryLoaded") || changed("machineUsage") || changed("machineInventoryStale") || changed("machineSessionFilter") || changed("machineResumeHint") || changed("selection"))) renderProject();
+    if (state.tab === "threads" && (reset || changed("messages") || changed("threadKanbanCards") || changed("theme"))) renderThread(reset);
+    if (state.tab === "machines" && (reset || changed("projectSessions") || changed("projectInventoryLoaded") || changed("machineUsage") || changed("machineUsageRefreshing") || changed("machineInventoryStale") || changed("machineSessionFilter") || changed("machineResumeHint") || changed("selection"))) renderProject();
     if (state.tab === "sessions") {
       const renderer = window.pharosAPI;
       if (changed("theme")) renderer.setTheme(state.theme === "dark");
@@ -1348,7 +1493,7 @@
       if (becameIdle || approvalCleared) queueMicrotask(() => flushQueue(state.selection));
     }
     applyIdentity();
-    if (!app.classList.contains("gb-no-details") && (reset || changed("detail") || changed("turns") || changed("tools") || changed("messages") || changed("members") || changed("attachments") || changed("capabilities") || changed("sessionGitStatus") || changed("sessionGitResult") || changed("canBindThreadSession") || changed("threadBindingInFlight") || changed("threadBindingCandidates"))) renderDetails();
+    if (!app.classList.contains("gb-no-details") && (reset || changed("detail") || changed("turns") || changed("tools") || changed("messages") || changed("members") || changed("attachments") || changed("capabilities") || changed("sessionGitStatus") || changed("sessionGitResult") || changed("canBindThreadSession") || changed("threadBindingInFlight") || changed("threadBindingCandidates") || changed("threadKanbanCards") || changed("threadSuperAgentInFlight") || changed("threadJoinPrompt"))) renderDetails();
     if (!$(".gb-avatar-editor").hidden && (changed("identity") || changed("theme"))) {
       renderEditor();
       if (changed("identity")) avatarMounts.get($(".gb-profile .gb-avatar"))?.mount.spin();
@@ -1527,6 +1672,25 @@
       case "pushSessionGit":
       case "createSessionPr":
       case "deleteSessionWorktree": command(action, { id: state.selection }); break;
+      case "refreshMachineUsage": command("refreshMachineUsage", { id: state.selection }); break;
+      case "dispatchSuperAgent":
+        if (superAgentObjective.trim()) {
+          command("dispatchSuperAgent", { id: state.selection, objective: superAgentObjective.trim(), maxRounds: superAgentMaxRounds });
+          superAgentObjective = "";
+        }
+        break;
+      case "createKanbanCard":
+        if (kanbanCardTitle.trim()) {
+          command("createKanbanCard", { id: state.selection, title: kanbanCardTitle.trim() });
+          kanbanCardTitle = "";
+        }
+        break;
+      case "deleteKanbanCard":
+        command("deleteKanbanCard", { id: state.selection, cardId: button.dataset.cardId });
+        break;
+      case "copyThreadJoinPrompt":
+        command("copyThreadJoinPrompt", { id: state.selection });
+        break;
       case "settings": command(action); break;
     }
   });
@@ -1551,6 +1715,11 @@
     }
     const control = event.target;
     const action = control.dataset.action;
+    if (action === "superAgentRounds") { superAgentMaxRounds = Number(control.value) || 2; return; }
+    if (action === "kanbanCardStatus") {
+      command("updateKanbanCard", { id: state.selection, cardId: control.dataset.cardId, status: control.value });
+      return;
+    }
     if (action === "model" || action === "mode") command(action, {
       id: state.selection, tab: state.tab, value: action === "model" ? control.value : (control.checked ? "yolo" : "safe")
     });
@@ -1561,6 +1730,16 @@
       gitCommitMessage = event.target.value;
       const commitBtn = $("[data-action=commitSessionGit]");
       if (commitBtn) commitBtn.disabled = !state?.sessionGitStatus?.dirty || !gitCommitMessage.trim();
+    }
+    if (event.target.dataset.action === "superAgentObjective") {
+      superAgentObjective = event.target.value;
+      const dispatchBtn = $("[data-action=dispatchSuperAgent]");
+      if (dispatchBtn) dispatchBtn.disabled = !!state?.threadSuperAgentInFlight || !superAgentObjective.trim();
+    }
+    if (event.target.dataset.action === "kanbanCardTitle") {
+      kanbanCardTitle = event.target.value;
+      const addCardBtn = $("[data-action=createKanbanCard]");
+      if (addCardBtn) addCardBtn.disabled = !kanbanCardTitle.trim();
     }
   });
   search.addEventListener("input", renderSidebar);

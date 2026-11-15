@@ -448,6 +448,9 @@
     if (current !== generation) return;
     const selected = visibleItems.find(x => row(x, tab).id === selection);
     const bound = new Set(members.map(member => member.sessionId).filter(Boolean));
+    const threadKanbanCards = selection && tab === 'threads'
+      ? ((await request(`/api/v1/threads/${enc(selection)}/kanban`).catch(() => null))?.cards ?? [])
+      : [];
     const candidates = tab === 'threads' ? sessions.filter(item => !bound.has(item.sessionId)) : [];
     const availableThreadSessions = sessions.map(item => ({
       sessionId: item.sessionId,
@@ -479,6 +482,8 @@
       sessionGitResult: tab === 'sessions' && state.selection === previousSelection ? state.sessionGitResult : null,
       members: tab === 'threads' ? members : [],
       threadBindings: tab === 'threads' ? bindings : [],
+      threadKanbanCards,
+      threadJoinPrompt: tab === 'threads' && state.selection === previousSelection ? (state.threadJoinPrompt ?? null) : null,
       threadBindingCandidates: candidates,
       availableThreadSessions,
       canBindThreadSession: tab === 'threads',
@@ -1020,6 +1025,76 @@
       await refresh();
     }
   }
+  async function refreshMachineUsage(payload = {}) {
+    const id = payload.id || state.selection;
+    if (!id) return;
+    state.machineUsageRefreshing = true;
+    publish();
+    try {
+      const fresh = await request(`/api/v1/machines/${enc(id)}/usage?refresh=1`);
+      if (state.tab === 'machines' && state.selection === id) state.machineUsage = fresh;
+    } finally {
+      state.machineUsageRefreshing = false;
+      publish();
+    }
+  }
+  async function handleKanbanAndThreadAction(action, payload = {}) {
+    const id = payload.id || state.selection;
+    if (!id) return;
+    if (action === 'createKanbanCard') {
+      const title = String(payload.title ?? '').trim();
+      if (!title) return;
+      await request(`/api/v1/threads/${enc(id)}/kanban`, {
+        title,
+        ...(payload.status ? { status: payload.status } : {}),
+        ...(payload.assigneeMemberId ? { assigneeMemberId: payload.assigneeMemberId } : {}),
+        ...(payload.blockerReason ? { blockerReason: payload.blockerReason } : {})
+      }, 'POST');
+      await refresh();
+    } else if (action === 'updateKanbanCard') {
+      if (!payload.cardId) return;
+      const body = {};
+      if (payload.title !== undefined) body.title = payload.title;
+      if (payload.status !== undefined) body.status = payload.status;
+      if (payload.assigneeMemberId !== undefined) body.assigneeMemberId = payload.assigneeMemberId;
+      if (payload.sessionId !== undefined) body.sessionId = payload.sessionId;
+      if (payload.blockerReason !== undefined) body.blockerReason = payload.blockerReason;
+      if (payload.position !== undefined) body.position = payload.position;
+      await request(`/api/v1/threads/${enc(id)}/kanban/${enc(payload.cardId)}`, body, 'PATCH');
+      await refresh();
+    } else if (action === 'deleteKanbanCard') {
+      if (!payload.cardId) return;
+      await request(`/api/v1/threads/${enc(id)}/kanban/${enc(payload.cardId)}`, undefined, 'DELETE');
+      await refresh();
+    } else if (action === 'dispatchSuperAgent') {
+      const objective = String(payload.objective ?? '').trim();
+      if (!objective) return;
+      state.threadSuperAgentInFlight = true;
+      publish();
+      try {
+        const rounds = Math.min(5, Math.max(1, Number(payload.maxRounds) || 2));
+        await request(`/api/v1/threads/${enc(id)}/superagent/dispatch`, {
+          objective,
+          maxRounds: rounds,
+          ...(Array.isArray(payload.tasks) && payload.tasks.length ? { tasks: payload.tasks } : {})
+        }, 'POST');
+        await refresh();
+      } finally {
+        state.threadSuperAgentInFlight = false;
+        publish();
+      }
+    } else if (action === 'copyThreadJoinPrompt') {
+      const origin = typeof location !== 'undefined' && location.origin && location.origin !== 'null'
+        ? location.origin
+        : 'http://127.0.0.1:18790';
+      const prompt = `Join Pharos thread "${id}" at ${origin}: read GET /api/v1/threads/${enc(id)}/messages and board GET /api/v1/threads/${enc(id)}/kanban; reply via POST /api/v1/threads/${enc(id)}/reply; report session lifecycle via POST /api/v1/sessions/<SESSION_ID>/hooks.`;
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(prompt).catch(() => {});
+      }
+      state.threadJoinPrompt = prompt;
+      publish();
+    }
+  }
   async function dispatch(action, payload = {}) {
     if (bridge) { bridge.postMessage({ action, payload }); return; }
     try {
@@ -1085,6 +1160,8 @@
       else if (action === 'stop' || action === 'revive') await lifecycle(action, payload);
       else if (action === 'enqueueSessionPrompt' || action === 'updateSessionQueueItem' || action === 'deleteSessionQueueItem') await handleQueueAction(action, payload);
       else if (action === 'commitSessionGit' || action === 'pushSessionGit' || action === 'createSessionPr' || action === 'deleteSessionWorktree') await handleGitAction(action, payload);
+      else if (action === 'refreshMachineUsage') await refreshMachineUsage(payload);
+      else if (action === 'createKanbanCard' || action === 'updateKanbanCard' || action === 'deleteKanbanCard' || action === 'dispatchSuperAgent' || action === 'copyThreadJoinPrompt') await handleKanbanAndThreadAction(action, payload);
       else unavailable(action);
     } catch (error) {
       if (action === 'send') state.submissionResults = { [payload.id]: { requestID: payload.requestID, accepted: false } };
@@ -1162,7 +1239,7 @@
   }
   function start() {
     if (bridge || !document.getElementById('grok-ui-mockup')) return;
-    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], sessionQueue: null, sessionGitStatus: null, sessionGitResult: null, threadBindings: [], threadBindingCandidates: [], availableThreadSessions: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', threadKindFilter: 'all', machineSessionFilter: 'all', machineUsage: null, machineInventoryStale: false, machineStaleProviders: [], machineResumeHint: null, archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, newThreadModal: null, error: null, submissionResults: {} };
+    state = { tab: 'sessions', selection: null, title: 'Pharos', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', rows: [], identity: { ...identity }, activity: 'idle', canSend: true, detail: null, turns: [], streamingText: '', reasoningText: '', tools: [], approval: null, pendingApprovals: [], answeredApprovals: [], question: null, pendingQuestions: [], answeredQuestions: [], hitlCapabilities: [], goal: null, todos: [], messages: [], members: [], sessionConfiguration: [], capabilities: {}, supportsTextAttachments: false, configurationInFlight: false, attachments: [], sessionQueue: null, sessionGitStatus: null, sessionGitResult: null, threadBindings: [], threadKanbanCards: [], threadJoinPrompt: null, threadSuperAgentInFlight: false, threadBindingCandidates: [], availableThreadSessions: [], canBindThreadSession: false, threadBindingInFlight: false, sessionArchiveFilter: 'active', threadKindFilter: 'all', machineSessionFilter: 'all', machineUsage: null, machineUsageRefreshing: false, machineInventoryStale: false, machineStaleProviders: [], machineResumeHint: null, archivedToast: null, lifecycleConfirmModal: null, newSessionModal: null, newThreadModal: null, error: null, submissionResults: {} };
     publish();
     loadApprovals().catch(error => { state.error = error.message || String(error); publish(); });
     loadQuestions().catch(error => { state.error = error.message || String(error); publish(); });

@@ -319,3 +319,49 @@ html, body, #grok-ui-mockup { width: 100%; height: 100%; margin: 0; overflow: hi
 }
 #grok-ui-mockup .gb-git-result a { color: var(--gb-accent); text-decoration: none; }
 #grok-ui-mockup .gb-git-result a:hover { text-decoration: underline; }
+#grok-ui-mockup .gb-machine-hw-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+#grok-ui-mockup .gb-machine-hw-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px;
+}
+#grok-ui-mockup .gb-machine-hw-card {
+    display: grid; gap: 4px; padding: 10px 12px; border-radius: 12px;
+    border: 1px solid var(--gb-border); background: var(--gb-elevated);
+}
+#grok-ui-mockup .gb-machine-hw-label {
+    font-size: 11px; color: var(--gb-muted);
+}
+#grok-ui-mockup .gb-machine-hw-value {
+    font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+#grok-ui-mockup .gb-machine-hw-detail {
+    font-size: 11px; color: var(--gb-muted); font-variant-numeric: tabular-nums;
+}
+#grok-ui-mockup .gb-kanban-strip {
+    display: flex; gap: 10px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 8px;
+    border-bottom: 1px solid var(--gb-border);
+}
+#grok-ui-mockup .gb-kanban-col {
+    min-width: 190px; display: grid; gap: 6px; align-content: start;
+}
+#grok-ui-mockup .gb-kanban-col-title {
+    font-size: 11px; font-weight: 600; color: var(--gb-muted);
+}
+#grok-ui-mockup .gb-kanban-card {
+    display: grid; gap: 4px; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid var(--gb-border); background: var(--gb-elevated);
+}
+#grok-ui-mockup .gb-kanban-card-title { font-size: 12px; font-weight: 500; }
+#grok-ui-mockup .gb-kanban-owner { font-size: 11px; color: var(--gb-muted); }
+#grok-ui-mockup .gb-kanban-blocker { font-size: 11px; color: #ef4444; }
+#grok-ui-mockup .gb-kanban-card-controls {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+#grok-ui-mockup .gb-kanban-del {
+    border: 0; background: transparent; color: var(--gb-muted); cursor: pointer; font-size: 14px; line-height: 1;
+}
+#grok-ui-mockup .gb-join-prompt {
+    display: block; padding: 6px 8px; border-radius: 8px; font-size: 11px;
+    background: var(--gb-hover); word-break: break-all;
+}

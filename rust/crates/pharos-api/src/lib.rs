@@ -24,8 +24,8 @@ pub use pharos_protocol::session_surface::{
 
 pub use pharos_protocol::session_intent::{
     AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor, HostId,
-    MachineProviderUsage, MachineUsageSnapshot, MachineUsageWindow, NewSessionIntent,
-    NewSessionResult, NewSessionTarget,
+    MachineProviderUsage, MachineSystemMetrics, MachineUsageSnapshot, MachineUsageWindow,
+    NewSessionIntent, NewSessionResult, NewSessionTarget,
 };
 pub use pharos_protocol::session_lifecycle::{
     LIFECYCLE_VERSION, LifecycleVerbCapability, MAX_IDEMPOTENCY_KEY_BYTES, SessionActivityItem,

@@ -1,5 +1,5 @@
 ---
-summary: Pharos Pure Remote Agent Workbench Goal (G1-G7): G1-G6 DONE (legacy cleanup, MIT blob-avatar, Sessions multi-machine + lifecycle, Threads 1-on-1/group + human, Machines Magpie discovery + usage + PharosWidget, T3 Code adapters + cold-wake + Follow-up Queue + Worktree Git/PR/Cleanup loop); next G7 (Built-in Threads SuperAgent + Human Kanban Board absorbing dsh SuperAgent).
+summary: Pharos Pure Remote Agent Workbench Goal (G1-G7): ALL DONE on main (G1-G6 at 0086df2; G6.5 Machines CPU/GPU/Memory/Disk passive hardware metrics + refresh + G7 Provider Hooks, Threads->Session cold-wake, Built-in SuperAgent & SQLite Human Kanban Board completed and locally verified).
 ---
 
 # Pharos Pure Remote Agent Workbench Goal (`G1`–`G7`)
@@ -189,7 +189,7 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5` → `G6`
 
 ---
 
-### Batch G7 — `Threads`: Built-in SuperAgent + Human Kanban Board (Absorbing `dsh` SuperAgent)
+### Batch G6.5 & G7 — Machines Hardware Metrics (Passive Refresh), Provider Hooks, Thread->Session Cold-Wake, Built-in SuperAgent & Human Kanban Board (`DONE`)
 
 **Objective**: Elevate `Threads` from a passive chat room into an orchestrated human + multi-agent collaboration room inspired by `dsh`'s SuperAgent architecture, with an always-awake built-in **SuperAgent** hosted by `pharos-meshd` and a live **Human Kanban Board**.
 

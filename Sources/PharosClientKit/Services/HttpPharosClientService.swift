@@ -71,8 +71,13 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
     }
 
     public func fetchMachineUsage(machineId: String) async throws -> ClientMachineUsageSnapshot {
+        try await fetchMachineUsage(machineId: machineId, refresh: false)
+    }
+
+    public func fetchMachineUsage(machineId: String, refresh: Bool) async throws -> ClientMachineUsageSnapshot {
         let encoded = Self.encodePathComponent(machineId)
-        let wire: APIMachineUsageSnapshot = try await getJSON(path: "api/v1/machines/\(encoded)/usage")
+        let suffix = refresh ? "?refresh=1" : ""
+        let wire: APIMachineUsageSnapshot = try await getJSON(path: "api/v1/machines/\(encoded)/usage\(suffix)")
         return wire.asClient()
     }
 
@@ -255,6 +260,103 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
             path: "api/v1/sessions/\(sid)/queue/\(iid)"
         )
         return wire.items.map { $0.asClient() }
+    }
+
+    public func recordSessionProviderHook(
+        sessionId: String,
+        provider: String? = nil,
+        event: String,
+        note: String? = nil
+    ) async throws -> ClientProviderHookResult {
+        let sid = Self.encodePathComponent(sessionId)
+        let wire: APIProviderHookResponse = try await postJSON(
+            path: "api/v1/sessions/\(sid)/hooks",
+            body: APIProviderHookRequest(provider: provider, event: event, note: note)
+        )
+        return wire.asClient()
+    }
+
+    public func fetchThreadKanbanCards(threadId: String) async throws -> [ClientThreadKanbanCard] {
+        let tid = Self.encodePathComponent(threadId)
+        let wire: APIThreadKanbanBoardResponse = try await getJSON(
+            path: "api/v1/threads/\(tid)/kanban"
+        )
+        return wire.cards.map { $0.asClient() }
+    }
+
+    public func createThreadKanbanCard(
+        threadId: String,
+        title: String,
+        status: String? = nil,
+        assigneeMemberId: String? = nil,
+        sessionId: String? = nil,
+        blockerReason: String? = nil
+    ) async throws -> ClientThreadKanbanCard {
+        let tid = Self.encodePathComponent(threadId)
+        let wire: APIThreadKanbanCard = try await postJSON(
+            path: "api/v1/threads/\(tid)/kanban",
+            body: APICreateThreadKanbanCardRequest(
+                title: title,
+                status: status,
+                assigneeMemberId: assigneeMemberId,
+                sessionId: sessionId,
+                blockerReason: blockerReason
+            )
+        )
+        return wire.asClient()
+    }
+
+    public func updateThreadKanbanCard(
+        threadId: String,
+        cardId: String,
+        title: String? = nil,
+        status: String? = nil,
+        assigneeMemberId: String? = nil,
+        sessionId: String? = nil,
+        blockerReason: String? = nil,
+        position: Int? = nil
+    ) async throws -> ClientThreadKanbanCard {
+        let tid = Self.encodePathComponent(threadId)
+        let cid = Self.encodePathComponent(cardId)
+        let wire: APIThreadKanbanCard = try await patchJSON(
+            path: "api/v1/threads/\(tid)/kanban/\(cid)",
+            body: APIUpdateThreadKanbanCardRequest(
+                title: title,
+                status: status,
+                assigneeMemberId: assigneeMemberId,
+                sessionId: sessionId,
+                blockerReason: blockerReason,
+                position: position
+            )
+        )
+        return wire.asClient()
+    }
+
+    public func deleteThreadKanbanCard(threadId: String, cardId: String) async throws -> [ClientThreadKanbanCard] {
+        let tid = Self.encodePathComponent(threadId)
+        let cid = Self.encodePathComponent(cardId)
+        let wire: APIThreadKanbanBoardResponse = try await deleteJSON(
+            path: "api/v1/threads/\(tid)/kanban/\(cid)"
+        )
+        return wire.cards.map { $0.asClient() }
+    }
+
+    public func dispatchThreadSuperAgent(
+        threadId: String,
+        objective: String,
+        maxRounds: Int = 2,
+        tasks: [String]? = nil
+    ) async throws -> ClientSuperAgentDispatchResult {
+        let tid = Self.encodePathComponent(threadId)
+        let wire: APISuperAgentDispatchResponse = try await postJSON(
+            path: "api/v1/threads/\(tid)/superagent/dispatch",
+            body: APISuperAgentDispatchRequest(
+                objective: objective,
+                maxRounds: maxRounds,
+                tasks: tasks
+            )
+        )
+        return wire.asClient()
     }
 
     public func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus {

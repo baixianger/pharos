@@ -32,14 +32,16 @@ use pharos_protocol::AdapterKind;
 use pharos_protocol::session_surface::SurfaceAdapterKind;
 use pharos_session::{
     AdapterSessionService, ArchivedFilter, EventSink, LifecycleStore, SessionError,
-    SessionService as CoreSessionService, SurfaceHub,
+    SessionService as CoreSessionService, SurfaceHub, ThreadKanbanCardPatch,
 };
 
 use super::session::{
-    CreateSessionRequest, EnqueueSessionPromptRequest, PatchSessionQueueItemRequest,
-    SessionCapabilities, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
-    SessionQueueItemView, SessionQueueListResponse, directory_unreadable_error,
-    idempotency_conflict_error, session_active_error, standard_modes, unsupported_field,
+    CreateSessionRequest, CreateThreadKanbanCardRequest, EnqueueSessionPromptRequest,
+    PatchSessionQueueItemRequest, ProviderHookRequest, ProviderHookResponse, SessionCapabilities,
+    SessionConfigPatch, SessionConfigView, SessionLifecycleResponse, SessionQueueItemView,
+    SessionQueueListResponse, ThreadKanbanBoardResponse, ThreadKanbanCardView,
+    UpdateThreadKanbanCardRequest, directory_unreadable_error, idempotency_conflict_error,
+    parse_provider_hook_event, session_active_error, standard_modes, unsupported_field,
     unsupported_operation,
 };
 use super::{EventBus, SessionService};
@@ -221,6 +223,19 @@ impl RealSessionService {
                 unsupported_operation(
                     "queue",
                     "no lifecycle store is configured for queued prompts",
+                )
+            })
+    }
+
+    fn kanban_store(&self) -> Result<&Arc<LifecycleStore>, PharosApiError> {
+        self.live
+            .as_ref()
+            .map(|live| live.lifecycle_store())
+            .or(self.lifecycle.as_ref())
+            .ok_or_else(|| {
+                unsupported_operation(
+                    "kanban",
+                    "no lifecycle store is configured for thread kanban boards",
                 )
             })
     }
@@ -1290,6 +1305,230 @@ impl SessionService for RealSessionService {
             items,
         })
     }
+
+    async fn record_provider_hook(
+        &self,
+        session_id: &str,
+        request: ProviderHookRequest,
+    ) -> Result<ProviderHookResponse, PharosApiError> {
+        let status = parse_provider_hook_event(&request.event)?;
+        let summary = if self.live.is_some() {
+            let sid = session_id.to_owned();
+            let provider = request.provider.clone();
+            let note = request.note.clone();
+            self.on_live(move |svc| {
+                svc.record_provider_hook(&sid, provider.as_deref(), status, note.as_deref())
+                    .map_err(map_session_error)
+            })
+            .await?
+        } else {
+            self.ensure_session_known_or_discovered(session_id).await?;
+            let store = self.queue_store()?;
+            let clean_note = request
+                .note
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let now = time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+            let summary = if let Some(meta) = store
+                .get_session_metadata(session_id)
+                .map_err(map_session_error)?
+            {
+                let agent_type = request
+                    .provider
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or(meta.agent_type);
+                SessionSummary {
+                    session_id: session_id.to_owned(),
+                    machine_id: if meta.host_id.trim().is_empty() {
+                        machine_id()
+                    } else {
+                        meta.host_id
+                    },
+                    agent_type: agent_type.clone(),
+                    workspace_path: meta.workspace_path,
+                    title: if meta.title.trim().is_empty() {
+                        format!("{agent_type} session")
+                    } else {
+                        meta.title
+                    },
+                    status,
+                    latest_message_preview: clean_note,
+                    updated_at: now,
+                    avatar_seed: session_id.to_owned(),
+                    archived: false,
+                    archived_at: None,
+                    inventory_stale: None,
+                    connection_route: Some("local".into()),
+                    provenance: None,
+                    native_id: meta.native_id,
+                    resume_command: None,
+                }
+            } else {
+                let discovered = store
+                    .list_discovered_sessions(None)
+                    .map_err(map_session_error)?
+                    .into_iter()
+                    .find(|rec| {
+                        rec.native_id == session_id
+                            || format!(
+                                "discovered:{}:{}:{}",
+                                rec.agent, rec.machine_id, rec.native_id
+                            ) == session_id
+                    })
+                    .ok_or_else(|| PharosApiError::SessionNotFound {
+                        id: session_id.to_owned(),
+                    })?;
+                let agent_type = request
+                    .provider
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or(discovered.agent);
+                SessionSummary {
+                    session_id: session_id.to_owned(),
+                    machine_id: discovered.machine_id,
+                    agent_type: agent_type.clone(),
+                    workspace_path: discovered.cwd,
+                    title: if discovered.title.trim().is_empty() {
+                        format!("{agent_type} session")
+                    } else {
+                        discovered.title
+                    },
+                    status,
+                    latest_message_preview: clean_note,
+                    updated_at: now,
+                    avatar_seed: session_id.to_owned(),
+                    archived: false,
+                    archived_at: None,
+                    inventory_stale: None,
+                    connection_route: Some("local".into()),
+                    provenance: None,
+                    native_id: Some(discovered.native_id),
+                    resume_command: None,
+                }
+            };
+            self.events.publish(ClientEvent::SessionUpdated {
+                session: summary.clone(),
+            });
+            summary
+        };
+        Ok(ProviderHookResponse {
+            session_id: session_id.to_owned(),
+            provider: request
+                .provider
+                .or_else(|| Some(summary.agent_type.clone())),
+            event: request.event,
+            status,
+            session: summary,
+        })
+    }
+
+    async fn list_thread_kanban_cards(
+        &self,
+        thread_id: &str,
+    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        let store = self.kanban_store()?;
+        let cards = store
+            .list_thread_kanban_cards(thread_id)
+            .map_err(map_session_error)?
+            .into_iter()
+            .map(ThreadKanbanCardView::from_record)
+            .collect();
+        Ok(ThreadKanbanBoardResponse {
+            thread_id: thread_id.to_owned(),
+            cards,
+        })
+    }
+
+    async fn create_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        request: CreateThreadKanbanCardRequest,
+    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        let store = self.kanban_store()?;
+        let record = store
+            .create_thread_kanban_card(
+                thread_id,
+                &request.title,
+                request.status.as_deref(),
+                request.assignee_member_id.as_deref(),
+                request.session_id.as_deref(),
+                request.blocker_reason.as_deref(),
+            )
+            .map_err(map_session_error)?;
+        Ok(ThreadKanbanCardView::from_record(record))
+    }
+
+    async fn update_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+        request: UpdateThreadKanbanCardRequest,
+    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        let store = self.kanban_store()?;
+        let patch = ThreadKanbanCardPatch {
+            title: request.title,
+            status: request.status,
+            assignee_member_id: normalize_kanban_patch_opt(request.assignee_member_id),
+            session_id: normalize_kanban_patch_opt(request.session_id),
+            blocker_reason: normalize_kanban_patch_opt(request.blocker_reason),
+            position: request.position,
+        };
+        let Some(record) = store
+            .update_thread_kanban_card(thread_id, card_id, patch)
+            .map_err(map_session_error)?
+        else {
+            return Err(PharosApiError::SessionNotFound {
+                id: card_id.to_owned(),
+            });
+        };
+        Ok(ThreadKanbanCardView::from_record(record))
+    }
+
+    async fn delete_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        let store = self.kanban_store()?;
+        let deleted = store
+            .delete_thread_kanban_card(thread_id, card_id)
+            .map_err(map_session_error)?;
+        if !deleted {
+            return Err(PharosApiError::SessionNotFound {
+                id: card_id.to_owned(),
+            });
+        }
+        let cards = store
+            .list_thread_kanban_cards(thread_id)
+            .map_err(map_session_error)?
+            .into_iter()
+            .map(ThreadKanbanCardView::from_record)
+            .collect();
+        Ok(ThreadKanbanBoardResponse {
+            thread_id: thread_id.to_owned(),
+            cards,
+        })
+    }
+}
+
+fn normalize_kanban_patch_opt(raw: Option<String>) -> Option<Option<String>> {
+    raw.map(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    })
 }
 
 fn queue_item_view(record: pharos_session::SessionQueueRecord) -> SessionQueueItemView {
@@ -2594,5 +2833,153 @@ mod tests {
                 .and_then(|model| model.model.as_deref()),
             Some("gpt-5")
         );
+    }
+
+    #[tokio::test]
+    async fn hook_stop_transitions_session_and_auto_wakes_on_send_message() {
+        use std::sync::Mutex;
+
+        use crate::services::{ProviderHookRequest, SessionService};
+        use pharos_api::SessionActivityStatus;
+
+        struct ResumableLiveAdapter {
+            resumed: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl SessionAdapter for ResumableLiveAdapter {
+            fn kind(&self) -> AdapterKind {
+                AdapterKind::Claude
+            }
+
+            fn manifest(&self) -> AdapterManifest {
+                AdapterManifest {
+                    id: "pharos.fake.resumable".into(),
+                    kind: AdapterKind::Claude,
+                    capabilities: vec!["session.resume".into()],
+                }
+            }
+
+            fn supports_resume(&self) -> bool {
+                true
+            }
+
+            fn start_session(
+                &mut self,
+                _request: StartSessionRequest,
+            ) -> Result<StartedSession, AdapterError> {
+                Ok(StartedSession {
+                    session_id: "live-wake-1".into(),
+                    vendor_thread_id: "vendor-wake-orig-1".into(),
+                })
+            }
+
+            fn resume_session(
+                &mut self,
+                _request: StartSessionRequest,
+                vendor_session_id: &str,
+            ) -> Result<StartedSession, AdapterError> {
+                self.resumed
+                    .lock()
+                    .unwrap()
+                    .push(vendor_session_id.to_owned());
+                Ok(StartedSession {
+                    session_id: "live-wake-runtime-2".into(),
+                    vendor_thread_id: vendor_session_id.to_owned(),
+                })
+            }
+
+            fn send_prompt(
+                &mut self,
+                session_id: &str,
+                _prompt: &str,
+                _mode: PromptMode,
+            ) -> Result<StartedTurn, AdapterError> {
+                assert_eq!(session_id, "live-wake-runtime-2");
+                Ok(StartedTurn {
+                    session_id: session_id.to_owned(),
+                    turn_id: "turn-wake-1".into(),
+                })
+            }
+
+            fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+                Ok(InterruptOutcome {
+                    session_id: session_id.to_owned(),
+                    turn_id: None,
+                    turn_status: Some(AdapterTurnStatus::Interrupted),
+                })
+            }
+
+            fn wait_turn(
+                &mut self,
+                _session_id: &str,
+                turn_id: &str,
+                _timeout: Duration,
+            ) -> Result<TurnOutcome, AdapterError> {
+                Ok(TurnOutcome {
+                    turn_id: turn_id.to_owned(),
+                    status: AdapterTurnStatus::Completed,
+                    raw_status: "completed".into(),
+                    assistant_text: "WOKE_OK".into(),
+                    vendor_error: None,
+                    parts: Vec::new(),
+                })
+            }
+
+            fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+                Ok(Vec::new())
+            }
+
+            fn close(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let resumed = Arc::new(Mutex::new(Vec::new()));
+        let events = EventBus::new(16);
+        let service = RealSessionService::with_live_adapter(
+            Box::new(ResumableLiveAdapter {
+                resumed: Arc::clone(&resumed),
+            }),
+            goals(dir.path()),
+            events,
+            "claude",
+        );
+
+        let created = service
+            .start_session("/tmp/pharos-wake-ws", Some("safe"))
+            .expect("start session");
+        assert_eq!(created.session_id, "live-wake-1");
+
+        let hook_resp = service
+            .record_provider_hook(
+                "live-wake-1",
+                ProviderHookRequest {
+                    provider: Some("claude".into()),
+                    event: "stop".into(),
+                    note: Some("idle exit".into()),
+                },
+            )
+            .await
+            .expect("stop hook");
+        assert_eq!(hook_resp.status, SessionActivityStatus::Stopped);
+
+        let turn = service
+            .send_message(
+                "live-wake-1",
+                SendSessionMessageRequest {
+                    text: "continue work".into(),
+                    request_id: None,
+                },
+            )
+            .await
+            .expect("wake send_message");
+        assert_eq!(turn.status, TurnStatus::Completed);
+        assert_eq!(turn.assistant_text, vec!["WOKE_OK".to_string()]);
+        assert_eq!(
+            resumed.lock().unwrap().as_slice(),
+            &["vendor-wake-orig-1".to_string()]
+        );
+
+        let recovered = service.get_session("live-wake-1").await.expect("session");
+        assert_ne!(recovered.status, SessionActivityStatus::Stopped);
     }
 }

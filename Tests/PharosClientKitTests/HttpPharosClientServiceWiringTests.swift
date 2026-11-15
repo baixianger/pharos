@@ -1236,4 +1236,167 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
         }
         XCTAssertEqual(requests().count, 0, "no endpoint call for a nonexistent API")
     }
+
+    func testMachineHardwareRefreshProviderHooksKanbanAndSuperAgentRoundTrip() async throws {
+        let usageJSON = #"""
+        {
+          "machineId": "local",
+          "displayName": "This Mac",
+          "reachable": true,
+          "updatedAt": "2026-11-15T00:00:00Z",
+          "providers": [],
+          "systemMetrics": {
+            "cpuPercent": 31.5,
+            "gpuPercent": null,
+            "memoryUsedBytes": 8589934592,
+            "memoryTotalBytes": 17179869184,
+            "memoryPercent": 50.0,
+            "diskUsedBytes": 107374182400,
+            "diskTotalBytes": 214748364800,
+            "diskPercent": 50.0,
+            "sampledAt": "2026-11-15T00:00:00Z"
+          }
+        }
+        """#
+        let hookJSON = #"""
+        {
+          "sessionId": "s1",
+          "provider": "codex",
+          "event": "needs_human",
+          "status": "needs_human",
+          "session": {
+            "sessionId": "s1",
+            "machineId": "local",
+            "agentType": "codex",
+            "workspacePath": "/repo",
+            "title": "s1",
+            "status": "needs_human",
+            "updatedAt": "2026-11-15T00:00:00Z",
+            "avatarSeed": "seed-1"
+          }
+        }
+        """#
+        let cardJSON = #"""
+        {
+          "cardId": "card-1",
+          "threadId": "t1",
+          "title": "Check hooks",
+          "status": "backlog",
+          "assigneeMemberId": "codex@mini",
+          "sessionId": "s1",
+          "blockerReason": null,
+          "position": 0,
+          "createdAtMs": 10,
+          "updatedAtMs": 20
+        }
+        """#
+        let boardJSON = #"""
+        {
+          "threadId": "t1",
+          "cards": [
+            {
+              "cardId": "card-1",
+              "threadId": "t1",
+              "title": "Check hooks",
+              "status": "blocked",
+              "assigneeMemberId": "codex@mini",
+              "sessionId": "s1",
+              "blockerReason": "awaiting approval",
+              "position": 0,
+              "createdAtMs": 10,
+              "updatedAtMs": 30
+            }
+          ]
+        }
+        """#
+        let dispatchJSON = #"""
+        {
+          "threadId": "t1",
+          "objective": "Ship G7",
+          "maxRounds": 3,
+          "roundsExecuted": 1,
+          "summaryMessageId": "msg-sa-1",
+          "cards": [
+            {
+              "cardId": "card-2",
+              "threadId": "t1",
+              "title": "Implement hooks",
+              "status": "done",
+              "assigneeMemberId": "codex@mini",
+              "sessionId": "s1",
+              "blockerReason": null,
+              "position": 0,
+              "createdAtMs": 40,
+              "updatedAtMs": 50
+            }
+          ]
+        }
+        """#
+
+        let client = makeClient { request in
+            switch (request.method, request.path) {
+            case ("GET", "/api/v1/machines/local/usage"):
+                return self.json(usageJSON)
+            case ("POST", "/api/v1/sessions/s1/hooks"):
+                return self.json(hookJSON)
+            case ("GET", "/api/v1/threads/t1/kanban"),
+                 ("DELETE", "/api/v1/threads/t1/kanban/card-1"):
+                return self.json(boardJSON)
+            case ("POST", "/api/v1/threads/t1/kanban"),
+                 ("PATCH", "/api/v1/threads/t1/kanban/card-1"):
+                return self.json(cardJSON)
+            case ("POST", "/api/v1/threads/t1/superagent/dispatch"):
+                return self.json(dispatchJSON)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let usage = try await client.fetchMachineUsage(machineId: "local", refresh: true)
+        XCTAssertEqual(usage.systemMetrics?.cpuPercent, 31.5)
+        XCTAssertNil(usage.systemMetrics?.gpuPercent)
+        XCTAssertEqual(usage.systemMetrics?.memoryPercent, 50.0)
+        XCTAssertEqual(usage.systemMetrics?.diskPercent, 50.0)
+        let usageReq = requests().first { $0.path == "/api/v1/machines/local/usage" }
+        XCTAssertEqual(usageReq?.url.query, "refresh=1")
+
+        let hookResult = try await client.recordSessionProviderHook(
+            sessionId: "s1",
+            provider: "codex",
+            event: "needs_human",
+            note: "approval needed"
+        )
+        XCTAssertEqual(hookResult.status, .needsHuman)
+        XCTAssertEqual(hookResult.session.status, .needsHuman)
+
+        let createdCard = try await client.createThreadKanbanCard(
+            threadId: "t1",
+            title: "Check hooks",
+            status: "backlog",
+            assigneeMemberId: "codex@mini",
+            sessionId: "s1",
+            blockerReason: nil
+        )
+        XCTAssertEqual(createdCard.cardId, "card-1")
+        _ = try await client.updateThreadKanbanCard(
+            threadId: "t1",
+            cardId: "card-1",
+            status: "blocked",
+            blockerReason: "awaiting approval"
+        )
+        let board = try await client.fetchThreadKanbanCards(threadId: "t1")
+        XCTAssertEqual(board.first?.status, "blocked")
+        let afterDelete = try await client.deleteThreadKanbanCard(threadId: "t1", cardId: "card-1")
+        XCTAssertEqual(afterDelete.count, 1)
+
+        let dispatch = try await client.dispatchThreadSuperAgent(
+            threadId: "t1",
+            objective: "Ship G7",
+            maxRounds: 3,
+            tasks: ["Implement hooks"]
+        )
+        XCTAssertEqual(dispatch.roundsExecuted, 1)
+        XCTAssertEqual(dispatch.summaryMessageId, "msg-sa-1")
+        XCTAssertEqual(dispatch.cards.first?.status, "done")
+    }
 }

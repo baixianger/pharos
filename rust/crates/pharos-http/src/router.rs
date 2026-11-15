@@ -4,8 +4,9 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use pharos_api::{
-    HealthResponse, PharosApiError, ReplyThreadMessageRequest, SendThreadMessageRequest,
-    SteerSessionRequest, openapi_stub_json, routes,
+    HealthResponse, PharosApiError, ReplyThreadMessageRequest, SendSessionMessageRequest,
+    SendThreadMessageRequest, SessionActivityStatus, SteerSessionRequest, openapi_stub_json,
+    routes,
 };
 
 use crate::approvals::{APPROVALS_ROUTE, list_approvals};
@@ -13,8 +14,9 @@ use crate::error::{ApiError, ApiResult};
 use crate::git_ops;
 use crate::questions::{QUESTIONS_ROUTE, list_questions, resolve_question, session_interactions};
 use crate::services::{
-    CreateSessionRequest, CreateThreadRequest, ExtendedResolveApprovalResponse,
-    ResolveApprovalDecisionRequest,
+    CreateSessionRequest, CreateThreadKanbanCardRequest, CreateThreadRequest,
+    ExtendedResolveApprovalResponse, ProviderHookRequest, ResolveApprovalDecisionRequest,
+    SuperAgentDispatchRequest, SuperAgentDispatchResponse, UpdateThreadKanbanCardRequest,
 };
 use crate::state::AppState;
 use crate::surface;
@@ -73,6 +75,22 @@ pub fn api_router(state: AppState) -> Router {
             get(web_routes::get_thread_binding)
                 .put(web_routes::put_thread_binding)
                 .delete(web_routes::delete_thread_binding),
+        )
+        .route(
+            "/api/v1/threads/{id}/kanban",
+            get(list_thread_kanban).post(create_thread_kanban_card),
+        )
+        .route(
+            "/api/v1/threads/{id}/kanban/{cardId}",
+            patch(update_thread_kanban_card).delete(delete_thread_kanban_card),
+        )
+        .route(
+            "/api/v1/threads/{id}/superagent/dispatch",
+            post(dispatch_thread_superagent),
+        )
+        .route(
+            "/api/v1/sessions/{id}/hooks",
+            post(post_session_provider_hook),
         )
         .route(
             "/api/v1/sessions/{id}/config",
@@ -479,6 +497,32 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
         }),
     );
     insert(
+        "/api/v1/sessions/{sessionId}/hooks",
+        serde_json::json!({
+            "post": {"operationId": "recordSessionProviderHook", "responses": {"200": {"description": "ProviderHookResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/threads/{threadId}/kanban",
+        serde_json::json!({
+            "get": {"operationId": "listThreadKanbanCards", "responses": {"200": {"description": "ThreadKanbanBoardResponse"}, "404": {"description": "threadNotFound"}, "502": {"description": "unsupportedOperation"}}},
+            "post": {"operationId": "createThreadKanbanCard", "responses": {"200": {"description": "ThreadKanbanCardView"}, "400": {"description": "invalidRequest"}, "404": {"description": "threadNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/threads/{threadId}/kanban/{cardId}",
+        serde_json::json!({
+            "patch": {"operationId": "updateThreadKanbanCard", "responses": {"200": {"description": "ThreadKanbanCardView"}, "400": {"description": "invalidRequest"}, "404": {"description": "threadNotFound | sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
+            "delete": {"operationId": "deleteThreadKanbanCard", "responses": {"200": {"description": "ThreadKanbanBoardResponse"}, "404": {"description": "threadNotFound | sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
+        }),
+    );
+    insert(
+        "/api/v1/threads/{threadId}/superagent/dispatch",
+        serde_json::json!({
+            "post": {"operationId": "dispatchThreadSuperAgent", "responses": {"200": {"description": "SuperAgentDispatchResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "threadNotFound"}}}
+        }),
+    );
+    insert(
         "/api/v1/sessions/{sessionId}/git",
         serde_json::json!({
             "get": {"operationId": "getSessionGitStatus", "responses": {"200": {"description": "SessionGitStatusResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
@@ -781,7 +825,395 @@ async fn send_thread_message(
     Json(body): Json<SendThreadMessageRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let message = state.threads.send_message(&id, body).await?;
+    let bindings = state.bindings.list(&id).await.unwrap_or_default();
+    let targets: Vec<_> = if !message.target_member_ids.is_empty() {
+        bindings
+            .into_iter()
+            .filter(|b| {
+                b.member != "human"
+                    && message
+                        .target_member_ids
+                        .iter()
+                        .any(|target| target == &b.member)
+            })
+            .collect()
+    } else {
+        let non_human: Vec<_> = bindings
+            .into_iter()
+            .filter(|b| b.member != "human")
+            .collect();
+        if non_human.len() == 1 {
+            non_human
+        } else {
+            Vec::new()
+        }
+    };
+
+    for binding in targets {
+        if let Ok(turn) = state
+            .sessions
+            .send_message(
+                &binding.session_id,
+                SendSessionMessageRequest {
+                    text: message.text.clone(),
+                    request_id: None,
+                },
+            )
+            .await
+        {
+            let reply_text = join_turn_assistant_text(&turn.assistant_text);
+            let _ = state
+                .threads
+                .reply(
+                    &id,
+                    ReplyThreadMessageRequest {
+                        as_member: binding.member,
+                        text: reply_text,
+                        message_id: Some(message.id.clone()),
+                    },
+                )
+                .await;
+        }
+    }
+
     Ok(Json(serde_json::to_value(message).expect("serialize")))
+}
+
+fn join_turn_assistant_text(lines: &[String]) -> String {
+    let joined = lines
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if joined.is_empty() {
+        "completed".to_owned()
+    } else {
+        joined
+    }
+}
+
+async fn post_session_provider_hook(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ProviderHookRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let response = state
+        .sessions
+        .record_provider_hook(&id, body)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(serde_json::to_value(response).expect("serialize")))
+}
+
+async fn list_thread_kanban(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let _ = state.threads.get_thread(&id).await?;
+    let board = state
+        .sessions
+        .list_thread_kanban_cards(&id)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(serde_json::to_value(board).expect("serialize")))
+}
+
+async fn create_thread_kanban_card(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<CreateThreadKanbanCardRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let _ = state.threads.get_thread(&id).await?;
+    let card = state
+        .sessions
+        .create_thread_kanban_card(&id, body)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(serde_json::to_value(card).expect("serialize")))
+}
+
+async fn update_thread_kanban_card(
+    State(state): State<AppState>,
+    Path((id, card_id)): Path<(String, String)>,
+    Json(body): Json<UpdateThreadKanbanCardRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let _ = state.threads.get_thread(&id).await?;
+    let card = state
+        .sessions
+        .update_thread_kanban_card(&id, &card_id, body)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(serde_json::to_value(card).expect("serialize")))
+}
+
+async fn delete_thread_kanban_card(
+    State(state): State<AppState>,
+    Path((id, card_id)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let _ = state.threads.get_thread(&id).await?;
+    let board = state
+        .sessions
+        .delete_thread_kanban_card(&id, &card_id)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(serde_json::to_value(board).expect("serialize")))
+}
+
+async fn dispatch_thread_superagent(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SuperAgentDispatchRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let thread = state.threads.get_thread(&id).await?;
+    let objective = body.objective.trim().to_owned();
+    if objective.is_empty() {
+        return Err(ApiError::from(PharosApiError::InvalidRequest {
+            message: "objective must not be empty".into(),
+        }));
+    }
+    let max_rounds = body.max_rounds.unwrap_or(1);
+    if !(1..=5).contains(&max_rounds) {
+        return Err(ApiError::from(PharosApiError::InvalidRequest {
+            message: "maxRounds must be between 1 and 5".into(),
+        }));
+    }
+
+    let mut task_titles: Vec<String> = body
+        .tasks
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if task_titles.is_empty() {
+        task_titles = objective
+            .split([';', '\n'])
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+    }
+    if task_titles.is_empty() {
+        task_titles.push(objective.clone());
+    }
+
+    let bindings = state.bindings.list(&id).await.unwrap_or_default();
+    let agent_bindings: Vec<_> = bindings
+        .into_iter()
+        .filter(|b| b.member != "human")
+        .collect();
+    let target_member_ids: Vec<String> = agent_bindings
+        .iter()
+        .map(|b| b.member.clone())
+        .filter(|m| thread.member_ids.iter().any(|tm| tm == m))
+        .collect();
+
+    let objective_msg = state
+        .threads
+        .send_message(
+            &id,
+            SendThreadMessageRequest {
+                text: objective.clone(),
+                reply_to_message_id: None,
+                target_member_ids,
+            },
+        )
+        .await?;
+
+    let mut created_cards = Vec::with_capacity(task_titles.len());
+    for (idx, title) in task_titles.into_iter().enumerate() {
+        let assigned = if agent_bindings.is_empty() {
+            None
+        } else {
+            Some(&agent_bindings[idx % agent_bindings.len()])
+        };
+        let card = state
+            .sessions
+            .create_thread_kanban_card(
+                &id,
+                CreateThreadKanbanCardRequest {
+                    title,
+                    status: Some("backlog".into()),
+                    assignee_member_id: assigned.map(|b| b.member.clone()),
+                    session_id: assigned.map(|b| b.session_id.clone()),
+                    blocker_reason: None,
+                },
+            )
+            .await
+            .map_err(ApiError::from_capability_error)?;
+        created_cards.push(card);
+    }
+
+    let mut rounds_executed: u32 = 0;
+    let mut dispatched_count: usize = 0;
+    let mut completed_count: usize = 0;
+    let mut blocked_count: usize = 0;
+    let mut backlog_count: usize = 0;
+    let mut final_cards = Vec::with_capacity(created_cards.len());
+
+    for card in created_cards {
+        let Some(session_id) = card.session_id.clone() else {
+            backlog_count += 1;
+            final_cards.push(card);
+            continue;
+        };
+        if rounds_executed >= max_rounds {
+            backlog_count += 1;
+            final_cards.push(card);
+            continue;
+        }
+        rounds_executed += 1;
+
+        let pre_status = state
+            .sessions
+            .get_session(&session_id)
+            .await
+            .ok()
+            .map(|s| s.status);
+        if pre_status == Some(SessionActivityStatus::NeedsHuman) {
+            let updated = state
+                .sessions
+                .update_thread_kanban_card(
+                    &id,
+                    &card.card_id,
+                    UpdateThreadKanbanCardRequest {
+                        status: Some("blocked".into()),
+                        blocker_reason: Some("Session requires human input".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(ApiError::from_capability_error)?;
+            blocked_count += 1;
+            final_cards.push(updated);
+            continue;
+        }
+
+        let in_prog = state
+            .sessions
+            .update_thread_kanban_card(
+                &id,
+                &card.card_id,
+                UpdateThreadKanbanCardRequest {
+                    status: Some("in_progress".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(ApiError::from_capability_error)?;
+        dispatched_count += 1;
+
+        match state
+            .sessions
+            .send_message(
+                &session_id,
+                SendSessionMessageRequest {
+                    text: in_prog.title.clone(),
+                    request_id: None,
+                },
+            )
+            .await
+        {
+            Ok(turn) => {
+                let post_status = state
+                    .sessions
+                    .get_session(&session_id)
+                    .await
+                    .ok()
+                    .map(|s| s.status);
+                if post_status == Some(SessionActivityStatus::NeedsHuman) {
+                    let updated = state
+                        .sessions
+                        .update_thread_kanban_card(
+                            &id,
+                            &in_prog.card_id,
+                            UpdateThreadKanbanCardRequest {
+                                status: Some("blocked".into()),
+                                blocker_reason: Some("Session requires human input".into()),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(ApiError::from_capability_error)?;
+                    blocked_count += 1;
+                    final_cards.push(updated);
+                } else {
+                    let reply_text = join_turn_assistant_text(&turn.assistant_text);
+                    if let Some(assignee) = in_prog.assignee_member_id.as_deref() {
+                        let _ = state
+                            .threads
+                            .reply(
+                                &id,
+                                ReplyThreadMessageRequest {
+                                    as_member: assignee.to_owned(),
+                                    text: format!("[{}] {reply_text}", in_prog.title),
+                                    message_id: Some(objective_msg.id.clone()),
+                                },
+                            )
+                            .await;
+                    }
+                    let updated = state
+                        .sessions
+                        .update_thread_kanban_card(
+                            &id,
+                            &in_prog.card_id,
+                            UpdateThreadKanbanCardRequest {
+                                status: Some("done".into()),
+                                blocker_reason: Some(String::new()),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(ApiError::from_capability_error)?;
+                    completed_count += 1;
+                    final_cards.push(updated);
+                }
+            }
+            Err(error) => {
+                let updated = state
+                    .sessions
+                    .update_thread_kanban_card(
+                        &id,
+                        &in_prog.card_id,
+                        UpdateThreadKanbanCardRequest {
+                            status: Some("blocked".into()),
+                            blocker_reason: Some(format!("{error:?}")),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(ApiError::from_capability_error)?;
+                blocked_count += 1;
+                final_cards.push(updated);
+            }
+        }
+    }
+
+    let summary_text = format!(
+        "SuperAgent summary ({rounds_executed}/{max_rounds} rounds): dispatched={dispatched_count}, completed={completed_count}, blocked={blocked_count}, backlog={backlog_count}"
+    );
+    let summary_reply = state
+        .threads
+        .reply(
+            &id,
+            ReplyThreadMessageRequest {
+                as_member: "superagent".into(),
+                text: summary_text,
+                message_id: Some(objective_msg.id),
+            },
+        )
+        .await?;
+
+    let payload = SuperAgentDispatchResponse {
+        thread_id: id,
+        objective,
+        max_rounds,
+        rounds_executed,
+        summary_message_id: summary_reply.reply_id,
+        cards: final_cards,
+    };
+    Ok(Json(serde_json::to_value(payload).expect("serialize")))
 }
 
 async fn reply_thread(
@@ -978,6 +1410,7 @@ mod tests {
             ("/api/v1/sessions/{sessionId}/queue", "post"),
             ("/api/v1/sessions/{sessionId}/queue/{itemId}", "patch"),
             ("/api/v1/sessions/{sessionId}/queue/{itemId}", "delete"),
+            ("/api/v1/sessions/{sessionId}/hooks", "post"),
             ("/api/v1/sessions/{sessionId}/git", "get"),
             ("/api/v1/sessions/{sessionId}/git/commit", "post"),
             ("/api/v1/sessions/{sessionId}/git/push", "post"),
@@ -998,6 +1431,11 @@ mod tests {
             ("/api/v1/threads/{threadId}/bindings/{member}", "get"),
             ("/api/v1/threads/{threadId}/bindings/{member}", "put"),
             ("/api/v1/threads/{threadId}/bindings/{member}", "delete"),
+            ("/api/v1/threads/{threadId}/kanban", "get"),
+            ("/api/v1/threads/{threadId}/kanban", "post"),
+            ("/api/v1/threads/{threadId}/kanban/{cardId}", "patch"),
+            ("/api/v1/threads/{threadId}/kanban/{cardId}", "delete"),
+            ("/api/v1/threads/{threadId}/superagent/dispatch", "post"),
             ("/api/v1/members/{memberId}", "get"),
             ("/api/v1/members/{memberId}", "patch"),
             ("/api/v1/members/{memberId}/avatar", "get"),
@@ -2150,5 +2588,257 @@ mod tests {
         assert_eq!(commit_st, StatusCode::OK, "got {commit_body}");
         assert_eq!(commit_body["ok"], true);
         assert!(commit_body["commitSha"].as_str().is_some());
+    }
+
+    #[tokio::test]
+    async fn machine_usage_hardware_metrics_and_explicit_refresh() {
+        let dir = TempDir::new().unwrap();
+        let events = EventBus::new(16);
+        let threads: Arc<dyn crate::services::ThreadService> =
+            Arc::new(FakeThreadService::new(events.clone()));
+        let sessions: Arc<dyn crate::services::SessionService> =
+            Arc::new(FakeSessionService::new(events.clone()));
+        let hosts = Arc::new(crate::hosts::HostRegistry::with_local_host());
+        hosts.set_discovery_root(dir.path());
+        hosts.set_agent_override("local", Vec::new());
+        let app = api_router(AppState::new(threads, sessions, events).with_hosts(hosts));
+
+        let (st, usage) = get(&app, "/api/v1/machines/local/usage").await;
+        assert_eq!(st, StatusCode::OK, "got {usage}");
+        let metrics = usage["systemMetrics"].as_object().expect("systemMetrics");
+        assert!(metrics.get("sampledAt").and_then(|v| v.as_str()).is_some());
+
+        let (rst, refreshed) = get(&app, "/api/v1/machines/local/usage?refresh=1").await;
+        assert_eq!(rst, StatusCode::OK, "got {refreshed}");
+        let fresh = refreshed["systemMetrics"]
+            .as_object()
+            .expect("refreshed systemMetrics");
+        assert!(fresh.get("sampledAt").and_then(|v| v.as_str()).is_some());
+        if let Some(cpu) = fresh.get("cpuPercent").and_then(|v| v.as_f64()) {
+            assert!((0.0..=100.0).contains(&cpu), "cpu out of bounds: {cpu}");
+        }
+        if let Some(mem_total) = fresh.get("memoryTotalBytes").and_then(|v| v.as_u64()) {
+            assert!(mem_total > 0);
+        }
+        if let Some(disk_total) = fresh.get("diskTotalBytes").and_then(|v| v.as_u64()) {
+            assert!(disk_total > 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_hooks_thread_wake_kanban_and_superagent_roundtrip() {
+        use crate::services::{SessionService, ThreadService};
+
+        let events = EventBus::new(32);
+        let threads: Arc<dyn ThreadService> = Arc::new(FakeThreadService::new(events.clone()));
+        let sessions: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
+        let s1 = sessions
+            .create_session(CreateSessionRequest {
+                host_id: Some("local".into()),
+                provider: Some(pharos_protocol::AdapterKind::Codex),
+                agent_preset: None,
+                permission_preset: None,
+                target: Some(pharos_api::NewSessionTarget::Directory {
+                    path: "/tmp/ws-one".into(),
+                }),
+                workspace_path: "/tmp/ws-one".into(),
+                mode: None,
+                model: None,
+            })
+            .await
+            .unwrap();
+        let s2 = sessions
+            .create_session(CreateSessionRequest {
+                host_id: Some("local".into()),
+                provider: Some(pharos_protocol::AdapterKind::Claude),
+                agent_preset: None,
+                permission_preset: None,
+                target: Some(pharos_api::NewSessionTarget::Directory {
+                    path: "/tmp/ws-two".into(),
+                }),
+                workspace_path: "/tmp/ws-two".into(),
+                mode: None,
+                model: None,
+            })
+            .await
+            .unwrap();
+        let app = api_router(AppState::new(threads, Arc::clone(&sessions), events));
+
+        // 1. Provider hooks: stop / needs_human / working + validation errors.
+        let (st, stop_hook) = post(
+            &app,
+            &format!("/api/v1/sessions/{}/hooks", s1.session_id),
+            json!({"provider": "codex", "event": "stop", "note": "session exited"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "got {stop_hook}");
+        assert_eq!(stop_hook["status"], "stopped");
+        assert_eq!(stop_hook["session"]["status"], "stopped");
+
+        let (bad_st, bad_body) = post(
+            &app,
+            &format!("/api/v1/sessions/{}/hooks", s1.session_id),
+            json!({"event": "not_a_real_hook"}),
+        )
+        .await;
+        assert_eq!(bad_st, StatusCode::BAD_REQUEST, "got {bad_body}");
+        assert_eq!(bad_body["error"]["code"], "invalidRequest");
+
+        let (miss_st, miss_body) = post(
+            &app,
+            "/api/v1/sessions/unknown-session/hooks",
+            json!({"event": "working"}),
+        )
+        .await;
+        assert_eq!(miss_st, StatusCode::NOT_FOUND, "got {miss_body}");
+        assert_eq!(miss_body["error"]["code"], "sessionNotFound");
+
+        // 2. Create Thread, bind both sessions, and wake stopped s1 via targeted Thread message.
+        let (t_st, _) = post(
+            &app,
+            "/api/v1/threads",
+            json!({"threadId": "t-g7", "memberIds": ["human", "codex@mini", "claude@air"]}),
+        )
+        .await;
+        assert_eq!(t_st, StatusCode::OK);
+
+        for (member, sid) in [
+            ("codex@mini", &s1.session_id),
+            ("claude@air", &s2.session_id),
+        ] {
+            let bind_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(format!("/api/v1/threads/t-g7/bindings/{member}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"sessionId": sid}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(bind_resp.status(), StatusCode::OK);
+        }
+
+        let (msg_st, msg_body) = post(
+            &app,
+            "/api/v1/threads/t-g7/messages",
+            json!({"text": "wake and inspect", "targetMemberIds": ["codex@mini"]}),
+        )
+        .await;
+        assert_eq!(msg_st, StatusCode::OK, "got {msg_body}");
+        let woke_s1 = sessions.get_session(&s1.session_id).await.unwrap();
+        assert_eq!(woke_s1.status, pharos_api::SessionActivityStatus::Working);
+        let (_, listed_msgs) = get(&app, "/api/v1/threads/t-g7/messages").await;
+        let msg_arr = listed_msgs.as_array().unwrap();
+        assert!(msg_arr.iter().any(|m| {
+            m["senderId"] == "codex@mini"
+                && m["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("wake and inspect"))
+        }));
+
+        // 3. Human Kanban CRUD roundtrip.
+        let (k_st, created_card) = post(
+            &app,
+            "/api/v1/threads/t-g7/kanban",
+            json!({"title": "Audit hooks", "assigneeMemberId": "codex@mini"}),
+        )
+        .await;
+        assert_eq!(k_st, StatusCode::OK, "got {created_card}");
+        let card_id = created_card["cardId"].as_str().unwrap().to_owned();
+        assert_eq!(created_card["status"], "backlog");
+
+        let patch_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/threads/t-g7/kanban/{card_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"status": "review"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+        let patched_card = body_json(patch_resp).await;
+        assert_eq!(patched_card["status"], "review");
+
+        let (board_st, board) = get(&app, "/api/v1/threads/t-g7/kanban").await;
+        assert_eq!(board_st, StatusCode::OK);
+        assert_eq!(board["cards"].as_array().unwrap().len(), 1);
+
+        let del_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/threads/t-g7/kanban/{card_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::OK);
+        let after_del = body_json(del_resp).await;
+        assert!(after_del["cards"].as_array().unwrap().is_empty());
+
+        // 4. SuperAgent bounded dispatch + NeedsHuman blocker propagation.
+        let (nh_st, _) = post(
+            &app,
+            &format!("/api/v1/sessions/{}/hooks", s2.session_id),
+            json!({"provider": "claude", "event": "needs_human", "note": "awaiting approval"}),
+        )
+        .await;
+        assert_eq!(nh_st, StatusCode::OK);
+
+        for invalid_rounds in [0, 6] {
+            let (err_st, _) = post(
+                &app,
+                "/api/v1/threads/t-g7/superagent/dispatch",
+                json!({"objective": "ship", "maxRounds": invalid_rounds}),
+            )
+            .await;
+            assert_eq!(err_st, StatusCode::BAD_REQUEST);
+        }
+
+        let (sa_st, sa_body) = post(
+            &app,
+            "/api/v1/threads/t-g7/superagent/dispatch",
+            json!({
+                "objective": "Ship G7 workflow",
+                "maxRounds": 3,
+                "tasks": ["Implement hook", "Approve migration"]
+            }),
+        )
+        .await;
+        assert_eq!(sa_st, StatusCode::OK, "got {sa_body}");
+        assert_eq!(sa_body["roundsExecuted"], 2);
+        let cards = sa_body["cards"].as_array().unwrap();
+        assert_eq!(cards.len(), 2);
+        let done_card = cards
+            .iter()
+            .find(|c| c["assigneeMemberId"] == "codex@mini")
+            .expect("codex@mini card");
+        let blocked_card = cards
+            .iter()
+            .find(|c| c["assigneeMemberId"] == "claude@air")
+            .expect("claude@air card");
+        assert_eq!(done_card["status"], "done");
+        assert_eq!(blocked_card["status"], "blocked");
+        assert_eq!(
+            blocked_card["blockerReason"],
+            "Session requires human input"
+        );
+
+        let (_, final_msgs) = get(&app, "/api/v1/threads/t-g7/messages").await;
+        assert!(final_msgs.as_array().unwrap().iter().any(|m| {
+            m["senderId"] == "superagent"
+                && m["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("SuperAgent summary"))
+        }));
     }
 }

@@ -183,12 +183,39 @@ struct APIMachineProviderUsage: Decodable, Sendable {
     }
 }
 
+struct APIMachineSystemMetrics: Decodable, Sendable {
+    let cpuPercent: Double?
+    let gpuPercent: Double?
+    let memoryUsedBytes: UInt64?
+    let memoryTotalBytes: UInt64?
+    let memoryPercent: Double?
+    let diskUsedBytes: UInt64?
+    let diskTotalBytes: UInt64?
+    let diskPercent: Double?
+    let sampledAt: String
+
+    func asClient() -> ClientMachineSystemMetrics {
+        ClientMachineSystemMetrics(
+            cpuPercent: cpuPercent,
+            gpuPercent: gpuPercent,
+            memoryUsedBytes: memoryUsedBytes,
+            memoryTotalBytes: memoryTotalBytes,
+            memoryPercent: memoryPercent,
+            diskUsedBytes: diskUsedBytes,
+            diskTotalBytes: diskTotalBytes,
+            diskPercent: diskPercent,
+            sampledAt: sampledAt
+        )
+    }
+}
+
 struct APIMachineUsageSnapshot: Decodable, Sendable {
     let machineId: String
     let displayName: String
     let reachable: Bool
     let updatedAt: String
     let providers: [APIMachineProviderUsage]?
+    let systemMetrics: APIMachineSystemMetrics?
 
     func asClient() -> ClientMachineUsageSnapshot {
         ClientMachineUsageSnapshot(
@@ -196,7 +223,8 @@ struct APIMachineUsageSnapshot: Decodable, Sendable {
             displayName: displayName,
             reachable: reachable,
             updatedAt: updatedAt,
-            providers: (providers ?? []).map { $0.asClient() }
+            providers: (providers ?? []).map { $0.asClient() },
+            systemMetrics: systemMetrics?.asClient()
         )
     }
 }
@@ -623,6 +651,106 @@ struct APIEnqueueSessionPromptRequest: Encodable, Sendable {
 struct APIPatchSessionQueueItemRequest: Encodable, Sendable {
     let text: String?
     let action: String?
+}
+
+struct APIProviderHookRequest: Encodable, Sendable {
+    let provider: String?
+    let event: String
+    let note: String?
+}
+
+struct APIProviderHookResponse: Decodable, Sendable {
+    let sessionId: String
+    let provider: String?
+    let event: String
+    let status: String
+    let session: APISessionSummary
+
+    func asClient() -> ClientProviderHookResult {
+        ClientProviderHookResult(
+            sessionId: sessionId,
+            provider: provider,
+            event: event,
+            status: SessionActivityStatus(apiValue: status),
+            session: session.asClient()
+        )
+    }
+}
+
+struct APIThreadKanbanCard: Decodable, Sendable {
+    let cardId: String
+    let threadId: String
+    let title: String
+    let status: String
+    let assigneeMemberId: String?
+    let sessionId: String?
+    let blockerReason: String?
+    let position: Int
+    let createdAtMs: Int64
+    let updatedAtMs: Int64
+
+    func asClient() -> ClientThreadKanbanCard {
+        ClientThreadKanbanCard(
+            cardId: cardId,
+            threadId: threadId,
+            title: title,
+            status: status,
+            assigneeMemberId: assigneeMemberId,
+            sessionId: sessionId,
+            blockerReason: blockerReason,
+            position: position,
+            createdAtMs: createdAtMs,
+            updatedAtMs: updatedAtMs
+        )
+    }
+}
+
+struct APIThreadKanbanBoardResponse: Decodable, Sendable {
+    let threadId: String
+    let cards: [APIThreadKanbanCard]
+}
+
+struct APICreateThreadKanbanCardRequest: Encodable, Sendable {
+    let title: String
+    let status: String?
+    let assigneeMemberId: String?
+    let sessionId: String?
+    let blockerReason: String?
+}
+
+struct APIUpdateThreadKanbanCardRequest: Encodable, Sendable {
+    let title: String?
+    let status: String?
+    let assigneeMemberId: String?
+    let sessionId: String?
+    let blockerReason: String?
+    let position: Int?
+}
+
+struct APISuperAgentDispatchRequest: Encodable, Sendable {
+    let objective: String
+    let maxRounds: Int
+    let tasks: [String]?
+}
+
+struct APISuperAgentDispatchResponse: Decodable, Sendable {
+    let threadId: String
+    let objective: String
+    let maxRounds: Int
+    let roundsExecuted: Int
+    let summaryMessageId: String
+    let cards: [APIThreadKanbanCard]
+
+    func asClient() -> ClientSuperAgentDispatchResult {
+        ClientSuperAgentDispatchResult(
+            threadId: threadId,
+            objective: objective,
+            maxRounds: maxRounds,
+            roundsExecuted: roundsExecuted,
+            summaryMessageId: summaryMessageId,
+            cards: cards.map { $0.asClient() }
+        )
+    }
 }
 
 struct APISessionGitStatus: Decodable, Sendable {

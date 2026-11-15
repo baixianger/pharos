@@ -489,6 +489,17 @@ test('Machines stream renders per-machine platform usage cards, stale banner, pr
       machineId: 'mini',
       displayName: 'Mac Mini',
       reachable: true,
+      systemMetrics: {
+        cpuPercent: 42.3,
+        gpuPercent: null,
+        memoryUsedBytes: 8589934592,
+        memoryTotalBytes: 17179869184,
+        memoryPercent: 50.0,
+        diskUsedBytes: 107374182400,
+        diskTotalBytes: 214748364800,
+        diskPercent: 50.0,
+        sampledAt: '2026-11-15T00:00:00Z'
+      },
       providers: [
         {
           id: 'codex',
@@ -516,16 +527,30 @@ test('Machines stream renders per-machine platform usage cards, stale banner, pr
 
   const stream = harness.root.querySelector('#project-stream');
   assert.equal(stream.hidden, false);
-  // Stale banner, usage section label + grid, sessions header + filter, session list
+  // Stale banner, Hardware header + 4-card grid, Platform usage label + grid, sessions header + filter, session list
   assert.equal(stream.children[0].className, 'gb-machine-stale-banner');
   assert.match(stream.children[0].textContent, /claude/);
-  const usageGrid = stream.children[2];
+  const hwHeader = stream.children[1];
+  assert.equal(hwHeader.className, 'gb-machine-hw-header');
+  assert.equal(hwHeader.children[1].dataset.action, 'refreshMachineUsage');
+  const hwGrid = stream.children[2];
+  assert.equal(hwGrid.className, 'gb-machine-hw-grid');
+  assert.equal(hwGrid.children.length, 4);
+  assert.equal(hwGrid.children[0].dataset.metric, 'cpu');
+  assert.equal(hwGrid.children[0].children[1].textContent, '42%');
+  assert.equal(hwGrid.children[1].dataset.metric, 'gpu');
+  assert.equal(hwGrid.children[1].children[1].textContent, 'Unavailable');
+  assert.equal(hwGrid.children[2].dataset.metric, 'memory');
+  assert.equal(hwGrid.children[2].children[1].textContent, '50%');
+  assert.equal(hwGrid.children[3].dataset.metric, 'disk');
+  assert.equal(hwGrid.children[3].children[1].textContent, '50%');
+  const usageGrid = stream.children[4];
   assert.equal(usageGrid.className, 'gb-machine-usage-grid');
   assert.equal(usageGrid.children.length, 2);
   assert.equal(usageGrid.children[0].dataset.providerId, 'codex');
   assert.equal(usageGrid.children[1].dataset.status, 'not_logged_in');
 
-  const sessionList = stream.children[4];
+  const sessionList = stream.children[6];
   assert.equal(sessionList.children.length, 2);
   assert.equal(sessionList.children[0].dataset.provenance, 'live');
   assert.equal(sessionList.children[1].dataset.provenance, 'discovered');
@@ -543,9 +568,9 @@ test('Machines stream renders per-machine platform usage cards, stale banner, pr
       { sessionId: 'discovered:codex:mini:old-1', title: 'Past Codex', agentType: 'codex', machineId: 'mini', status: 'stopped', provenance: 'discovered', resumeCommand: 'codex resume old-1' }
     ]
   }));
-  assert.equal(stream.children[1].className, 'gb-settings-group');
-  assert.equal(stream.children[1].children.length, 1);
-  assert.equal(stream.children[1].children[0].dataset.provenance, 'discovered');
+  assert.equal(stream.children[3].className, 'gb-settings-group');
+  assert.equal(stream.children[3].children.length, 1);
+  assert.equal(stream.children[3].children[0].dataset.provenance, 'discovered');
 });
 
 test('Sessions details renders Worktree Git shipping controls and forwards queue moveUp/moveDown actions', () => {
@@ -636,4 +661,71 @@ test('Sessions details renders Worktree Git shipping controls and forwards queue
   assert.equal(actionsRow.children[3].disabled, true, 'Clean Worktree disabled while dirty');
   const resultRow = gitGroup.children.find(c => c.className === 'gb-git-result');
   assert.equal(resultRow.children[0].href, 'https://github.com/o/r/compare/main...feat/wt?expand=1');
+});
+
+test('Threads render Kanban board strip, inline controls, SuperAgent dispatch, Kanban create, and Join Prompt preview', () => {
+  const dispatches = [];
+  const root = element();
+  root.id = 'grok-ui-mockup';
+  const document = {
+    getElementById: id => (id === 'grok-ui-mockup' ? root : element()),
+    querySelector: selector => root.querySelector(selector),
+    querySelectorAll: () => [],
+    createElement: tag => element(tag),
+    createTextNode: text => ({ textContent: text }),
+    activeElement: null,
+    addEventListener() {}
+  };
+  const window = {
+    pharosAvatars: {
+      shapes: ['sphere'],
+      colors: { black: { light: '#000000', dark: '#ffffff' } },
+      palette: () => ({ primary: '#000000', bubble: '#ffffff' }),
+      mount: () => ({ update() {}, detach() {}, spin() {} })
+    },
+    pharosTransport: {
+      dispatch(action, payload) { dispatches.push({ action, payload }); },
+      start() {}
+    },
+    pharosAPI: { ...noopRenderers, setQueue() {} },
+    addEventListener() {}
+  };
+  vm.runInNewContext(source, {
+    window, document, crypto: { randomUUID: () => 'test-uuid' },
+    setTimeout, clearTimeout, queueMicrotask, innerWidth: 1200, innerHeight: 800
+  });
+  root.querySelector('.gb-avatar-editor').hidden = true;
+
+  window.pharosWorkspace.update(state({
+    tab: 'threads',
+    selection: 't-squad',
+    title: 'Squad Room',
+    members: [{ id: 'human', nick: 'Human' }, { id: 'codex@mini', nick: 'codex@mini' }],
+    messages: [{ id: 'm1', senderId: 'human', senderName: 'Human', text: 'Coordinate launch', timestamp: '2026-11-15T00:00:00Z', attachments: [], receipt: 'delivered' }],
+    threadKanbanCards: [
+      { cardId: 'c1', threadId: 't-squad', title: 'Approve deploy', status: 'blocked', assigneeMemberId: 'codex@mini', blockerReason: 'Session requires human input' },
+      { cardId: 'c2', threadId: 't-squad', title: 'Run smoke tests', status: 'in_progress', assigneeMemberId: 'codex@mini' }
+    ],
+    threadJoinPrompt: 'Join Pharos thread "t-squad" at http://127.0.0.1:18790'
+  }));
+
+  const threadStream = root.querySelector('#thread-stream');
+  const strip = threadStream.children.find(c => c.className === 'gb-kanban-strip');
+  assert.ok(strip, 'Kanban strip rendered in thread stream');
+  assert.deepEqual(strip.children.map(col => col.dataset.column), ['in_progress', 'blocked']);
+  const blockedCol = strip.children.find(col => col.dataset.column === 'blocked');
+  const blockedCard = blockedCol.children[1];
+  assert.equal(blockedCard.dataset.cardId, 'c1');
+  assert.ok(blockedCard.children.some(c => c.className === 'gb-kanban-blocker' && c.textContent === 'Session requires human input'));
+  const controls = blockedCard.children.find(c => c.className === 'gb-kanban-card-controls');
+  assert.equal(controls.children[0].dataset.action, 'kanbanCardStatus');
+  assert.equal(controls.children[1].dataset.action, 'deleteKanbanCard');
+
+  const detailsContent = root.querySelector('.gb-detail-content');
+  const labels = detailsContent.children.filter(c => c.className === 'gb-settings-label').map(c => c.textContent);
+  assert.ok(labels.includes('SuperAgent'));
+  assert.ok(labels.includes('Kanban'));
+  assert.ok(labels.includes('Join'));
+  const joinCode = detailsContent.children.flatMap(c => c.children ?? []).find(c => c.className === 'gb-join-prompt');
+  assert.ok(joinCode && joinCode.textContent.includes('t-squad'));
 });

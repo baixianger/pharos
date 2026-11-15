@@ -168,6 +168,7 @@ public protocol PharosClientService: Sendable {
     func fetchProjects() async throws -> [ClientProjectSummary]
     func fetchHosts() async throws -> [ClientHostDescriptor]
     func fetchMachineUsage(machineId: String) async throws -> ClientMachineUsageSnapshot
+    func fetchMachineUsage(machineId: String, refresh: Bool) async throws -> ClientMachineUsageSnapshot
     func fetchMachineSessions(machineId: String) async throws -> ClientMachineSessionsSnapshot
     func fetchSessionHistory(sessionId: String) async throws -> [CanonicalTurn]
     func fetchSessionConfiguration(sessionId: String) async throws -> ClientSessionConfiguration?
@@ -194,6 +195,38 @@ public protocol PharosClientService: Sendable {
         action: ClientSessionQueueReorderAction?
     ) async throws -> [ClientSessionQueueItem]
     func deleteSessionQueueItem(sessionId: String, itemId: String) async throws -> [ClientSessionQueueItem]
+    func recordSessionProviderHook(
+        sessionId: String,
+        provider: String?,
+        event: String,
+        note: String?
+    ) async throws -> ClientProviderHookResult
+    func fetchThreadKanbanCards(threadId: String) async throws -> [ClientThreadKanbanCard]
+    func createThreadKanbanCard(
+        threadId: String,
+        title: String,
+        status: String?,
+        assigneeMemberId: String?,
+        sessionId: String?,
+        blockerReason: String?
+    ) async throws -> ClientThreadKanbanCard
+    func updateThreadKanbanCard(
+        threadId: String,
+        cardId: String,
+        title: String?,
+        status: String?,
+        assigneeMemberId: String?,
+        sessionId: String?,
+        blockerReason: String?,
+        position: Int?
+    ) async throws -> ClientThreadKanbanCard
+    func deleteThreadKanbanCard(threadId: String, cardId: String) async throws -> [ClientThreadKanbanCard]
+    func dispatchThreadSuperAgent(
+        threadId: String,
+        objective: String,
+        maxRounds: Int,
+        tasks: [String]?
+    ) async throws -> ClientSuperAgentDispatchResult
     func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus
     func commitSessionGit(sessionId: String, message: String, stageAll: Bool) async throws -> ClientSessionGitCommitResult
     func pushSessionGit(sessionId: String, remote: String?, setUpstream: Bool) async throws -> ClientSessionGitPushResult
@@ -272,6 +305,48 @@ public extension PharosClientService {
     func deleteSessionQueueItem(sessionId: String, itemId: String) async throws -> [ClientSessionQueueItem] {
         throw PharosClientError.operationFailed("Session queue is unavailable")
     }
+    func recordSessionProviderHook(
+        sessionId: String,
+        provider: String? = nil,
+        event: String,
+        note: String? = nil
+    ) async throws -> ClientProviderHookResult {
+        throw PharosClientError.operationFailed("Provider hooks are unavailable")
+    }
+    func fetchThreadKanbanCards(threadId: String) async throws -> [ClientThreadKanbanCard] { [] }
+    func createThreadKanbanCard(
+        threadId: String,
+        title: String,
+        status: String? = nil,
+        assigneeMemberId: String? = nil,
+        sessionId: String? = nil,
+        blockerReason: String? = nil
+    ) async throws -> ClientThreadKanbanCard {
+        throw PharosClientError.operationFailed("Thread kanban board is unavailable")
+    }
+    func updateThreadKanbanCard(
+        threadId: String,
+        cardId: String,
+        title: String? = nil,
+        status: String? = nil,
+        assigneeMemberId: String? = nil,
+        sessionId: String? = nil,
+        blockerReason: String? = nil,
+        position: Int? = nil
+    ) async throws -> ClientThreadKanbanCard {
+        throw PharosClientError.operationFailed("Thread kanban board is unavailable")
+    }
+    func deleteThreadKanbanCard(threadId: String, cardId: String) async throws -> [ClientThreadKanbanCard] {
+        throw PharosClientError.operationFailed("Thread kanban board is unavailable")
+    }
+    func dispatchThreadSuperAgent(
+        threadId: String,
+        objective: String,
+        maxRounds: Int = 2,
+        tasks: [String]? = nil
+    ) async throws -> ClientSuperAgentDispatchResult {
+        throw PharosClientError.operationFailed("Thread SuperAgent dispatch is unavailable")
+    }
     func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus {
         throw PharosClientError.operationFailed("Session git status is unavailable")
     }
@@ -316,6 +391,9 @@ public extension PharosClientService {
     }
     func fetchSessionInventoryIssues() async -> [ClientSessionInventoryIssue] { [] }
     func fetchHosts() async throws -> [ClientHostDescriptor] { [] }
+    func fetchMachineUsage(machineId: String, refresh: Bool) async throws -> ClientMachineUsageSnapshot {
+        try await fetchMachineUsage(machineId: machineId)
+    }
     func fetchMachineUsage(machineId: String) async throws -> ClientMachineUsageSnapshot {
         ClientMachineUsageSnapshot(
             machineId: machineId,

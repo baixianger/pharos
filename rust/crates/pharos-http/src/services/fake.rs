@@ -22,9 +22,11 @@ use tokio::sync::RwLock;
 
 use super::real_thread::normalize_thread_member_ids;
 use super::session::{
-    CreateSessionRequest, EnqueueSessionPromptRequest, PatchSessionQueueItemRequest,
-    SessionCapabilities, SessionConfigPatch, SessionConfigView, SessionLifecycleResponse,
-    SessionQueueItemView, SessionQueueListResponse, idempotency_conflict_error,
+    CreateSessionRequest, CreateThreadKanbanCardRequest, EnqueueSessionPromptRequest,
+    PatchSessionQueueItemRequest, ProviderHookRequest, ProviderHookResponse, SessionCapabilities,
+    SessionConfigPatch, SessionConfigView, SessionLifecycleResponse, SessionQueueItemView,
+    SessionQueueListResponse, ThreadKanbanBoardResponse, ThreadKanbanCardView,
+    UpdateThreadKanbanCardRequest, idempotency_conflict_error, parse_provider_hook_event,
     session_active_error, standard_modes,
 };
 use super::thread::CreateThreadRequest;
@@ -258,10 +260,12 @@ struct FakeSessionState {
     /// In-memory model/mode per session (fake adapter exposes both fields).
     configs: HashMap<String, FakeSessionConfig>,
     queues: HashMap<String, Vec<SessionQueueItemView>>,
+    kanban: HashMap<String, Vec<ThreadKanbanCardView>>,
     deleted: HashSet<String>,
     idempotency: HashMap<(String, String), (String, WireSessionLifecycleResponse)>,
     next_turn: u32,
     next_queue_id: u64,
+    next_kanban_id: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -339,10 +343,12 @@ impl FakeSessionService {
                 projects,
                 configs,
                 queues: HashMap::new(),
+                kanban: HashMap::new(),
                 deleted: HashSet::new(),
                 idempotency: HashMap::new(),
                 next_turn: 1,
                 next_queue_id: 1,
+                next_kanban_id: 1,
             })),
             events,
         }
@@ -1012,6 +1018,174 @@ impl SessionService for FakeSessionService {
             items: snapshot,
         })
     }
+
+    async fn record_provider_hook(
+        &self,
+        session_id: &str,
+        request: ProviderHookRequest,
+    ) -> Result<ProviderHookResponse, PharosApiError> {
+        let status = parse_provider_hook_event(&request.event)?;
+        let mut guard = self.inner.write().await;
+        let session =
+            guard
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| PharosApiError::SessionNotFound {
+                    id: session_id.to_owned(),
+                })?;
+        session.status = status;
+        session.updated_at = "2026-11-10T00:00:04Z".into();
+        if let Some(note) = request
+            .note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            session.latest_message_preview = Some(note.to_owned());
+        }
+        let updated = session.clone();
+        drop(guard);
+        self.events.publish(ClientEvent::SessionUpdated {
+            session: updated.clone(),
+        });
+        Ok(ProviderHookResponse {
+            session_id: session_id.to_owned(),
+            provider: request
+                .provider
+                .or_else(|| Some(updated.agent_type.clone())),
+            event: request.event,
+            status,
+            session: updated,
+        })
+    }
+
+    async fn list_thread_kanban_cards(
+        &self,
+        thread_id: &str,
+    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        let guard = self.inner.read().await;
+        Ok(ThreadKanbanBoardResponse {
+            thread_id: thread_id.to_owned(),
+            cards: guard.kanban.get(thread_id).cloned().unwrap_or_default(),
+        })
+    }
+
+    async fn create_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        request: CreateThreadKanbanCardRequest,
+    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        let title = request.title.trim();
+        if title.is_empty() {
+            return Err(PharosApiError::InvalidRequest {
+                message: "kanban card title cannot be empty".into(),
+            });
+        }
+        let status = validate_fake_kanban_status(request.status.as_deref().unwrap_or("backlog"))?;
+        let mut guard = self.inner.write().await;
+        let card_num = guard.next_kanban_id;
+        guard.next_kanban_id += 1;
+        let cards = guard.kanban.entry(thread_id.to_owned()).or_default();
+        let next_pos = cards
+            .iter()
+            .filter(|c| c.status == status)
+            .map(|c| c.position)
+            .max()
+            .unwrap_or(-1)
+            + 1;
+        let card = ThreadKanbanCardView {
+            card_id: format!("fake-card-{card_num}"),
+            thread_id: thread_id.to_owned(),
+            title: title.to_owned(),
+            status,
+            assignee_member_id: normalize_fake_kanban_opt(request.assignee_member_id),
+            session_id: normalize_fake_kanban_opt(request.session_id),
+            blocker_reason: normalize_fake_kanban_opt(request.blocker_reason),
+            position: next_pos,
+            created_at_ms: card_num as i64 * 1000,
+            updated_at_ms: card_num as i64 * 1000,
+        };
+        cards.push(card.clone());
+        Ok(card)
+    }
+
+    async fn update_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+        request: UpdateThreadKanbanCardRequest,
+    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        let mut guard = self.inner.write().await;
+        let cards = guard.kanban.entry(thread_id.to_owned()).or_default();
+        let Some(card) = cards.iter_mut().find(|c| c.card_id == card_id) else {
+            return Err(PharosApiError::SessionNotFound {
+                id: card_id.to_owned(),
+            });
+        };
+        if let Some(title) = request.title {
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                return Err(PharosApiError::InvalidRequest {
+                    message: "kanban card title cannot be empty".into(),
+                });
+            }
+            card.title = trimmed.to_owned();
+        }
+        if let Some(status) = request.status {
+            card.status = validate_fake_kanban_status(&status)?;
+        }
+        if let Some(assignee) = request.assignee_member_id {
+            card.assignee_member_id = normalize_fake_kanban_opt(Some(assignee));
+        }
+        if let Some(session_id) = request.session_id {
+            card.session_id = normalize_fake_kanban_opt(Some(session_id));
+        }
+        if let Some(blocker) = request.blocker_reason {
+            card.blocker_reason = normalize_fake_kanban_opt(Some(blocker));
+        }
+        if let Some(pos) = request.position {
+            card.position = pos.max(0);
+        }
+        card.updated_at_ms += 1;
+        Ok(card.clone())
+    }
+
+    async fn delete_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        let mut guard = self.inner.write().await;
+        let cards = guard.kanban.entry(thread_id.to_owned()).or_default();
+        let before = cards.len();
+        cards.retain(|c| c.card_id != card_id);
+        if cards.len() == before {
+            return Err(PharosApiError::SessionNotFound {
+                id: card_id.to_owned(),
+            });
+        }
+        Ok(ThreadKanbanBoardResponse {
+            thread_id: thread_id.to_owned(),
+            cards: cards.clone(),
+        })
+    }
+}
+
+fn validate_fake_kanban_status(status: &str) -> Result<String, PharosApiError> {
+    let trimmed = status.trim();
+    if ["backlog", "in_progress", "blocked", "review", "done"].contains(&trimmed) {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(PharosApiError::InvalidRequest {
+            message: format!(
+                "unsupported kanban status: {trimmed} (expected backlog, in_progress, blocked, review, or done)"
+            ),
+        })
+    }
+}
+
+fn normalize_fake_kanban_opt(value: Option<String>) -> Option<String> {
+    value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
 fn validate_fake_lifecycle(

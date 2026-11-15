@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use pharos_api::{
     AdapterKind, CanonicalTurn, HostInventorySnapshot, NewSessionTarget, PharosApiError,
     ProjectSummary, ProviderHitlCapabilities, ResolveApprovalRequest, SendSessionMessageRequest,
-    SessionActivityItem, SessionLifecycleCapabilities, SessionLifecycleRequest,
-    SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
-    SteerSessionRequest,
+    SessionActivityItem, SessionActivityStatus, SessionLifecycleCapabilities,
+    SessionLifecycleRequest, SessionLifecycleResponse as WireSessionLifecycleResponse,
+    SessionProgress, SessionSummary, SteerSessionRequest,
 };
 use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
 use pharos_session::ArchivedFilter;
@@ -80,6 +80,150 @@ pub fn directory_unreadable_error(path: &str, message: impl Into<String>) -> Pha
     PharosApiError::InvalidRequest {
         message: format!("{DIRECTORY_UNREADABLE_PREFIX}{path}: {}", message.into()),
     }
+}
+
+/// `POST /api/v1/sessions/{id}/hooks` body (G7 unified provider lifecycle hook).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHookRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `POST /api/v1/sessions/{id}/hooks` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHookResponse {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub event: String,
+    pub status: SessionActivityStatus,
+    pub session: SessionSummary,
+}
+
+/// Normalize a provider hook event name (`working`, `needs_human`, `idle`,
+/// `stopped`, `stop`, `session_end`, `turn_complete`, etc.) to `SessionActivityStatus`.
+pub fn parse_provider_hook_event(event: &str) -> Result<SessionActivityStatus, PharosApiError> {
+    let trimmed = event.trim();
+    let normalized = trimmed.to_ascii_lowercase().replace('-', "_");
+    match normalized.as_str() {
+        "working" | "turn_start" | "turn_started" | "session_start" | "started" | "running"
+        | "resume" | "resumed" => Ok(SessionActivityStatus::Working),
+        "needs_human" | "needshuman" | "needs_input" | "permission" | "permission_request"
+        | "approval" | "waiting_input" | "blocked" => Ok(SessionActivityStatus::NeedsHuman),
+        "idle" | "turn_complete" | "turn_completed" | "ready" | "waiting" => {
+            Ok(SessionActivityStatus::Idle)
+        }
+        "stopped" | "stop" | "session_end" | "ended" | "offline" | "disconnected" | "exit"
+        | "exited" => Ok(SessionActivityStatus::Stopped),
+        _ => Err(PharosApiError::InvalidRequest {
+            message: format!("unsupported provider hook event `{trimmed}`"),
+        }),
+    }
+}
+
+/// One card on a Thread's durable Human Kanban Board (G7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadKanbanCardView {
+    pub card_id: String,
+    pub thread_id: String,
+    pub title: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker_reason: Option<String>,
+    pub position: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl ThreadKanbanCardView {
+    pub fn from_record(record: pharos_session::ThreadKanbanCardRecord) -> Self {
+        Self {
+            card_id: record.card_id,
+            thread_id: record.thread_id,
+            title: record.title,
+            status: record.status,
+            assignee_member_id: record.assignee_member_id,
+            session_id: record.session_id,
+            blocker_reason: record.blocker_reason,
+            position: record.position,
+            created_at_ms: record.created_at_ms,
+            updated_at_ms: record.updated_at_ms,
+        }
+    }
+}
+
+/// `GET` / `DELETE` response for a Thread's Kanban Board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadKanbanBoardResponse {
+    pub thread_id: String,
+    pub cards: Vec<ThreadKanbanCardView>,
+}
+
+/// `POST /api/v1/threads/{id}/kanban` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateThreadKanbanCardRequest {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker_reason: Option<String>,
+}
+
+/// `PATCH /api/v1/threads/{id}/kanban/{cardId}` body.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateThreadKanbanCardRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
+}
+
+/// `POST /api/v1/threads/{id}/superagent/dispatch` body (G7).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuperAgentDispatchRequest {
+    pub objective: String,
+    #[serde(default)]
+    pub max_rounds: Option<u32>,
+    #[serde(default)]
+    pub tasks: Option<Vec<String>>,
+}
+
+/// `POST /api/v1/threads/{id}/superagent/dispatch` response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuperAgentDispatchResponse {
+    pub thread_id: String,
+    pub objective: String,
+    pub max_rounds: u32,
+    pub rounds_executed: u32,
+    pub summary_message_id: String,
+    pub cards: Vec<ThreadKanbanCardView>,
 }
 
 /// `GET/PATCH /api/v1/sessions/{id}/config` response.
@@ -617,6 +761,66 @@ pub trait SessionService: Send + Sync {
         Err(unsupported_operation(
             "queue",
             "the configured session service does not support queued prompts",
+        ))
+    }
+
+    /// Record a provider hook status transition (`Working`, `NeedsHuman`, `Idle`, `Stopped`).
+    async fn record_provider_hook(
+        &self,
+        _session_id: &str,
+        _request: ProviderHookRequest,
+    ) -> Result<ProviderHookResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "hooks",
+            "the configured session service does not support provider hooks",
+        ))
+    }
+
+    /// List durable Kanban board cards for one Thread.
+    async fn list_thread_kanban_cards(
+        &self,
+        _thread_id: &str,
+    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "kanban",
+            "the configured session service does not support thread kanban boards",
+        ))
+    }
+
+    /// Create a durable Kanban board card for one Thread.
+    async fn create_thread_kanban_card(
+        &self,
+        _thread_id: &str,
+        _request: CreateThreadKanbanCardRequest,
+    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        Err(unsupported_operation(
+            "kanban",
+            "the configured session service does not support thread kanban boards",
+        ))
+    }
+
+    /// Update a durable Kanban board card for one Thread.
+    async fn update_thread_kanban_card(
+        &self,
+        _thread_id: &str,
+        _card_id: &str,
+        _request: UpdateThreadKanbanCardRequest,
+    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        Err(unsupported_operation(
+            "kanban",
+            "the configured session service does not support thread kanban boards",
+        ))
+    }
+
+    /// Delete a durable Kanban board card from one Thread.
+    async fn delete_thread_kanban_card(
+        &self,
+        _thread_id: &str,
+        _card_id: &str,
+    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "kanban",
+            "the configured session service does not support thread kanban boards",
         ))
     }
 }

@@ -19,7 +19,8 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use pharos_api::{
     AdapterKind, AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor,
-    MachineProviderUsage, MachineSessionsResponse, MachineUsageSnapshot, PharosApiError,
+    MachineProviderUsage, MachineSessionsResponse, MachineSystemMetrics, MachineUsageSnapshot,
+    PharosApiError,
 };
 use pharos_session::{ArchivedFilter, DiscoveredSessionRecord, LifecycleStore};
 use serde::Deserialize;
@@ -29,7 +30,8 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::error::{ApiError, ApiResult};
 use crate::machine_discovery::{
-    DiscoveryScanResult, build_machine_usage, merge_machine_sessions, scan_local_sessions,
+    DiscoveryScanResult, build_machine_usage, merge_machine_sessions, sample_local_system_metrics,
+    scan_local_sessions,
 };
 use crate::state::AppState;
 
@@ -53,6 +55,7 @@ pub struct HostRegistry {
     cache: RwLock<HashMap<String, CachedPresence>>,
     overrides: RwLock<HashMap<String, Vec<AgentPresence>>>,
     usage_overrides: RwLock<HashMap<String, Vec<MachineProviderUsage>>>,
+    system_metrics_cache: RwLock<HashMap<String, MachineSystemMetrics>>,
     discovery_root: RwLock<Option<PathBuf>>,
     lifecycle: Arc<LifecycleStore>,
 }
@@ -95,6 +98,7 @@ impl HostRegistry {
             cache: RwLock::new(HashMap::new()),
             overrides: RwLock::new(HashMap::new()),
             usage_overrides: RwLock::new(HashMap::new()),
+            system_metrics_cache: RwLock::new(HashMap::new()),
             discovery_root: RwLock::new(None),
             lifecycle: Arc::new(
                 LifecycleStore::open_in_memory().expect("in-memory lifecycle store"),
@@ -449,7 +453,12 @@ pub async fn list_machine_sessions(
 pub async fn get_machine_usage(
     State(state): State<AppState>,
     AxumPath(host_id): AxumPath<String>,
+    Query(query): Query<AgentsQuery>,
 ) -> ApiResult<Json<MachineUsageSnapshot>> {
+    let refresh = matches!(
+        query.refresh.as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    );
     let (descriptor, live_sessions) = resolve_machine_descriptor(&state, &host_id).await?;
     let (machine_sessions, tokens_by_agent) =
         build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
@@ -460,7 +469,7 @@ pub async fn get_machine_usage(
         let fallback_agents = descriptor.agents.clone();
         let is_registered = state.hosts.get_host(&host_id).is_ok();
         if is_registered {
-            tokio::task::spawn_blocking(move || hosts.host_agents(&id_clone, false))
+            tokio::task::spawn_blocking(move || hosts.host_agents(&id_clone, refresh))
                 .await
                 .map_err(|error| {
                     ApiError::backend_error(format!("agent probe worker panicked: {error}"))
@@ -480,6 +489,40 @@ pub async fn get_machine_usage(
         .ok()
         .and_then(|guard| guard.get(&host_id).cloned());
     let custom_root = state.hosts.discovery_root_path();
+    let has_usage_file = custom_root
+        .as_ref()
+        .is_some_and(|root| root.join(".pharos/usage.json").exists());
+    let cached_metrics = if !refresh && !has_usage_file {
+        state
+            .hosts
+            .system_metrics_cache
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&host_id).cloned())
+    } else {
+        None
+    };
+
+    let system_metrics = if let Some(cached) = cached_metrics {
+        Some(cached)
+    } else if (descriptor.is_this_host && descriptor.reachable) || has_usage_file {
+        let root_clone = custom_root.clone();
+        let sampled =
+            tokio::task::spawn_blocking(move || sample_local_system_metrics(root_clone.as_deref()))
+                .await
+                .map_err(|error| {
+                    ApiError::backend_error(format!(
+                        "system metrics sampler worker panicked: {error}"
+                    ))
+                })?;
+        if let Ok(mut guard) = state.hosts.system_metrics_cache.write() {
+            guard.insert(host_id.clone(), sampled.clone());
+        }
+        Some(sampled)
+    } else {
+        None
+    };
+
     let snapshot = build_machine_usage(
         &descriptor,
         &agents,
@@ -487,6 +530,7 @@ pub async fn get_machine_usage(
         &tokens_by_agent,
         custom_root.as_deref(),
         usage_override,
+        system_metrics,
     );
     Ok(Json(snapshot))
 }
@@ -1018,5 +1062,70 @@ branch refs/heads/feat/p9
         let gemini = agents.iter().find(|a| a.provider == "gemini").unwrap();
         assert!(gemini.installed);
         assert!(gemini.logged_in);
+    }
+
+    #[tokio::test]
+    async fn machine_usage_passive_cache_vs_explicit_refresh() {
+        let dir = TempDir::new().unwrap();
+        let events = crate::EventBus::new(16);
+        let threads: Arc<dyn crate::services::ThreadService> =
+            Arc::new(crate::services::FakeThreadService::new(events.clone()));
+        let sessions: Arc<dyn crate::services::SessionService> =
+            Arc::new(crate::services::FakeSessionService::new(events.clone()));
+        let hosts = Arc::new(HostRegistry::with_local_host());
+        hosts.set_discovery_root(dir.path());
+        hosts.set_agent_override(LOCAL_HOST_ID, Vec::new());
+        {
+            let mut guard = hosts.system_metrics_cache.write().unwrap();
+            guard.insert(
+                LOCAL_HOST_ID.to_string(),
+                MachineSystemMetrics {
+                    cpu_percent: Some(12.5),
+                    gpu_percent: None,
+                    memory_used_bytes: Some(4 * 1024 * 1024 * 1024),
+                    memory_total_bytes: Some(16 * 1024 * 1024 * 1024),
+                    memory_percent: Some(25.0),
+                    disk_used_bytes: Some(100 * 1024 * 1024 * 1024),
+                    disk_total_bytes: Some(500 * 1024 * 1024 * 1024),
+                    disk_percent: Some(20.0),
+                    sampled_at: Some("2000-01-01T00:00:00Z".into()),
+                },
+            );
+        }
+
+        let state = AppState::new(threads, sessions, events).with_hosts(Arc::clone(&hosts));
+
+        // Passive read hits cached metrics without re-sampling.
+        let Json(passive) = get_machine_usage(
+            State(state.clone()),
+            AxumPath(LOCAL_HOST_ID.into()),
+            Query(AgentsQuery { refresh: None }),
+        )
+        .await
+        .unwrap();
+        let cached = passive.system_metrics.expect("cached system_metrics");
+        assert_eq!(cached.sampled_at.as_deref(), Some("2000-01-01T00:00:00Z"));
+        assert_eq!(cached.cpu_percent, Some(12.5));
+
+        // Explicit ?refresh=1 resamples hardware metrics and updates the cache.
+        let Json(refreshed) = get_machine_usage(
+            State(state),
+            AxumPath(LOCAL_HOST_ID.into()),
+            Query(AgentsQuery {
+                refresh: Some("1".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        let fresh = refreshed.system_metrics.expect("fresh system_metrics");
+        assert_ne!(fresh.sampled_at.as_deref(), Some("2000-01-01T00:00:00Z"));
+        let stored = hosts
+            .system_metrics_cache
+            .read()
+            .unwrap()
+            .get(LOCAL_HOST_ID)
+            .cloned()
+            .expect("cache updated");
+        assert_eq!(stored.sampled_at, fresh.sampled_at);
     }
 }

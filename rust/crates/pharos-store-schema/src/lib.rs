@@ -118,6 +118,7 @@ pub mod tables {
     pub const DISCOVERED_SESSIONS: &str = "discovered_sessions";
     pub const SESSION_METADATA: &str = "session_metadata";
     pub const SESSION_QUEUE: &str = "session_queue";
+    pub const THREAD_KANBAN_CARDS: &str = "thread_kanban_cards";
     // Projects (daemon-owned per RFC-007 Q8 default)
     pub const PROJECTS: &str = "projects";
     pub const PROJECT_CHECKOUTS: &str = "project_checkouts";
@@ -221,6 +222,21 @@ CREATE TABLE IF NOT EXISTS session_queue (
 );
 
 CREATE INDEX IF NOT EXISTS idx_session_queue_session ON session_queue(session_id, position, created_at_ms);
+
+CREATE TABLE IF NOT EXISTS thread_kanban_cards (
+    card_id            TEXT PRIMARY KEY NOT NULL,
+    thread_id          TEXT NOT NULL,
+    title              TEXT NOT NULL,
+    status             TEXT NOT NULL,
+    assignee_member_id TEXT,
+    session_id         TEXT,
+    blocker_reason     TEXT,
+    position           INTEGER NOT NULL,
+    created_at_ms      INTEGER NOT NULL,
+    updated_at_ms      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_thread_kanban_thread ON thread_kanban_cards(thread_id, status, position, created_at_ms);
 "#;
 
 /// Canonical DDL streams may apply. Implementations must not rename columns
@@ -404,5 +420,6 @@ mod tests {
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS deliveries"));
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS session_goals"));
         assert!(SESSION_LIFECYCLE_DDL.contains("CREATE TABLE IF NOT EXISTS session_lifecycle"));
+        assert!(SESSION_LIFECYCLE_DDL.contains("CREATE TABLE IF NOT EXISTS thread_kanban_cards"));
     }
 }

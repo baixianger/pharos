@@ -17,11 +17,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pharos_api::{
     AgentPresence, HostDescriptor, MachineProviderUsage, MachineSessionsResponse,
-    MachineUsageSnapshot, MachineUsageWindow, SessionActivityStatus, SessionSummary,
+    MachineSystemMetrics, MachineUsageSnapshot, MachineUsageWindow, SessionActivityStatus,
+    SessionSummary,
 };
 use pharos_session::{DiscoveredSessionRecord, LifecycleStore};
 use serde::Deserialize;
@@ -102,6 +104,8 @@ pub struct DiscoveryScanResult {
 struct LocalUsageOverrideFile {
     #[serde(default)]
     providers: Vec<MachineProviderUsage>,
+    #[serde(default)]
+    system_metrics: Option<MachineSystemMetrics>,
 }
 
 /// CLI resume command for a discovered vendor session (P10).
@@ -330,6 +334,7 @@ pub fn build_machine_usage(
     discovered_tokens_by_agent: &HashMap<String, u64>,
     custom_root: Option<&Path>,
     override_providers: Option<Vec<MachineProviderUsage>>,
+    system_metrics: Option<MachineSystemMetrics>,
 ) -> MachineUsageSnapshot {
     let now = rfc3339_now();
     if let Some(providers) = override_providers {
@@ -339,6 +344,7 @@ pub fn build_machine_usage(
             reachable: descriptor.reachable,
             updated_at: now,
             providers,
+            system_metrics,
         };
     }
 
@@ -354,6 +360,7 @@ pub fn build_machine_usage(
                 reachable: descriptor.reachable,
                 updated_at: now,
                 providers: parsed.providers,
+                system_metrics: parsed.system_metrics.or(system_metrics),
             };
         }
     }
@@ -467,6 +474,7 @@ pub fn build_machine_usage(
         reachable: descriptor.reachable,
         updated_at: now,
         providers,
+        system_metrics,
     }
 }
 
@@ -853,4 +861,264 @@ fn rfc3339_after_secs(delta_secs: i64) -> String {
     OffsetDateTime::from(target)
         .format(&Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+}
+
+pub fn parse_ps_cpu_percent(output: &str, logical_cores: usize) -> Option<f64> {
+    let cores = logical_cores.max(1) as f64;
+    let mut sum = 0.0_f64;
+    let mut found = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('%') {
+            continue;
+        }
+        if let Ok(value) = trimmed.parse::<f64>()
+            && value.is_finite()
+            && value >= 0.0
+        {
+            sum += value;
+            found = true;
+        }
+    }
+    if !found {
+        return None;
+    }
+    let normalized = (sum / cores).clamp(0.0, 100.0);
+    Some((normalized * 10.0).round() / 10.0)
+}
+
+pub fn parse_ioreg_gpu_utilization(output: &str) -> Option<f64> {
+    for key in ["Device Utilization %", "Renderer Utilization %"] {
+        for line in output.lines() {
+            if let Some(pos) = line.find(key) {
+                let tail = &line[pos + key.len()..];
+                if let Some(sep_idx) = tail.find(['=', ':']) {
+                    let after_sep = tail[sep_idx + 1..].trim_start();
+                    let digits: String = after_sep
+                        .chars()
+                        .skip_while(|c| !c.is_ascii_digit() && *c != '.')
+                        .take_while(|c| c.is_ascii_digit() || *c == '.')
+                        .collect();
+                    if let Ok(val) = digits.parse::<f64>()
+                        && val.is_finite()
+                    {
+                        let clamped = val.clamp(0.0, 100.0);
+                        return Some((clamped * 10.0).round() / 10.0);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_macos_vm_stat(vm_stat_out: &str, total_bytes: u64) -> Option<(u64, u64, f64)> {
+    if total_bytes == 0 {
+        return None;
+    }
+    let mut page_size: u64 = 16_384;
+    let mut active_pages: Option<u64> = None;
+    let mut wired_pages: Option<u64> = None;
+    let mut compressor_pages: Option<u64> = None;
+
+    for line in vm_stat_out.lines() {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.find("page size of ") {
+            let after = &trimmed[idx + "page size of ".len()..];
+            if let Some(num) = after.split_whitespace().next()
+                && let Ok(parsed) = num.parse::<u64>()
+                && parsed > 0
+            {
+                page_size = parsed;
+            }
+        }
+        let parse_pages = |prefix: &str| -> Option<u64> {
+            trimmed.strip_prefix(prefix).and_then(|rest| {
+                rest.trim()
+                    .trim_end_matches('.')
+                    .replace(',', "")
+                    .parse::<u64>()
+                    .ok()
+            })
+        };
+        if let Some(val) = parse_pages("Pages active:") {
+            active_pages = Some(val);
+        } else if let Some(val) = parse_pages("Pages wired down:") {
+            wired_pages = Some(val);
+        } else if let Some(val) = parse_pages("Pages occupied by compressor:") {
+            compressor_pages = Some(val);
+        }
+    }
+
+    if active_pages.is_none() && wired_pages.is_none() && compressor_pages.is_none() {
+        return None;
+    }
+
+    let used_pages = active_pages
+        .unwrap_or(0)
+        .saturating_add(wired_pages.unwrap_or(0))
+        .saturating_add(compressor_pages.unwrap_or(0));
+    let used_bytes = used_pages.saturating_mul(page_size).min(total_bytes);
+    let pct =
+        (((used_bytes as f64 / total_bytes as f64) * 1000.0).round() / 10.0).clamp(0.0, 100.0);
+    Some((used_bytes, total_bytes, pct))
+}
+
+pub fn parse_df_k_root(output: &str) -> Option<(u64, u64, f64)> {
+    let data_line = output
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty() && !line.starts_with("Filesystem"))?;
+    let cols: Vec<&str> = data_line.split_whitespace().collect();
+    if cols.len() < 4 {
+        return None;
+    }
+    let cap_idx = cols
+        .iter()
+        .position(|c| c.ends_with('%'))
+        .filter(|&i| i >= 3);
+    let (total_kb, avail_kb) = if let Some(i) = cap_idx {
+        (
+            cols[i - 3].parse::<u64>().ok()?,
+            cols[i - 1].parse::<u64>().ok()?,
+        )
+    } else {
+        (cols[1].parse::<u64>().ok()?, cols[3].parse::<u64>().ok()?)
+    };
+    if total_kb == 0 {
+        return None;
+    }
+    let total_bytes = total_kb.saturating_mul(1024);
+    let avail_bytes = avail_kb.saturating_mul(1024);
+    let used_bytes = total_bytes.saturating_sub(avail_bytes);
+    let pct =
+        (((used_bytes as f64 / total_bytes as f64) * 1000.0).round() / 10.0).clamp(0.0, 100.0);
+    Some((used_bytes, total_bytes, pct))
+}
+
+fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+/// On-demand hardware utilization collector for the local host (no timers).
+pub fn sample_local_system_metrics(custom_root: Option<&Path>) -> MachineSystemMetrics {
+    if let Some(root) = custom_root {
+        let usage_file = root.join(".pharos/usage.json");
+        if let Ok(raw) = fs::read_to_string(&usage_file)
+            && let Ok(parsed) = serde_json::from_str::<LocalUsageOverrideFile>(&raw)
+            && let Some(mut metrics) = parsed.system_metrics
+        {
+            if metrics.sampled_at.is_none() {
+                metrics.sampled_at = Some(rfc3339_now());
+            }
+            return metrics;
+        }
+    }
+
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let cpu_percent = run_cmd_stdout("ps", &["-A", "-o", "%cpu"])
+        .and_then(|out| parse_ps_cpu_percent(&out, cores));
+
+    let gpu_percent = if cfg!(target_os = "macos") {
+        run_cmd_stdout(
+            "ioreg",
+            &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
+        )
+        .and_then(|out| parse_ioreg_gpu_utilization(&out))
+    } else {
+        None
+    };
+
+    let (memory_used_bytes, memory_total_bytes, memory_percent) = if cfg!(target_os = "macos") {
+        let total = run_cmd_stdout("sysctl", &["-n", "hw.memsize"])
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        match run_cmd_stdout("vm_stat", &[]).and_then(|out| parse_macos_vm_stat(&out, total)) {
+            Some((used, total_b, pct)) => (Some(used), Some(total_b), Some(pct)),
+            None => (None, (total > 0).then_some(total), None),
+        }
+    } else {
+        (None, None, None)
+    };
+
+    let (disk_used_bytes, disk_total_bytes, disk_percent) =
+        match run_cmd_stdout("df", &["-k", "/"]).and_then(|out| parse_df_k_root(&out)) {
+            Some((used, total_b, pct)) => (Some(used), Some(total_b), Some(pct)),
+            None => (None, None, None),
+        };
+
+    MachineSystemMetrics {
+        cpu_percent,
+        gpu_percent,
+        memory_used_bytes,
+        memory_total_bytes,
+        memory_percent,
+        disk_used_bytes,
+        disk_total_bytes,
+        disk_percent,
+        sampled_at: Some(rfc3339_now()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ps_cpu_percent_normalizes_by_logical_cores() {
+        let sample = "%CPU\n 12.5\n 27.5\n  0.0\n";
+        assert_eq!(parse_ps_cpu_percent(sample, 4), Some(10.0));
+        assert_eq!(parse_ps_cpu_percent(sample, 1), Some(40.0));
+        assert_eq!(parse_ps_cpu_percent("%CPU\n", 4), None);
+    }
+
+    #[test]
+    fn parse_ioreg_gpu_utilization_extracts_device_or_renderer_percent() {
+        let sample = r#"
+          | "PerformanceStatistics" = {"Alloc system memory"=1234,"Device Utilization %"=23,"Renderer Utilization %"=18}
+        "#;
+        assert_eq!(parse_ioreg_gpu_utilization(sample), Some(23.0));
+        let fallback = r#"
+          | "PerformanceStatistics" = {"Renderer Utilization %": 42}
+        "#;
+        assert_eq!(parse_ioreg_gpu_utilization(fallback), Some(42.0));
+        assert_eq!(parse_ioreg_gpu_utilization("no gpu metrics here"), None);
+    }
+
+    #[test]
+    fn parse_macos_vm_stat_computes_used_bytes_and_percent() {
+        let vm_stat = "\
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                              1000.
+Pages active:                            100000.
+Pages wired down:                        50000.
+Pages occupied by compressor:            10000.
+";
+        let total_bytes = 16_u64 * 1024 * 1024 * 1024;
+        let expected_used = (100_000 + 50_000 + 10_000) * 16_384_u64;
+        let (used, total, pct) = parse_macos_vm_stat(vm_stat, total_bytes).expect("parsed");
+        assert_eq!(used, expected_used);
+        assert_eq!(total, total_bytes);
+        assert_eq!(pct, 15.3);
+        assert_eq!(parse_macos_vm_stat(vm_stat, 0), None);
+    }
+
+    #[test]
+    fn parse_df_k_root_extracts_total_used_and_percent() {
+        let df_out = "\
+Filesystem     1024-blocks      Used Available Capacity iused     ifree %iused  Mounted on
+/dev/disk3s1s1   500000000  50000000 300000000    15%  400000 3000000000    0%   /
+";
+        let (used, total, pct) = parse_df_k_root(df_out).expect("parsed");
+        assert_eq!(total, 500_000_000 * 1024);
+        assert_eq!(used, 200_000_000 * 1024);
+        assert_eq!(pct, 40.0);
+        assert_eq!(parse_df_k_root("Filesystem\n"), None);
+    }
 }

@@ -200,10 +200,26 @@ impl LifecycleStore {
                     updated_at_ms INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_session_queue_session
-                    ON {}(session_id, position, created_at_ms);",
+                    ON {}(session_id, position, created_at_ms);
+                CREATE TABLE IF NOT EXISTS {} (
+                    card_id            TEXT PRIMARY KEY NOT NULL,
+                    thread_id          TEXT NOT NULL,
+                    title              TEXT NOT NULL,
+                    status             TEXT NOT NULL,
+                    assignee_member_id TEXT,
+                    session_id         TEXT,
+                    blocker_reason     TEXT,
+                    position           INTEGER NOT NULL,
+                    created_at_ms      INTEGER NOT NULL,
+                    updated_at_ms      INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_thread_kanban_thread
+                    ON {}(thread_id, status, position, created_at_ms);",
             tables::SESSION_METADATA,
             tables::SESSION_QUEUE,
-            tables::SESSION_QUEUE
+            tables::SESSION_QUEUE,
+            tables::THREAD_KANBAN_CARDS,
+            tables::THREAD_KANBAN_CARDS
         ))
         .map_err(|error| SessionError::new(format!("session metadata/queue ddl: {error}")))?;
         Ok(Self {
@@ -791,6 +807,189 @@ impl LifecycleStore {
         let _ = self.delete_session_queue_item(session_id, &first.item_id)?;
         Ok(Some(first))
     }
+
+    pub fn list_thread_kanban_cards(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<ThreadKanbanCardRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        query_kanban_cards(&conn, thread_id)
+    }
+
+    pub fn create_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        title: &str,
+        status: Option<&str>,
+        assignee_member_id: Option<&str>,
+        session_id: Option<&str>,
+        blocker_reason: Option<&str>,
+    ) -> Result<ThreadKanbanCardRecord, SessionError> {
+        let trimmed_title = title.trim();
+        if trimmed_title.is_empty() {
+            return Err(SessionError::InvalidRequest(
+                "kanban card title cannot be empty".into(),
+            ));
+        }
+        let validated_status = validate_kanban_status(status.unwrap_or("backlog"))?;
+        let assignee = normalize_opt_str(assignee_member_id);
+        let sess = normalize_opt_str(session_id);
+        let blocker = normalize_opt_str(blocker_reason);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let next_pos: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM {} WHERE thread_id = ?1 AND status = ?2",
+                    tables::THREAD_KANBAN_CARDS
+                ),
+                params![thread_id, validated_status],
+                |row| row.get(0),
+            )
+            .map_err(|error| SessionError::new(format!("create_thread_kanban_card pos: {error}")))?;
+        let ts = now_ms();
+        let record = ThreadKanbanCardRecord {
+            card_id: next_kanban_card_id(),
+            thread_id: thread_id.to_owned(),
+            title: trimmed_title.to_owned(),
+            status: validated_status,
+            assignee_member_id: assignee,
+            session_id: sess,
+            blocker_reason: blocker,
+            position: next_pos,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+        };
+        conn.execute(
+            &format!(
+                "INSERT INTO {} (
+                    card_id, thread_id, title, status, assignee_member_id, session_id, blocker_reason,
+                    position, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                tables::THREAD_KANBAN_CARDS
+            ),
+            params![
+                record.card_id,
+                record.thread_id,
+                record.title,
+                record.status,
+                record.assignee_member_id,
+                record.session_id,
+                record.blocker_reason,
+                record.position,
+                record.created_at_ms,
+                record.updated_at_ms,
+            ],
+        )
+        .map_err(|error| SessionError::new(format!("create_thread_kanban_card insert: {error}")))?;
+        Ok(record)
+    }
+
+    pub fn update_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+        patch: ThreadKanbanCardPatch,
+    ) -> Result<Option<ThreadKanbanCardRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let existing: Option<ThreadKanbanCardRecord> = conn
+            .query_row(
+                &format!(
+                    "SELECT card_id, thread_id, title, status, assignee_member_id, session_id, blocker_reason, \
+                     position, created_at_ms, updated_at_ms \
+                     FROM {} WHERE thread_id = ?1 AND card_id = ?2",
+                    tables::THREAD_KANBAN_CARDS
+                ),
+                params![thread_id, card_id],
+                row_to_kanban_record,
+            )
+            .optional()
+            .map_err(|error| SessionError::new(format!("update_thread_kanban_card fetch: {error}")))?;
+        let Some(mut record) = existing else {
+            return Ok(None);
+        };
+        if let Some(title) = patch.title {
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                return Err(SessionError::InvalidRequest(
+                    "kanban card title cannot be empty".into(),
+                ));
+            }
+            record.title = trimmed.to_owned();
+        }
+        if let Some(status) = patch.status {
+            record.status = validate_kanban_status(&status)?;
+        }
+        if let Some(assignee) = patch.assignee_member_id {
+            record.assignee_member_id = assignee.and_then(|s| normalize_opt_str(Some(&s)));
+        }
+        if let Some(session_id) = patch.session_id {
+            record.session_id = session_id.and_then(|s| normalize_opt_str(Some(&s)));
+        }
+        if let Some(blocker) = patch.blocker_reason {
+            record.blocker_reason = blocker.and_then(|s| normalize_opt_str(Some(&s)));
+        }
+        if let Some(pos) = patch.position {
+            record.position = pos.max(0);
+        }
+        record.updated_at_ms = now_ms();
+        conn.execute(
+            &format!(
+                "UPDATE {} SET
+                    title = ?1,
+                    status = ?2,
+                    assignee_member_id = ?3,
+                    session_id = ?4,
+                    blocker_reason = ?5,
+                    position = ?6,
+                    updated_at_ms = ?7
+                 WHERE thread_id = ?8 AND card_id = ?9",
+                tables::THREAD_KANBAN_CARDS
+            ),
+            params![
+                record.title,
+                record.status,
+                record.assignee_member_id,
+                record.session_id,
+                record.blocker_reason,
+                record.position,
+                record.updated_at_ms,
+                thread_id,
+                card_id,
+            ],
+        )
+        .map_err(|error| SessionError::new(format!("update_thread_kanban_card update: {error}")))?;
+        Ok(Some(record))
+    }
+
+    pub fn delete_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+    ) -> Result<bool, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let deleted = conn
+            .execute(
+                &format!(
+                    "DELETE FROM {} WHERE thread_id = ?1 AND card_id = ?2",
+                    tables::THREAD_KANBAN_CARDS
+                ),
+                params![thread_id, card_id],
+            )
+            .map_err(|error| SessionError::new(format!("delete_thread_kanban_card: {error}")))?;
+        Ok(deleted > 0)
+    }
 }
 
 fn query_queue_items(
@@ -823,6 +1022,99 @@ fn row_to_metadata_record(
         mode: row.get(5)?,
         model: row.get(6)?,
         title: row.get(7)?,
+        created_at_ms: row.get(8)?,
+        updated_at_ms: row.get(9)?,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadKanbanCardRecord {
+    pub card_id: String,
+    pub thread_id: String,
+    pub title: String,
+    pub status: String,
+    pub assignee_member_id: Option<String>,
+    pub session_id: Option<String>,
+    pub blocker_reason: Option<String>,
+    pub position: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadKanbanCardPatch {
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub assignee_member_id: Option<Option<String>>,
+    pub session_id: Option<Option<String>>,
+    pub blocker_reason: Option<Option<String>>,
+    pub position: Option<i64>,
+}
+
+const KANBAN_STATUSES: [&str; 5] = ["backlog", "in_progress", "blocked", "review", "done"];
+
+fn validate_kanban_status(status: &str) -> Result<String, SessionError> {
+    let trimmed = status.trim();
+    if KANBAN_STATUSES.contains(&trimmed) {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(SessionError::InvalidRequest(format!(
+            "unsupported kanban status: {trimmed} (expected backlog, in_progress, blocked, review, or done)"
+        )))
+    }
+}
+
+fn normalize_opt_str(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn next_kanban_card_id() -> String {
+    static NEXT_KANBAN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = NEXT_KANBAN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("card-{}-{seq}", now_ms())
+}
+
+fn query_kanban_cards(
+    conn: &Connection,
+    thread_id: &str,
+) -> Result<Vec<ThreadKanbanCardRecord>, SessionError> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT card_id, thread_id, title, status, assignee_member_id, session_id, blocker_reason, \
+             position, created_at_ms, updated_at_ms \
+             FROM {} WHERE thread_id = ?1 \
+             ORDER BY CASE status \
+                 WHEN 'backlog' THEN 0 \
+                 WHEN 'in_progress' THEN 1 \
+                 WHEN 'blocked' THEN 2 \
+                 WHEN 'review' THEN 3 \
+                 WHEN 'done' THEN 4 \
+                 ELSE 5 END ASC, position ASC, created_at_ms ASC, card_id ASC",
+            tables::THREAD_KANBAN_CARDS
+        ))
+        .map_err(|error| SessionError::new(format!("query_kanban_cards prepare: {error}")))?;
+    let rows = stmt
+        .query_map(params![thread_id], row_to_kanban_record)
+        .map_err(|error| SessionError::new(format!("query_kanban_cards query: {error}")))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| SessionError::new(format!("query_kanban_cards collect: {error}")))
+}
+
+fn row_to_kanban_record(
+    row: &rusqlite::Row<'_>,
+) -> Result<ThreadKanbanCardRecord, rusqlite::Error> {
+    Ok(ThreadKanbanCardRecord {
+        card_id: row.get(0)?,
+        thread_id: row.get(1)?,
+        title: row.get(2)?,
+        status: row.get(3)?,
+        assignee_member_id: row.get(4)?,
+        session_id: row.get(5)?,
+        blocker_reason: row.get(6)?,
+        position: row.get(7)?,
         created_at_ms: row.get(8)?,
         updated_at_ms: row.get(9)?,
     })
@@ -1019,5 +1311,53 @@ mod tests {
         assert_eq!(rem.len(), 1);
         assert_eq!(rem[0].item_id, a.item_id);
         assert_eq!(rem[0].position, 0);
+    }
+
+    #[test]
+    fn thread_kanban_cards_persist_update_and_delete() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let card = store
+            .create_thread_kanban_card(
+                "thr-1",
+                "Implement hooks",
+                Some("in_progress"),
+                Some("codex"),
+                Some("sess-1"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(card.status, "in_progress");
+        assert_eq!(card.assignee_member_id.as_deref(), Some("codex"));
+
+        let err = store
+            .create_thread_kanban_card("thr-1", "Bad status", Some("unknown"), None, None, None)
+            .unwrap_err();
+        assert!(matches!(err, SessionError::InvalidRequest(_)));
+
+        let updated = store
+            .update_thread_kanban_card(
+                "thr-1",
+                &card.card_id,
+                ThreadKanbanCardPatch {
+                    status: Some("blocked".into()),
+                    blocker_reason: Some(Some("Needs API key".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.status, "blocked");
+        assert_eq!(updated.blocker_reason.as_deref(), Some("Needs API key"));
+
+        let list = store.list_thread_kanban_cards("thr-1").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].card_id, card.card_id);
+
+        assert!(
+            store
+                .delete_thread_kanban_card("thr-1", &card.card_id)
+                .unwrap()
+        );
+        assert!(store.list_thread_kanban_cards("thr-1").unwrap().is_empty());
     }
 }

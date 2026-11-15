@@ -167,6 +167,30 @@ pub struct MachineProviderUsage {
     pub error: Option<String>,
 }
 
+/// On-demand hardware utilization snapshot for one host (`GET /api/v1/machines/{hostId}/usage`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineSystemMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_at: Option<String>,
+}
+
 /// Per-machine platform usage snapshot (`GET /api/v1/machines/{hostId}/usage`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,4 +201,6 @@ pub struct MachineUsageSnapshot {
     pub updated_at: String,
     #[serde(default)]
     pub providers: Vec<MachineProviderUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_metrics: Option<MachineSystemMetrics>,
 }

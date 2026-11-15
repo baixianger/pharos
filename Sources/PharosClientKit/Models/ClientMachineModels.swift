@@ -154,6 +154,41 @@ public struct ClientMachineProviderUsage: Sendable, Codable, Equatable, Identifi
     }
 }
 
+/// Passively sampled local hardware utilization metrics for one host (`GET /api/v1/machines/{hostId}/usage`).
+public struct ClientMachineSystemMetrics: Sendable, Codable, Equatable {
+    public let cpuPercent: Double?
+    public let gpuPercent: Double?
+    public let memoryUsedBytes: UInt64?
+    public let memoryTotalBytes: UInt64?
+    public let memoryPercent: Double?
+    public let diskUsedBytes: UInt64?
+    public let diskTotalBytes: UInt64?
+    public let diskPercent: Double?
+    public let sampledAt: String
+
+    public init(
+        cpuPercent: Double? = nil,
+        gpuPercent: Double? = nil,
+        memoryUsedBytes: UInt64? = nil,
+        memoryTotalBytes: UInt64? = nil,
+        memoryPercent: Double? = nil,
+        diskUsedBytes: UInt64? = nil,
+        diskTotalBytes: UInt64? = nil,
+        diskPercent: Double? = nil,
+        sampledAt: String
+    ) {
+        self.cpuPercent = cpuPercent
+        self.gpuPercent = gpuPercent
+        self.memoryUsedBytes = memoryUsedBytes
+        self.memoryTotalBytes = memoryTotalBytes
+        self.memoryPercent = memoryPercent
+        self.diskUsedBytes = diskUsedBytes
+        self.diskTotalBytes = diskTotalBytes
+        self.diskPercent = diskPercent
+        self.sampledAt = sampledAt
+    }
+}
+
 /// Response model for `GET /api/v1/machines/{hostId}/usage`.
 public struct ClientMachineUsageSnapshot: Sendable, Codable, Equatable {
     public let machineId: String
@@ -161,19 +196,22 @@ public struct ClientMachineUsageSnapshot: Sendable, Codable, Equatable {
     public let reachable: Bool
     public let updatedAt: String
     public let providers: [ClientMachineProviderUsage]
+    public let systemMetrics: ClientMachineSystemMetrics?
 
     public init(
         machineId: String,
         displayName: String,
         reachable: Bool,
         updatedAt: String,
-        providers: [ClientMachineProviderUsage]
+        providers: [ClientMachineProviderUsage],
+        systemMetrics: ClientMachineSystemMetrics? = nil
     ) {
         self.machineId = machineId
         self.displayName = displayName
         self.reachable = reachable
         self.updatedAt = updatedAt
         self.providers = providers
+        self.systemMetrics = systemMetrics
     }
 
     public func asQuotaSnapshot() -> QuotaSnapshot {
@@ -329,4 +367,39 @@ public struct ClientSessionWorktreeRemoveResult: Sendable, Codable, Equatable {
     public let removedPath: String
     public let branch: String?
     public let branchDeleted: Bool
+}
+
+/// Response from `POST /api/v1/sessions/{id}/hooks`.
+public struct ClientProviderHookResult: Sendable, Codable, Equatable {
+    public let sessionId: String
+    public let provider: String?
+    public let event: String
+    public let status: SessionActivityStatus
+    public let session: ClientSessionSummary
+}
+
+/// One durable Kanban card inside a Thread (`GET/POST/PATCH /api/v1/threads/{id}/kanban`).
+public struct ClientThreadKanbanCard: Sendable, Codable, Equatable, Identifiable {
+    public let cardId: String
+    public let threadId: String
+    public let title: String
+    public let status: String
+    public let assigneeMemberId: String?
+    public let sessionId: String?
+    public let blockerReason: String?
+    public let position: Int
+    public let createdAtMs: Int64
+    public let updatedAtMs: Int64
+
+    public var id: String { cardId }
+}
+
+/// Response from `POST /api/v1/threads/{id}/superagent/dispatch`.
+public struct ClientSuperAgentDispatchResult: Sendable, Codable, Equatable {
+    public let threadId: String
+    public let objective: String
+    public let maxRounds: Int
+    public let roundsExecuted: Int
+    public let summaryMessageId: String
+    public let cards: [ClientThreadKanbanCard]
 }

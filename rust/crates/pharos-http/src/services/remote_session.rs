@@ -351,6 +351,58 @@ impl SessionService for RemoteSessionMergedService {
             }
         }
     }
+
+    async fn record_provider_hook(
+        &self,
+        session_id: &str,
+        request: super::session::ProviderHookRequest,
+    ) -> Result<super::session::ProviderHookResponse, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some(_) => Err(super::session::unsupported_operation(
+                "hooks",
+                "provider hooks are only supported for local sessions",
+            )),
+            None => self.local.record_provider_hook(session_id, request).await,
+        }
+    }
+
+    async fn list_thread_kanban_cards(
+        &self,
+        thread_id: &str,
+    ) -> Result<super::session::ThreadKanbanBoardResponse, PharosApiError> {
+        self.local.list_thread_kanban_cards(thread_id).await
+    }
+
+    async fn create_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        request: super::session::CreateThreadKanbanCardRequest,
+    ) -> Result<super::session::ThreadKanbanCardView, PharosApiError> {
+        self.local
+            .create_thread_kanban_card(thread_id, request)
+            .await
+    }
+
+    async fn update_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+        request: super::session::UpdateThreadKanbanCardRequest,
+    ) -> Result<super::session::ThreadKanbanCardView, PharosApiError> {
+        self.local
+            .update_thread_kanban_card(thread_id, card_id, request)
+            .await
+    }
+
+    async fn delete_thread_kanban_card(
+        &self,
+        thread_id: &str,
+        card_id: &str,
+    ) -> Result<super::session::ThreadKanbanBoardResponse, PharosApiError> {
+        self.local
+            .delete_thread_kanban_card(thread_id, card_id)
+            .await
+    }
 }
 
 #[cfg(test)]

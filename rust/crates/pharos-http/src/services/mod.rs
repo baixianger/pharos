@@ -58,12 +58,15 @@ pub use real_session::RealSessionService;
 pub use real_thread::{RealThreadService, normalize_thread_member_ids};
 pub use remote_session::RemoteSessionMergedService;
 pub use session::{
-    ConfigModeOption, CreateSessionRequest, DIRECTORY_UNREADABLE_PREFIX,
-    EnqueueSessionPromptRequest, IDEMPOTENCY_CONFLICT_PREFIX, PatchSessionQueueItemRequest,
-    SESSION_ACTIVE_PREFIX, SESSION_MODES, SessionActivePayload, SessionCapabilities,
-    SessionConfigPatch, SessionConfigView, SessionLifecycleResponse, SessionQueueItemView,
-    SessionQueueListResponse, SessionService, UNSUPPORTED_FIELD_PREFIX,
-    UNSUPPORTED_OPERATION_PREFIX, directory_unreadable_error, idempotency_conflict_error,
-    session_active_error, standard_modes, unsupported_field, unsupported_operation,
+    ConfigModeOption, CreateSessionRequest, CreateThreadKanbanCardRequest,
+    DIRECTORY_UNREADABLE_PREFIX, EnqueueSessionPromptRequest, IDEMPOTENCY_CONFLICT_PREFIX,
+    PatchSessionQueueItemRequest, ProviderHookRequest, ProviderHookResponse, SESSION_ACTIVE_PREFIX,
+    SESSION_MODES, SessionActivePayload, SessionCapabilities, SessionConfigPatch,
+    SessionConfigView, SessionLifecycleResponse, SessionQueueItemView, SessionQueueListResponse,
+    SessionService, SuperAgentDispatchRequest, SuperAgentDispatchResponse,
+    ThreadKanbanBoardResponse, ThreadKanbanCardView, UNSUPPORTED_FIELD_PREFIX,
+    UNSUPPORTED_OPERATION_PREFIX, UpdateThreadKanbanCardRequest, directory_unreadable_error,
+    idempotency_conflict_error, parse_provider_hook_event, session_active_error, standard_modes,
+    unsupported_field, unsupported_operation,
 };
 pub use thread::{CreateThreadRequest, ThreadService};
