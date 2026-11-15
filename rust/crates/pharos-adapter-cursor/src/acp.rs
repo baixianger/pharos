@@ -834,6 +834,27 @@ impl CursorAcpSessionAdapter {
     pub fn executable(&self) -> &Path {
         &self.executable
     }
+
+    fn finish_session_registration(
+        &mut self,
+        vendor: String,
+        workspace_path: &str,
+        result: &Value,
+        mcp_servers: &Value,
+    ) -> StartedSession {
+        self.sessions.insert(vendor.clone(), vendor.clone());
+        self.history.entry(vendor.clone()).or_default();
+        // Right-panel surface: models/modes + the workspace root we asked for.
+        let mut mapper = CursorSurfaceMapper::new(&vendor);
+        let mut items = mapper.ingest_session_new(result, Some(workspace_path));
+        items.extend(mapper.ingest_mcp_servers(mcp_servers));
+        self.surface_ingest.append(&mut items);
+        self.surface_mappers.insert(vendor.clone(), mapper);
+        StartedSession {
+            session_id: vendor.clone(),
+            vendor_thread_id: vendor,
+        }
+    }
 }
 
 impl SessionAdapter for CursorAcpSessionAdapter {
@@ -880,18 +901,66 @@ impl SessionAdapter for CursorAcpSessionAdapter {
             .and_then(Value::as_str)
             .ok_or_else(|| AdapterError::new("session/new missing sessionId"))?
             .to_owned();
-        self.sessions.insert(vendor.clone(), vendor.clone());
-        self.history.entry(vendor.clone()).or_default();
-        // Right-panel surface: models/modes + the workspace root we asked for.
-        let mut mapper = CursorSurfaceMapper::new(&vendor);
-        let mut items = mapper.ingest_session_new(&result, Some(workspace_path.as_str()));
-        items.extend(mapper.ingest_mcp_servers(&mcp_servers));
-        self.surface_ingest.append(&mut items);
-        self.surface_mappers.insert(vendor.clone(), mapper);
-        Ok(StartedSession {
-            session_id: vendor.clone(),
-            vendor_thread_id: vendor,
-        })
+        Ok(self.finish_session_registration(vendor, &workspace_path, &result, &mcp_servers))
+    }
+
+    fn supports_resume(&self) -> bool {
+        true
+    }
+
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        let vendor_id = vendor_session_id.trim().to_owned();
+        if vendor_id.is_empty() {
+            return Err(AdapterError::new(
+                "cursor acp resume_session received empty vendor_session_id",
+            ));
+        }
+        let workspace_path = request.workspace_path.clone();
+        std::fs::create_dir_all(&workspace_path)
+            .map_err(|error| AdapterError::new(format!("create workspace: {error}")))?;
+        let mcp_servers = json!([]);
+        let params = json!({
+            "sessionId": vendor_id,
+            "cwd": workspace_path.clone(),
+            "mcpServers": mcp_servers.clone(),
+        });
+        let result = match self.transport()?.request("session/load", params.clone()) {
+            Ok(value) => value,
+            Err(load_err) => {
+                let lower = load_err.message.to_ascii_lowercase();
+                if lower.contains("method not found")
+                    || lower.contains("-32601")
+                    || lower.contains("unsupported")
+                {
+                    self.transport()?.request("session/resume", params)?
+                } else {
+                    return Err(load_err);
+                }
+            }
+        };
+        let resolved_id = result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or(vendor_id);
+        if let Some(mode) = request
+            .mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            let _ = self.transport()?.request(
+                "session/set_mode",
+                json!({ "sessionId": resolved_id, "modeId": mode }),
+            );
+        }
+        Ok(self.finish_session_registration(resolved_id, &workspace_path, &result, &mcp_servers))
     }
 
     fn send_prompt(
@@ -1377,5 +1446,109 @@ mod tests {
             }
             other => panic!("expected one interrupted bash call, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cursor_acp_resume_session_calls_session_load_and_runs_prompt() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("cursor-acp-resume-test-{stamp}"));
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let log_path = root.join("rpc.log");
+        let bin_path = root.join("mock-agent");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+
+log_file = open({:?}, "a", encoding="utf-8")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    log_file.write(json.dumps({{"method": method, "params": params}}) + "\n")
+    log_file.flush()
+    if msg_id is None:
+        continue
+    if method == "initialize":
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"agentCapabilities": {{"loadSession": True}}}}}}
+    elif method == "session/load":
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"sessionId": params.get("sessionId")}}}}
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        prompt_text = params.get("prompt", [{{}}])[0].get("text", "")
+        chunk = {{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": sid,
+                "update": {{
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {{"type": "text", "text": f"cursor-loaded:{{sid}}:{{prompt_text}}"}}
+                }}
+            }}
+        }}
+        sys.stdout.write(json.dumps(chunk) + "\n")
+        sys.stdout.flush()
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"stopReason": "end_turn"}}}}
+    else:
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+            log_path.display().to_string()
+        );
+        std::fs::write(&bin_path, script).unwrap();
+        let mut perms = std::fs::metadata(&bin_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin_path, perms).unwrap();
+
+        let mut adapter = CursorAcpSessionAdapter::connect_executable(&bin_path).unwrap();
+        assert!(adapter.supports_resume());
+        let resumed = adapter
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: work.display().to_string(),
+                    model: None,
+                    mode: None,
+                },
+                "cursor-acp-native-55",
+            )
+            .unwrap();
+        assert_eq!(resumed.session_id, "cursor-acp-native-55");
+        assert_eq!(resumed.vendor_thread_id, "cursor-acp-native-55");
+
+        let turn = adapter
+            .send_prompt(&resumed.session_id, "wake up", PromptMode::Queue)
+            .unwrap();
+        let outcome = adapter
+            .wait_turn(&resumed.session_id, &turn.turn_id, Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(outcome.status, TurnStatus::Completed);
+        assert_eq!(
+            outcome.assistant_text,
+            "cursor-loaded:cursor-acp-native-55:wake up"
+        );
+
+        adapter.close();
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(
+            log.contains("\"session/load\""),
+            "expected session/load call, got {log}"
+        );
+        assert!(
+            !log.contains("\"session/new\""),
+            "must not call session/new: {log}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

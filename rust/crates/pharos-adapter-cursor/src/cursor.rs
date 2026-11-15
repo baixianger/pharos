@@ -79,6 +79,32 @@ impl CursorSessionAdapter {
             }
         }
     }
+
+    fn register_session(
+        &mut self,
+        chat_id: String,
+        workspace: PathBuf,
+        model: Option<String>,
+        mode: Option<&str>,
+    ) -> StartedSession {
+        let session_id = chat_id.clone();
+        let yolo = mode.is_some_and(|m| m.eq_ignore_ascii_case("yolo"));
+        self.sessions.insert(
+            session_id.clone(),
+            SessionState {
+                chat_id: chat_id.clone(),
+                workspace,
+                model: model.filter(|m| !m.is_empty() && m != "default"),
+                yolo,
+                turns: Vec::new(),
+                active: None,
+            },
+        );
+        StartedSession {
+            session_id,
+            vendor_thread_id: chat_id,
+        }
+    }
 }
 
 impl SessionAdapter for CursorSessionAdapter {
@@ -110,26 +136,29 @@ impl SessionAdapter for CursorSessionAdapter {
             AdapterError::new(format!("create workspace {}: {error}", workspace.display()))
         })?;
         let chat_id = create_chat(&self.executable, &workspace)?;
-        let session_id = chat_id.clone();
-        let yolo = request
-            .mode
-            .as_deref()
-            .is_some_and(|mode| mode.eq_ignore_ascii_case("yolo"));
-        self.sessions.insert(
-            session_id.clone(),
-            SessionState {
-                chat_id: chat_id.clone(),
-                workspace,
-                model: request.model.filter(|m| !m.is_empty() && m != "default"),
-                yolo,
-                turns: Vec::new(),
-                active: None,
-            },
-        );
-        Ok(StartedSession {
-            session_id,
-            vendor_thread_id: chat_id,
-        })
+        Ok(self.register_session(chat_id, workspace, request.model, request.mode.as_deref()))
+    }
+
+    fn supports_resume(&self) -> bool {
+        true
+    }
+
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        let chat_id = vendor_session_id.trim().to_owned();
+        if chat_id.is_empty() {
+            return Err(AdapterError::new(
+                "cursor resume_session received empty chat_id",
+            ));
+        }
+        let workspace = PathBuf::from(&request.workspace_path);
+        std::fs::create_dir_all(&workspace).map_err(|error| {
+            AdapterError::new(format!("create workspace {}: {error}", workspace.display()))
+        })?;
+        Ok(self.register_session(chat_id, workspace, request.model, request.mode.as_deref()))
     }
 
     fn send_prompt(
@@ -408,5 +437,31 @@ mod tests {
             .respond_native_question(&request, serde_json::json!({ "answers": {} }))
             .expect_err("cursor has no reply channel");
         assert!(error.message.contains("no native channel"), "{error}");
+    }
+
+    #[test]
+    fn resume_session_rebinds_chat_id_without_creating_new_chat() {
+        let work = std::env::temp_dir().join("pharos-cursor-resume-test");
+        let mut adapter = CursorSessionAdapter {
+            executable: PathBuf::from("/nonexistent-create-chat-must-not-run"),
+            sessions: HashMap::new(),
+        };
+        assert!(adapter.supports_resume());
+        let resumed = adapter
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: work.display().to_string(),
+                    model: Some("sonnet-4.5".into()),
+                    mode: Some("yolo".into()),
+                },
+                "cursor-chat-77",
+            )
+            .expect("resume_session should rebind chat_id without spawning create-chat");
+        assert_eq!(resumed.session_id, "cursor-chat-77");
+        assert_eq!(resumed.vendor_thread_id, "cursor-chat-77");
+        let state = adapter.sessions.get("cursor-chat-77").expect("registered");
+        assert_eq!(state.chat_id, "cursor-chat-77");
+        assert!(state.yolo);
+        let _ = std::fs::remove_dir_all(&work);
     }
 }

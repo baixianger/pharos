@@ -847,10 +847,14 @@ fn probe_local_agents_with(
 
     let agy_bin = bin_exists("agy");
     let agy_auth = agy_bin
-        && stat_any(&[
+        && (stat_any(&[
             home.join(".gemini/antigravity"),
+            home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
+            home.join(".gemini/antigravity-cli/settings.json"),
+            home.join(".gemini/jetski-standalone-oauth-token"),
             home.join(".config/antigravity"),
-        ]);
+        ]) || env_exists("GEMINI_API_KEY")
+            || env_exists("GOOGLE_API_KEY"));
 
     let opencode_bin = bin_exists("opencode");
     let opencode_auth = stat_any(&[
@@ -859,14 +863,6 @@ fn probe_local_agents_with(
         home.join(".config/opencode/opencode.json"),
     ]) || env_exists("OPENAI_API_KEY")
         || env_exists("ANTHROPIC_API_KEY");
-
-    let gemini_bin = bin_exists("gemini");
-    let gemini_auth = stat_any(&[
-        home.join(".gemini/oauth_creds.json"),
-        home.join(".gemini/settings.json"),
-        home.join(".gemini/google_accounts.json"),
-    ]) || env_exists("GEMINI_API_KEY")
-        || env_exists("GOOGLE_API_KEY");
 
     let specs = [
         (
@@ -898,13 +894,6 @@ fn probe_local_agents_with(
             opencode_bin,
             opencode_auth,
             "stat:opencode",
-        ),
-        (
-            AdapterKind::Gemini,
-            "gemini",
-            gemini_bin,
-            gemini_auth,
-            "stat:gemini",
         ),
     ];
 
@@ -1043,25 +1032,31 @@ branch refs/heads/feat/p9
     }
 
     #[test]
-    fn probe_local_agents_includes_opencode_and_gemini() {
+    fn probe_local_agents_includes_opencode_and_agy_cli_oauth() {
         let dir = TempDir::new().unwrap();
         std::fs::create_dir_all(dir.path().join(".config/opencode")).unwrap();
         std::fs::write(dir.path().join(".config/opencode/opencode.json"), "{}").unwrap();
-        std::fs::create_dir_all(dir.path().join(".gemini")).unwrap();
-        std::fs::write(dir.path().join(".gemini/oauth_creds.json"), "{}").unwrap();
+        std::fs::create_dir_all(dir.path().join(".gemini/antigravity-cli")).unwrap();
+        std::fs::write(
+            dir.path()
+                .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+            "{\"token\":\"ok\"}",
+        )
+        .unwrap();
 
         let agents = probe_local_agents_with(
             dir.path(),
-            |bin| matches!(bin, "opencode" | "gemini"),
+            |bin| matches!(bin, "opencode" | "agy"),
             |_| false,
         );
         let opencode = agents.iter().find(|a| a.provider == "opencode").unwrap();
         assert!(opencode.installed);
         assert!(opencode.logged_in);
 
-        let gemini = agents.iter().find(|a| a.provider == "gemini").unwrap();
-        assert!(gemini.installed);
-        assert!(gemini.logged_in);
+        let agy = agents.iter().find(|a| a.provider == "agy").unwrap();
+        assert!(agy.installed);
+        assert!(agy.logged_in);
+        assert!(agents.iter().all(|a| a.provider != "gemini"));
     }
 
     #[tokio::test]

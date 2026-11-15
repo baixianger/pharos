@@ -579,6 +579,45 @@ impl DshSessionAdapter {
             .into_iter()
             .find(|t| t.turn_id() == turn_id))
     }
+
+    fn attach_vendor_session(
+        &mut self,
+        vendor: String,
+        workspace: String,
+        mode: Option<&str>,
+    ) -> Result<StartedSession, AdapterError> {
+        self.apply_mode(&vendor, mode)?;
+        // Pharos session id == vendor session id for Host binder parity.
+        self.sessions.insert(vendor.clone(), vendor.clone());
+        // Right-panel bootstrap: host git/tree probes + panel chrome + cwd
+        // status. Everything is real captured/host-observed data; sections the
+        // mapper has not proven stay absent.
+        self.refresh_surface_probe(&vendor, &workspace, true);
+        let frames = {
+            let cache = self.surface_cache.get(&vendor);
+            DshSurfaceFrames {
+                workspace: Some(workspace),
+                tree: cache.and_then(|cache| cache.tree.clone()),
+                git: cache.and_then(|cache| cache.git.clone()),
+                ..DshSurfaceFrames::default()
+            }
+        };
+        self.queue_surface_items(surface_ingest::ingest_dsh_open(&vendor, &frames));
+        Ok(StartedSession {
+            session_id: vendor.clone(),
+            vendor_thread_id: vendor,
+        })
+    }
+
+    fn resolve_workspace(&self, request: &StartSessionRequest) -> String {
+        if request.workspace_path.is_empty() {
+            self.workspace_path
+                .clone()
+                .unwrap_or_else(|| request.workspace_path.clone())
+        } else {
+            request.workspace_path.clone()
+        }
+    }
 }
 
 impl SessionAdapter for DshSessionAdapter {
@@ -618,35 +657,31 @@ impl SessionAdapter for DshSessionAdapter {
         if !self.host.as_mut().is_some_and(DshHost::is_running) {
             return Err(AdapterError::new("DSH Host is not running"));
         }
-        let workspace = if request.workspace_path.is_empty() {
-            self.workspace_path
-                .clone()
-                .unwrap_or_else(|| request.workspace_path.clone())
-        } else {
-            request.workspace_path.clone()
-        };
+        let workspace = self.resolve_workspace(&request);
         let vendor = self.transport.create_session(&workspace)?;
-        self.apply_mode(&vendor, request.mode.as_deref())?;
-        // Pharos session id == vendor session id for Host binder parity.
-        self.sessions.insert(vendor.clone(), vendor.clone());
-        // Right-panel bootstrap: host git/tree probes + panel chrome + cwd
-        // status. Everything is real captured/host-observed data; sections the
-        // mapper has not proven stay absent.
-        self.refresh_surface_probe(&vendor, &workspace, true);
-        let frames = {
-            let cache = self.surface_cache.get(&vendor);
-            DshSurfaceFrames {
-                workspace: Some(workspace.clone()),
-                tree: cache.and_then(|cache| cache.tree.clone()),
-                git: cache.and_then(|cache| cache.git.clone()),
-                ..DshSurfaceFrames::default()
-            }
-        };
-        self.queue_surface_items(surface_ingest::ingest_dsh_open(&vendor, &frames));
-        Ok(StartedSession {
-            session_id: vendor.clone(),
-            vendor_thread_id: vendor,
-        })
+        self.attach_vendor_session(vendor, workspace, request.mode.as_deref())
+    }
+
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        let vendor = vendor_session_id.trim().to_owned();
+        if vendor.is_empty() {
+            return Err(AdapterError::new(
+                "dsh resume_session received empty vendor_session_id",
+            ));
+        }
+        if let Some(host) = self.host.as_mut()
+            && !host.is_running()
+        {
+            return Err(AdapterError::new("DSH Host is not running"));
+        }
+        let workspace = self.resolve_workspace(&request);
+        // Best-effort unarchive in case the persisted session was previously archived.
+        let _ = self.transport.unarchive_session(&vendor);
+        self.attach_vendor_session(vendor, workspace, request.mode.as_deref())
     }
 
     /// A managed dsh Host can change the permission preset of an existing
@@ -1468,6 +1503,49 @@ mod tests {
         assert!(
             http_rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "no $events/result may be posted for a withdrawn interaction"
+        );
+    }
+
+    #[test]
+    fn resume_session_reattaches_without_create_session() {
+        let (http_port, http_rx, _http_handle) = mock_http_host();
+        let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript {
+            ready: true,
+            waterfall: false,
+            require_cookie: true,
+            ..MockMuxScript::default()
+        });
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port)
+            .expect("adapter over mock Host");
+        assert!(adapter.supports_resume());
+
+        let workspace = std::env::temp_dir().display().to_string();
+        let resumed = adapter
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: workspace,
+                    model: None,
+                    mode: Some("yolo".into()),
+                },
+                "dsh-existing-99",
+            )
+            .expect("resume_session should reattach");
+        assert_eq!(resumed.session_id, "dsh-existing-99");
+        assert_eq!(resumed.vendor_thread_id, "dsh-existing-99");
+
+        let mut captured = Vec::new();
+        while let Ok(item) = http_rx.recv_timeout(Duration::from_millis(200)) {
+            captured.push(item);
+        }
+        assert!(
+            captured
+                .iter()
+                .any(|item| item.contains("unarchive") && item.contains("dsh-existing-99")),
+            "expected unarchive call for dsh-existing-99, got {captured:?}"
+        );
+        assert!(
+            !captured.iter().any(|item| item.contains("thread/create")),
+            "resume_session must never create a brand-new thread: {captured:?}"
         );
     }
 }

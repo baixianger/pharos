@@ -70,7 +70,10 @@ const DISCOVERY_SPECS: &[DiscoverySourceSpec] = &[
     },
     DiscoverySourceSpec {
         agent: "agy",
-        rel_dirs: &[".gemini/antigravity/conversations"],
+        rel_dirs: &[
+            ".gemini/antigravity/conversations",
+            ".gemini/antigravity-cli/conversations",
+        ],
         extensions: &["jsonl", "json"],
         max_depth: 3,
     },
@@ -80,12 +83,6 @@ const DISCOVERY_SPECS: &[DiscoverySourceSpec] = &[
             ".local/share/opencode/sessions",
             ".local/share/opencode/storage/session",
         ],
-        extensions: &["json", "jsonl"],
-        max_depth: 3,
-    },
-    DiscoverySourceSpec {
-        agent: "gemini",
-        rel_dirs: &[".gemini/sessions", ".gemini/tmp"],
         extensions: &["json", "jsonl"],
         max_depth: 3,
     },
@@ -119,9 +116,10 @@ pub fn resume_command_for(agent: &str, native_id: &str) -> Option<String> {
         "claude" | "claude-code" => Some(format!("claude --resume {trimmed}")),
         "dsh" => Some(format!("dsh --resume {trimmed}")),
         "cursor" | "cursor-acp" | "cursor-cli" => Some(format!("agent --resume {trimmed}")),
-        "agy" | "antigravity" => Some(format!("agy --conversation {trimmed}")),
+        "agy" | "antigravity" | "gemini" | "gemini-cli" => {
+            Some(format!("agy --conversation {trimmed}"))
+        }
         "opencode" => Some(format!("opencode --session {trimmed}")),
-        "gemini" | "gemini-cli" => Some(format!("gemini --resume {trimmed}")),
         _ => None,
     }
 }
@@ -162,9 +160,6 @@ pub fn scan_local_sessions(
         }
 
         for path in files {
-            if !should_include_discovered_file(spec.agent, &path) {
-                continue;
-            }
             let path_str = path.display().to_string();
             if !seen_paths.insert(path_str.clone()) {
                 continue;
@@ -214,6 +209,59 @@ pub fn scan_local_sessions(
 
     result.stale_providers = stale_set.into_iter().collect();
     result.stale_providers.sort();
+
+    // Antigravity (`agy`) CLI and IDE store their conversation catalog in SQLite
+    // `conversation_summaries.db` rather than loose JSON/JSONL files.
+    let mut seen_agy_ids: HashSet<String> = result
+        .records
+        .iter()
+        .filter(|rec| rec.agent == "agy")
+        .map(|rec| rec.native_id.clone())
+        .collect();
+    for rel_db in [
+        ".gemini/antigravity-cli/conversation_summaries.db",
+        ".gemini/antigravity/conversation_summaries.db",
+    ] {
+        let db_path = base_root.join(rel_db);
+        if !db_path.is_file() {
+            continue;
+        }
+        match pharos_session::read_agy_conversation_summaries(&db_path, machine_id) {
+            Ok(db_records) => {
+                for parsed in db_records {
+                    if !seen_agy_ids.insert(parsed.native_id.clone()) {
+                        continue;
+                    }
+                    if let Err(error) = store.upsert_discovered_session(&parsed) {
+                        tracing::warn!(
+                            ?error,
+                            path = %parsed.source_path,
+                            "failed to cache agy sqlite discovered session"
+                        );
+                    } else {
+                        let native_deleted = store.is_deleted(&parsed.native_id).unwrap_or(false);
+                        let synthetic_id = format!(
+                            "discovered:{}:{}:{}",
+                            parsed.agent, machine_id, parsed.native_id
+                        );
+                        let synth_deleted = store.is_deleted(&synthetic_id).unwrap_or(false);
+                        if !native_deleted && !synth_deleted {
+                            result.records.push(parsed);
+                        }
+                    }
+                    result.parsed_files += 1;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(?error, path = %db_path.display(), "failed to read agy conversation_summaries.db");
+                if !result.stale_providers.iter().any(|p| p == "agy") {
+                    result.stale_providers.push("agy".to_string());
+                    result.stale_providers.sort();
+                }
+            }
+        }
+    }
+
     result.records.sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
@@ -386,7 +434,6 @@ pub fn build_machine_usage(
         ("agy", "Antigravity"),
         ("dsh", "dsh"),
         ("opencode", "OpenCode"),
-        ("gemini", "Gemini"),
     ];
 
     let mut providers = Vec::with_capacity(ordered_platforms.len());
@@ -516,26 +563,6 @@ fn candidate_dirs_for_spec(
         }
     }
     dirs
-}
-
-fn should_include_discovered_file(agent: &str, path: &Path) -> bool {
-    if agent != "gemini" {
-        return true;
-    }
-    let in_tmp = path
-        .components()
-        .any(|c| c.as_os_str() == std::ffi::OsStr::new("tmp"));
-    if !in_tmp {
-        return true;
-    }
-    let in_chats = path
-        .components()
-        .any(|c| c.as_os_str() == std::ffi::OsStr::new("chats"));
-    let is_session_file = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with("session-"));
-    in_chats || is_session_file
 }
 
 fn collect_files_bounded(
@@ -814,9 +841,8 @@ fn normalize_agent(raw: &str) -> &str {
         "claude" | "claude-code" => "claude",
         "codex" => "codex",
         "dsh" => "dsh",
-        "agy" | "antigravity" => "agy",
+        "agy" | "antigravity" | "gemini" | "gemini-cli" => "agy",
         "opencode" => "opencode",
-        "gemini" | "gemini-cli" => "gemini",
         _ => raw,
     }
 }
@@ -1120,5 +1146,62 @@ Filesystem     1024-blocks      Used Available Capacity iused     ifree %iused  
         assert_eq!(used, 200_000_000 * 1024);
         assert_eq!(pct, 40.0);
         assert_eq!(parse_df_k_root("Filesystem\n"), None);
+    }
+
+    #[test]
+    fn scan_local_sessions_discovers_agy_sqlite_conversation_summaries() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cli_dir = dir.path().join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        let db_path = cli_dir.join("conversation_summaries.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                preview TEXT NOT NULL DEFAULT '',
+                step_count INTEGER NOT NULL DEFAULT 0,
+                last_modified_time DATETIME NOT NULL,
+                workspace_uris TEXT NOT NULL,
+                nesting_depth INTEGER NOT NULL DEFAULT 0,
+                killed NUMERIC NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries
+             (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, nesting_depth, killed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0)",
+            rusqlite::params![
+                "08f47c82-9cb4-4cb6-b60f-bb5cbac0c4a7",
+                "De-mock Antigravity CLI",
+                "Preview text",
+                12,
+                "2026-11-15 09:15:11.579143+00:00",
+                "[\"file:///Users/test/pharos\"]",
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries
+             (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, nesting_depth, killed)
+             VALUES ('killed-conv', 'Killed', '', 1, '2026-11-15 08:00:00+00:00', '[]', 0, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let scan = scan_local_sessions("local", Some(dir.path()), &store);
+        assert_eq!(scan.records.len(), 1, "records: {:?}", scan.records);
+        let rec = &scan.records[0];
+        assert_eq!(rec.agent, "agy");
+        assert_eq!(rec.native_id, "08f47c82-9cb4-4cb6-b60f-bb5cbac0c4a7");
+        assert_eq!(rec.title, "De-mock Antigravity CLI");
+        assert_eq!(rec.cwd, "/Users/test/pharos");
+        assert_eq!(
+            resume_command_for(&rec.agent, &rec.native_id).as_deref(),
+            Some("agy --conversation 08f47c82-9cb4-4cb6-b60f-bb5cbac0c4a7")
+        );
     }
 }

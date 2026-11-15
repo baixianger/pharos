@@ -232,6 +232,8 @@ impl ThreadMentionWake {
 pub enum AdapterKind {
     Codex,
     Dsh,
+    /// Google Antigravity CLI (`agy`), which replaced Gemini CLI on June 18, 2026.
+    #[serde(alias = "gemini", alias = "antigravity", alias = "gemini-cli")]
     Agy,
     Cursor,
     Grokbot,
@@ -241,8 +243,6 @@ pub enum AdapterKind {
     /// OpenCode (`opencode run --format json`). Additive to the frozen kind list.
     #[serde(rename = "opencode")]
     OpenCode,
-    /// Google Gemini CLI (`gemini`). Additive to the frozen kind list.
-    Gemini,
 }
 
 impl AdapterKind {
@@ -255,7 +255,6 @@ impl AdapterKind {
             Self::Grokbot => "grokbot",
             Self::Claude => "claude",
             Self::OpenCode => "opencode",
-            Self::Gemini => "gemini",
         }
     }
 }
@@ -296,5 +295,13 @@ mod tests {
         assert_eq!(raw, "\"injected\"");
         let back: DeliveryState = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, DeliveryState::Injected);
+    }
+
+    #[test]
+    fn gemini_and_gemini_cli_deserialize_to_agy() {
+        for raw in ["\"agy\"", "\"gemini\"", "\"gemini-cli\"", "\"antigravity\""] {
+            let parsed: AdapterKind = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, AdapterKind::Agy, "failed for {raw}");
+        }
     }
 }

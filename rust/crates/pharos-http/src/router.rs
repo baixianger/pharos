@@ -2841,4 +2841,272 @@ mod tests {
                     .is_some_and(|t| t.contains("SuperAgent summary"))
         }));
     }
+
+    #[tokio::test]
+    async fn real_services_provider_hooks_thread_cold_wake_kanban_and_superagent_roundtrip() {
+        use crate::services::{
+            FileThreadBindingService, RealSessionService, RealThreadService, SessionService,
+            THREAD_BINDINGS_FILE, ThreadBindingService,
+        };
+        use pharos_api::AdapterManifest;
+        use pharos_codex_adapter::{
+            AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
+            StartedSession, StartedTurn, TurnOutcome, TurnStatus,
+        };
+        use pharos_protocol::AdapterKind;
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        #[derive(Default)]
+        struct WakeTracker {
+            started: usize,
+            resumed: Vec<String>,
+        }
+
+        struct RouterResumableAdapter {
+            tracker: Arc<Mutex<WakeTracker>>,
+            last_prompt: Option<String>,
+            resumed_native: Option<String>,
+        }
+
+        impl SessionAdapter for RouterResumableAdapter {
+            fn kind(&self) -> AdapterKind {
+                AdapterKind::Codex
+            }
+
+            fn manifest(&self) -> AdapterManifest {
+                AdapterManifest {
+                    id: "pharos.codex.test".into(),
+                    kind: AdapterKind::Codex,
+                    capabilities: vec!["session.list".into(), "message.send".into()],
+                }
+            }
+
+            fn start_session(
+                &mut self,
+                _request: StartSessionRequest,
+            ) -> Result<StartedSession, AdapterError> {
+                self.tracker.lock().unwrap().started += 1;
+                Ok(StartedSession {
+                    session_id: "vendor-native-1".into(),
+                    vendor_thread_id: "vendor-native-1".into(),
+                })
+            }
+
+            fn supports_resume(&self) -> bool {
+                true
+            }
+
+            fn resume_session(
+                &mut self,
+                _request: StartSessionRequest,
+                vendor_session_id: &str,
+            ) -> Result<StartedSession, AdapterError> {
+                self.tracker
+                    .lock()
+                    .unwrap()
+                    .resumed
+                    .push(vendor_session_id.to_owned());
+                self.resumed_native = Some(vendor_session_id.to_owned());
+                Ok(StartedSession {
+                    session_id: vendor_session_id.to_owned(),
+                    vendor_thread_id: vendor_session_id.to_owned(),
+                })
+            }
+
+            fn send_prompt(
+                &mut self,
+                session_id: &str,
+                prompt: &str,
+                _mode: PromptMode,
+            ) -> Result<StartedTurn, AdapterError> {
+                self.last_prompt = Some(prompt.to_owned());
+                Ok(StartedTurn {
+                    session_id: session_id.to_owned(),
+                    turn_id: "turn-wake-1".into(),
+                })
+            }
+
+            fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+                Ok(InterruptOutcome {
+                    session_id: session_id.to_owned(),
+                    turn_id: None,
+                    turn_status: Some(TurnStatus::Interrupted),
+                })
+            }
+
+            fn wait_turn(
+                &mut self,
+                _session_id: &str,
+                turn_id: &str,
+                _timeout: Duration,
+            ) -> Result<TurnOutcome, AdapterError> {
+                let prefix = self.resumed_native.as_deref().unwrap_or("live");
+                let prompt = self.last_prompt.as_deref().unwrap_or("");
+                Ok(TurnOutcome {
+                    turn_id: turn_id.to_owned(),
+                    status: TurnStatus::Completed,
+                    raw_status: "completed".into(),
+                    assistant_text: format!("resumed({prefix}): {prompt}"),
+                    vendor_error: None,
+                    parts: Vec::new(),
+                })
+            }
+
+            fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+                Ok(Vec::new())
+            }
+
+            fn close(&mut self) {}
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let events = EventBus::new(32);
+        let thread_store = Arc::new(
+            pharos_thread::SqliteThreadStore::open(&dir.path().join("mesh/replica.sqlite3"))
+                .unwrap(),
+        );
+        let threads: Arc<dyn crate::services::ThreadService> =
+            Arc::new(RealThreadService::new(thread_store, events.clone()));
+        let lifecycle =
+            Arc::new(pharos_session::LifecycleStore::open_under_data_dir(dir.path()).unwrap());
+        let bindings: Arc<dyn ThreadBindingService> = Arc::new(
+            FileThreadBindingService::open(dir.path().join(THREAD_BINDINGS_FILE)).unwrap(),
+        );
+
+        let tracker = Arc::new(Mutex::new(WakeTracker::default()));
+
+        // Phase A: start a live session and persist its metadata + stop hook into SQLite.
+        let goals1 =
+            pharos_goals::GoalsStore::open_path(&dir.path().join("mesh/goals.sqlite3")).unwrap();
+        let sessions1: Arc<dyn SessionService> = Arc::new(
+            RealSessionService::with_live_adapter(
+                Box::new(RouterResumableAdapter {
+                    tracker: Arc::clone(&tracker),
+                    last_prompt: None,
+                    resumed_native: None,
+                }),
+                goals1,
+                events.clone(),
+                "codex",
+            )
+            .with_lifecycle_store(Arc::clone(&lifecycle)),
+        );
+        let created = sessions1
+            .create_session(CreateSessionRequest {
+                host_id: Some("local".into()),
+                provider: Some(AdapterKind::Codex),
+                agent_preset: None,
+                permission_preset: None,
+                target: Some(pharos_api::NewSessionTarget::Directory {
+                    path: dir.path().display().to_string(),
+                }),
+                workspace_path: dir.path().display().to_string(),
+                mode: None,
+                model: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(created.native_id.as_deref(), Some("vendor-native-1"));
+
+        let mut state1 =
+            AppState::new(Arc::clone(&threads), Arc::clone(&sessions1), events.clone());
+        state1.bindings = Arc::clone(&bindings);
+        let app1 = api_router(state1);
+        let (hook_st, hook_body) = post(
+            &app1,
+            &format!("/api/v1/sessions/{}/hooks", created.session_id),
+            json!({"provider": "codex", "event": "stop", "note": "exited cleanly"}),
+        )
+        .await;
+        assert_eq!(hook_st, StatusCode::OK, "got {hook_body}");
+        assert_eq!(hook_body["status"], "stopped");
+
+        let (t_st, _) = post(
+            &app1,
+            "/api/v1/threads",
+            json!({"threadId": "t-g7-real", "memberIds": ["human", "codex@mini"]}),
+        )
+        .await;
+        assert_eq!(t_st, StatusCode::OK);
+
+        let bind_resp = app1
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/threads/t-g7-real/bindings/codex@mini")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"sessionId": created.session_id}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bind_resp.status(), StatusCode::OK);
+
+        // Phase B: recreate RealSessionService with empty in-memory live map (genuine cold session)
+        // over the same SQLite LifecycleStore + SqliteThreadStore + FileThreadBindingService.
+        let goals2 =
+            pharos_goals::GoalsStore::open_path(&dir.path().join("mesh/goals.sqlite3")).unwrap();
+        let sessions2: Arc<dyn SessionService> = Arc::new(
+            RealSessionService::with_live_adapter(
+                Box::new(RouterResumableAdapter {
+                    tracker: Arc::clone(&tracker),
+                    last_prompt: None,
+                    resumed_native: None,
+                }),
+                goals2,
+                events.clone(),
+                "codex",
+            )
+            .with_lifecycle_store(Arc::clone(&lifecycle)),
+        );
+        let mut state2 = AppState::new(Arc::clone(&threads), Arc::clone(&sessions2), events);
+        state2.bindings = Arc::clone(&bindings);
+        let app2 = api_router(state2);
+
+        // Sending a targeted thread message must cold-wake via `resume_session("vendor-native-1")`
+        // and persist the assistant reply in SQLite `replica.sqlite3`.
+        let (msg_st, msg_body) = post(
+            &app2,
+            "/api/v1/threads/t-g7-real/messages",
+            json!({"text": "wake and inspect", "targetMemberIds": ["codex@mini"]}),
+        )
+        .await;
+        assert_eq!(msg_st, StatusCode::OK, "got {msg_body}");
+
+        {
+            let guard = tracker.lock().unwrap();
+            assert_eq!(guard.started, 1, "start_session must only run in Phase A");
+            assert_eq!(guard.resumed, vec!["vendor-native-1"]);
+        }
+
+        let (_, listed_msgs) = get(&app2, "/api/v1/threads/t-g7-real/messages").await;
+        let msg_arr = listed_msgs.as_array().unwrap();
+        assert!(
+            msg_arr.iter().any(|m| {
+                m["senderId"] == "codex@mini"
+                    && m["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("resumed(vendor-native-1): wake and inspect"))
+            }),
+            "expected cold-woken assistant reply in SQLite messages, got {listed_msgs}"
+        );
+
+        // SuperAgent dispatch persists Kanban cards + summary in SQLite.
+        let (sa_st, sa_body) = post(
+            &app2,
+            "/api/v1/threads/t-g7-real/superagent/dispatch",
+            json!({"objective": "Verify SQLite G7", "maxRounds": 2, "tasks": ["Check cold wake"]}),
+        )
+        .await;
+        assert_eq!(sa_st, StatusCode::OK, "got {sa_body}");
+        assert_eq!(sa_body["roundsExecuted"], 1);
+        let (board_st, board) = get(&app2, "/api/v1/threads/t-g7-real/kanban").await;
+        assert_eq!(board_st, StatusCode::OK);
+        assert_eq!(board["cards"].as_array().unwrap().len(), 1);
+        assert_eq!(board["cards"][0]["status"], "done");
+    }
 }

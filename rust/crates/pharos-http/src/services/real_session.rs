@@ -1592,7 +1592,6 @@ fn known_agent_names(supported: &[String]) -> Vec<String> {
         AdapterKind::Grokbot,
         AdapterKind::Claude,
         AdapterKind::OpenCode,
-        AdapterKind::Gemini,
     ]
     .iter()
     .map(|kind| kind.as_str().to_string())

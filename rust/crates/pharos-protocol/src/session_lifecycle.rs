@@ -187,8 +187,7 @@ pub fn lifecycle_capabilities_for(kind: AdapterKind) -> SessionLifecycleCapabili
         | AdapterKind::Claude
         | AdapterKind::Agy
         | AdapterKind::Grokbot
-        | AdapterKind::OpenCode
-        | AdapterKind::Gemini => SessionLifecycleCapabilities::default(),
+        | AdapterKind::OpenCode => SessionLifecycleCapabilities::default(),
     }
 }
 

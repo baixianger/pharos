@@ -29,6 +29,7 @@ pub use host_bridge::SessionServiceHostHandler;
 pub use lifecycle_store::{
     DiscoveredSessionRecord, IdempotencyMatch, LifecycleRecord, LifecycleStore,
     SessionMetadataRecord, SessionQueueRecord, ThreadKanbanCardPatch, ThreadKanbanCardRecord,
+    read_agy_conversation_summaries,
 };
 pub use remote::{
     MeshRemoteHostSessionSource, REMOTE_SESSION_PREFIX, RemoteSessionSource, is_remote_session_id,

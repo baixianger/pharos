@@ -112,6 +112,21 @@ pub trait SessionAdapter: Send {
         request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError>;
 
+    /// Whether [`Self::resume_session`] re-attaches an existing vendor session
+    /// instead of starting a blank one.
+    fn supports_resume(&self) -> bool {
+        false
+    }
+
+    /// Re-attach to an existing vendor session by its native session id.
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        _vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        self.start_session(request)
+    }
+
     fn send_prompt(
         &mut self,
         session_id: &str,

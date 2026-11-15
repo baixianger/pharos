@@ -32,6 +32,7 @@ time = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
 tower = { workspace = true, features = ["util"] }
 http-body-util = { workspace = true }

@@ -2584,6 +2584,7 @@ dependencies = [
  "pharos-session",
  "pharos-store-schema",
  "pharos-thread",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

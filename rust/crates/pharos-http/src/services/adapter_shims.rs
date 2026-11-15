@@ -71,7 +71,28 @@ impl SessionAdapter for AgyAdapterShim {
     }
 
     fn supports_resume(&self) -> bool {
-        true
+        self.0.supports_resume()
+    }
+
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        self.0
+            .resume_session(
+                pharos_adapter_agy::StartSessionRequest {
+                    workspace_path: request.workspace_path,
+                    model: request.model,
+                    mode: request.mode,
+                },
+                vendor_session_id,
+            )
+            .map(|started| StartedSession {
+                session_id: started.session_id,
+                vendor_thread_id: started.vendor_thread_id,
+            })
+            .map_err(adapt_error)
     }
 
     fn send_prompt(
