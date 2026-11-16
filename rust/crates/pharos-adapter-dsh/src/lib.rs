@@ -13,6 +13,7 @@
 mod adapter;
 mod history;
 mod host;
+mod managed_host;
 mod mux;
 // Pure vendor-frame -> `SurfaceIngestItem` mapper (Phase 2b), public for the
 // same cross-crate replay/tests usage the other adapters expose.

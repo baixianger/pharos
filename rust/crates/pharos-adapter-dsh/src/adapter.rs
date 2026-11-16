@@ -1,7 +1,8 @@
 //! `DshSessionAdapter` — SessionAdapter + DeliveryWorker over isolated dsh web.
 
 use crate::history::{ProgressDelta, TurnRecord, parse_turns, peek_open_turn, progress_delta};
-use crate::host::{DshHost, DshHostConfig};
+use crate::host::DshHostConfig;
+use crate::managed_host::ManagedDshHost;
 use crate::mux::{DshEventMux, MuxEvent};
 use crate::surface_ingest::{self, DshChanges, DshSurfaceFrames};
 use crate::transport::DshHttpTransport;
@@ -68,7 +69,7 @@ pub fn msg_test_root() -> PathBuf {
 
 pub struct DshSessionAdapter {
     /// Managed Host process; `None` only in tests that speak to mock servers.
-    host: Option<DshHost>,
+    host: Option<ManagedDshHost>,
     /// Configuration for restarting the same managed Host and its session store.
     host_config: Option<DshHostConfig>,
     transport: DshHttpTransport,
@@ -125,12 +126,11 @@ impl DshSessionAdapter {
             workspace: workspace.to_path_buf(),
             ..DshHostConfig::default()
         };
-        let host = DshHost::start(host_config.clone())?;
-        let port = host.port();
-        let mut transport = DshHttpTransport::new(port, host.token())?;
-        let (event_mux, event_mux_error) = open_event_mux(&mut transport, port);
+        // Construct without starting a Host; the first session operation will
+        // acquire or start the dedicated managed instance.
+        let transport = DshHttpTransport::new(0, "")?;
         Ok(Self {
-            host: Some(host),
+            host: None,
             host_config: Some(host_config),
             transport,
             sessions: HashMap::new(),
@@ -138,8 +138,8 @@ impl DshSessionAdapter {
             workspace_path: Some(workspace.display().to_string()),
             seen_native: HashSet::new(),
             event_client_id: None,
-            event_mux,
-            event_mux_error,
+            event_mux: None,
+            event_mux_error: None,
             pending_native: Vec::new(),
             withdrawn_native: HashSet::new(),
             withdrawn_native_queue: Vec::new(),
@@ -161,7 +161,7 @@ impl DshSessionAdapter {
         let Some(config) = self.host_config.clone() else {
             return Err(AdapterError::new("DSH Host restart is not configured"));
         };
-        let host = DshHost::start(config)?;
+        let host = ManagedDshHost::start(config)?;
         let port = host.port();
         let mut transport = DshHttpTransport::new(port, host.token())?;
         let (event_mux, event_mux_error) = open_event_mux(&mut transport, port);
@@ -646,6 +646,9 @@ impl DshSessionAdapter {
 }
 
 impl SessionAdapter for DshSessionAdapter {
+    fn is_disconnected(&mut self, _session_id: &str) -> bool {
+        self.host_config.is_some() && !self.host.as_mut().is_some_and(ManagedDshHost::is_running)
+    }
     fn kind(&self) -> AdapterKind {
         AdapterKind::Dsh
     }
@@ -679,8 +682,9 @@ impl SessionAdapter for DshSessionAdapter {
         &mut self,
         request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError> {
-        if !self.host.as_mut().is_some_and(DshHost::is_running) {
-            return Err(AdapterError::new("DSH Host is not running"));
+        if self.host_config.is_some() && !self.host.as_mut().is_some_and(ManagedDshHost::is_running)
+        {
+            self.restart_exited_host()?;
         }
         let workspace = self.resolve_workspace(&request);
         let vendor = self.transport.create_session(&workspace)?;
@@ -698,7 +702,8 @@ impl SessionAdapter for DshSessionAdapter {
                 "dsh resume_session received empty vendor_session_id",
             ));
         }
-        if self.host.as_mut().is_some_and(|host| !host.is_running()) {
+        if self.host_config.is_some() && !self.host.as_mut().is_some_and(ManagedDshHost::is_running)
+        {
             self.restart_exited_host()?;
         }
         let workspace = self.resolve_workspace(&request);
@@ -1023,9 +1028,8 @@ impl SessionAdapter for DshSessionAdapter {
         self.event_client_id = None;
         // Dropping the mux closes the socket and joins the reader thread.
         self.event_mux = None;
-        if let Some(mut host) = self.host.take() {
-            host.stop();
-        }
+        // The tmux-owned server intentionally survives Pharos shutdown.
+        self.host = None;
     }
 }
 

@@ -17,6 +17,7 @@ pub mod github;
 mod member_settings;
 pub mod multi_provider;
 pub mod opencode_adapter;
+pub mod opencode_http_adapter;
 mod persist;
 mod question;
 mod real;

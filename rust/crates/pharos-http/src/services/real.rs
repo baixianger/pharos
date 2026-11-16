@@ -53,8 +53,10 @@ pub enum SessionAdapterChoice {
     Claude,
     /// Antigravity ACP (`agy acp --stdio`): permission approvals only.
     Agy,
-    /// OpenCode CLI using its interactive ACP transport.
+    /// OpenCode CLI using its managed HTTP server.
     OpenCode,
+    /// Optional OpenCode interactive ACP transport.
+    OpenCodeAcp,
     /// Probe and connect every available local provider simultaneously,
     /// routing each session by its durable `agent_type` metadata.
     Auto,
@@ -72,6 +74,7 @@ impl SessionAdapterChoice {
             Self::Claude => "claude",
             Self::Agy => "agy",
             Self::OpenCode => "opencode",
+            Self::OpenCodeAcp => "opencode-acp",
             Self::Auto => "auto",
         }
     }
@@ -90,11 +93,12 @@ impl SessionAdapterChoice {
             "cursor" | "cursor-argv" => Ok(Self::Cursor),
             "claude" | "claude-code" => Ok(Self::Claude),
             "agy" | "antigravity" => Ok(Self::Agy),
-            "opencode" => Ok(Self::OpenCode),
+            "opencode" | "opencode-http" => Ok(Self::OpenCode),
+            "opencode-acp" => Ok(Self::OpenCodeAcp),
             "auto" | "all" => Ok(Self::Auto),
             other => Err(format!(
                 "unsupported session adapter {other:?} \
-                 (expected none|auto|codex|dsh|cursor-acp|acp|cursor|claude|agy|opencode)"
+                 (expected none|auto|codex|dsh|cursor-acp|acp|cursor|claude|agy|opencode|opencode-acp)"
             )),
         }
     }
@@ -237,12 +241,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             // error, never a fake "connected" state.
             let home = std::env::var_os("PHAROS_DSH_HOME")
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| {
-                    let base = std::env::var_os("HOME")
-                        .map(std::path::PathBuf::from)
-                        .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    base.join(".dsh")
-                });
+                .unwrap_or_else(|| data_dir.join("dsh-home"));
             let workspace = std::env::var_os("PHAROS_DSH_WORKSPACE")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| {
@@ -299,6 +298,16 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             RealSessionService::with_live_adapter(Box::new(adapter), goals, events.clone(), "agy")
         }
         SessionAdapterChoice::OpenCode => {
+            let adapter = super::opencode_http_adapter::OpenCodeHttpAdapter::connect(&data_dir)
+                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
+            RealSessionService::with_live_adapter(
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "opencode",
+            )
+        }
+        SessionAdapterChoice::OpenCodeAcp => {
             let executable = super::opencode_adapter::resolve_opencode_executable()
                 .map_err(RealServiceError::Adapter)?;
             let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic_for(
@@ -361,13 +370,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             if let Ok(a) = crate::services::ClaudeCliAdapter::connect() {
                 adapters.insert("claude".into(), Box::new(a));
             }
-            if let Ok(path) = super::opencode_adapter::resolve_opencode_executable()
-                && let Ok(a) = pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic_for(
-                    &path,
-                    vec!["acp".into()],
-                    pharos_protocol::AdapterKind::OpenCode,
-                )
-            {
+            if let Ok(a) = super::opencode_http_adapter::OpenCodeHttpAdapter::connect(&data_dir) {
                 adapters.insert("opencode".into(), Box::new(a));
             }
             if adapters.is_empty() {
