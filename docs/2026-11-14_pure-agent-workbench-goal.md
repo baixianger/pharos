@@ -1,5 +1,5 @@
 ---
-summary: Pharos Pure Remote Agent Workbench Goal (G1-G7): ALL DONE on main (G1-G6 at 0086df2; G6.5 Machines CPU/GPU/Memory/Disk passive hardware metrics + refresh + G7 Provider Hooks, Threads->Session cold-wake, Built-in SuperAgent & SQLite Human Kanban Board completed and locally verified).
+summary: Pharos workbench G1–G7 implementation record; the 2026-11-15 audit found unresolved delivery, native integration, and queue reliability gaps.
 ---
 
 # Pharos Pure Remote Agent Workbench Goal (`G1`–`G7`)
@@ -169,7 +169,7 @@ Execute batches sequentially **`G1` → `G2` → `G3` → `G4` → `G5` → `G6`
 
 ---
 
-### Batch G6 — `Sessions`: Follow-up Prompt Queue + Worktree Git/PR/Cleanup Loop (Absorbing T3 Code) (DONE)
+### Batch G6 — `Sessions`: Follow-up Prompt Queue + Worktree Git/PR/Cleanup Loop (implementation; audit gaps remain)
 
 **Objective**: Absorb T3 Code's ergonomic coding-session flow into Pharos's `Sessions` tab without losing multi-machine or BYOS guarantees: seamless queued follow-ups during active turns and a complete post-run Git Worktree ship/cleanup loop.
 

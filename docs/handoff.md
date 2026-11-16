@@ -1,36 +1,38 @@
 ---
-summary: De-mocked Antigravity (agy) discovery, unified superseded Gemini CLI into agy, implemented real resume_session cold-wake across agy/dsh/cursor adapters, and verified G7 end-to-end against real SQLite services on main (local commit only, never pushed).
+summary: OpenCode defaults to ACP with verified real approvals and compatible legacy migration; typed form HTTP fixtures pass, with mismatched old workspaces and cross-provider live coverage open.
 ---
 
-# Pharos Session Handoff
+# Pharos Session Handoff (2026-11-16)
 
-- **Status**: `STATUS: G1-G7-ALL-DONE`
-- **Branch**: `main` (built atop `5545ca4`, committed locally, **never pushed**)
-- **Plan Reference**: [Pure Agent Workbench Goal (G1–G7)](./2026-11-14_pure-agent-workbench-goal.md)
+## Sessions follow-up: current state
+- OpenCode default `opencode` entry now uses its official ACP channel, preserving provider identity and legacy public-to-native session mapping. Real approval before/after a concrete file and queue replay passed (`internal/evidence/2026-11-16_opencode_default_approval_final.json`); standalone and Auto real questions passed (`internal/evidence/2026-11-16_opencode_default_question_v2.json`, `internal/evidence/2026-11-16_opencode_auto_question.json`), as did the selected model (`internal/evidence/2026-11-16_opencode_model_question_verified.json`). A legacy session whose actual and recorded workspaces match was resumed with the same identities and an approval (`internal/evidence/2026-11-16_opencode_migration_matching.json`). A legacy workspace mismatch is explicitly rejected (`internal/evidence/2026-11-16_opencode_migration_mismatch_v2.json`); do not silently switch directories. The test-created `internal/evidence/2026-11-16_native-approval-marker.txt` and the old test executable are retained.
+- ACP form mapping handles string, choices, integer, number, boolean and string-array fields with JSON Schema constraints and typed replies, including titled multi-select. The HTTP/ACP typed test is a fixture, not a real Agent (`internal/evidence/2026-11-16_acp_typed_http_probe_final.json`); real OpenCode verified choice questions. URL mode and unsupported extensions cancel, and cross-provider typed forms and native Swift live UX remain unverified. Current evidence: `internal/evidence/2026-11-16_sessions_acp_forms_migration.md`.
+- The shared adapter contract is `rust/crates/pharos-agent-session`; native adapters and generic ACP share session orchestration. `PHAROS_ACP_INSTANCES` supports named instances in Auto mode, exposed by `/api/v1/agent-instances` and selected with `providerInstanceId`. Preserve instance IDs and configurations across restarts. Real Cursor and OpenCode ACP instances both completed prompts before and after a service restart with stable public/native identity (`internal/evidence/2026-11-16_acp_instances_final.json`). A collision of native IDs across instances is covered by a unit test, not asserted as a real collision.
+- AGY's selected `gemini-3.8-flash-low` model returned real answers; native approval was requested and allowed, the tool executed, and the queued follow-up replied (`internal/evidence/2026-11-16_agy_flash_approval.json`). The default model had quota errors. AGY no longer launches with bypass-permissions by default. Service restart (`internal/evidence/2026-11-16_agy_service_restart.json`) and killing the idle CLI (`internal/evidence/2026-11-16_agy_cli_restart_final.json`) recovered the same native session. Killing AGY after approving a running tool left the original turn unknown and the same native session replied (`internal/evidence/2026-11-16_agy_inflight_recovery.json`). A first CLI-kill probe exposed reused turn IDs and a stale answer (`..._agy_cli_restart.json`); UUID turn IDs fixed it and the final real probe returned the requested fresh marker.
+- Cursor real approval allow/reject and queue replay, long turn, uncertain queue resolution and killed in-flight recovery remain recorded in `internal/evidence/2026-11-16_cursor_*.json`. DSH service-restart queue evidence is `internal/evidence/2026-11-16_sessions_dsh_restart_final.json`. Real cross-machine, multi-client FIFO and all provider-specific Steer behavior remain open. Do not infer success solely from HTTP 200.
+- Current compatibility and configuration are in `docs/BACKEND-MATRIX.md`; tests and limitations are also in `internal/evidence/2026-11-16_sessions_acp_forms_migration.md`.
 
-## What Moved Forward (Gemini CLI -> Antigravity Unification & De-Mocking)
+## Earlier independent Sessions work (superseded by the follow-up above where different)
+- The Session service publishes `working` before dispatch and triggers durable queue drain in the backend after turn completion, approval/question resolution, enqueue, startup reconciliation and event-bus lag. Unknown in-flight results remain blocked; a real approval/restart matrix is still required.
+- Real loopback tests with isolated data dirs proved Codex 0.167.0 and DSH 0.2.2-rc.3 normal input, busy queue without client drain, actual in-turn steer, and idle CLI/Host kill followed by a reply from the same native session. See `internal/evidence/2026-11-16_sessions_independent_codex_reconnect.json` and `internal/evidence/2026-11-16_sessions_independent_dsh_final.json`. These are Session tests, not proof of Thread delivery.
+- Cursor ACP now has the distinct `cursor-acp` creation identifier; real normal input and idle CLI kill/recovery passed (`internal/evidence/2026-11-16_sessions_cursor_idle_resume.json`). A separate busy-turn probe timed out and its subsequent kill/recovery returned 502 (`internal/evidence/2026-11-16_sessions_independent_cursor.json`). Steer while active is rejected until supported; it cannot overwrite the active turn.
+- AGY responds with a quota-exhausted message even when HTTP returns 200; normal/queue/steer behaviour cannot be counted as passed (`internal/evidence/2026-11-16_sessions_independent_agy.json`). Claude and OpenCode were not installed during this work.
+- Durable queued-item to Steer conversion is disabled in WebCanvas until a server-side atomic operation can prevent duplicate delivery. Fresh direct Steer remains available. The backend has not yet exposed provider-specific Steer capabilities to all clients.
+- At this earlier point, the neutral provider contract, generic ACP entry, real approval/rejection tests and service-restart queue tests were still open; see the follow-up above for what has since been completed and what remains.
+- Full Rust workspace tests and Clippy, targeted provider tests, 169 WebCanvas tests, WebCanvas byte synchronization and Swift tests passed (two Swift live smoke tests skipped). Build artifacts were retained.
 
-1. **Unified Superseded Gemini CLI into Antigravity (`agy`)**:
-   - Removed standalone `AdapterKind::Gemini` from [`rust/crates/pharos-protocol/src/lib.rs`](../rust/crates/pharos-protocol/src/lib.rs), `session_lifecycle.rs`, `session_surface.rs`, `pharos-http/src/hosts.rs`, `machine_discovery.rs`, and `services/real_session.rs`, keeping `#[serde(alias = "gemini", alias = "antigravity", alias = "gemini-cli")]` on `AdapterKind::Agy` and normalization aliases so legacy wire inputs map cleanly to `agy`.
-   - Expanded `agy` local credential probing in `probe_local_agents_with` (`hosts.rs`) to check `.gemini/antigravity-cli/antigravity-oauth-token`, `.gemini/antigravity-cli/settings.json`, `.gemini/jetski-standalone-oauth-token`, `.gemini/antigravity`, `.config/antigravity`, and `GEMINI_API_KEY` / `GOOGLE_API_KEY`.
-2. **Real `agy` SQLite Session Discovery**:
-   - Added read-only SQLite reader `read_agy_conversation_summaries` in [`rust/crates/pharos-session/src/lifecycle_store.rs`](../rust/crates/pharos-session/src/lifecycle_store.rs) and wired `.gemini/antigravity-cli/conversation_summaries.db` and `.gemini/antigravity/conversation_summaries.db` scanning (with deduplication and tombstone filtering) into [`rust/crates/pharos-http/src/machine_discovery.rs`](../rust/crates/pharos-http/src/machine_discovery.rs).
-3. **Real `resume_session` (Cold-Wake) Across Adapters**:
-   - `pharos-adapter-agy` (`src/session.rs`, `src/agy.rs`) & `pharos-http/src/services/adapter_shims.rs`: implemented `supports_resume() -> true` and `resume_session` calling ACP `session/load` (with `session/resume` fallback) instead of creating blank sessions.
-   - `pharos-adapter-dsh` (`src/adapter.rs`): implemented `resume_session` to unarchive (best-effort) and re-attach existing vendor sessions without creating new threads.
-   - `pharos-adapter-cursor` (`src/cursor.rs` & `src/acp.rs`): implemented `supports_resume() -> true` and `resume_session` for both argv (`--resume <chat_id>`) and ACP (`session/load` with `session/resume` fallback).
-4. **Real SQLite G7 Router Integration Test**:
-   - Added `router::tests::real_services_provider_hooks_thread_cold_wake_kanban_and_superagent_roundtrip` in [`rust/crates/pharos-http/src/router.rs`](../rust/crates/pharos-http/src/router.rs) testing `RealThreadService` (`replica.sqlite3`), `RealSessionService::with_live_adapter` (`LifecycleStore` + `resume_session` across a simulated restart with empty in-memory live handles), and `FileThreadBindingService`.
+## Completed
+- **Reliability & Serialization (Gates A–E)**:
+  - **Gate B (Idempotency)**: Enforced normalized request fingerprint `(sender, text, sorted dedup targets, reply_to_message_id)` in `pharos-thread/src/delivery.rs`; wired stable draft `idempotencyKey` in `webui/transport.js`, `webui/workspace.js`, `Sources/PharosClientKit`, and `ThreadConversationViewModel.swift`.
+  - **Gate C (Session Serialization)**: Added per-session `send_gates` in `pharos-session/src/service.rs` and `submission_gates` in `pharos-http/src/services/real_session.rs` across `send_message`, `drain_session_queue`, and Thread wakes (never blocking `steer` or approvals).
+  - **Gate D (Typed Failure Stage)**: Added `SendFailureStage` (`PreSendNotDelivered` on 0-byte `BrokenPipe`/`Ok(0)` before byte 0 vs `UncertainInFlight` on partial write/flush/post-frame failure) across `adapter-codex`, `pharos-adapter-agy`, and `pharos-adapter-cursor`.
+  - **Gate E (Identity & Remote Boundary)**: Moved `host_id != "local"` check before `needs_revive` in `thread_delivery.rs` (`remote_host_token_channel_unsupported`); verified cross-member/forged/revoked rejection over real HTTP in `pharos-web/tests/real_sessions.rs`.
+- **Real E2E Probes (Gates F & G)**:
+  - `dsh 0.2.2-rc.3` (`internal/evidence/2026-11-16_gate_f_dsh_e2e.json`): `normal_prompt` (`GATE_PONG_1`), **autonomous `pharos thread reply` CLI closed loop** (`deliveries[0].state == "consumed"`, DB reply `CLI_OK_5ed5d2` with `replyTo`), and busy `queue`/`drain` (`200`) passed; `observed_statuses` stayed `["idle"]` during `slow_turn` (`steer` honestly skipped), and `SIGKILL` recovery returned `502` on the dead DSH HTTP daemon.
+  - `cursor-acp`, `codex`, `agy` (`internal/evidence/2026-11-16_gate_g_providers_e2e.json`): recorded honestly without mocks (`agy` `SIGKILL` auto-resume `200` with same `nativeId`, blocked by account quota; `codex` `normal_prompt` `200`, thread delivery stayed `in_flight` and `slow_turn`/`SIGKILL` timed out; `cursor-acp` `create_session` returned `422`).
+- **Full Regressions**: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `sync-webcanvas.sh` + `diff -r` + `Tests/WebCanvas` (169 passed), `swift test` (0 failures, 2 skipped in `PharosClientKitTests`), and `git diff --check` all exited `0`.
 
-## Honest Verification Boundaries
-- `agy`, `cursor-acp`, and `dsh` `resume_session` unit tests run against loopback mock ACP executables / loopback mock `dsh` HTTP Gateway servers rather than calling external Gemini/Cursor cloud APIs.
-- `HttpPharosClientLiveSmokeTests` (`2` tests) remain skipped because `PHAROS_SMOKE_BASE_URL` is unset.
-
-## Verification Snapshot (2026-11-15)
-All 6 verification gates passed after the final code edit:
-1. `./Scripts/sync-webcanvas.sh && diff -r webui Sources/Pharos/Resources/WebCanvas` -> exit `0` (byte-identical).
-2. `node --test Tests/WebCanvas/*.test.mjs` -> `165` passed, `0` failed, `0` skipped.
-3. `cargo fmt --check` (under `rust/`) -> exit `0`.
-4. `cargo clippy --workspace --all-targets -- -D warnings` (under `rust/`) -> exit `0`.
-5. `cargo test --workspace` (under `rust/`) -> `702` passed across `75` test suites, `0` failed, `0` ignored.
-6. `swift build && swift test` -> `PharosTests.xctest`: `57` executed, `0` failures; `PharosClientKitTests.xctest`: `61` executed, `2` skipped (`PHAROS_SMOKE_BASE_URL` unset), `0` failures.
+## Converged v1 Boundaries & Open Items
+- **Personal Trusted Local v1**: `0600` member token files (`300s` TTL, explicit `401`/`403` on expiry/revocation) are the v1 local credential boundary; same-`uid` OS isolation and remote `host_id != "local"` token delivery remain deferred.
+- **Compaction / Restart Recovery**: Key Thread messages, delivery states, Kanban progress, Session history, and `nativeId` persist in SQLite; raw model reasoning is not promised to be restored.
+- **Historical Open Provider Gaps**: superseded where stated in the independent Sessions section above; the remaining Thread and provider gaps still require verification.
