@@ -40,6 +40,7 @@ pub enum AcquireError<E> {
     Io(io::Error),
     InstanceMismatch,
     OwnedServerWithoutWorker,
+    StartUncertain,
     Unhealthy(E),
     Start(E),
     InvalidStartedIdentity,
@@ -49,12 +50,14 @@ pub enum AcquireError<E> {
 pub struct HttpServerManager {
     lock_path: PathBuf,
     ledger_path: PathBuf,
+    pending_path: PathBuf,
 }
 impl HttpServerManager {
     pub fn new(root: &Path) -> Self {
         Self {
             lock_path: root.join("instance.lock"),
             ledger_path: root.join("ledger.json"),
+            pending_path: root.join("start.pending"),
         }
     }
 
@@ -92,12 +95,33 @@ impl HttpServerManager {
                 if current != identity {
                     write_ledger(&self.ledger_path, &current).map_err(AcquireError::Io)?;
                 }
+                // A crash after committing a healthy ledger can leave this
+                // marker behind. It is safe to remove only after reattachment.
+                match fs::remove_file(&self.pending_path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(AcquireError::Io(error)),
+                }
                 return Ok((current, connection));
             }
             if server_alive {
                 return Err(AcquireError::OwnedServerWithoutWorker);
             }
         }
+        // Crash during startup is ambiguous: never start another server merely
+        // because an incomplete owner failed to publish its ledger.
+        let marker = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.pending_path)
+        {
+            Ok(marker) => marker,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(AcquireError::StartUncertain);
+            }
+            Err(error) => return Err(AcquireError::Io(error)),
+        };
+        marker.sync_all().map_err(AcquireError::Io)?;
         let (identity, connection) = backend.start_owned().map_err(AcquireError::Start)?;
         if identity.instance != backend.instance()
             || matches!(identity.port, 0 | 3080 | 8787 | 18791)
@@ -109,6 +133,7 @@ impl HttpServerManager {
             return Err(AcquireError::InvalidStartedIdentity);
         }
         write_ledger(&self.ledger_path, &identity).map_err(AcquireError::Io)?;
+        fs::remove_file(&self.pending_path).map_err(AcquireError::Io)?;
         Ok((identity, connection))
     }
 }
@@ -268,6 +293,42 @@ mod tests {
             assert_eq!(worker.join().unwrap(), backend.identity);
         }
         assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn orphaned_server_or_interrupted_start_never_launches_a_duplicate() {
+        let root =
+            std::env::temp_dir().join(format!("pharos-orphan-test-{}", uuid::Uuid::new_v4()));
+        let pid = std::process::id();
+        let started = observe_start_time(pid).unwrap().unwrap();
+        let backend = FakeBackend {
+            starts: AtomicUsize::new(0),
+            identity: ServerIdentity {
+                instance: "mock".into(),
+                worker_pid: pid,
+                worker_started: "not-the-current-process".into(),
+                server_pid: pid,
+                server_started: started,
+                port: 42426,
+                tmux_socket: root.join("tmux.sock"),
+            },
+        };
+        write_ledger(&root.join("ledger.json"), &backend.identity).unwrap();
+        assert!(matches!(
+            HttpServerManager::new(&root).acquire(&backend),
+            Err(AcquireError::OwnedServerWithoutWorker)
+        ));
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+        fs::remove_dir_all(&root).unwrap();
+
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("start.pending"), b"").unwrap();
+        assert!(matches!(
+            HttpServerManager::new(&root).acquire(&backend),
+            Err(AcquireError::StartUncertain)
+        ));
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
