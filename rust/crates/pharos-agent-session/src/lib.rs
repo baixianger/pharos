@@ -3,6 +3,7 @@
 pub mod delivery;
 pub mod error;
 pub mod http_host;
+pub mod http_worker;
 pub mod session;
 
 pub use delivery::{DeliveryDispatchResult, DeliveryJob, DeliveryWorker, format_delivery_prompt};

@@ -11,3 +11,5 @@ pharos-protocol.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 uuid.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+sha2 = "0.10"

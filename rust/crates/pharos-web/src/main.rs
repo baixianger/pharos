@@ -57,6 +57,24 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // A tmux-owned worker must outlive this web server. Keep its private
+    // control protocol off the Tokio runtime and never log its payloads.
+    let mut raw_args = std::env::args_os();
+    let _executable = raw_args.next();
+    if raw_args.next().as_deref() == Some(std::ffi::OsStr::new("--internal-http-worker")) {
+        let path = raw_args
+            .next()
+            .ok_or("missing managed HTTP worker config")?;
+        if raw_args.next().is_some() {
+            return Err("unexpected managed HTTP worker arguments".into());
+        }
+        return std::thread::spawn(move || {
+            pharos_agent_session::http_worker::run_worker(&PathBuf::from(path))
+        })
+        .join()
+        .map_err(|_| "managed HTTP worker panicked")?
+        .map_err(|_| "managed HTTP worker failed".into());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
         .init();

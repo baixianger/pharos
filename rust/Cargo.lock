@@ -2886,8 +2886,10 @@ version = "0.1.0"
 dependencies = [
  "pharos-api",
  "pharos-protocol",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "uuid",
 ]
 
@@ -2998,6 +3000,7 @@ dependencies = [
  "pharos-session",
  "pharos-store-schema",
  "pharos-thread",
+ "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3137,6 +3140,7 @@ dependencies = [
  "axum",
  "clap",
  "futures-util",
+ "pharos-agent-session",
  "pharos-api",
  "pharos-http",
  "pharos-store-schema",
