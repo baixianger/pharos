@@ -563,9 +563,13 @@ impl SessionAdapter for OpenCodeHttpAdapter {
         if request.method == "elicitation/create" {
             let result = reply.get("result").unwrap_or(&reply);
             if result.get("action").and_then(Value::as_str) != Some("accept") {
-                return Err(AdapterError::new(
-                    "OpenCode form cancellation is not yet supported",
-                ));
+                self.request(
+                    reqwest::Method::DELETE,
+                    &format!("/api/session/{}/form/{id}", request.session_id),
+                    None,
+                )?;
+                self.seen_permissions.remove(&format!("form:{id}"));
+                return Ok(());
             }
             let answer = result
                 .get("content")
