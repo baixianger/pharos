@@ -80,6 +80,7 @@ pub struct DshSessionAdapter {
     workspace_path: Option<String>,
     /// Native question/approval frames already surfaced to the web layer.
     seen_native: HashSet<String>,
+    live_native: HashSet<String>,
     /// dsh Web Gateway `$events` stream `clientId`, when a transport could
     /// observe the opening `ready` frame. Never invented.
     event_client_id: Option<String>,
@@ -146,6 +147,7 @@ impl DshSessionAdapter {
             active_turns: HashMap::new(),
             workspace_path: Some(workspace.display().to_string()),
             seen_native: HashSet::new(),
+            live_native: HashSet::new(),
             event_client_id: None,
             event_mux: None,
             event_mux_error: None,
@@ -167,6 +169,11 @@ impl DshSessionAdapter {
     /// existing home is reused so native session IDs still refer to the same
     /// persistent DSH session store.
     fn restart_exited_host(&mut self) -> Result<(), AdapterError> {
+        self.drain_event_mux();
+        let ids: Vec<String> = self.live_native.drain().collect();
+        for id in ids {
+            self.withdraw_native(&id);
+        }
         let Some(config) = self.host_config.clone() else {
             return Err(AdapterError::new("DSH Host restart is not configured"));
         };
@@ -223,6 +230,7 @@ impl DshSessionAdapter {
             active_turns: HashMap::new(),
             workspace_path: None,
             seen_native: HashSet::new(),
+            live_native: HashSet::new(),
             event_client_id: None,
             event_mux,
             event_mux_error,
@@ -249,6 +257,7 @@ impl DshSessionAdapter {
         };
         let events = mux.try_events();
         let mut socket_gone = false;
+        let mut generation_lost = false;
         for event in events {
             match event {
                 MuxEvent::Ready { client_id } => self.bind_event_client_id(client_id),
@@ -256,6 +265,9 @@ impl DshSessionAdapter {
                     if let Some(frame) = self.native_frame_from_waterfall(value.clone()) {
                         let key = format!("{}|{}", frame.session_id, frame.native_id);
                         if self.seen_native.insert(key) {
+                            if let Some(id) = frame.native_id.as_str() {
+                                self.live_native.insert(id.to_owned());
+                            }
                             self.pending_native.push(frame);
                         }
                     }
@@ -275,10 +287,12 @@ impl DshSessionAdapter {
                 }
                 MuxEvent::Cancel { event_id } => self.withdraw_native(&event_id),
                 MuxEvent::StreamError { message } => {
+                    generation_lost = true;
                     self.event_client_id = None;
                     self.event_mux_error = Some(format!("dsh $events mux error: {message}"));
                 }
                 MuxEvent::StreamEnd => {
+                    generation_lost = true;
                     self.event_client_id = None;
                     self.event_mux_error = Some(
                         "dsh $events stream ended; a new Host event-stream generation is required"
@@ -286,10 +300,17 @@ impl DshSessionAdapter {
                     );
                 }
                 MuxEvent::Closed { message } => {
+                    generation_lost = true;
                     self.event_client_id = None;
                     self.event_mux_error = Some(format!("dsh $events mux closed: {message}"));
                     socket_gone = true;
                 }
+            }
+        }
+        if generation_lost {
+            let ids: Vec<String> = self.live_native.drain().collect();
+            for id in ids {
+                self.withdraw_native(&id);
             }
         }
         if socket_gone {
@@ -321,6 +342,7 @@ impl DshSessionAdapter {
     /// Withdraw one interaction: drop it if not surfaced yet and refuse to
     /// answer it later. No decision is synthesized.
     fn withdraw_native(&mut self, event_id: &str) {
+        self.live_native.remove(event_id);
         if self.withdrawn_native.insert(event_id.to_owned()) {
             self.withdrawn_native_queue.push(event_id.to_owned());
         }
@@ -975,6 +997,9 @@ impl SessionAdapter for DshSessionAdapter {
         };
         let body = dsh_event_result_body(&event_id, &client_id, &reply)?;
         self.transport.rpc("$events/result", body)?;
+        if let Some(id) = event_id.as_str() {
+            self.live_native.remove(id);
+        }
         Ok(())
     }
 
@@ -1018,6 +1043,7 @@ impl SessionAdapter for DshSessionAdapter {
         self.sessions.clear();
         self.active_turns.clear();
         self.seen_native.clear();
+        self.live_native.clear();
         self.pending_native.clear();
         self.withdrawn_native.clear();
         self.withdrawn_native_queue.clear();
@@ -1500,13 +1526,6 @@ mod tests {
             .expect("adapter over mock Host");
         let _handshake = recv_within(&mux_rx, "mux handshake");
         let _opened = recv_within(&mux_rx, "mux open frame");
-        let frames = wait_for_native_frames(&mut adapter);
-        assert_eq!(
-            frames.len(),
-            1,
-            "the waterfall observed before the error stays answerable"
-        );
-
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let _ = adapter.take_native_questions();
@@ -1517,6 +1536,11 @@ mod tests {
             assert!(Instant::now() < deadline, "mux error was not surfaced");
             thread::sleep(Duration::from_millis(20));
         }
+        assert!(
+            adapter
+                .take_withdrawn_native()
+                .contains(&WATERFALL_EVENT_ID.to_owned())
+        );
     }
 
     #[test]
