@@ -2886,7 +2886,9 @@ version = "0.1.0"
 dependencies = [
  "pharos-api",
  "pharos-protocol",
+ "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

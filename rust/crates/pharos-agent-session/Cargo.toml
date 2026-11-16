@@ -9,3 +9,5 @@ rust-version.workspace = true
 pharos-api.workspace = true
 pharos-protocol.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+uuid.workspace = true
