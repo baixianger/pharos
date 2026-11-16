@@ -267,15 +267,15 @@ fn dsh_approval_golden_replays() {
     );
 
     assert_eq!(
-        map_approval_outbound(QuestionProvider::Dsh, None, true, false)["outcome"],
+        map_approval_outbound(QuestionProvider::Dsh, None, true, false),
         "allowed-once"
     );
     assert_eq!(
-        map_approval_outbound(QuestionProvider::Dsh, None, false, false)["outcome"],
+        map_approval_outbound(QuestionProvider::Dsh, None, false, false),
         "rejected"
     );
     assert_eq!(
-        map_approval_outbound(QuestionProvider::Dsh, None, false, true)["outcome"],
+        map_approval_outbound(QuestionProvider::Dsh, None, false, true),
         "cancelled"
     );
     let accepted = map_approval_outbound(QuestionProvider::Dsh, None, true, false);
@@ -286,7 +286,7 @@ fn dsh_approval_golden_replays() {
         &accepted,
     )
     .expect("real dsh approval result body");
-    assert_eq!(body["outcome"]["value"]["outcome"], "allowed-once");
+    assert_eq!(body["outcome"]["value"], "allowed-once");
 
     // The journal-event shape captured one sequence earlier must map too.
     let asked = fixture("dsh", "0.2.2-rc.1", "approval-asked.json");

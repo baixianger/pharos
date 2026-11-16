@@ -113,6 +113,15 @@ pub struct DshSessionAdapter {
     last_surface_projection_scan: Option<Instant>,
 }
 
+fn dsh_permission_preset(mode: Option<&str>) -> &str {
+    match mode {
+        Some("yolo") | Some("danger-full-access") => "danger-full-access",
+        Some("safe") | Some("ask") | Some("workspace-write") | None => "workspace-write",
+        Some("read-only") => "read-only",
+        Some(other) => other,
+    }
+}
+
 impl DshSessionAdapter {
     /// Start an isolated `dsh web` Host under `dsh_home` with workspace `workspace`.
     ///
@@ -559,12 +568,7 @@ impl DshSessionAdapter {
     fn apply_mode(&mut self, vendor_session: &str, mode: Option<&str>) -> Result<(), AdapterError> {
         // dsh 0.2.2-rc.1 presets: read-only | workspace-write | danger-full-access
         let mode_owned = mode.map(str::to_ascii_lowercase);
-        let preset = match mode_owned.as_deref() {
-            Some("yolo") | Some("danger-full-access") | None => "danger-full-access",
-            Some("ask") | Some("workspace-write") => "workspace-write",
-            Some("read-only") => "read-only",
-            Some(other) => other,
-        };
+        let preset = dsh_permission_preset(mode_owned.as_deref());
         let response = self
             .transport
             .execute_command(vendor_session, &format!("/permission {preset}"))?;
@@ -573,9 +577,9 @@ impl DshSessionAdapter {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if kind == "error" {
-            // Non-fatal for product path when Host already defaults acceptably;
-            // surface in detail only if later turns fail.
-            return Ok(());
+            return Err(AdapterError::new(
+                "DSH rejected the requested permission mode",
+            ));
         }
         Ok(())
     }
@@ -1119,7 +1123,7 @@ pub(crate) fn open_event_mux(
 ///
 /// The answer batch is the mapper's `{answers:[{id,selected,custom?}]}` (free
 /// text is the `custom` field); an approval reply carries its decision
-/// (`{outcome:"allowed-once"|"rejected"|"cancelled"}`) as the waterfall return
+/// (`"allowed-once"|"rejected"|"cancelled"`) as the waterfall return
 /// value on the same channel. A `{cancelled:true}` body becomes a rejected
 /// outcome with the dsh `UserQuestionError` code, never a fake result.
 pub fn dsh_event_result_body(
@@ -1228,6 +1232,18 @@ impl Drop for DshSessionAdapter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_and_safe_modes_never_select_full_access() {
+        assert_eq!(super::dsh_permission_preset(None), "workspace-write");
+        assert_eq!(
+            super::dsh_permission_preset(Some("safe")),
+            "workspace-write"
+        );
+        assert_eq!(
+            super::dsh_permission_preset(Some("yolo")),
+            "danger-full-access"
+        );
+    }
     use super::*;
     use pharos_api::{SurfaceEvent, SurfaceIngestItem};
     use pharos_protocol::DeliveryState;
@@ -1266,11 +1282,11 @@ mod tests {
 
         // Approval on the same channel carries the same correlation and the
         // decision as the waterfall result value.
-        let approved = json!({"outcome": "allowed-once"});
+        let approved = json!("allowed-once");
         let body =
             dsh_event_result_body(&json!("e3"), &json!("client-7"), &approved).expect("body");
         assert_eq!(body["outcome"]["kind"], "result");
-        assert_eq!(body["outcome"]["value"]["outcome"], "allowed-once");
+        assert_eq!(body["outcome"]["value"], "allowed-once");
     }
 
     #[test]

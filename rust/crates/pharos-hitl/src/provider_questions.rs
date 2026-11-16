@@ -496,7 +496,7 @@ pub fn map_approval_outbound(
             } else {
                 "rejected"
             };
-            json!({ "outcome": outcome })
+            json!(outcome)
         }
         // ACP permission reply.
         QuestionProvider::AgyAcp => with_id(if accepted {
@@ -1805,15 +1805,15 @@ mod tests {
             Some(&["allowedOnce".to_string(), "rejected".to_string()][..])
         );
         assert_eq!(
-            map_approval_outbound(QuestionProvider::Dsh, None, true, false)["outcome"],
+            map_approval_outbound(QuestionProvider::Dsh, None, true, false),
             "allowed-once"
         );
         assert_eq!(
-            map_approval_outbound(QuestionProvider::Dsh, None, false, false)["outcome"],
+            map_approval_outbound(QuestionProvider::Dsh, None, false, false),
             "rejected"
         );
         assert_eq!(
-            map_approval_outbound(QuestionProvider::Dsh, None, false, true)["outcome"],
+            map_approval_outbound(QuestionProvider::Dsh, None, false, true),
             "cancelled"
         );
     }
