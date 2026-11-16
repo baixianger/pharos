@@ -18,12 +18,11 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use pharos_api::{
     AgentPresence, HostDescriptor, MachineProviderUsage, MachineSessionsResponse,
-    MachineSystemMetrics, MachineUsageSnapshot, MachineUsageWindow, SessionActivityStatus,
-    SessionSummary,
+    MachineSystemMetrics, MachineUsageSnapshot, SessionActivityStatus, SessionSummary,
 };
 use pharos_session::{DiscoveredSessionRecord, LifecycleStore};
 use serde::Deserialize;
@@ -424,9 +423,6 @@ pub fn build_machine_usage(
         agent_map.insert(normalize_agent(&agent.provider).to_string(), agent);
     }
 
-    let reset_5h = rfc3339_after_secs(5 * 3600);
-    let reset_week = rfc3339_after_secs(7 * 24 * 3600);
-
     let ordered_platforms = [
         ("claude", "Claude"),
         ("codex", "Codex"),
@@ -464,28 +460,9 @@ pub fn build_machine_usage(
             "connected"
         };
 
-        let windows = if status == "connected" || (session_count > 0 && descriptor.reachable) {
-            let token_val = tokens_used.unwrap_or(0) as f64;
-            let pct_5h = ((session_count as f64) * 6.0 + (token_val / 50_000.0)).clamp(0.0, 100.0);
-            let pct_week =
-                ((session_count as f64) * 3.5 + (token_val / 200_000.0)).clamp(0.0, 100.0);
-            vec![
-                MachineUsageWindow {
-                    label: "5h".to_string(),
-                    group: None,
-                    used_percent: (pct_5h * 10.0).round() / 10.0,
-                    resets_at: Some(reset_5h.clone()),
-                },
-                MachineUsageWindow {
-                    label: "Week".to_string(),
-                    group: None,
-                    used_percent: (pct_week * 10.0).round() / 10.0,
-                    resets_at: Some(reset_week.clone()),
-                },
-            ]
-        } else {
-            Vec::new()
-        };
+        // Session counts and discovered token totals are not account quotas.
+        // Only explicit provider telemetry may supply usage windows.
+        let windows = Vec::new();
 
         let account_label = if status == "connected" {
             presence
@@ -880,15 +857,6 @@ fn rfc3339_now() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
 }
 
-fn rfc3339_after_secs(delta_secs: i64) -> String {
-    let target = SystemTime::now()
-        .checked_add(std::time::Duration::from_secs(delta_secs.max(0) as u64))
-        .unwrap_or_else(SystemTime::now);
-    OffsetDateTime::from(target)
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
-}
-
 pub fn parse_ps_cpu_percent(output: &str, logical_cores: usize) -> Option<f64> {
     let cores = logical_cores.max(1) as f64;
     let mut sum = 0.0_f64;
@@ -1095,6 +1063,39 @@ pub fn sample_local_system_metrics(custom_root: Option<&Path>) -> MachineSystemM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovered_tokens_do_not_fabricate_account_quota() {
+        let descriptor = crate::hosts::HostRegistry::with_local_host()
+            .get_host("local")
+            .unwrap();
+        let agent = AgentPresence {
+            provider: "codex".into(),
+            installed: true,
+            version: None,
+            logged_in: true,
+            auth_method: None,
+            capabilities: Vec::new(),
+            probe: "test".into(),
+            detail: None,
+        };
+        let sessions = MachineSessionsResponse {
+            machine_id: "local".into(),
+            inventory_stale: false,
+            stale_providers: Vec::new(),
+            sessions: Vec::new(),
+        };
+        let tokens = HashMap::from([("codex".to_string(), 200_000)]);
+        let usage =
+            build_machine_usage(&descriptor, &[agent], &sessions, &tokens, None, None, None);
+        let codex = usage
+            .providers
+            .iter()
+            .find(|provider| provider.id == "codex")
+            .unwrap();
+        assert_eq!(codex.tokens_used, Some(200_000));
+        assert!(codex.windows.is_empty());
+    }
 
     #[test]
     fn parse_ps_cpu_percent_normalizes_by_logical_cores() {

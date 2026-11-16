@@ -360,6 +360,7 @@ pub struct SessionQueueItemView {
     pub position: i64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub state: String,
 }
 
 /// Response from `GET/POST/PATCH/DELETE /api/v1/sessions/{id}/queue*`.
@@ -404,6 +405,8 @@ pub struct CreateSessionRequest {
     pub host_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<AdapterKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_instance_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -761,6 +764,29 @@ pub trait SessionService: Send + Sync {
         Err(unsupported_operation(
             "queue",
             "the configured session service does not support queued prompts",
+        ))
+    }
+
+    /// Atomically claim and dispatch the head pending item in `session_queue`.
+    async fn drain_session_queue(
+        &self,
+        _session_id: &str,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "queue",
+            "the configured session service does not support queued prompts",
+        ))
+    }
+
+    async fn reconcile_session_queue_item(
+        &self,
+        _session_id: &str,
+        _item_id: &str,
+        _retry: bool,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        Err(unsupported_operation(
+            "queue",
+            "the configured session service cannot reconcile queue items",
         ))
     }
 

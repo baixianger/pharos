@@ -195,6 +195,8 @@ public protocol PharosClientService: Sendable {
         action: ClientSessionQueueReorderAction?
     ) async throws -> [ClientSessionQueueItem]
     func deleteSessionQueueItem(sessionId: String, itemId: String) async throws -> [ClientSessionQueueItem]
+    func drainSessionQueue(sessionId: String) async throws -> [ClientSessionQueueItem]
+    func reconcileSessionQueueItem(sessionId: String, itemId: String, resolution: String) async throws -> [ClientSessionQueueItem]
     func recordSessionProviderHook(
         sessionId: String,
         provider: String?,
@@ -248,7 +250,7 @@ public protocol PharosClientService: Sendable {
     func resolveSessionApproval(sessionId: String, approvalId: String, decision: ApprovalDecision) async throws
 
     // Thread Roster actions (reliable delivery, fanout, receipts)
-    func sendThreadMessage(threadId: String, text: String) async throws -> ClientThreadMessage
+    func sendThreadMessage(threadId: String, text: String, idempotencyKey: String?) async throws -> ClientThreadMessage
     func unbindThreadSession(threadId: String, member: String) async throws
     func fetchThreadMembers(threadId: String) async throws -> [ClientMemberDetail]
 
@@ -261,6 +263,12 @@ public protocol PharosClientService: Sendable {
 
     /// Async stream of real-time client events.
     func events() -> AsyncStream<PharosClientEvent>
+}
+
+public extension PharosClientService {
+    func sendThreadMessage(threadId: String, text: String) async throws -> ClientThreadMessage {
+        try await sendThreadMessage(threadId: threadId, text: text, idempotencyKey: nil)
+    }
 }
 
 public extension PharosClientService {
@@ -304,6 +312,12 @@ public extension PharosClientService {
     }
     func deleteSessionQueueItem(sessionId: String, itemId: String) async throws -> [ClientSessionQueueItem] {
         throw PharosClientError.operationFailed("Session queue is unavailable")
+    }
+    func drainSessionQueue(sessionId: String) async throws -> [ClientSessionQueueItem] {
+        throw PharosClientError.operationFailed("Session queue is unavailable")
+    }
+    func reconcileSessionQueueItem(sessionId: String, itemId: String, resolution: String) async throws -> [ClientSessionQueueItem] {
+        throw PharosClientError.operationFailed("Queue reconciliation is unavailable")
     }
     func recordSessionProviderHook(
         sessionId: String,

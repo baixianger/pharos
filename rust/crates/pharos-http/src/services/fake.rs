@@ -926,6 +926,7 @@ impl SessionService for FakeSessionService {
             position: pos,
             created_at_ms: 1_794_600_000_000 + id as i64,
             updated_at_ms: 1_794_600_000_000 + id as i64,
+            state: "pending".into(),
         });
         let snapshot = items.clone();
         Ok(SessionQueueListResponse {

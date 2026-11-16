@@ -31,7 +31,7 @@ use pharos_http::services::{
 };
 use pharos_http::{
     AppState, ApprovalService, EventBus, FakeSessionService, FakeThreadService,
-    FileApprovalService, InMemoryApprovalService, api_router,
+    FileApprovalService, InMemoryApprovalService,
 };
 use pharos_store_schema::paths::WEBUI_DIR;
 use tower_http::services::{ServeDir, ServeFile};
@@ -323,9 +323,9 @@ pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<
             )
         })?;
     // Rebuild with the durable approval service while keeping the real
-    // S1/S2 services, the file-backed web-endpoint stores and the shared event
-    // bus.
-    Ok(AppState::with_surfaces(
+    // S1/S2 services, the file-backed web-endpoint stores, hosts, thread store,
+    // and the shared event bus.
+    let mut rebuilt = AppState::with_surfaces(
         state.threads,
         state.sessions,
         state.events,
@@ -338,7 +338,15 @@ pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<
         // `SurfaceStore` under the same Host data dir); rebuilding the state must
         // never silently swap it for an empty in-memory hub.
         state.surfaces,
-    ))
+    )
+    .with_hosts(state.hosts);
+    if let Some(store) = state.thread_store {
+        rebuilt = rebuilt.with_thread_store(store);
+    }
+    if let Some(dir) = state.data_dir {
+        rebuilt = rebuilt.with_data_dir(dir);
+    }
+    Ok(rebuilt)
 }
 
 /// Build the full app router: API + static files from `webui_dir`, no auth.
@@ -366,11 +374,12 @@ pub fn app_router_with_token(
     let static_files = ServeDir::new(webui_dir).append_index_html_on_directories(true);
     let fallback = ServeFile::new(index);
 
-    let api = api_router(state);
+    let api = pharos_http::api_router_without_webhook(state.clone());
     let api = match token {
-        Some(token) => with_bearer_auth(api, token),
+        Some(token) => auth::with_bearer_auth_and_store(api, token, state.thread_store.clone()),
         None => api,
-    };
+    }
+    .merge(pharos_http::github_webhook_router(state));
 
     // Added after the auth layer on purpose: the redirect and the static
     // fallback must not require a token.
@@ -419,6 +428,14 @@ pub async fn serve_with_token(
     token: Option<AuthToken>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     validate_bind(addr, token.as_ref())?;
+    if let Some(ref dir) = state.data_dir {
+        let base_url = std::env::var("PHAROS_PUBLIC_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("http://{addr}"));
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join("public-base-url"), format!("{base_url}\n"));
+    }
     let _approval_tap = state.spawn_approval_tap();
     let app = app_router_with_token(state, &webui_dir, token);
     info!(%addr, webui = %webui_dir.display(), "pharos-web listening");

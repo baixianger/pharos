@@ -144,7 +144,11 @@ pub(crate) fn mock_http_host() -> (u16, Receiver<String>, JoinHandle<()>) {
                     "{request_path} {}",
                     String::from_utf8_lossy(&body[..body.len().min(content_length)])
                 ));
-                let payload = r#"{"result":{"ok":true,"value":{}}}"#;
+                let payload = if request_path == "/api/session/prompt" {
+                    r#"{"result":{"ok":true,"value":{"accepted":true}}}"#
+                } else {
+                    r#"{"result":{"ok":true,"value":{}}}"#
+                };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",

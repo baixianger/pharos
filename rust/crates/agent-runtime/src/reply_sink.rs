@@ -87,6 +87,8 @@ impl HostReplySink for ThreadStoreReplySink {
             as_member: reply.member_id.clone(),
             text: reply.text.clone(),
             message_id: Some(reply.original_message_id.clone()),
+            target_member_ids: Vec::new(),
+            idempotency_key: None,
         };
         post_correlated_reply(self.store()?, &reply.room, request, Some("codex"))
             .map(|response| response.reply_id)
@@ -168,6 +170,7 @@ mod tests {
                     text: "deploy v2".into(),
                     target_member_ids: vec![MEMBER.into()],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();

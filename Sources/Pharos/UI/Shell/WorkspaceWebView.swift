@@ -137,6 +137,7 @@ struct WorkspaceWebState: Encodable, Equatable {
     var inventoryIssues: [ClientSessionInventoryIssue] = []
     var commandResult: String?
     var submissionResults: [String: SubmissionResult] = [:]
+    var sessionQueue: [ClientSessionQueueItem]? = nil
     var projectSessions: [ProjectSession] = []
     var projectInventoryLoaded = false
     var canBindThreadSession = false
@@ -146,6 +147,7 @@ struct WorkspaceWebState: Encodable, Equatable {
     let members: [ClientMemberDetail]
     let error: String?
     var machineUsage: ClientMachineUsageSnapshot? = nil
+    var machineUsageRefreshing = false
     var machineInventoryStale = false
     var machineStaleProviders: [String] = []
     var machineSessionFilter = "all"

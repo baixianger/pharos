@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use pharos_api::CanonicalTurn;
 use pharos_protocol::session_lifecycle::SessionLifecycleResponse;
 use pharos_store_schema::{MIGRATIONS, MIGRATIONS_TABLE, PHASE0_DDL, paths, tables};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -62,6 +63,7 @@ pub struct SessionQueueRecord {
     pub position: i64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +128,8 @@ impl LifecycleStore {
             .map_err(|error| SessionError::new(format!("lifecycle pragma: {error}")))?;
         conn.execute_batch(PHASE0_DDL)
             .map_err(|error| SessionError::new(format!("lifecycle phase0 ddl: {error}")))?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS session_turn_history (sequence INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, turn_json TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_session_turn_history_session ON session_turn_history(session_id, sequence);")
+            .map_err(|error| SessionError::new(format!("session history ddl: {error}")))?;
         for migration in MIGRATIONS {
             let already: Option<i64> = conn
                 .query_row(
@@ -196,6 +200,7 @@ impl LifecycleStore {
                     session_id    TEXT NOT NULL,
                     text          TEXT NOT NULL,
                     position      INTEGER NOT NULL,
+                    state         TEXT NOT NULL DEFAULT 'pending',
                     created_at_ms INTEGER NOT NULL,
                     updated_at_ms INTEGER NOT NULL
                 );
@@ -222,6 +227,34 @@ impl LifecycleStore {
             tables::THREAD_KANBAN_CARDS
         ))
         .map_err(|error| SessionError::new(format!("session metadata/queue ddl: {error}")))?;
+        let mut col_stmt = conn
+            .prepare(&format!("PRAGMA table_info({})", tables::SESSION_QUEUE))
+            .map_err(|error| SessionError::new(format!("session_queue pragma: {error}")))?;
+        let cols: Vec<String> = col_stmt
+            .query_map([], |row| row.get(1))
+            .map_err(|error| SessionError::new(format!("session_queue cols: {error}")))?
+            .collect::<Result<_, _>>()
+            .map_err(|error| SessionError::new(format!("session_queue col read: {error}")))?;
+        drop(col_stmt);
+        if !cols.iter().any(|c| c == "state") {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE {} ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'",
+                    tables::SESSION_QUEUE
+                ),
+                [],
+            )
+            .map_err(|error| SessionError::new(format!("session_queue alter: {error}")))?;
+        }
+        // Any queue item left in_flight across a crash becomes uncertain, never blindly replayed.
+        conn.execute(
+            &format!(
+                "UPDATE {} SET state = 'uncertain', updated_at_ms = ?1 WHERE state = 'in_flight'",
+                tables::SESSION_QUEUE
+            ),
+            params![now_ms()],
+        )
+        .map_err(|error| SessionError::new(format!("session_queue recover: {error}")))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -372,11 +405,14 @@ impl LifecycleStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|error| SessionError::new(format!("serialize lifecycle response: {error}")))?;
-        let conn = self
+        let mut conn = self
             .conn
             .lock()
             .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
-        conn.execute(
+        let tx = conn
+            .transaction()
+            .map_err(|error| SessionError::Storage(error.to_string()))?;
+        tx.execute(
             &format!(
                 "INSERT INTO {} (
                     session_id, machine_id, agent_type, archived, archived_at, deleted, deleted_at,
@@ -402,6 +438,13 @@ impl LifecycleStore {
             ],
         )
         .map_err(|error| SessionError::new(format!("lifecycle mark_deleted: {error}")))?;
+        tx.execute(
+            "DELETE FROM session_turn_history WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|error| SessionError::Storage(error.to_string()))?;
+        tx.commit()
+            .map_err(|error| SessionError::Storage(error.to_string()))?;
         Ok(())
     }
 
@@ -608,6 +651,133 @@ impl LifecycleStore {
         .map_err(|error| SessionError::new(format!("get_session_metadata: {error}")))
     }
 
+    pub fn list_session_metadata(&self) -> Result<Vec<SessionMetadataRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let mut statement = conn.prepare(&format!(
+            "SELECT session_id, host_id, agent_type, workspace_path, native_id, mode, model, title, created_at_ms, updated_at_ms FROM {} ORDER BY updated_at_ms DESC",
+            tables::SESSION_METADATA
+        )).map_err(|error| SessionError::new(format!("list_session_metadata: {error}")))?;
+        let rows = statement
+            .query_map([], row_to_metadata_record)
+            .map_err(|error| SessionError::new(format!("list_session_metadata: {error}")))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| SessionError::new(format!("list_session_metadata: {error}")))
+    }
+
+    pub fn append_session_turn(&self, turn: &CanonicalTurn) -> Result<i64, SessionError> {
+        let json = serde_json::to_string(turn)
+            .map_err(|error| SessionError::Storage(error.to_string()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.execute(
+            "INSERT INTO session_turn_history (session_id, turn_json) VALUES (?1, ?2)",
+            params![turn.session_id, json],
+        )
+        .map_err(|error| SessionError::Storage(format!("append session turn: {error}")))?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn update_session_turn(
+        &self,
+        sequence: i64,
+        turn: &CanonicalTurn,
+    ) -> Result<(), SessionError> {
+        let json = serde_json::to_string(turn)
+            .map_err(|error| SessionError::Storage(error.to_string()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let changed = conn.execute("UPDATE session_turn_history SET turn_json = ?1 WHERE sequence = ?2 AND session_id = ?3", params![json, sequence, turn.session_id])
+            .map_err(|error| SessionError::Storage(format!("update session turn: {error}")))?;
+        if changed != 1 {
+            return Err(SessionError::Storage(
+                "session turn history row missing".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn list_session_turns(&self, session_id: &str) -> Result<Vec<CanonicalTurn>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let mut statement = conn.prepare("SELECT turn_json FROM session_turn_history WHERE session_id = ?1 ORDER BY sequence")
+            .map_err(|error| SessionError::Storage(format!("list session turns: {error}")))?;
+        let rows = statement
+            .query_map(params![session_id], |row| row.get::<_, String>(0))
+            .map_err(|error| SessionError::Storage(format!("list session turns: {error}")))?;
+        rows.map(|row| {
+            let json = row.map_err(|error| SessionError::Storage(error.to_string()))?;
+            let mut turn: CanonicalTurn = serde_json::from_str(&json)
+                .map_err(|error| SessionError::Storage(format!("decode session turn: {error}")))?;
+            if matches!(
+                turn.status,
+                pharos_api::TurnStatus::InProgress | pharos_api::TurnStatus::NeedsHuman
+            ) {
+                turn.status = pharos_api::TurnStatus::Unknown;
+            }
+            Ok(turn)
+        })
+        .collect()
+    }
+
+    pub fn list_session_metadata_by_native_id(
+        &self,
+        native_id: &str,
+    ) -> Result<Vec<SessionMetadataRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT session_id, host_id, agent_type, workspace_path, native_id, mode, model, title, created_at_ms, updated_at_ms \
+                 FROM {} WHERE native_id = ?1",
+                tables::SESSION_METADATA
+            ))
+            .map_err(|error| SessionError::new(format!("list_session_metadata_by_native_id: {error}")))?;
+        let rows = stmt
+            .query_map(params![native_id], row_to_metadata_record)
+            .map_err(|error| {
+                SessionError::new(format!("list_session_metadata_by_native_id: {error}"))
+            })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|error| {
+                SessionError::new(format!("list_session_metadata_by_native_id: {error}"))
+            })?);
+        }
+        Ok(out)
+    }
+
+    pub fn find_session_metadata_by_native_id(
+        &self,
+        native_id: &str,
+    ) -> Result<Option<SessionMetadataRecord>, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.query_row(
+            &format!(
+                "SELECT session_id, host_id, agent_type, workspace_path, native_id, mode, model, title, created_at_ms, updated_at_ms \
+                 FROM {} WHERE native_id = ?1 LIMIT 1",
+                tables::SESSION_METADATA
+            ),
+            params![native_id],
+            row_to_metadata_record,
+        )
+        .optional()
+        .map_err(|error| SessionError::new(format!("find_session_metadata_by_native_id: {error}")))
+    }
+
     pub fn update_session_native_id(
         &self,
         session_id: &str,
@@ -672,6 +842,7 @@ impl LifecycleStore {
             position: next_pos,
             created_at_ms: ts,
             updated_at_ms: ts,
+            state: "pending".into(),
         };
         conn.execute(
             &format!(
@@ -703,10 +874,14 @@ impl LifecycleStore {
             .conn
             .lock()
             .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
-        let mut items = query_queue_items(&conn, session_id)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| SessionError::new(format!("queue update tx: {error}")))?;
+        let mut items = query_queue_items(&tx, session_id)?;
         let Some(idx) = items.iter().position(|item| item.item_id == item_id) else {
             return Ok(None);
         };
+        ensure_queue_item_pending(&tx, session_id, item_id)?;
         let ts = now_ms();
         if let Some(new_text) = text {
             let trimmed = new_text.trim();
@@ -722,11 +897,13 @@ impl LifecycleStore {
             match act {
                 "moveUp" | "move_up" => {
                     if idx > 0 {
+                        ensure_queue_item_pending(&tx, session_id, &items[idx - 1].item_id)?;
                         items.swap(idx, idx - 1);
                     }
                 }
                 "moveDown" | "move_down" => {
                     if idx + 1 < items.len() {
+                        ensure_queue_item_pending(&tx, session_id, &items[idx + 1].item_id)?;
                         items.swap(idx, idx + 1);
                     }
                 }
@@ -737,9 +914,6 @@ impl LifecycleStore {
                 }
             }
         }
-        let tx = conn
-            .transaction()
-            .map_err(|error| SessionError::new(format!("queue update tx: {error}")))?;
         for (pos, item) in items.iter_mut().enumerate() {
             item.position = pos as i64;
             tx.execute(
@@ -765,7 +939,24 @@ impl LifecycleStore {
             .conn
             .lock()
             .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
-        let deleted = conn
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| SessionError::new(format!("queue delete tx: {error}")))?;
+        let exists: bool = tx
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE session_id = ?1 AND item_id = ?2)",
+                    tables::SESSION_QUEUE
+                ),
+                params![session_id, item_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| SessionError::new(format!("queue delete lookup: {error}")))?;
+        if !exists {
+            return Ok(false);
+        }
+        ensure_queue_item_pending(&tx, session_id, item_id)?;
+        let deleted = tx
             .execute(
                 &format!(
                     "DELETE FROM {} WHERE session_id = ?1 AND item_id = ?2",
@@ -777,10 +968,7 @@ impl LifecycleStore {
         if deleted == 0 {
             return Ok(false);
         }
-        let items = query_queue_items(&conn, session_id)?;
-        let tx = conn
-            .transaction()
-            .map_err(|error| SessionError::new(format!("queue reindex tx: {error}")))?;
+        let items = query_queue_items(&tx, session_id)?;
         for (pos, item) in items.iter().enumerate() {
             tx.execute(
                 &format!(
@@ -806,6 +994,162 @@ impl LifecycleStore {
         };
         let _ = self.delete_session_queue_item(session_id, &first.item_id)?;
         Ok(Some(first))
+    }
+
+    /// Atomically claim the head `pending` queue item as `in_flight` without
+    /// deleting it so failed sends are never lost and uncertain sends never
+    /// auto-duplicate.
+    pub fn claim_next_session_queue_item(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionQueueRecord>, SessionError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| {
+                SessionError::new(format!("claim_next_session_queue_item begin: {error}"))
+            })?;
+        // Strict head-of-line FIFO: any active `in_flight` or unresolved `uncertain`
+        // item on this session blocks all subsequent queued items.
+        let blocked: bool = tx
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE session_id = ?1 AND state IN ('in_flight', 'uncertain'))",
+                    tables::SESSION_QUEUE
+                ),
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| {
+                SessionError::new(format!("claim_next_session_queue_item blocked check: {error}"))
+            })?;
+        if blocked {
+            return Ok(None);
+        }
+        let item_id: Option<String> = tx
+            .query_row(
+                &format!(
+                    "SELECT item_id FROM {}
+                     WHERE session_id = ?1 AND state = 'pending'
+                     ORDER BY position ASC, created_at_ms ASC LIMIT 1",
+                    tables::SESSION_QUEUE
+                ),
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| {
+                SessionError::new(format!("claim_next_session_queue_item select: {error}"))
+            })?;
+        let Some(item_id) = item_id else {
+            return Ok(None);
+        };
+        let updated = tx
+            .execute(
+                &format!(
+                    "UPDATE {} SET state = 'in_flight', updated_at_ms = ?1
+                     WHERE session_id = ?2 AND item_id = ?3 AND state = 'pending'",
+                    tables::SESSION_QUEUE
+                ),
+                params![now_ms(), session_id, item_id],
+            )
+            .map_err(|error| {
+                SessionError::new(format!("claim_next_session_queue_item update: {error}"))
+            })?;
+        if updated != 1 {
+            return Ok(None);
+        }
+        let record = tx
+            .query_row(
+                &format!(
+                    "SELECT item_id, session_id, text, position, created_at_ms, updated_at_ms
+                     FROM {} WHERE session_id = ?1 AND item_id = ?2",
+                    tables::SESSION_QUEUE
+                ),
+                params![session_id, item_id],
+                |row| {
+                    Ok(SessionQueueRecord {
+                        item_id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        text: row.get(2)?,
+                        position: row.get(3)?,
+                        created_at_ms: row.get(4)?,
+                        updated_at_ms: row.get(5)?,
+                        state: "in_flight".into(),
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| {
+                SessionError::new(format!("claim_next_session_queue_item fetch: {error}"))
+            })?;
+        tx.commit().map_err(|error| {
+            SessionError::new(format!("claim_next_session_queue_item commit: {error}"))
+        })?;
+        Ok(record)
+    }
+
+    pub fn ack_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+    ) -> Result<bool, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let deleted = conn.execute(
+            &format!("DELETE FROM {} WHERE session_id = ?1 AND item_id = ?2 AND state IN ('in_flight', 'uncertain')", tables::SESSION_QUEUE),
+            params![session_id, item_id],
+        ).map_err(|error| SessionError::Storage(format!("ack session queue item: {error}")))?;
+        Ok(deleted == 1)
+    }
+
+    pub fn release_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        uncertain: bool,
+    ) -> Result<bool, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let next_state = if uncertain { "uncertain" } else { "pending" };
+        let changed = conn
+            .execute(
+                &format!(
+                    "UPDATE {} SET state = ?1, updated_at_ms = ?2
+                     WHERE session_id = ?3 AND item_id = ?4 AND state = 'in_flight'",
+                    tables::SESSION_QUEUE
+                ),
+                params![next_state, now_ms(), session_id, item_id],
+            )
+            .map_err(|error| SessionError::new(format!("release_session_queue_item: {error}")))?;
+        Ok(changed == 1)
+    }
+
+    /// Resolve an uncertain outcome only after an explicit human choice.
+    pub fn reconcile_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        retry: bool,
+    ) -> Result<bool, SessionError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let changed = if retry {
+            conn.execute(&format!("UPDATE {} SET state = 'pending', updated_at_ms = ?3 WHERE session_id = ?1 AND item_id = ?2 AND state = 'uncertain'", tables::SESSION_QUEUE), params![session_id, item_id, now_ms()])
+        } else {
+            conn.execute(&format!("DELETE FROM {} WHERE session_id = ?1 AND item_id = ?2 AND state = 'uncertain'", tables::SESSION_QUEUE), params![session_id, item_id])
+        }
+            .map_err(|error| SessionError::Storage(format!("reconcile session queue: {error}")))?;
+        Ok(changed == 1)
     }
 
     pub fn list_thread_kanban_cards(
@@ -992,13 +1336,38 @@ impl LifecycleStore {
     }
 }
 
+fn ensure_queue_item_pending(
+    conn: &Connection,
+    session_id: &str,
+    item_id: &str,
+) -> Result<(), SessionError> {
+    let state: String = conn
+        .query_row(
+            &format!(
+                "SELECT state FROM {} WHERE session_id = ?1 AND item_id = ?2",
+                tables::SESSION_QUEUE
+            ),
+            params![session_id, item_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| SessionError::new(format!("queue state lookup: {error}")))?;
+    if state != "pending" {
+        return Err(SessionError::SessionActive {
+            session_id: session_id.to_owned(),
+            message: format!("queue item {item_id} is {state} and cannot be edited or cancelled"),
+            activity: Vec::new(),
+        });
+    }
+    Ok(())
+}
+
 fn query_queue_items(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Vec<SessionQueueRecord>, SessionError> {
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT item_id, session_id, text, position, created_at_ms, updated_at_ms \
+            "SELECT item_id, session_id, text, position, created_at_ms, updated_at_ms, state \
              FROM {} WHERE session_id = ?1 ORDER BY position ASC, created_at_ms ASC, item_id ASC",
             tables::SESSION_QUEUE
         ))
@@ -1128,6 +1497,7 @@ fn row_to_queue_record(row: &rusqlite::Row<'_>) -> Result<SessionQueueRecord, ru
         position: row.get(3)?,
         created_at_ms: row.get(4)?,
         updated_at_ms: row.get(5)?,
+        state: row.get(6)?,
     })
 }
 
@@ -1542,5 +1912,135 @@ mod tests {
         assert_eq!(rows[0].title, "First line preview");
         assert_eq!(rows[0].cwd, "/tmp/ws");
         assert_eq!(rows[0].updated_at, "2026-11-15T09:15:11.579143Z");
+    }
+
+    #[test]
+    fn session_queue_two_phase_claim_ack_release_and_startup_recovery() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("lifecycle.db");
+        let store = LifecycleStore::open_path(&db_path).unwrap();
+
+        let item1 = store
+            .enqueue_session_prompt("sess-q", "first prompt")
+            .unwrap();
+        let item2 = store
+            .enqueue_session_prompt("sess-q", "second prompt")
+            .unwrap();
+
+        // Claim first item -> becomes in_flight; concurrent claim MUST block while in_flight.
+        let claimed = store
+            .claim_next_session_queue_item("sess-q")
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.item_id, item1.item_id);
+        assert_eq!(
+            store.list_session_queue("sess-q").unwrap()[0].state,
+            "in_flight"
+        );
+        assert!(
+            store
+                .delete_session_queue_item("sess-q", &item1.item_id)
+                .is_err()
+        );
+        assert!(
+            store
+                .update_session_queue_item("sess-q", &item1.item_id, Some("rewrite"), None)
+                .is_err()
+        );
+        assert!(
+            store
+                .update_session_queue_item("sess-q", &item2.item_id, None, Some("moveUp"))
+                .is_err()
+        );
+        assert!(
+            store
+                .claim_next_session_queue_item("sess-q")
+                .unwrap()
+                .is_none()
+        );
+
+        assert!(
+            store
+                .release_session_queue_item("sess-q", &item1.item_id, false)
+                .unwrap()
+        );
+        let reclaimed = store
+            .claim_next_session_queue_item("sess-q")
+            .unwrap()
+            .unwrap();
+        assert_eq!(reclaimed.item_id, item1.item_id);
+        drop(store);
+
+        // Simulate crash/restart -> in_flight item1 becomes uncertain and blocks item2 until reconciled.
+        let reopened = LifecycleStore::open_path(&db_path).unwrap();
+        assert_eq!(
+            reopened.list_session_queue("sess-q").unwrap()[0].state,
+            "uncertain"
+        );
+        assert!(
+            reopened
+                .delete_session_queue_item("sess-q", &item1.item_id)
+                .is_err()
+        );
+        assert!(
+            reopened
+                .claim_next_session_queue_item("sess-q")
+                .unwrap()
+                .is_none()
+        );
+
+        // Reconciling/acking uncertain item1 unblocks item2.
+        assert!(
+            reopened
+                .ack_session_queue_item("sess-q", &item1.item_id)
+                .unwrap()
+        );
+        let claimed2 = reopened
+            .claim_next_session_queue_item("sess-q")
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed2.item_id, item2.item_id);
+        assert!(
+            reopened
+                .ack_session_queue_item("sess-q", &item2.item_id)
+                .unwrap()
+        );
+        assert!(reopened.list_session_queue("sess-q").unwrap().is_empty());
+    }
+
+    #[test]
+    fn queue_reconciliation_requires_uncertain_state_and_explicit_choice() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let item = store.enqueue_session_prompt("s", "do once").unwrap();
+        assert!(
+            !store
+                .reconcile_session_queue_item("s", &item.item_id, true)
+                .unwrap()
+        );
+        store.claim_next_session_queue_item("s").unwrap().unwrap();
+        assert!(
+            !store
+                .reconcile_session_queue_item("s", &item.item_id, false)
+                .unwrap()
+        );
+        store
+            .release_session_queue_item("s", &item.item_id, true)
+            .unwrap();
+        assert!(
+            store
+                .reconcile_session_queue_item("s", &item.item_id, true)
+                .unwrap()
+        );
+        assert_eq!(store.list_session_queue("s").unwrap()[0].state, "pending");
+        store.claim_next_session_queue_item("s").unwrap().unwrap();
+        store
+            .release_session_queue_item("s", &item.item_id, true)
+            .unwrap();
+        assert!(
+            store
+                .reconcile_session_queue_item("s", &item.item_id, false)
+                .unwrap()
+        );
+        assert!(store.list_session_queue("s").unwrap().is_empty());
     }
 }

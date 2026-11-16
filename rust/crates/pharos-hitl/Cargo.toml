@@ -13,6 +13,7 @@ pharos-store-schema = { workspace = true }
 pharos-codex-adapter = { path = "../adapter-codex" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+jsonschema = { version = "0.61", default-features = false }
 thiserror = "2"
 time = { workspace = true }
 ureq = { version = "2.12", default-features = true, features = ["json"] }

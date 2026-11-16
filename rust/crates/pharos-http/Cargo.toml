@@ -7,6 +7,9 @@ rust-version.workspace = true
 description = "RFC-007 S4: HTTP/WS API router mounting pharos-api contracts over S1/S2 service traits"
 
 [dependencies]
+agent-client-protocol-schema.workspace = true
+pharos-agent-session.workspace = true
+uuid.workspace = true
 pharos-api = { workspace = true }
 pharos-protocol = { workspace = true }
 pharos-hitl = { workspace = true }

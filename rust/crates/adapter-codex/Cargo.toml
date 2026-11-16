@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 pharos-agent-core.workspace = true
+pharos-agent-session.workspace = true
 pharos-api.workspace = true
 pharos-protocol.workspace = true
 pharos-surface-probe.workspace = true

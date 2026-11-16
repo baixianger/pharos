@@ -211,6 +211,22 @@ pub async fn put_thread_binding(
         Some(session.agent_type.clone()),
     );
     let stored = state.bindings.upsert(binding).await.map_err(store_error)?;
+    if let Some(store) = state.thread_store.as_ref() {
+        let (host_id, _) = crate::services::thread_delivery::split_session_host(&body.session_id);
+        store
+            .upsert_binding(
+                &thread_id,
+                &member,
+                host_id,
+                &session.agent_type,
+                &body.session_id,
+            )
+            .map_err(|e| {
+                ApiError::from(PharosApiError::OperationFailed {
+                    message: e.to_string(),
+                })
+            })?;
+    }
     Ok(Json(json!(stored)))
 }
 
@@ -226,6 +242,13 @@ pub async fn delete_thread_binding(
         .map_err(store_error)?;
     if !removed {
         return Err(ApiError::thread_binding_not_found(&thread_id, &member));
+    }
+    if let Some(store) = state.thread_store.as_ref() {
+        store.remove_binding(&thread_id, &member).map_err(|e| {
+            ApiError::from(PharosApiError::OperationFailed {
+                message: e.to_string(),
+            })
+        })?;
     }
     Ok(Json(json!({
         "ok": true,
@@ -720,6 +743,10 @@ pub async fn enqueue_session_prompt(
         .enqueue_session_prompt(&session_id, body)
         .await
         .map_err(ApiError::from_capability_error)?;
+    let queue_state = state.clone();
+    tokio::spawn(async move {
+        crate::services::session_queue_worker::drain_if_ready(&queue_state, &session_id).await;
+    });
     Ok(Json(json!(response)))
 }
 
@@ -745,6 +772,55 @@ pub async fn delete_session_queue_item(
         .delete_session_queue_item(&session_id, &item_id)
         .await
         .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
+}
+
+pub async fn drain_session_queue(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let lock = state.session_dispatch_lock(&session_id);
+    let _guard = lock.lock().await;
+    let response = state
+        .sessions
+        .drain_session_queue(&session_id)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    Ok(Json(json!(response)))
+}
+
+pub async fn reconcile_session_queue_item(
+    State(state): State<AppState>,
+    Path((session_id, item_id)): Path<(String, String)>,
+    Json(body): Json<serde_json::Value>,
+) -> ApiResult<Json<Value>> {
+    let retry = match body.get("resolution").and_then(Value::as_str) {
+        Some("retry") => true,
+        Some("discard") => false,
+        _ => {
+            return Err(PharosApiError::InvalidRequest {
+                message: "resolution must be retry or discard".into(),
+            }
+            .into());
+        }
+    };
+    let response = state
+        .sessions
+        .reconcile_session_queue_item(&session_id, &item_id, retry)
+        .await
+        .map_err(ApiError::from_capability_error)?;
+    let queue_state = state.clone();
+    tokio::spawn(async move {
+        if retry {
+            crate::services::session_queue_worker::drain_after_explicit_retry(
+                &queue_state,
+                &session_id,
+            )
+            .await;
+        } else {
+            crate::services::session_queue_worker::drain_if_ready(&queue_state, &session_id).await;
+        }
+    });
     Ok(Json(json!(response)))
 }
 

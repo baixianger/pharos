@@ -626,6 +626,7 @@ struct APISessionQueueItem: Decodable, Sendable {
     let position: Int
     let createdAtMs: Int64
     let updatedAtMs: Int64
+    let state: String?
 
     func asClient() -> ClientSessionQueueItem {
         ClientSessionQueueItem(
@@ -634,7 +635,8 @@ struct APISessionQueueItem: Decodable, Sendable {
             text: text,
             position: position,
             createdAtMs: createdAtMs,
-            updatedAtMs: updatedAtMs
+            updatedAtMs: updatedAtMs,
+            state: state
         )
     }
 }

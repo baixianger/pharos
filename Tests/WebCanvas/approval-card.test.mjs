@@ -335,6 +335,33 @@ test('dsh-stream setQueue renders moveUp and moveDown reorder buttons with bound
   assert.deepEqual({ ...harness.events.at(-1).detail }, { action: 'moveUp', id: 'q2', text: undefined });
 });
 
+test('stale question is read-only and can be explicitly dismissed', () => {
+  const harness = boot();
+  const calls = [];
+  harness.window.pharosTransport.dispatch = (action, payload) => calls.push({ action, payload });
+  harness.window.pharosAPI.setApproval(null, [], null, { requestId: 'q1', sessionId: 's1', answerable: false, questions: [] }, []);
+  const button = harness.slot.querySelector('.dsh-question-action');
+  assert.equal(button.textContent, 'Dismiss');
+  button.click();
+  assert.equal(calls[0].action, 'dismissStaleQuestion');
+  assert.equal(calls[0].payload.requestId, 'q1');
+});
+
+test('typed ACP numbers render with the provider bounds', () => {
+  const harness = boot();
+  harness.window.pharosAPI.setApproval(null, [], null, {
+    requestId: 'q-number', sessionId: 's1', answerable: true,
+    questions: [{ id: 'count', prompt: 'Count', options: [], allowFreeText: true,
+      valueSchema: { type: 'integer', minimum: 2, maximum: 8 } }]
+  }, []);
+  const field = harness.slot.querySelector('.dsh-question-field');
+  assert.equal(field.tagName, 'INPUT');
+  assert.equal(field.type, 'number');
+  assert.equal(field.min, '2');
+  assert.equal(field.max, '8');
+  assert.equal(field.step, '1');
+});
+
 test('webui and packaged dsh-stream assets stay byte-identical (asset_sync)', async () => {
   for (const name of ['dsh-stream.js', 'dsh-stream.css']) {
     const webui = await readFile(new URL(`../../webui/${name}`, import.meta.url));

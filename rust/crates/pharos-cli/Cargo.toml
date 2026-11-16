@@ -16,3 +16,4 @@ pharos-grokbot = { path = "../pharos-grokbot" }
 pharos-protocol = { workspace = true }
 pharos-thread = { path = "../pharos-thread" }
 serde_json = { workspace = true }
+ureq = { version = "2.12", features = ["json"] }

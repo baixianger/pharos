@@ -19,13 +19,17 @@ use crate::resolve::resolve_agent_executable;
 use crate::surface_ingest::{
     CapturedDiff, CursorSurfaceMapper, captured_diff, render_unified_diff,
 };
+use agent_client_protocol_schema::{
+    ProtocolVersion,
+    v1::{InitializeRequest, InitializeResponse},
+};
+use pharos_agent_session::{
+    AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
+    StartedSession, StartedTurn, TurnOutcome, TurnStatus,
+};
 use pharos_api::{
     AdapterManifest, NativeQuestionRequest, SurfaceAdapterKind, SurfaceIngestItem, ToolCallStatus,
     TurnPart,
-};
-use pharos_codex_adapter::{
-    AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
-    StartedSession, StartedTurn, TurnOutcome, TurnStatus,
 };
 use pharos_protocol::AdapterKind;
 use serde_json::{Value, json};
@@ -398,15 +402,18 @@ struct AcpStdio {
     cv: Arc<Condvar>,
     next_id: u64,
     closed: Arc<AtomicBool>,
+    supports_load: bool,
 }
 
 impl AcpStdio {
-    fn spawn(executable: &Path) -> Result<Self, AdapterError> {
+    fn spawn(executable: &Path, args: &[String]) -> Result<Self, AdapterError> {
         let mut child = Command::new(executable)
-            .arg("acp")
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            // Never leave a child's stderr pipe undrained: a verbose long
+            // turn can otherwise block the provider when the pipe fills.
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|error| {
                 AdapterError::new(format!(
@@ -448,20 +455,26 @@ impl AcpStdio {
             cv,
             next_id: 1,
             closed,
+            supports_load: false,
         };
         transport.handshake()?;
         Ok(transport)
     }
 
     fn handshake(&mut self) -> Result<(), AdapterError> {
-        let _ = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {"fs": {"readTextFile": true, "writeTextFile": true}},
-                "clientInfo": {"name": "pharos", "version": "0.1.0"}
-            }),
-        )?;
+        let mut params = serde_json::to_value(InitializeRequest::new(ProtocolVersion::V1))
+            .map_err(|error| AdapterError::new(format!("encode ACP initialize: {error}")))?;
+        params["clientCapabilities"]["elicitation"] = json!({"form": {}});
+        let response = self.request("initialize", params)?;
+        let response: InitializeResponse = serde_json::from_value(response).map_err(|error| {
+            AdapterError::new(format!("invalid ACP initialize response: {error}"))
+        })?;
+        if response.protocol_version != ProtocolVersion::V1 {
+            return Err(AdapterError::new(
+                "ACP agent did not negotiate protocol version 1",
+            ));
+        }
+        self.supports_load = response.agent_capabilities.load_session;
         self.notify("initialized", json!({}))?;
         Ok(())
     }
@@ -473,13 +486,33 @@ impl AcpStdio {
     }
 
     fn write_json(&mut self, value: &Value) -> Result<(), AdapterError> {
-        let bytes =
+        let mut frame =
             serde_json::to_vec(value).map_err(|error| AdapterError::new(error.to_string()))?;
-        self.stdin
-            .write_all(&bytes)
-            .and_then(|_| self.stdin.write_all(b"\n"))
-            .and_then(|_| self.stdin.flush())
-            .map_err(|error| AdapterError::new(format!("cursor acp write: {error}")))
+        frame.push(b'\n');
+        let first_written = loop {
+            match self.stdin.write(&frame) {
+                Ok(0) => {
+                    return Err(AdapterError::new("cursor acp write: zero bytes written")
+                        .with_pre_send(true));
+                }
+                Ok(n) => break n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    return Err(AdapterError::new(format!("cursor acp write: {error}"))
+                        .with_pre_send(error.kind() == std::io::ErrorKind::BrokenPipe));
+                }
+            }
+        };
+        if first_written < frame.len() {
+            self.stdin
+                .write_all(&frame[first_written..])
+                .map_err(|error| {
+                    AdapterError::new(format!("cursor acp write: {error}")).with_pre_send(false)
+                })?;
+        }
+        self.stdin.flush().map_err(|error| {
+            AdapterError::new(format!("cursor acp write: {error}")).with_pre_send(false)
+        })
     }
 
     fn notify(&mut self, method: &str, params: Value) -> Result<(), AdapterError> {
@@ -508,7 +541,9 @@ impl AcpStdio {
         prompt: &str,
     ) -> Result<(u64, String), AdapterError> {
         let id = self.alloc_id();
-        let turn_id = format!("cursor-acp-turn-{id}");
+        // A restarted ACP process reuses JSON-RPC ids, but history turn ids
+        // must remain unique across reconnects and service restarts.
+        let turn_id = format!("cursor-acp-turn-{}", uuid::Uuid::new_v4());
         {
             let mut state = self
                 .shared
@@ -789,6 +824,9 @@ struct ActiveTurn {
 /// Cursor ACP session driver.
 pub struct CursorAcpSessionAdapter {
     executable: PathBuf,
+    args: Vec<String>,
+    generic: bool,
+    generic_kind: Option<AdapterKind>,
     transport: Option<AcpStdio>,
     sessions: HashMap<String, String>,
     active: HashMap<String, ActiveTurn>,
@@ -806,9 +844,36 @@ impl CursorAcpSessionAdapter {
     }
 
     pub fn connect_executable(executable: &Path) -> Result<Self, AdapterError> {
-        let transport = AcpStdio::spawn(executable)?;
+        Self::connect_command(executable, vec!["acp".into()], false)
+    }
+
+    /// Connect a configured ACP v1 command without invoking a shell.
+    pub fn connect_generic(executable: &Path, args: Vec<String>) -> Result<Self, AdapterError> {
+        Self::connect_command(executable, args, true)
+    }
+
+    /// Reuse ACP transport while preserving the provider's public identity.
+    pub fn connect_generic_for(
+        executable: &Path,
+        args: Vec<String>,
+        kind: AdapterKind,
+    ) -> Result<Self, AdapterError> {
+        let mut adapter = Self::connect_command(executable, args, true)?;
+        adapter.generic_kind = Some(kind);
+        Ok(adapter)
+    }
+
+    fn connect_command(
+        executable: &Path,
+        args: Vec<String>,
+        generic: bool,
+    ) -> Result<Self, AdapterError> {
+        let transport = AcpStdio::spawn(executable, &args)?;
         Ok(Self {
             executable: executable.to_path_buf(),
+            args,
+            generic,
+            generic_kind: None,
             transport: Some(transport),
             sessions: HashMap::new(),
             active: HashMap::new(),
@@ -859,7 +924,25 @@ impl CursorAcpSessionAdapter {
 
 impl SessionAdapter for CursorAcpSessionAdapter {
     fn kind(&self) -> AdapterKind {
-        AdapterKind::Cursor
+        if self.generic {
+            self.generic_kind.unwrap_or(AdapterKind::Acp)
+        } else {
+            AdapterKind::CursorAcp
+        }
+    }
+
+    fn is_disconnected(&mut self, _session_id: &str) -> bool {
+        let Some(transport) = self.transport.as_mut() else {
+            return true;
+        };
+        if matches!(transport.child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        transport
+            .shared
+            .lock()
+            .map(|state| state.reader_done)
+            .unwrap_or(false)
     }
 
     fn manifest(&self) -> AdapterManifest {
@@ -872,12 +955,19 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         // Visible right-panel sections only (`surface:<section>`); the helper is
         // fed by the frozen cursor-acp matrix row, so unsupported sections
         // (chrome/git/documents/goal/preview) are never advertised.
-        capabilities.extend(pharos_api::surface_manifest_capabilities(
-            SurfaceAdapterKind::CursorAcp,
-        ));
+        if !self.generic {
+            capabilities.extend(pharos_api::surface_manifest_capabilities(
+                SurfaceAdapterKind::CursorAcp,
+            ));
+        }
         AdapterManifest {
-            id: "pharos.cursor-acp".into(),
-            kind: AdapterKind::Cursor,
+            id: if self.generic {
+                "pharos.acp"
+            } else {
+                "pharos.cursor-acp"
+            }
+            .into(),
+            kind: self.kind(),
             capabilities,
         }
     }
@@ -901,11 +991,25 @@ impl SessionAdapter for CursorAcpSessionAdapter {
             .and_then(Value::as_str)
             .ok_or_else(|| AdapterError::new("session/new missing sessionId"))?
             .to_owned();
+        if let Some(model) = request
+            .model
+            .as_deref()
+            .filter(|model| !model.trim().is_empty())
+        {
+            self.transport()?.request(
+                "session/set_config_option",
+                json!({"sessionId":vendor,"configId":"model","value":model}),
+            )?;
+        }
         Ok(self.finish_session_registration(vendor, &workspace_path, &result, &mcp_servers))
     }
 
     fn supports_resume(&self) -> bool {
-        true
+        !self.generic
+            || self
+                .transport
+                .as_ref()
+                .is_some_and(|transport| transport.supports_load)
     }
 
     fn resume_session(
@@ -913,6 +1017,12 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         request: StartSessionRequest,
         vendor_session_id: &str,
     ) -> Result<StartedSession, AdapterError> {
+        if self.generic && !self.supports_resume() {
+            return Err(
+                AdapterError::new("ACP agent did not advertise session/load")
+                    .with_code("unsupportedOperation"),
+            );
+        }
         let vendor_id = vendor_session_id.trim().to_owned();
         if vendor_id.is_empty() {
             return Err(AdapterError::new(
@@ -928,10 +1038,31 @@ impl SessionAdapter for CursorAcpSessionAdapter {
             "cwd": workspace_path.clone(),
             "mcpServers": mcp_servers.clone(),
         });
-        let result = match self.transport()?.request("session/load", params.clone()) {
+        let mut load_res = self.transport()?.request("session/load", params.clone());
+        if let Err(ref err) = load_res {
+            let lower = err.message.to_ascii_lowercase();
+            if (lower.contains("broken pipe")
+                || lower.contains("eof")
+                || lower.contains("reader exited")
+                || lower.contains("closed")
+                || lower.contains("not running"))
+                && !self.executable.as_os_str().is_empty()
+            {
+                self.transport = Some(AcpStdio::spawn(&self.executable, &self.args)?);
+                load_res = self.transport()?.request("session/load", params.clone());
+            }
+        }
+        let result = match load_res {
             Ok(value) => value,
             Err(load_err) => {
                 let lower = load_err.message.to_ascii_lowercase();
+                if self.generic_kind == Some(AdapterKind::OpenCode)
+                    && lower.contains("does not belong to cwd")
+                {
+                    return Err(AdapterError::new(format!(
+                        "OpenCode refused to resume because its original workspace differs from the workspace recorded by Pharos; verify the original directory before migrating this session: {}", load_err.message
+                    )).with_code("workspaceMismatch"));
+                }
                 if lower.contains("method not found")
                     || lower.contains("-32601")
                     || lower.contains("unsupported")
@@ -949,6 +1080,8 @@ impl SessionAdapter for CursorAcpSessionAdapter {
             .filter(|id| !id.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or(vendor_id);
+        self.active.remove(&resolved_id);
+        self.active.remove(vendor_session_id);
         if let Some(mode) = request
             .mode
             .as_deref()
@@ -967,8 +1100,18 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         &mut self,
         session_id: &str,
         prompt: &str,
-        _mode: PromptMode,
+        mode: PromptMode,
     ) -> Result<StartedTurn, AdapterError> {
+        if self.active.contains_key(session_id) {
+            let message = if matches!(mode, PromptMode::Steer) {
+                "Cursor ACP does not advertise an in-turn steer operation"
+            } else {
+                "Cursor ACP session already has an active prompt"
+            };
+            return Err(AdapterError::new(message)
+                .with_code("unsupportedOperation")
+                .with_pre_send(true));
+        }
         let vendor = self.vendor(session_id)?;
         let (request_id, turn_id) = self.transport()?.start_prompt(&vendor, prompt)?;
         self.active.insert(
@@ -1111,6 +1254,10 @@ impl SessionAdapter for CursorAcpSessionAdapter {
             Some(transport) => transport.take_surface_updates(),
             None => Vec::new(),
         };
+        if self.generic {
+            self.surface_ingest.clear();
+            return Vec::new();
+        }
         for message in frames {
             let Some(session_id) = message
                 .pointer("/params/sessionId")
@@ -1137,11 +1284,20 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         let Some(transport) = self.transport.as_mut() else {
             return Vec::new();
         };
-        transport
-            .take_notifications()
-            .iter()
-            .filter_map(|message| native_frame(message, &session_id))
-            .collect()
+        let mut frames = Vec::new();
+        for message in transport.take_notifications() {
+            if let Some(frame) = native_frame(&message, &session_id) {
+                if frame.method == "elicitation/create"
+                    && !supported_elicitation_form(&frame.payload)
+                {
+                    // Never leave an unsupported form hanging or invent an answer.
+                    let _ = transport.respond(frame.native_id, json!({"action": "cancel"}));
+                } else {
+                    frames.push(frame);
+                }
+            }
+        }
+        frames
     }
 
     fn respond_native_question(
@@ -1170,6 +1326,66 @@ impl SessionAdapter for CursorAcpSessionAdapter {
     }
 }
 
+fn supported_elicitation_form(params: &Value) -> bool {
+    if params.get("mode").and_then(Value::as_str) != Some("form") {
+        return false;
+    }
+    let Some(properties) = params
+        .pointer("/requestedSchema/properties")
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    !properties.is_empty()
+        && properties.values().all(|property| {
+            let ty = property.get("type").and_then(Value::as_str);
+            let options = if ty == Some("array") {
+                property.get("items").unwrap_or(&Value::Null)
+            } else {
+                property
+            };
+            let valid_enum = options.get("enum").is_none_or(|v| {
+                v.as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string))
+            });
+            let valid_oneof = options.get("oneOf").is_none_or(|v| {
+                v.as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .all(|item| item.get("const").is_some_and(Value::is_string))
+                })
+            });
+            let valid_anyof = options.get("anyOf").is_none_or(|v| {
+                ty == Some("array")
+                    && v.as_array().is_some_and(|items| {
+                        items
+                            .iter()
+                            .all(|item| item.get("const").is_some_and(Value::is_string))
+                    })
+            });
+            let unsupported = ["$ref", "$dynamicRef", "allOf", "not"];
+            let no_unsupported = unsupported
+                .iter()
+                .all(|key| property.get(key).is_none() && options.get(key).is_none());
+            no_unsupported
+                && property.get("anyOf").is_none()
+                && valid_enum
+                && valid_oneof
+                && valid_anyof
+                && property
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .is_none_or(|format| matches!(format, "email" | "uri" | "date" | "date-time"))
+                && (matches!(ty, Some("string" | "boolean" | "integer" | "number"))
+                    || (ty == Some("array")
+                        && (options.get("enum").is_some()
+                            || options.get("anyOf").is_some()
+                            || options.get("oneOf").is_some())
+                        && property.pointer("/items/type").and_then(Value::as_str)
+                            == Some("string")))
+        })
+}
+
 impl Drop for CursorAcpSessionAdapter {
     fn drop(&mut self) {
         self.close();
@@ -1192,7 +1408,8 @@ pub fn native_frame(message: &Value, session_id: &str) -> Option<NativeQuestionR
     let lower = method.to_ascii_lowercase();
     let hitl = lower.contains("cursor/ask_question")
         || lower.contains("cursor/create_plan")
-        || lower.contains("session/request_permission");
+        || lower.contains("session/request_permission")
+        || lower == "elicitation/create";
     if !hitl {
         return None;
     }
@@ -1216,6 +1433,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn active_prompt_rejects_steer_without_overwriting_its_identity() {
+        let mut adapter = CursorAcpSessionAdapter {
+            executable: PathBuf::new(),
+            args: Vec::new(),
+            generic: false,
+            generic_kind: None,
+            transport: None,
+            sessions: HashMap::new(),
+            active: HashMap::from([(
+                "s".into(),
+                ActiveTurn {
+                    request_id: 42,
+                    turn_id: "old".into(),
+                },
+            )]),
+            history: HashMap::new(),
+            surface_mappers: HashMap::new(),
+            surface_ingest: Vec::new(),
+        };
+        let error = adapter
+            .send_prompt("s", "follow up", PromptMode::Steer)
+            .unwrap_err();
+        assert_eq!(error.code, Some("unsupportedOperation"));
+        assert!(error.is_pre_send());
+        assert_eq!(adapter.active["s"].turn_id, "old");
+    }
+
+    #[test]
     fn acp_hitl_methods_are_surfaced_and_others_are_not() {
         let question = json!({
             "jsonrpc": "2.0", "id": 7, "method": "cursor/ask_question",
@@ -1232,6 +1477,25 @@ mod tests {
         assert!(native_frame(&permission, "s").is_some());
         let update = json!({"jsonrpc": "2.0", "method": "session/update", "params": {}});
         assert!(native_frame(&update, "s").is_none());
+    }
+
+    #[test]
+    fn only_supported_form_fields_are_accepted() {
+        assert!(supported_elicitation_form(
+            &json!({"mode":"form", "requestedSchema":{"properties":{"q":{"type":"string"}, "m":{"type":"array","items":{"type":"string","anyOf":[{"const":"a","title":"A"}]}}}}})
+        ));
+        assert!(!supported_elicitation_form(
+            &json!({"mode":"url", "requestedSchema":{"properties":{"q":{"type":"string"}}}})
+        ));
+        assert!(!supported_elicitation_form(
+            &json!({"mode":"form", "requestedSchema":{"properties":{"q":{"type":"string", "format":"password"}}}})
+        ));
+        assert!(supported_elicitation_form(
+            &json!({"mode":"form", "requestedSchema":{"properties":{"q":{"type":"integer","minimum":1}, "enabled":{"type":"boolean"}, "email":{"type":"string","format":"email"}}}})
+        ));
+        assert!(!supported_elicitation_form(
+            &json!({"mode":"form", "requestedSchema":{"properties":{"q":{"type":"object"}}}})
+        ));
     }
 
     #[test]
@@ -1480,7 +1744,7 @@ for line in sys.stdin:
     if msg_id is None:
         continue
     if method == "initialize":
-        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"agentCapabilities": {{"loadSession": True}}}}}}
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": True}}}}}}
     elif method == "session/load":
         resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"sessionId": params.get("sessionId")}}}}
     elif method == "session/prompt":

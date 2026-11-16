@@ -210,7 +210,7 @@ public actor MockPharosClientService: PharosClientService, BackendHealthReportin
         emitEvent(.approvalResolved(approvalId: approvalId, decision: decision))
     }
 
-    public func sendThreadMessage(threadId: String, text: String) async throws -> ClientThreadMessage {
+    public func sendThreadMessage(threadId: String, text: String, idempotencyKey: String? = nil) async throws -> ClientThreadMessage {
         if let failure = backendFailureOverride {
             let err = PharosClientError.backendUnreachable(backend: failure.backend, reason: failure.reason)
             emitEvent(.backendError(err))

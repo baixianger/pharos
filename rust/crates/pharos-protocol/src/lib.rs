@@ -236,6 +236,10 @@ pub enum AdapterKind {
     #[serde(alias = "gemini", alias = "antigravity", alias = "gemini-cli")]
     Agy,
     Cursor,
+    /// Cursor's ACP transport; distinct from its one-shot CLI transport.
+    CursorAcp,
+    /// A user-configured ACP v1 executable.
+    Acp,
     Grokbot,
     /// Claude Code (Agent SDK / CLI control protocol). Additive to the frozen
     /// kind list; the `pharos-web` adapter roster uses the `claude` label.
@@ -252,6 +256,8 @@ impl AdapterKind {
             Self::Dsh => "dsh",
             Self::Agy => "agy",
             Self::Cursor => "cursor",
+            Self::CursorAcp => "cursor-acp",
+            Self::Acp => "acp",
             Self::Grokbot => "grokbot",
             Self::Claude => "claude",
             Self::OpenCode => "opencode",
@@ -278,6 +284,16 @@ mod tests {
     #[test]
     fn contracts_version_is_phase0() {
         assert_eq!(CONTRACTS_VERSION, "0.1.0");
+    }
+
+    #[test]
+    fn cursor_transports_have_distinct_wire_identifiers() {
+        assert_eq!(
+            serde_json::from_str::<AdapterKind>("\"cursor-acp\"").unwrap(),
+            AdapterKind::CursorAcp
+        );
+        assert_eq!(AdapterKind::CursorAcp.as_str(), "cursor-acp");
+        assert_ne!(AdapterKind::CursorAcp, AdapterKind::Cursor);
     }
 
     #[test]

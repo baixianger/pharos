@@ -16,6 +16,9 @@ public struct PharosMainShellView: View {
     @State private var sessions: [ClientSessionSummary] = []
     @State private var hosts: [ClientHostDescriptor] = []
     @State private var machineUsage: ClientMachineUsageSnapshot?
+    @State private var machineUsageRefreshing = false
+    @State private var refreshingMachineId: String?
+    @State private var machineRequestGeneration = 0
     @State private var machineSessionsSnapshot: ClientMachineSessionsSnapshot?
     @State private var machineSessionFilter = "all"
     @State private var machineResumeHint: String?
@@ -34,6 +37,8 @@ public struct PharosMainShellView: View {
     /// action errors so a recovery poll cannot erase an action failure.
     @State private var backgroundError: String?
     @State private var submissionResults: [String: WorkspaceWebState.SubmissionResult] = [:]
+    @State private var sessionQueue: [ClientSessionQueueItem]?
+    @State private var sessionQueueOwner: String?
     @State private var canBindThreadSession = false
     @State private var threadBindingInFlight = false
 
@@ -63,11 +68,6 @@ public struct PharosMainShellView: View {
                     if selectedMachineId == nil || !(selectedMachineId.map(machineIDs.contains) ?? false) {
                         selectedMachineId = machineIDs.first
                     }
-                    if selectedTab == .machines, let machineId = selectedMachineId {
-                        await loadMachineData(for: machineId)
-                    } else if let primaryMachineId = hosts.first(where: \.isThisHost)?.hostId ?? machineIDs.first {
-                        await refreshQuotaSnapshot(for: primaryMachineId)
-                    }
                     try? await Task.sleep(for: .seconds(10))
                 }
             }
@@ -83,8 +83,23 @@ public struct PharosMainShellView: View {
             }
             .task { await loadHumanIdentity() }
             .task(id: selectedSessionId) { await loadSession() }
+            .task(id: selectedSessionId) {
+                guard let id = selectedSessionId else { sessionQueue = nil; sessionQueueOwner = nil; return }
+                do {
+                    let items = try await clientService.fetchSessionQueue(sessionId: id)
+                    guard !Task.isCancelled, selectedSessionId == id else { return }
+                    sessionQueue = items
+                    sessionQueueOwner = id
+                } catch {
+                    guard !Task.isCancelled, selectedSessionId == id else { return }
+                    sessionQueue = nil
+                    sessionQueueOwner = nil
+                    actionError = describe(error)
+                }
+            }
             .task(id: selectedThreadId) { await loadThread() }
             .task(id: selectedMachineId) {
+                guard selectedTab == .machines else { return }
                 guard let selectedMachineId else {
                     machineUsage = nil
                     machineSessionsSnapshot = nil
@@ -277,6 +292,7 @@ public struct PharosMainShellView: View {
             supportsTextAttachments: configuration?.capabilities.attachments == true,
             configurationInFlight: sessionViewModel?.configurationInFlight ?? false,
             inventoryIssues: inventoryIssues, commandResult: sessionViewModel?.commandResult, submissionResults: submissionResults,
+            sessionQueue: selectedTab == .sessions && sessionQueueOwner == selection ? sessionQueue : nil,
             projectSessions: machineSessions.map(WorkspaceWebState.ProjectSession.init),
             projectInventoryLoaded: selectedTab != .machines || machineSessionsSnapshot?.machineId == selection || !sessions.isEmpty,
             canBindThreadSession: selectedTab == .threads && canBindThreadSession,
@@ -290,6 +306,7 @@ public struct PharosMainShellView: View {
             error: (sessionViewModel?.activeError ?? activeThread?.activeError).map(describe)
                 ?? actionError ?? backgroundError,
             machineUsage: matchesSelectedMachine && machineUsage?.machineId == selection ? machineUsage : nil,
+            machineUsageRefreshing: selectedTab == .machines && refreshingMachineId == selection,
             machineInventoryStale: matchesSelectedMachine && machineSessionsSnapshot?.machineId == selection
                 ? (machineSessionsSnapshot?.inventoryStale ?? false)
                 : false,
@@ -302,10 +319,13 @@ public struct PharosMainShellView: View {
     }
 
     private func loadMachineData(for machineId: String) async {
+        guard refreshingMachineId != machineId else { return }
+        machineRequestGeneration += 1
+        let generation = machineRequestGeneration
         async let fetchedUsage = try? clientService.fetchMachineUsage(machineId: machineId)
         async let fetchedSessions = try? clientService.fetchMachineSessions(machineId: machineId)
         let (usage, sessionsSnap) = await (fetchedUsage, fetchedSessions)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, selectedMachineId == machineId, generation == machineRequestGeneration else { return }
         if let usage {
             machineUsage = usage
             persistQuotaSnapshot(usage)
@@ -313,12 +333,6 @@ public struct PharosMainShellView: View {
         if let sessionsSnap {
             machineSessionsSnapshot = sessionsSnap
         }
-    }
-
-    private func refreshQuotaSnapshot(for machineId: String) async {
-        guard let usage = try? await clientService.fetchMachineUsage(machineId: machineId),
-              !Task.isCancelled else { return }
-        persistQuotaSnapshot(usage)
     }
 
     private func persistQuotaSnapshot(_ usage: ClientMachineUsageSnapshot) {
@@ -383,6 +397,26 @@ public struct PharosMainShellView: View {
         case "setMachineSessionFilter":
             guard selectedTab == .machines, let filter = payload["filter"] as? String else { return }
             machineSessionFilter = ["all", "live", "discovered"].contains(filter) ? filter : "all"
+        case "refreshMachineUsage":
+            guard selectedTab == .machines, let id = selectedMachineId,
+                  payload["id"] as? String == id, !machineUsageRefreshing else { return }
+            machineRequestGeneration += 1
+            let generation = machineRequestGeneration
+            machineUsageRefreshing = true
+            refreshingMachineId = id
+            Task {
+                defer { machineUsageRefreshing = false; refreshingMachineId = nil }
+                do {
+                    let usage = try await clientService.fetchMachineUsage(machineId: id, refresh: true)
+                    guard selectedTab == .machines, selectedMachineId == id,
+                          generation == machineRequestGeneration else { return }
+                    machineUsage = usage
+                    persistQuotaSnapshot(usage)
+                    actionError = nil
+                } catch {
+                    if selectedTab == .machines, selectedMachineId == id { actionError = describe(error) }
+                }
+            }
         case "openProjectSession":
             guard selectedTab == .machines,
                   let id = payload["sessionId"] as? String else { return }
@@ -419,6 +453,9 @@ public struct PharosMainShellView: View {
             backgroundError = nil
             if selectedTab == .sessions { session?.dismissError() }
             if selectedTab == .threads { thread?.dismissError() }
+        case "enqueueSessionPrompt", "updateSessionQueueItem", "deleteSessionQueueItem", "drainSessionQueue", "reconcileSessionQueueItem":
+            guard selectedTab == .sessions, let id = payload["id"] as? String, id == selection else { return }
+            handleConversationAction(action, id: id, payload: payload)
         default:
             guard payload["tab"] as? String == tabID, let id = payload["id"] as? String, id == selection else { return }
             handleConversationAction(action, id: id, payload: payload)
@@ -427,6 +464,37 @@ public struct PharosMainShellView: View {
 
     private func handleConversationAction(_ action: String, id: String, payload: [String: Any]) {
         switch action {
+        case "enqueueSessionPrompt", "updateSessionQueueItem", "deleteSessionQueueItem", "drainSessionQueue":
+            guard selectedTab == .sessions, selectedSessionId == id else { return }
+            Task {
+                do {
+                    let items: [ClientSessionQueueItem]
+                    if action == "enqueueSessionPrompt", let text = payload["text"] as? String {
+                        items = try await clientService.enqueueSessionPrompt(sessionId: id, text: text)
+                    } else if action == "updateSessionQueueItem", let itemId = payload["itemId"] as? String {
+                        let reorder = (payload["action"] as? String).flatMap(ClientSessionQueueReorderAction.init(rawValue:))
+                        items = try await clientService.updateSessionQueueItem(sessionId: id, itemId: itemId, text: payload["text"] as? String, action: reorder)
+                    } else if action == "deleteSessionQueueItem", let itemId = payload["itemId"] as? String {
+                        items = try await clientService.deleteSessionQueueItem(sessionId: id, itemId: itemId)
+                    } else if action == "drainSessionQueue" {
+                        items = try await clientService.drainSessionQueue(sessionId: id)
+                    } else if action == "reconcileSessionQueueItem", let itemId = payload["itemId"] as? String, let resolution = payload["resolution"] as? String {
+                        items = try await clientService.reconcileSessionQueueItem(sessionId: id, itemId: itemId, resolution: resolution)
+                    } else { return }
+                    if action == "enqueueSessionPrompt", let requestID = payload["requestID"] as? String {
+                        submissionResults[id] = .init(requestID: requestID, accepted: true)
+                    }
+                    guard selectedSessionId == id else { return }
+                    sessionQueue = items
+                    sessionQueueOwner = id
+                    actionError = nil
+                } catch {
+                    if action == "enqueueSessionPrompt", let requestID = payload["requestID"] as? String {
+                        submissionResults[id] = .init(requestID: requestID, accepted: false)
+                    }
+                    if selectedSessionId == id { actionError = describe(error) }
+                }
+            }
         case "send":
             guard let text = payload["text"] as? String else { return }
             if selectedTab == .sessions, let session, session.sessionId == id {

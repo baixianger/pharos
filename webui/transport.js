@@ -183,7 +183,7 @@
   }
   function pickQuestion() {
     if (!state.selection) return null;
-    const pending = state.pendingQuestions.filter(item => item.sessionId === state.selection && item.answerable !== false);
+    const pending = state.pendingQuestions.filter(item => item.sessionId === state.selection);
     pending.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
     return pending[0] ?? null;
   }
@@ -409,7 +409,8 @@
             id: item.itemId || item.id,
             itemId: item.itemId || item.id,
             text: item.text,
-            position: item.position
+            position: item.position,
+            state: item.state || 'pending'
           }))
         : null;
       sessionGitStatus = gitResp && gitResp.isGitRepo ? gitResp : null;
@@ -563,7 +564,10 @@
       const targetMemberIds = extractThreadMentionTargets(payload.text, state.members);
       if (targetMemberIds.length) body.targetMemberIds = targetMemberIds;
     }
-    if (payload.requestID && !payload.steer && payload.tab === 'sessions') body.requestId = payload.requestID;
+    if (payload.requestID && !payload.steer) {
+      if (payload.tab === 'sessions') body.requestId = payload.requestID;
+      else if (payload.tab === 'threads') body.idempotencyKey = payload.requestID;
+    }
     if (files.length) {
       if (payload.tab !== 'sessions' || payload.steer) unavailable('Session attachments');
       if (state.supportsTextAttachments !== true) throw new Error('Attachments are unavailable for this Session: the adapter does not advertise attachment support');
@@ -595,6 +599,14 @@
     for (const item of Array.isArray(question?.questions) ? question.questions : []) {
       const raw = Array.isArray(values[item.id]) ? values[item.id] : [];
       if (!raw.length) continue;
+      if (raw.length === 1 && raw[0] === '' && item.valueSchema?.type === 'string') {
+        result.push({ questionId: item.id, selected: [], text: '' });
+        continue;
+      }
+      if (raw.length === 1 && raw[0] === '' && item.valueSchema?.type === 'array') {
+        result.push({ questionId: item.id, selected: [] });
+        continue;
+      }
       const options = Array.isArray(item.options) ? item.options.map(option => option?.label ?? option?.id ?? option) : [];
       const selected = [];
       let text = '';
@@ -641,6 +653,14 @@
       syncQuestion();
       throw error;
     }
+  }
+  async function dismissStaleQuestion(payload) {
+    const question = (state.pendingQuestions ?? []).find(item => item.requestId === payload.requestId);
+    if (!question || question.answerable !== false) return;
+    await request(`/api/v1/sessions/${enc(question.sessionId)}/questions/${enc(question.requestId)}/dismiss`, {}, 'POST');
+    removeQuestion(question.requestId);
+    syncQuestion();
+    await refresh();
   }
   async function resolveApproval(payload) {
     const decisions = { allowed_once: 'allowedOnce', allowed_session: 'allowedSession', allowed_always: 'allowedAlways', rejected: 'rejected', cancelled: 'cancelled', skipped: 'skipped' };
@@ -810,7 +830,14 @@
       request(`/api/v1/hosts/${enc(hostId)}/agents`),
       request(`/api/v1/hosts/${enc(hostId)}/fs${dirPath ? `?path=${enc(dirPath)}` : ''}`).catch(() => null)
     ]);
-    const agents = Array.isArray(agentResp?.agents) ? agentResp.agents : [];
+    const agents = Array.isArray(agentResp?.agents) ? [...agentResp.agents] : [];
+    const localHost = state.newSessionModal?.hosts?.some(host => host.hostId === hostId && host.isThisHost);
+    if (localHost) {
+      const configured = await request('/api/v1/agent-instances').catch(() => null);
+      for (const instance of configured?.instances ?? []) {
+        agents.push({ provider: `acp:${instance.id}`, displayName: `ACP · ${instance.id}`, installed: true, loggedIn: null });
+      }
+    }
     const usable = agents.find(agent => agent.installed && (agent.loggedIn === true || agent.loggedIn == null));
     if (!state.newSessionModal) return;
     state.newSessionModal = {
@@ -866,7 +893,8 @@
     try {
       const created = await request('/api/v1/sessions', {
         hostId,
-        provider,
+        provider: provider.startsWith('acp:') ? 'acp' : provider,
+        ...(provider.startsWith('acp:') ? { providerInstanceId: provider.slice(4) } : {}),
         permissionPreset: payload.permissionPreset || modal.permissionPreset || 'safe',
         ...(payload.model ? { model: payload.model } : {}),
         target
@@ -964,13 +992,13 @@
     await refresh();
   }
   function applyQueueResponse(sessionId, resp) {
-    if (!sessionId || state.selection !== sessionId || state.tab !== 'sessions') return;
-    if (Array.isArray(resp?.items)) {
+    if (sessionId && state.selection === sessionId && state.tab === 'sessions' && Array.isArray(resp?.items)) {
       state.sessionQueue = resp.items.map(item => ({
         id: item.itemId || item.id,
         itemId: item.itemId || item.id,
         text: item.text,
-        position: item.position
+        position: item.position,
+        state: item.state || 'pending'
       }));
     }
     publish();
@@ -981,6 +1009,7 @@
     state.error = null;
     if (action === 'enqueueSessionPrompt') {
       const resp = await request(`/api/v1/sessions/${enc(id)}/queue`, { text: payload.text }, 'POST');
+      state.submissionResults = { [id]: { requestID: payload.requestID, accepted: true } };
       applyQueueResponse(id, resp);
     } else if (action === 'updateSessionQueueItem') {
       const body = {};
@@ -990,6 +1019,12 @@
       applyQueueResponse(id, resp);
     } else if (action === 'deleteSessionQueueItem') {
       const resp = await request(`/api/v1/sessions/${enc(id)}/queue/${enc(payload.itemId)}`, undefined, 'DELETE');
+      applyQueueResponse(id, resp);
+    } else if (action === 'drainSessionQueue') {
+      const resp = await request(`/api/v1/sessions/${enc(id)}/queue/drain`, {}, 'POST');
+      applyQueueResponse(id, resp);
+    } else if (action === 'reconcileSessionQueueItem') {
+      const resp = await request(`/api/v1/sessions/${enc(id)}/queue/${enc(payload.itemId)}/reconcile`, { resolution: payload.resolution }, 'POST');
       applyQueueResponse(id, resp);
     }
   }
@@ -1087,12 +1122,47 @@
       const origin = typeof location !== 'undefined' && location.origin && location.origin !== 'null'
         ? location.origin
         : 'http://127.0.0.1:18790';
-      const prompt = `Join Pharos thread "${id}" at ${origin}: read GET /api/v1/threads/${enc(id)}/messages and board GET /api/v1/threads/${enc(id)}/kanban; reply via POST /api/v1/threads/${enc(id)}/reply; report session lifecycle via POST /api/v1/sessions/<SESSION_ID>/hooks.`;
+      const memberId = String(payload.memberId ?? '').trim() || 'external-agent';
+      const serverPrompt = await request(
+        `/api/v1/threads/${enc(id)}/join-prompt?memberId=${enc(memberId)}&baseUrl=${enc(origin)}`
+      ).catch(() => null);
+      const prompt = serverPrompt?.prompt
+        || `Join Pharos Thread "${id}" as member "${memberId}": POST ${origin}/api/v1/threads/${enc(id)}/members/${enc(memberId)}/join, read GET ${origin}/api/v1/threads/${enc(id)}/members/${enc(memberId)}/messages, ack POST .../ack, reply POST ${origin}/api/v1/threads/${enc(id)}/reply.`;
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(prompt).catch(() => {});
       }
       state.threadJoinPrompt = prompt;
       publish();
+    } else if (action === 'reconcileThreadDelivery') {
+      if (!payload.messageId || !payload.memberId || !payload.state) return;
+      await request(
+        `/api/v1/threads/${enc(id)}/deliveries/${enc(payload.messageId)}/${enc(payload.memberId)}/reconcile`,
+        { state: payload.state, ...(payload.error ? { error: payload.error } : {}) },
+        'POST'
+      );
+      await refresh();
+    } else if (action === 'setThreadSuperAgent') {
+      await request(`/api/v1/threads/${enc(id)}/superagent`, {
+        mode: payload.mode || 'none',
+        ...(payload.memberId ? { memberId: payload.memberId } : {}),
+        ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
+        ...(payload.hostId ? { hostId: payload.hostId } : {}),
+      }, 'PUT');
+      await refresh();
+    } else if (action === 'bindThreadGitHubRepo') {
+      if (!payload.repoId || !payload.fullName) return;
+      await request(`/api/v1/threads/${enc(id)}/github/repos`, {
+        githubHost: payload.githubHost || 'github.com',
+        repoId: String(payload.repoId),
+        fullName: String(payload.fullName),
+        ...(Array.isArray(payload.allowedEvents) ? { allowedEvents: payload.allowedEvents } : {}),
+      }, 'POST');
+      await refresh();
+    } else if (action === 'unbindThreadGitHubRepo') {
+      if (!payload.repoId) return;
+      const host = payload.githubHost || 'github.com';
+      await request(`/api/v1/threads/${enc(id)}/github/repos/${enc(host)}/${enc(payload.repoId)}`, undefined, 'DELETE');
+      await refresh();
     }
   }
   async function dispatch(action, payload = {}) {
@@ -1154,17 +1224,18 @@
       else if (action === 'send') await sendMessage(payload);
       else if (action === 'resolveApproval') await resolveApproval(payload);
       else if (action === 'resolveQuestion') await resolveQuestion(payload);
+      else if (action === 'dismissStaleQuestion') await dismissStaleQuestion(payload);
       else if (action === 'sessionConfig' || action === 'model' || action === 'mode') await updateConfiguration(action, payload);
       else if (action === 'bindThreadSession') await bindThreadSession(payload);
       else if (action === 'avatar' || action === 'resetAvatar') await updateIdentity(action, payload);
       else if (action === 'stop' || action === 'revive') await lifecycle(action, payload);
-      else if (action === 'enqueueSessionPrompt' || action === 'updateSessionQueueItem' || action === 'deleteSessionQueueItem') await handleQueueAction(action, payload);
+      else if (action === 'enqueueSessionPrompt' || action === 'updateSessionQueueItem' || action === 'deleteSessionQueueItem' || action === 'drainSessionQueue' || action === 'reconcileSessionQueueItem') await handleQueueAction(action, payload);
       else if (action === 'commitSessionGit' || action === 'pushSessionGit' || action === 'createSessionPr' || action === 'deleteSessionWorktree') await handleGitAction(action, payload);
       else if (action === 'refreshMachineUsage') await refreshMachineUsage(payload);
-      else if (action === 'createKanbanCard' || action === 'updateKanbanCard' || action === 'deleteKanbanCard' || action === 'dispatchSuperAgent' || action === 'copyThreadJoinPrompt') await handleKanbanAndThreadAction(action, payload);
+      else if (action === 'createKanbanCard' || action === 'updateKanbanCard' || action === 'deleteKanbanCard' || action === 'dispatchSuperAgent' || action === 'copyThreadJoinPrompt' || action === 'reconcileThreadDelivery' || action === 'setThreadSuperAgent' || action === 'bindThreadGitHubRepo' || action === 'unbindThreadGitHubRepo') await handleKanbanAndThreadAction(action, payload);
       else unavailable(action);
     } catch (error) {
-      if (action === 'send') state.submissionResults = { [payload.id]: { requestID: payload.requestID, accepted: false } };
+      if (action === 'send' || action === 'enqueueSessionPrompt') state.submissionResults = { [payload.id]: { requestID: payload.requestID, accepted: false } };
       if (action === 'sessionConfig' || action === 'model' || action === 'mode') state.configurationInFlight = false;
       if (action === 'bindThreadSession') state.threadBindingInFlight = false;
       state.error = error.message || String(error); publish();

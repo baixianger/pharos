@@ -3,6 +3,7 @@ import Foundation
 /// Status of an interactive 1:1 agent session turn.
 public enum TurnStatus: String, Sendable, Codable, Equatable {
     case inProgress = "in_progress"
+    case unknown = "unknown"
     case completed = "completed"
     case failed = "failed"
     case cancelled = "cancelled"

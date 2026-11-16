@@ -94,27 +94,58 @@ async fn real_threads_create_read_message_reply_and_persist() {
     assert_eq!(message["text"], "hello");
     let message_id = message["id"].as_str().unwrap().to_string();
 
-    // The replyOnce member replies; re-posting the same reply is idempotent.
-    let reply_body = json!({"asMember": "grokbot", "text": "ack", "messageId": message_id});
-    let (status, reply) = send_json(
+    // Obtain a member capability token for grokbot; unauthenticated /reply without it is 403.
+    let (tok_st, tok_body) = send_json(
+        &app,
+        "POST",
+        "/api/v1/threads/http-thread-1/members/grokbot/token",
+        json!({}),
+    )
+    .await;
+    assert_eq!(tok_st, StatusCode::OK);
+    let member_token = tok_body["memberToken"].as_str().unwrap().to_string();
+
+    let reply_body = json!({
+        "asMember": "grokbot",
+        "text": "ack",
+        "messageId": message_id,
+        "idempotencyKey": "idem-1"
+    });
+    let (forbid_st, _) = send_json(
         &app,
         "POST",
         "/api/v1/threads/http-thread-1/reply",
         reply_body.clone(),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(forbid_st, StatusCode::FORBIDDEN);
+
+    let req1 = Request::builder()
+        .method("POST")
+        .uri("/api/v1/threads/http-thread-1/reply")
+        .header("content-type", "application/json")
+        .header("x-pharos-member-token", &member_token)
+        .body(Body::from(reply_body.to_string()))
+        .unwrap();
+    let res1 = app.clone().oneshot(req1).await.unwrap();
+    assert_eq!(res1.status(), StatusCode::OK);
+    let bytes1 = res1.into_body().collect().await.unwrap().to_bytes();
+    let reply: serde_json::Value = serde_json::from_slice(&bytes1).unwrap();
     assert_eq!(reply["ok"], true);
     assert_eq!(reply["replyTo"], message_id);
     let reply_id = reply["replyId"].as_str().unwrap().to_string();
-    let (status, again) = send_json(
-        &app,
-        "POST",
-        "/api/v1/threads/http-thread-1/reply",
-        reply_body,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/api/v1/threads/http-thread-1/reply")
+        .header("content-type", "application/json")
+        .header("x-pharos-member-token", &member_token)
+        .body(Body::from(reply_body.to_string()))
+        .unwrap();
+    let res2 = app.clone().oneshot(req2).await.unwrap();
+    assert_eq!(res2.status(), StatusCode::OK);
+    let bytes2 = res2.into_body().collect().await.unwrap().to_bytes();
+    let again: serde_json::Value = serde_json::from_slice(&bytes2).unwrap();
     assert_eq!(again["replyId"], reply_id);
 
     let (status, messages) = get(&app, "/api/v1/threads/http-thread-1/messages").await;
@@ -218,4 +249,442 @@ fn real_options_can_select_codex_adapter_without_connecting() {
     let options = RealOptions::new("/tmp/pharos-web-test")
         .with_session_adapter(SessionAdapterChoice::parse("codex").unwrap());
     assert_eq!(options.session_adapter, SessionAdapterChoice::Codex);
+}
+
+#[tokio::test]
+async fn thread_send_idempotency_http_retries_concurrent_and_conflict_checks() {
+    let dir = TempDir::new().unwrap();
+    let state: AppState = build_real_app_state(RealOptions::new(dir.path())).unwrap();
+    let store = state.thread_store.as_ref().expect("thread_store").clone();
+    store
+        .join("t-idem-http", "human", "Human", Some("human"))
+        .unwrap();
+    store.join("t-idem-http", "m1", "M1", Some("dsh")).unwrap();
+    store
+        .join("t-idem-http", "m2", "M2", Some("codex"))
+        .unwrap();
+    store
+        .upsert_binding("t-idem-http", "m1", "local", "dsh", "sess-m1")
+        .unwrap();
+    store
+        .upsert_binding("t-idem-http", "m2", "local", "codex", "sess-m2")
+        .unwrap();
+
+    let app = api_router(state);
+
+    // 1. Concurrent requests with the exact same idempotencyKey converge to 1 message & 1 delivery set.
+    let req_body = json!({
+        "text": "@M1 hello idempotent world",
+        "targetMemberIds": ["m1"],
+        "idempotencyKey": "idem-http-1"
+    });
+    let (r1, r2) = tokio::join!(
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/threads/t-idem-http/messages",
+            req_body.clone()
+        ),
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/threads/t-idem-http/messages",
+            req_body.clone()
+        ),
+    );
+    assert_eq!(r1.0, StatusCode::OK);
+    assert_eq!(r2.0, StatusCode::OK);
+    assert_eq!(r1.1["id"], r2.1["id"]);
+
+    // 2. Retry after lost response returns identical message ID.
+    let (r3_st, r3_body) = send_json(
+        &app,
+        "POST",
+        "/api/v1/threads/t-idem-http/messages",
+        req_body,
+    )
+    .await;
+    assert_eq!(r3_st, StatusCode::OK);
+    assert_eq!(r3_body["id"], r1.1["id"]);
+
+    // Verify DB has exactly 1 message and 1 delivery row.
+    let (_, msgs) = get(&app, "/api/v1/threads/t-idem-http/messages").await;
+    assert_eq!(msgs.as_array().unwrap().len(), 1);
+    let deliveries = store.list_deliveries("t-idem-http", None).unwrap();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].member_id, "m1");
+
+    // 3. Same key with different targetMemberIds -> 400 conflict.
+    let (c1_st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/threads/t-idem-http/messages",
+        json!({
+            "text": "@M1 hello idempotent world",
+            "targetMemberIds": ["m2"],
+            "idempotencyKey": "idem-http-1"
+        }),
+    )
+    .await;
+    assert_eq!(c1_st, StatusCode::BAD_REQUEST);
+
+    // 4. Same key with different replyToMessageId -> 400 conflict.
+    let (c2_st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/threads/t-idem-http/messages",
+        json!({
+            "text": "@M1 hello idempotent world",
+            "targetMemberIds": ["m1"],
+            "replyToMessageId": r1.1["id"],
+            "idempotencyKey": "idem-http-1"
+        }),
+    )
+    .await;
+    assert_eq!(c2_st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn gate_c_session_serialization_cross_thread_uncertain_and_non_blocking_steer() {
+    use pharos_codex_adapter::{
+        AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
+        StartedSession, StartedTurn, TurnOutcome, TurnStatus as AdapterTurnStatus,
+    };
+    use pharos_http::RealSessionService;
+    use pharos_http::services::thread_delivery;
+    use pharos_protocol::AdapterKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct SlowRecordingAdapter {
+        in_flight: Arc<AtomicUsize>,
+        max_overlap: Arc<AtomicUsize>,
+        calls: Arc<Mutex<Vec<String>>>,
+        steers: Arc<AtomicUsize>,
+    }
+
+    impl SessionAdapter for SlowRecordingAdapter {
+        fn kind(&self) -> AdapterKind {
+            AdapterKind::Codex
+        }
+        fn manifest(&self) -> pharos_api::AdapterManifest {
+            pharos_api::AdapterManifest {
+                id: "fake.slow.serial".into(),
+                kind: AdapterKind::Codex,
+                capabilities: vec!["session.steer".into()],
+            }
+        }
+        fn start_session(
+            &mut self,
+            _req: StartSessionRequest,
+        ) -> Result<StartedSession, AdapterError> {
+            Ok(StartedSession {
+                session_id: "sess-serial-1".into(),
+                vendor_thread_id: "native-serial-1".into(),
+            })
+        }
+        fn send_prompt(
+            &mut self,
+            session_id: &str,
+            text: &str,
+            mode: PromptMode,
+        ) -> Result<StartedTurn, AdapterError> {
+            if matches!(mode, PromptMode::Steer) {
+                self.steers.fetch_add(1, Ordering::SeqCst);
+                return Ok(StartedTurn {
+                    session_id: session_id.into(),
+                    turn_id: "steer-1".into(),
+                });
+            }
+            let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_overlap.fetch_max(cur, Ordering::SeqCst);
+            self.calls.lock().unwrap().push(text.to_owned());
+            Ok(StartedTurn {
+                session_id: session_id.into(),
+                turn_id: format!("turn-{}", self.calls.lock().unwrap().len()),
+            })
+        }
+        fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+            Ok(InterruptOutcome {
+                session_id: session_id.into(),
+                turn_id: None,
+                turn_status: Some(AdapterTurnStatus::Interrupted),
+            })
+        }
+        fn wait_turn(
+            &mut self,
+            _session_id: &str,
+            turn_id: &str,
+            _timeout: Duration,
+        ) -> Result<TurnOutcome, AdapterError> {
+            std::thread::sleep(Duration::from_millis(120));
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(TurnOutcome {
+                turn_id: turn_id.into(),
+                status: AdapterTurnStatus::Completed,
+                raw_status: "completed".into(),
+                assistant_text: "ok".into(),
+                vendor_error: None,
+                parts: Vec::new(),
+            })
+        }
+        fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+            Ok(Vec::new())
+        }
+        fn close(&mut self) {}
+    }
+
+    let dir = TempDir::new().unwrap();
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_overlap = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let steers = Arc::new(AtomicUsize::new(0));
+
+    let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
+    let events = EventBus::new(16);
+    let session_svc = Arc::new(RealSessionService::with_live_adapter(
+        Box::new(SlowRecordingAdapter {
+            in_flight: in_flight.clone(),
+            max_overlap: max_overlap.clone(),
+            calls: calls.clone(),
+            steers: steers.clone(),
+        }),
+        goals,
+        events.clone(),
+        "codex",
+    ));
+    let mut state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
+    state.sessions = session_svc;
+    state.events = events;
+    let store = state.thread_store.as_ref().expect("thread_store").clone();
+
+    let app = api_router(state.clone());
+    let (st, sess) = send_json(
+        &app,
+        "POST",
+        "/api/v1/sessions",
+        json!({"workspacePath": dir.path().to_str().unwrap()}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sid = sess["sessionId"].as_str().unwrap().to_string();
+
+    // Bind two different threads to the SAME session_id.
+    store.join("t1", "human", "Human", Some("human")).unwrap();
+    store.join("t1", "m1", "M1", Some("codex")).unwrap();
+    store
+        .upsert_binding("t1", "m1", "local", "codex", &sid)
+        .unwrap();
+    store.join("t2", "human", "Human", Some("human")).unwrap();
+    store.join("t2", "m1", "M1", Some("codex")).unwrap();
+    store
+        .upsert_binding("t2", "m1", "local", "codex", &sid)
+        .unwrap();
+
+    let human = pharos_thread::SenderIdentity {
+        member_id: "human".into(),
+        nick: "Human".into(),
+    };
+    let d1 = store
+        .send_message_with_deliveries(
+            "t1",
+            &human,
+            pharos_api::SendThreadMessageRequest {
+                text: "@M1 cross-thread-1".into(),
+                target_member_ids: vec!["m1".into()],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+            None,
+            true,
+            pharos_thread::DEFAULT_MAX_AUTO_HOPS,
+        )
+        .unwrap();
+
+    // Concurrent human session send + thread wake + steer (steer must NOT deadlock).
+    let t0 = Instant::now();
+    let app_c = app.clone();
+    let sid_c = sid.clone();
+    let human_fut = tokio::spawn(async move {
+        send_json(
+            &app_c,
+            "POST",
+            &format!("/api/v1/sessions/{sid_c}/messages"),
+            json!({"text": "human-msg-1"}),
+        )
+        .await
+    });
+    let state_c = state.clone();
+    let del1 = d1.deliveries[0].clone();
+    let wake_fut =
+        tokio::spawn(
+            async move { thread_delivery::deliver_single_wake(&state_c, &del1, false).await },
+        );
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    let approval_t0 = Instant::now();
+    let (steer_st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/steer"),
+        json!({"text": "steer-fast"}),
+    )
+    .await;
+    let steer_elapsed = approval_t0.elapsed();
+    assert_eq!(steer_st, StatusCode::OK);
+    // Two serialized turns take ~240ms; steer must not wait behind the 2nd turn's submission gate.
+    assert!(
+        steer_elapsed < Duration::from_millis(180),
+        "steer blocked behind serialized submission queue: {steer_elapsed:?}"
+    );
+
+    let (human_res, _wake_res) = tokio::join!(human_fut, wake_fut);
+    assert_eq!(human_res.unwrap().0, StatusCode::OK);
+    // The wake may have deferred while the human turn was Working. Its
+    // event-driven replay runs independently of the original request.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while (calls.lock().unwrap().len() < 2 || in_flight.load(Ordering::SeqCst) != 0)
+        && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(t0.elapsed() >= Duration::from_millis(120));
+    assert_eq!(
+        max_overlap.load(Ordering::SeqCst),
+        1,
+        "concurrent sends must serialize"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 2);
+
+    // The fake adapter returns before the delivery worker persists its result.
+    // Wait for that transition before testing the next independent claim.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let first = store.list_deliveries("t1", None).unwrap();
+        if first.iter().any(|row| {
+            row.message_id == d1.message.id && row.state == pharos_thread::WakeDeliveryState::Stored
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "first wake did not finish: {first:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Cross-thread uncertain check: mark d1 uncertain -> t2 delivery for same sid MUST block.
+    let d2 = store
+        .send_message_with_deliveries(
+            "t2",
+            &human,
+            pharos_api::SendThreadMessageRequest {
+                text: "@M1 cross-thread-2".into(),
+                target_member_ids: vec!["m1".into()],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+            None,
+            true,
+            pharos_thread::DEFAULT_MAX_AUTO_HOPS,
+        )
+        .unwrap();
+    // Claim & mark d2's sibling? Wait: mark a fresh t1 delivery uncertain, then verify t2 cannot claim.
+    let d1_b = store
+        .send_message_with_deliveries(
+            "t1",
+            &human,
+            pharos_api::SendThreadMessageRequest {
+                text: "@M1 cross-thread-uncertain".into(),
+                target_member_ids: vec!["m1".into()],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+            None,
+            true,
+            pharos_thread::DEFAULT_MAX_AUTO_HOPS,
+        )
+        .unwrap();
+    // FIFO check: d1_b (newer) cannot jump ahead of d2 (older pending) on the same session_id.
+    assert!(
+        store
+            .claim_wake("t1", &d1_b.message.id, "m1", None)
+            .unwrap()
+            .is_none(),
+        "newer pending in t1 must not jump ahead of older pending d2 in t2"
+    );
+    let c = store
+        .claim_wake("t2", &d2.message.id, "m1", None)
+        .unwrap()
+        .unwrap();
+    store
+        .complete_wake(
+            "t2",
+            &d2.message.id,
+            "m1",
+            c.retry_token.as_deref().unwrap(),
+            pharos_thread::WakeDeliveryState::Uncertain,
+            Some("mid_write_drop"),
+        )
+        .unwrap();
+    assert!(
+        store
+            .claim_wake("t1", &d1_b.message.id, "m1", None)
+            .unwrap()
+            .is_none(),
+        "uncertain in t2 must block t1 on same session_id"
+    );
+    assert!(
+        store
+            .reconcile_wake(
+                "t2",
+                &d2.message.id,
+                "m1",
+                pharos_thread::WakeDeliveryState::Failed,
+                Some("test reconciliation"),
+            )
+            .unwrap()
+    );
+
+    // No UI drain request: the server must advance the Session queue after
+    // the current turn finishes, even when the client does nothing else.
+    let app_c = app.clone();
+    let sid_c = sid.clone();
+    let first_turn = tokio::spawn(async move {
+        send_json(
+            &app_c,
+            "POST",
+            &format!("/api/v1/sessions/{sid_c}/messages"),
+            json!({"text": "automatic-queue-trigger"}),
+        )
+        .await
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while in_flight.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_ne!(in_flight.load(Ordering::SeqCst), 0, "turn did not start");
+    let (queued_status, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/sessions/{sid}/queue"),
+        json!({"text": "automatic-queued-message"}),
+    )
+    .await;
+    assert_eq!(queued_status, StatusCode::OK);
+    assert_eq!(first_turn.await.unwrap().0, StatusCode::OK);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let (_, queue) = get(&app, &format!("/api/v1/sessions/{sid}/queue")).await;
+        let was_sent = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|text| text == "automatic-queued-message");
+        if was_sent && queue["items"].as_array().is_some_and(Vec::is_empty) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "queue did not drain: {queue}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

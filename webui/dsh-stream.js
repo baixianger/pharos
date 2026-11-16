@@ -218,6 +218,11 @@
     const first = entries.findIndex(({ view }) => view instanceof HTMLDetailsElement);
     const last = entries.findLastIndex(({ view }) => view instanceof HTMLDetailsElement);
     const process = first < 0 ? [] : entries.slice(first, last + 1);
+    if (turn.status === "unknown") {
+      container.append(...entries.map(({ view }) => view));
+      container.append(node("div", "dsh-queue-status", "Turn outcome unknown"));
+      return container;
+    }
     if (!statusLabel[turn.status] || !process.length || process.some(({ block }) => block.kind.type === "userText")) {
       container.append(...entries.map(({ view }) => view));
       return container;
@@ -507,8 +512,25 @@
   }
 
   function renderQuestionCard(request, capabilities) {
+    if (request?.answerable === false) {
+      const card = node("div", "dsh-question-card");
+      card.append(node("div", "dsh-answered-title", "Input request expired"));
+      card.append(node("div", "dsh-answered-empty", "The Agent disconnected before this question could be answered."));
+      const dismiss = node("button", "dsh-question-action", "Dismiss");
+      dismiss.type = "button";
+      dismiss.addEventListener("click", () => window.pharosTransport.dispatch("dismissStaleQuestion", { requestId: request.requestId, sessionId: request.sessionId }));
+      card.append(dismiss);
+      return card;
+    }
     const questions = Array.isArray(request?.questions) ? request.questions : [];
-    const drafts = questions.map(question => ({ id: question.id, selected: [], custom: "", skipped: false }));
+    const drafts = questions.map(question => {
+      const fallback = question?.valueSchema?.default;
+      const choices = questionOptions(question);
+      const defaults = Array.isArray(fallback) ? fallback : (typeof fallback === "boolean" || (typeof fallback === "string" && choices.length) ? [String(fallback)] : []);
+      const selected = defaults.map(value => questionOptions(question).find(option => String(option.id) === String(value))?.label ?? String(value));
+      const custom = (typeof fallback === "string" && !choices.length) || typeof fallback === "number" ? String(fallback) : "";
+      return { id: question.id, selected, custom, skipped: false };
+    });
     let index = 0;
     const card = node("div", "dsh-question-card");
     card.setAttribute("role", "form");
@@ -525,9 +547,10 @@
       const out = {};
       questions.forEach((question, i) => {
         const item = drafts[i];
-        const text = item.skipped ? "" : item.custom.trim();
+        const text = item.skipped ? "" : (question.valueSchema ? item.custom : item.custom.trim());
         if (item.skipped) out[question.id] = [];
         else if (text) out[question.id] = questionIsMulti(question) ? [...item.selected, text] : [text];
+        else if (!item.selected.length && ["string", "array"].includes(question.valueSchema?.type)) out[question.id] = [""];
         else out[question.id] = [...item.selected];
       });
       return out;
@@ -639,9 +662,20 @@
       if (allowsFree) {
         const wrap = node("div", hasOptions ? "dsh-question-custom-row" : "dsh-question-custom-block");
         const secret = questionIsSecret(question) && secretAllowed;
-        const field = secret ? renderSecretField(question, value => { draft.custom = value; draft.skipped = false; }) : node("textarea", "dsh-question-field");
+        const schema = question?.valueSchema ?? {};
+        const inputType = schema.type === "integer" || schema.type === "number" ? "number"
+          : schema.format === "date" ? "date" : schema.format === "date-time" ? "text"
+          : schema.format === "email" ? "email" : schema.format === "uri" ? "url" : null;
+        const field = secret ? renderSecretField(question, value => { draft.custom = value; draft.skipped = false; }) : node(inputType ? "input" : "textarea", "dsh-question-field");
         if (!secret) {
-          field.rows = hasOptions ? 1 : 2;
+          if (inputType) {
+            field.type = inputType;
+            if (inputType === "number") {
+              field.step = schema.type === "integer" ? "1" : "any";
+              if (schema.minimum != null) field.min = String(schema.minimum);
+              if (schema.maximum != null) field.max = String(schema.maximum);
+            }
+          } else field.rows = hasOptions ? 1 : 2;
           field.placeholder = hasOptions ? "Or type your own answer" : "Type an answer";
           field.setAttribute("aria-label", questionPrompt(question));
           field.value = draft.custom;
@@ -690,7 +724,7 @@
       const next = node("button", "dsh-button primary", last ? "Submit" : "Next");
       next.type = "button";
       next.addEventListener("click", () => {
-        if (!isFilled(draft) && !draft.skipped) {
+        if (!isFilled(draft) && !draft.skipped && !["string", "array"].includes(question.valueSchema?.type)) {
           let hint = footer.querySelector(".dsh-question-feedback");
           if (!hint) {
             hint = node("div", "dsh-question-feedback", "Select an option, type an answer, or skip.");
@@ -989,35 +1023,42 @@
             item.append(actions);
           } else {
             item.append(node("span", "dsh-queue-preview", row.text ?? ""));
+            const editable = !row.state || row.state === "pending";
+            if (!editable) item.append(node("span", "dsh-queue-status", row.state === "uncertain" ? "Delivery unknown" : "Sending"));
             const actions = node("div", "dsh-queue-actions");
+            if (row.state === "uncertain") {
+              const retry = node("button", "dsh-queue-action", "Retry (may duplicate)");
+              retry.type = "button"; retry.addEventListener("click", () => emitQueue("retry", row.id));
+              const discard = node("button", "dsh-queue-action", "Remove");
+              discard.type = "button"; discard.addEventListener("click", () => emitQueue("discard", row.id));
+              actions.append(retry, discard);
+              item.append(actions);
+              list.append(item);
+              continue;
+            }
             const up = node("button", "dsh-queue-action");
             up.type = "button"; up.title = "Move queued message up"; up.setAttribute("aria-label", "Move queued message up");
             up.dataset.queueAction = "moveUp";
-            up.disabled = index === 0;
+            up.disabled = !editable || index === 0 || (!!rows[index - 1]?.state && rows[index - 1].state !== "pending");
             up.append(queueIcon("chevronUp"));
             up.addEventListener("click", () => { if (index > 0) emitQueue("moveUp", row.id); });
             const down = node("button", "dsh-queue-action");
             down.type = "button"; down.title = "Move queued message down"; down.setAttribute("aria-label", "Move queued message down");
             down.dataset.queueAction = "moveDown";
-            down.disabled = index === rows.length - 1;
+            down.disabled = !editable || index === rows.length - 1 || (!!rows[index + 1]?.state && rows[index + 1].state !== "pending");
             down.append(queueIcon("chevronDown"));
             down.addEventListener("click", () => { if (index < rows.length - 1) emitQueue("moveDown", row.id); });
             const edit = node("button", "dsh-queue-action");
             edit.type = "button"; edit.title = "Edit queued message"; edit.setAttribute("aria-label", "Edit queued message");
+            edit.disabled = !editable;
             edit.append(queueIcon("edit"));
             edit.addEventListener("click", () => { queueEditing = { id: row.id, text: row.text ?? "" }; setQueue(rows, { running }); });
             const remove = node("button", "dsh-queue-action");
             remove.type = "button"; remove.title = "Remove queued message"; remove.setAttribute("aria-label", "Remove queued message");
+            remove.disabled = !editable;
             remove.append(queueIcon("trash"));
             remove.addEventListener("click", () => emitQueue("remove", row.id));
-            const steer = node("button", "dsh-queue-action");
-            steer.type = "button";
-            steer.title = running ? "Steer queued message" : "Steering is available only while the agent is running";
-            steer.setAttribute("aria-label", "Steer queued message");
-            steer.disabled = !running;
-            steer.append(queueIcon("send"));
-            steer.addEventListener("click", () => { if (running) emitQueue("steer", row.id); });
-            actions.append(up, down, edit, remove, steer);
+            actions.append(up, down, edit, remove);
             item.append(actions);
           }
           list.append(item);

@@ -334,6 +334,16 @@ impl CodexSessionAdapter {
                     }
                 }
                 Err(error) => {
+                    // This is a read-only probe: no prompt has been submitted yet.
+                    // A broken connection can therefore be recovered without risking
+                    // a duplicate user message, even if the probe itself was sent.
+                    let lower = error.message.to_ascii_lowercase();
+                    if lower.contains("broken pipe")
+                        || lower.contains("eof")
+                        || lower.contains("closed")
+                    {
+                        return Err(error.with_pre_send(true));
+                    }
                     last_error = Some(error.message.clone());
                     // Empty-rollout / list_turns races: if we have no local active
                     // turn, allow progress instead of spinning for the full timeout.
@@ -1172,9 +1182,27 @@ impl SessionAdapter for CodexSessionAdapter {
         {
             params["model"] = Value::from(model.clone());
         }
-        let result =
-            self.transport
-                .request(Value::from("thread-resume"), "thread/resume", params)?;
+        let mut resume_res = self.transport.request(
+            Value::from("thread-resume"),
+            "thread/resume",
+            params.clone(),
+        );
+        if let Err(ref err) = resume_res {
+            let lower = err.message.to_ascii_lowercase();
+            if (lower.contains("broken pipe")
+                || lower.contains("eof")
+                || lower.contains("closed")
+                || lower.contains("not running"))
+                && let CodexTransport::Stdio(ref transport) = self.transport
+                && let Ok(fresh) = transport.reconnect()
+            {
+                self.transport = CodexTransport::Stdio(fresh);
+                resume_res =
+                    self.transport
+                        .request(Value::from("thread-resume"), "thread/resume", params);
+            }
+        }
+        let result = resume_res?;
         let thread = result.get("thread").cloned().unwrap_or(result);
         let vendor_thread_id = thread
             .get("id")
@@ -1234,6 +1262,11 @@ impl SessionAdapter for CodexSessionAdapter {
                 }
             }
         };
+        let steered_turn = if method == "turn/steer" {
+            self.active_turns.get(session_id).cloned()
+        } else {
+            None
+        };
         let result = self.transport.request(
             Value::from(format!("turn-{}", uuid::Uuid::new_v4())),
             method,
@@ -1243,8 +1276,9 @@ impl SessionAdapter for CodexSessionAdapter {
         let turn_id = turn
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| AdapterError::new("turn/start missing turn id"))?
-            .to_owned();
+            .map(str::to_owned)
+            .or(steered_turn)
+            .ok_or_else(|| AdapterError::new("turn/start missing turn id"))?;
         self.active_turns
             .insert(session_id.to_owned(), turn_id.clone());
         // turn/started et al. are pumped while the transport waits for the response.
@@ -1637,6 +1671,44 @@ mod tests {
         let server =
             RecordedAppServer::new().respond("thread/start", json!({"thread": {"id": "thr-1"}}));
         CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
+    }
+
+    #[test]
+    fn steer_accepts_success_without_a_new_turn_object() {
+        let server = RecordedAppServer::new().respond("turn/steer", json!({}));
+        let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        adapter.sessions.insert("s".into(), "native".into());
+        adapter.active_turns.insert("s".into(), "current".into());
+        let result = adapter
+            .send_prompt("s", "continue", PromptMode::Steer)
+            .unwrap();
+        assert_eq!(result.turn_id, "current");
+        let request = adapter
+            .transport()
+            .as_recorded()
+            .unwrap()
+            .request_for("turn/steer")
+            .unwrap();
+        assert_eq!(request.params["expectedTurnId"], "current");
+    }
+
+    #[test]
+    fn disconnected_idle_probe_proves_prompt_was_not_sent() {
+        let server = RecordedAppServer::new().respond_error("thread/read", "Broken pipe");
+        let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        adapter.sessions.insert("s".into(), "native".into());
+        let error = adapter
+            .send_prompt("s", "must not duplicate", PromptMode::Queue)
+            .unwrap_err();
+        assert!(error.is_pre_send());
+        assert!(
+            adapter
+                .transport()
+                .as_recorded()
+                .unwrap()
+                .request_for("turn/start")
+                .is_none()
+        );
     }
 
     fn started_params(mode: Option<&str>) -> Value {

@@ -9,7 +9,7 @@ description = "RFC-007 S2: Session service over dyn SessionAdapter + progress/ap
 [dependencies]
 pharos-api = { workspace = true }
 pharos-protocol = { workspace = true }
-pharos-codex-adapter = { path = "../adapter-codex" }
+pharos-agent-session.workspace = true
 pharos-goals = { path = "../pharos-goals" }
 pharos-hitl = { path = "../pharos-hitl" }
 pharos-store-schema = { workspace = true }

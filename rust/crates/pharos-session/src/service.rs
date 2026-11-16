@@ -4,15 +4,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pharos_agent_session::{
+    AdapterError, PromptMode, SessionAdapter, StartSessionRequest, TurnStatus as AdapterTurnStatus,
+};
 use pharos_api::{
     CanonicalTurn, ClientEvent, LIFECYCLE_VERSION, NativeQuestionRequest, ResolveApprovalRequest,
     SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus, SessionLifecycleAction,
     SessionLifecycleCapabilities, SessionLifecycleErrorCode, SessionLifecycleRequest,
     SessionLifecycleResponse, SessionProgress, SessionSummary, SteerSessionRequest, TurnPart,
     TurnStatus,
-};
-use pharos_codex_adapter::{
-    AdapterError, PromptMode, SessionAdapter, StartSessionRequest, TurnStatus as AdapterTurnStatus,
 };
 use pharos_goals::GoalsStore;
 use time::OffsetDateTime;
@@ -51,6 +51,47 @@ pub trait SessionService: Send + Sync {
         workspace_path: &str,
         mode: Option<&str>,
     ) -> Result<SessionSummary, SessionError>;
+    fn start_session_with_provider(
+        &self,
+        workspace_path: &str,
+        mode: Option<&str>,
+        provider: Option<pharos_protocol::AdapterKind>,
+    ) -> Result<SessionSummary, SessionError> {
+        if provider.is_some() {
+            return Err(SessionError::new(
+                "provider-targeted session creation is not supported by this service",
+            ));
+        }
+        self.start_session(workspace_path, mode)
+    }
+    fn start_session_with_instance(
+        &self,
+        _workspace_path: &str,
+        _mode: Option<&str>,
+        _instance: &str,
+    ) -> Result<SessionSummary, SessionError> {
+        Err(SessionError::new(
+            "provider instances are not supported by this service",
+        ))
+    }
+    fn start_session_with_options(
+        &self,
+        workspace_path: &str,
+        mode: Option<&str>,
+        provider: Option<pharos_protocol::AdapterKind>,
+        instance: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<SessionSummary, SessionError> {
+        if model.is_some() {
+            return Err(SessionError::new(
+                "model selection is not supported by this service",
+            ));
+        }
+        match instance {
+            Some(instance) => self.start_session_with_instance(workspace_path, mode, instance),
+            None => self.start_session_with_provider(workspace_path, mode, provider),
+        }
+    }
     fn send_message(
         &self,
         session_id: &str,
@@ -163,6 +204,7 @@ struct SessionRecord {
 pub struct AdapterSessionService {
     adapter: Mutex<Box<dyn SessionAdapter>>,
     sessions: Mutex<HashMap<String, SessionRecord>>,
+    send_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     goals: Mutex<GoalsStore>,
     lifecycle: Arc<LifecycleStore>,
     events: std::sync::Arc<dyn EventSink>,
@@ -184,12 +226,21 @@ impl AdapterSessionService {
         Self {
             adapter: Mutex::new(adapter),
             sessions: Mutex::new(HashMap::new()),
+            send_gates: Mutex::new(HashMap::new()),
             goals: Mutex::new(goals),
             lifecycle,
             events,
             machine_id: machine_id.into(),
             agent_type: agent_type.into(),
         }
+    }
+
+    fn send_gate(&self, session_id: &str) -> Arc<Mutex<()>> {
+        let mut guard = self.send_gates.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .entry(session_id.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     pub fn with_lifecycle_store(mut self, store: Arc<LifecycleStore>) -> Self {
@@ -222,6 +273,14 @@ impl AdapterSessionService {
                     .map(|rec| rec.adapter_session_id.clone())
             })
             .unwrap_or_else(|| session_id.to_owned())
+    }
+
+    pub fn is_adapter_disconnected(&self, session_id: &str) -> bool {
+        let adapter_id = self.resolve_adapter_session_id(session_id);
+        self.adapter
+            .lock()
+            .ok()
+            .is_some_and(|mut adapter| adapter.is_disconnected(&adapter_id))
     }
 
     /// Re-attach to a stopped or persisted/discovered session on the configured adapter.
@@ -265,7 +324,7 @@ impl AdapterSessionService {
             return Ok(summary.clone());
         }
 
-        let (workspace_path, native_id, title, mode, model, agent_match) =
+        let (workspace_path, native_id, title, mode, model, agent_match, resolved_agent_type) =
             if let Some((summary, vendor_id, _)) = existing.clone() {
                 let stored = self.lifecycle.get_session_metadata(session_id)?;
                 (
@@ -277,10 +336,12 @@ impl AdapterSessionService {
                         .or_else(|| stored.as_ref().and_then(|m| m.mode.clone())),
                     stored.and_then(|m| m.model),
                     true,
+                    summary.agent_type,
                 )
             } else if let Some(meta) = self.lifecycle.get_session_metadata(session_id)? {
-                let compatible = normalize_agent_label(&meta.agent_type)
-                    == normalize_agent_label(&self.agent_type);
+                let compatible = normalize_agent_label(&self.agent_type) == "auto"
+                    || normalize_agent_label(&meta.agent_type)
+                        == normalize_agent_label(&self.agent_type);
                 (
                     meta.workspace_path,
                     meta.native_id.or_else(|| Some(session_id.to_owned())),
@@ -288,6 +349,7 @@ impl AdapterSessionService {
                     mode_override.map(str::to_owned).or(meta.mode),
                     meta.model,
                     compatible,
+                    meta.agent_type,
                 )
             } else if let Some(disc) = self
                 .lifecycle
@@ -301,8 +363,9 @@ impl AdapterSessionService {
                         ) == session_id
                 })
             {
-                let compatible =
-                    normalize_agent_label(&disc.agent) == normalize_agent_label(&self.agent_type);
+                let compatible = normalize_agent_label(&self.agent_type) == "auto"
+                    || normalize_agent_label(&disc.agent)
+                        == normalize_agent_label(&self.agent_type);
                 (
                     disc.cwd,
                     Some(disc.native_id),
@@ -310,6 +373,7 @@ impl AdapterSessionService {
                     mode_override.map(str::to_owned),
                     disc.model,
                     compatible,
+                    disc.agent,
                 )
             } else {
                 return Err(SessionError::new(format!(
@@ -343,7 +407,8 @@ impl AdapterSessionService {
                 .lock()
                 .map_err(|_| SessionError::new("adapter lock"))?;
             adapter
-                .resume_session(
+                .resume_session_for(
+                    session_id,
                     StartSessionRequest {
                         workspace_path: workspace_path.clone(),
                         model: model.clone(),
@@ -357,6 +422,11 @@ impl AdapterSessionService {
         let now = rfc3339_now();
         let ts_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
         let final_native_id = native_id.or(Some(started.vendor_thread_id.clone()));
+        let persisted_turns = if existing.is_none() {
+            self.lifecycle.list_session_turns(session_id)?
+        } else {
+            Vec::new()
+        };
 
         let summary = {
             let mut sessions = self
@@ -376,10 +446,10 @@ impl AdapterSessionService {
                 let summary = SessionSummary {
                     session_id: session_id.to_owned(),
                     machine_id: self.machine_id.clone(),
-                    agent_type: self.agent_type.clone(),
+                    agent_type: resolved_agent_type.clone(),
                     workspace_path: workspace_path.clone(),
                     title: if title.trim().is_empty() {
-                        format!("{} session", self.agent_type)
+                        format!("{} session", resolved_agent_type)
                     } else {
                         title.clone()
                     },
@@ -401,19 +471,18 @@ impl AdapterSessionService {
                         summary: summary.clone(),
                         vendor_thread_id: started.vendor_thread_id.clone(),
                         adapter_session_id: started.session_id.clone(),
-                        turns: Vec::new(),
+                        turns: persisted_turns,
                     },
                 );
                 summary
             }
         };
 
-        let _ = self
-            .lifecycle
+        self.lifecycle
             .upsert_session_metadata(&SessionMetadataRecord {
                 session_id: session_id.to_owned(),
                 host_id: self.machine_id.clone(),
-                agent_type: self.agent_type.clone(),
+                agent_type: resolved_agent_type,
                 workspace_path,
                 native_id: final_native_id,
                 mode,
@@ -421,7 +490,7 @@ impl AdapterSessionService {
                 title,
                 created_at_ms: ts_ms,
                 updated_at_ms: ts_ms,
-            });
+            })?;
 
         emit_session_updated(self.events.as_ref(), summary.clone());
         Ok(summary)
@@ -491,7 +560,7 @@ impl AdapterSessionService {
     /// answers on the same provider connection while the turn is in flight.
     ///
     /// After every slice, an adapter that can observe its provider's journal
-    /// (see [`pharos_codex_adapter::SessionAdapter::peek_turn`]) is asked for the
+    /// (see [`pharos_agent_session::SessionAdapter::peek_turn`]) is asked for the
     /// parse-so-far view of the running turn; a changed part list is streamed to
     /// the web layer as an honest [`ClientEvent::TurnUpdated`] preview at that
     /// polling granularity (never a fabricated terminal state).
@@ -501,8 +570,7 @@ impl AdapterSessionService {
         adapter_session_id: &str,
         turn_id: &str,
         user_text: &str,
-    ) -> Result<pharos_codex_adapter::TurnOutcome, SessionError> {
-        const TOTAL: Duration = Duration::from_secs(180);
+    ) -> Result<pharos_agent_session::TurnOutcome, SessionError> {
         const SLICE: Duration = Duration::from_millis(250);
         let turn_number = {
             let sessions = self
@@ -517,7 +585,6 @@ impl AdapterSessionService {
         let created_at = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
-        let mut waited = Duration::ZERO;
         let mut streamed_parts: Vec<TurnPart> = Vec::new();
         let mut streamed_any = false;
         loop {
@@ -564,12 +631,9 @@ impl AdapterSessionService {
             match result {
                 Ok(outcome) => return Ok(outcome),
                 Err(error) if adapter_wait_timed_out(&error) => {
-                    waited += SLICE;
-                    if waited >= TOTAL {
-                        return Err(SessionError::Adapter(format!(
-                            "turn wait timed out after {TOTAL:?}: {error}"
-                        )));
-                    }
+                    // A slow turn or a human approval is not a failed turn.
+                    // Continue observing until the provider reports an outcome
+                    // or the connection actually fails.
                 }
                 Err(error) => return Err(SessionError::Adapter(error.to_string())),
             }
@@ -582,6 +646,30 @@ impl AdapterSessionService {
     pub fn supports_mode_update(&self) -> bool {
         match self.adapter.lock() {
             Ok(adapter) => adapter.supports_mode_update(),
+            Err(_) => false,
+        }
+    }
+
+    pub fn supports_mode_update_for_session(&self, session_id: &str) -> bool {
+        match self.adapter.lock() {
+            Ok(adapter) => adapter.supports_mode_update_for_session(session_id),
+            Err(_) => false,
+        }
+    }
+
+    pub fn lifecycle_capabilities_for_session(
+        &self,
+        session_id: &str,
+    ) -> SessionLifecycleCapabilities {
+        match self.adapter.lock() {
+            Ok(adapter) => adapter.lifecycle_capabilities_for_session(session_id),
+            Err(_) => Default::default(),
+        }
+    }
+
+    pub fn supports_resume_for_session(&self, session_id: &str) -> bool {
+        match self.adapter.lock() {
+            Ok(adapter) => adapter.supports_resume_for_session(session_id),
             Err(_) => false,
         }
     }
@@ -824,92 +912,85 @@ fn compose_turn_parts(user_text: &str, outcome_parts: &[TurnPart]) -> Vec<TurnPa
     parts
 }
 
-impl SessionService for AdapterSessionService {
-    fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionError> {
-        let raw_summaries: Vec<SessionSummary> = {
-            let guard = self
-                .sessions
-                .lock()
-                .map_err(|_| SessionError::new("sessions lock"))?;
-            guard.values().map(|r| r.summary.clone()).collect()
-        };
-        let mut visible = Vec::with_capacity(raw_summaries.len());
-        for summary in raw_summaries {
-            if let Some(hydrated) = self.hydrate_summary(summary)? {
-                visible.push(hydrated);
-            }
-        }
-        Ok(visible)
+fn summary_from_metadata(meta: SessionMetadataRecord) -> SessionSummary {
+    let updated_at =
+        OffsetDateTime::from_unix_timestamp_nanos(i128::from(meta.updated_at_ms) * 1_000_000)
+            .ok()
+            .and_then(|time| time.format(&Rfc3339).ok())
+            .unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
+    SessionSummary {
+        avatar_seed: meta.session_id.clone(),
+        session_id: meta.session_id,
+        machine_id: meta.host_id,
+        agent_type: meta.agent_type,
+        workspace_path: meta.workspace_path,
+        title: meta.title,
+        status: SessionActivityStatus::Stopped,
+        latest_message_preview: None,
+        updated_at,
+        archived: false,
+        archived_at: None,
+        inventory_stale: None,
+        connection_route: Some("local".into()),
+        provenance: None,
+        native_id: meta.native_id,
+        resume_command: None,
     }
+}
 
-    fn get_session(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
-        if self.lifecycle.is_deleted(session_id)? {
-            return Err(SessionError::new(format!(
-                "session not found: {session_id}"
-            )));
-        }
-        let summary = {
-            let guard = self
-                .sessions
-                .lock()
-                .map_err(|_| SessionError::new("sessions lock"))?;
-            guard
-                .get(session_id)
-                .map(|r| r.summary.clone())
-                .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?
-        };
-        self.hydrate_summary(summary)?
-            .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))
-    }
-
-    fn list_history(&self, session_id: &str) -> Result<Vec<CanonicalTurn>, SessionError> {
-        if self.lifecycle.is_deleted(session_id)? {
-            return Err(SessionError::new(format!(
-                "session not found: {session_id}"
-            )));
-        }
-        let guard = self
-            .sessions
-            .lock()
-            .map_err(|_| SessionError::new("sessions lock"))?;
-        guard
-            .get(session_id)
-            .map(|r| r.turns.clone())
-            .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))
-    }
-
-    fn start_session(
+impl AdapterSessionService {
+    fn start_session_routed(
         &self,
         workspace_path: &str,
         mode: Option<&str>,
+        provider: Option<pharos_protocol::AdapterKind>,
+        instance: Option<&str>,
+        model: Option<&str>,
     ) -> Result<SessionSummary, SessionError> {
-        let (started, adapter_native_id) = {
+        let (started, adapter_native_id, agent_type) = {
             let mut adapter = self
                 .adapter
                 .lock()
                 .map_err(|_| SessionError::new("adapter lock"))?;
-            let started = adapter
-                .start_session(StartSessionRequest {
-                    workspace_path: workspace_path.to_owned(),
-                    model: None,
-                    mode: mode.map(str::to_owned),
-                })
-                .map_err(|e| SessionError::Adapter(e.to_string()))?;
+            let agent_type = instance
+                .map(|id| format!("acp:{id}"))
+                .or_else(|| provider.map(|p| p.as_str().to_owned()))
+                .unwrap_or_else(|| {
+                    if self.agent_type == "auto" {
+                        adapter.kind().as_str().to_owned()
+                    } else {
+                        self.agent_type.clone()
+                    }
+                });
+            let req = StartSessionRequest {
+                workspace_path: workspace_path.to_owned(),
+                model: model.map(str::to_owned),
+                mode: mode.map(str::to_owned),
+            };
+            let started = if let Some(instance) = instance {
+                adapter.start_session_for_instance(instance, req)
+            } else {
+                match provider {
+                    Some(p) => adapter.start_session_for_provider(p, req),
+                    None => adapter.start_session(req),
+                }
+            }
+            .map_err(|e| SessionError::Adapter(e.to_string()))?;
             let native_id = adapter
                 .native_session_id(&started.session_id)
                 .or_else(|| Some(started.vendor_thread_id.clone()));
-            (started, native_id)
+            (started, native_id, agent_type)
         };
         self.lifecycle.clear_tombstone(&started.session_id)?;
         let now = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
         let ts_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
-        let title = format!("{} session", self.agent_type);
+        let title = format!("{} session", agent_type);
         let summary = SessionSummary {
             session_id: started.session_id.clone(),
             machine_id: self.machine_id.clone(),
-            agent_type: self.agent_type.clone(),
+            agent_type: agent_type.clone(),
             workspace_path: workspace_path.to_owned(),
             title: title.clone(),
             status: SessionActivityStatus::Idle,
@@ -939,22 +1020,136 @@ impl SessionService for AdapterSessionService {
                 },
             );
         }
-        let _ = self
-            .lifecycle
+        self.lifecycle
             .upsert_session_metadata(&SessionMetadataRecord {
                 session_id: summary.session_id.clone(),
                 host_id: self.machine_id.clone(),
-                agent_type: self.agent_type.clone(),
+                agent_type: agent_type.clone(),
                 workspace_path: workspace_path.to_owned(),
                 native_id: adapter_native_id,
                 mode: mode.map(str::to_owned),
-                model: None,
+                model: model.map(str::to_owned),
                 title,
                 created_at_ms: ts_ms,
                 updated_at_ms: ts_ms,
-            });
+            })?;
         emit_session_updated(self.events.as_ref(), summary.clone());
         Ok(summary)
+    }
+}
+
+impl SessionService for AdapterSessionService {
+    fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionError> {
+        let mut raw_summaries: Vec<SessionSummary> = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            guard.values().map(|r| r.summary.clone()).collect()
+        };
+        for metadata in self.lifecycle.list_session_metadata()? {
+            if !raw_summaries
+                .iter()
+                .any(|summary| summary.session_id == metadata.session_id)
+            {
+                raw_summaries.push(summary_from_metadata(metadata));
+            }
+        }
+        let mut visible = Vec::with_capacity(raw_summaries.len());
+        for summary in raw_summaries {
+            if let Some(hydrated) = self.hydrate_summary(summary)? {
+                visible.push(hydrated);
+            }
+        }
+        Ok(visible)
+    }
+
+    fn get_session(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
+        if self.lifecycle.is_deleted(session_id)? {
+            return Err(SessionError::new(format!(
+                "session not found: {session_id}"
+            )));
+        }
+        let summary = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            guard.get(session_id).map(|r| r.summary.clone())
+        };
+        let summary = summary
+            .or(self
+                .lifecycle
+                .get_session_metadata(session_id)?
+                .map(summary_from_metadata))
+            .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?;
+        self.hydrate_summary(summary)?
+            .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))
+    }
+
+    fn list_history(&self, session_id: &str) -> Result<Vec<CanonicalTurn>, SessionError> {
+        if self.lifecycle.is_deleted(session_id)? {
+            return Err(SessionError::new(format!(
+                "session not found: {session_id}"
+            )));
+        }
+        let guard = self
+            .sessions
+            .lock()
+            .map_err(|_| SessionError::new("sessions lock"))?;
+        if let Some(turns) = guard.get(session_id).map(|r| r.turns.clone()) {
+            return Ok(turns);
+        }
+        drop(guard);
+        if self.lifecycle.get_session_metadata(session_id)?.is_some() {
+            return self.lifecycle.list_session_turns(session_id);
+        }
+        Err(SessionError::new(format!(
+            "session not found: {session_id}"
+        )))
+    }
+
+    fn start_session(
+        &self,
+        workspace_path: &str,
+        mode: Option<&str>,
+    ) -> Result<SessionSummary, SessionError> {
+        self.start_session_with_provider(workspace_path, mode, None)
+    }
+
+    fn start_session_with_provider(
+        &self,
+        workspace_path: &str,
+        mode: Option<&str>,
+        provider: Option<pharos_protocol::AdapterKind>,
+    ) -> Result<SessionSummary, SessionError> {
+        self.start_session_routed(workspace_path, mode, provider, None, None)
+    }
+
+    fn start_session_with_instance(
+        &self,
+        workspace_path: &str,
+        mode: Option<&str>,
+        instance: &str,
+    ) -> Result<SessionSummary, SessionError> {
+        self.start_session_routed(
+            workspace_path,
+            mode,
+            Some(pharos_protocol::AdapterKind::Acp),
+            Some(instance),
+            None,
+        )
+    }
+
+    fn start_session_with_options(
+        &self,
+        workspace_path: &str,
+        mode: Option<&str>,
+        provider: Option<pharos_protocol::AdapterKind>,
+        instance: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<SessionSummary, SessionError> {
+        self.start_session_routed(workspace_path, mode, provider, instance, model)
     }
 
     fn send_message(
@@ -962,6 +1157,10 @@ impl SessionService for AdapterSessionService {
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, SessionError> {
+        let send_gate = self.send_gate(session_id);
+        let _send_guard = send_gate
+            .lock()
+            .map_err(|_| SessionError::new("session send gate poisoned"))?;
         let needs_wake = {
             let guard = self
                 .sessions
@@ -979,18 +1178,83 @@ impl SessionService for AdapterSessionService {
             let _ = self.revive_existing_session(session_id, None)?;
         }
 
-        let adapter_sid = self.resolve_adapter_session_id(session_id);
+        // Expose the active state before dispatch: some providers wait for the
+        // turn to start inside send_prompt. Other clients must not see Idle
+        // while that request is already in progress.
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            if let Some(rec) = sessions.get_mut(session_id) {
+                rec.summary.status = SessionActivityStatus::Working;
+                emit_session_updated(self.events.as_ref(), rec.summary.clone());
+            }
+        }
+        let mut adapter_sid = self.resolve_adapter_session_id(session_id);
         // Do not hold the adapter lock across the whole turn: a provider can
         // ask a question mid-turn, and the web layer must be able to poll that
         // frame and deliver the human's answer while the turn is still open.
-        let started = {
+        let send_result = {
             let mut adapter = self
                 .adapter
                 .lock()
                 .map_err(|_| SessionError::new("adapter lock"))?;
-            adapter
-                .send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
-                .map_err(|e| SessionError::Adapter(e.to_string()))?
+            adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
+        };
+        let started = match send_result {
+            Ok(started) => started,
+            Err(err) if err.is_pre_send() && self.supports_resume_for_session(session_id) => {
+                {
+                    let mut guard = self
+                        .sessions
+                        .lock()
+                        .map_err(|_| SessionError::new("sessions lock"))?;
+                    if let Some(rec) = guard.get_mut(session_id) {
+                        rec.summary.status = SessionActivityStatus::Stopped;
+                    }
+                }
+                let _ = self.revive_existing_session(session_id, None)?;
+                adapter_sid = self.resolve_adapter_session_id(session_id);
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(rec) = sessions.get_mut(session_id)
+                {
+                    rec.summary.status = SessionActivityStatus::Working;
+                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                }
+                let mut adapter = self
+                    .adapter
+                    .lock()
+                    .map_err(|_| SessionError::new("adapter lock"))?;
+                let retry_result =
+                    adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue);
+                drop(adapter);
+                match retry_result {
+                    Ok(started) => started,
+                    Err(err) => {
+                        if let Ok(mut sessions) = self.sessions.lock()
+                            && let Some(rec) = sessions.get_mut(session_id)
+                        {
+                            rec.summary.status = if err.is_pre_send() {
+                                SessionActivityStatus::Stopped
+                            } else {
+                                SessionActivityStatus::Unknown
+                            };
+                            emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                        }
+                        return Err(SessionError::Adapter(err.to_string()));
+                    }
+                }
+            }
+            Err(err) => {
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(rec) = sessions.get_mut(session_id)
+                {
+                    rec.summary.status = SessionActivityStatus::Unknown;
+                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                }
+                return Err(SessionError::Adapter(err.to_string()));
+            }
         };
         let now = OffsetDateTime::now_utc()
             .format(&Rfc3339)
@@ -1019,10 +1283,51 @@ impl SessionService for AdapterSessionService {
                 text: request.text.clone(),
             }],
         };
+        let history_sequence = match self.lifecycle.append_session_turn(&turn) {
+            Ok(sequence) => sequence,
+            Err(error) => {
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(rec) = sessions.get_mut(session_id)
+                {
+                    rec.summary.status = SessionActivityStatus::Unknown;
+                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                }
+                return Err(error);
+            }
+        };
         emit_turn_started(self.events.as_ref(), turn.clone());
 
-        let outcome =
-            self.wait_turn_yielding(session_id, &adapter_sid, &started.turn_id, &request.text)?;
+        let outcome = match self.wait_turn_yielding(
+            session_id,
+            &adapter_sid,
+            &started.turn_id,
+            &request.text,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                turn.status = TurnStatus::Unknown;
+                self.lifecycle
+                    .update_session_turn(history_sequence, &turn)?;
+                let disconnected = self
+                    .adapter
+                    .lock()
+                    .ok()
+                    .is_some_and(|mut adapter| adapter.is_disconnected(&adapter_sid));
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(rec) = sessions.get_mut(session_id)
+                {
+                    rec.turns.push(turn.clone());
+                    rec.summary.status = if disconnected {
+                        SessionActivityStatus::Stopped
+                    } else {
+                        SessionActivityStatus::Unknown
+                    };
+                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                }
+                self.events.emit(ClientEvent::TurnUpdated { turn });
+                return Err(error);
+            }
+        };
         turn.status = map_turn_status(outcome.status);
         // Hard rule: interrupt/failed never reported as Completed.
         if matches!(
@@ -1034,17 +1339,30 @@ impl SessionService for AdapterSessionService {
                 "protocol violation: non-success turn mapped to Completed",
             ));
         }
-        turn.completed_at = Some(
-            OffsetDateTime::now_utc()
-                .format(&Rfc3339)
-                .unwrap_or_else(|_| now.clone()),
-        );
+        turn.completed_at = if turn.status == TurnStatus::Unknown {
+            None
+        } else {
+            Some(
+                OffsetDateTime::now_utc()
+                    .format(&Rfc3339)
+                    .unwrap_or_else(|_| now.clone()),
+            )
+        };
         // Final parts replace the streamed preview. `outcome.parts` is the
         // provider's transcript order; a provider that already reports the
         // turn's user message must not get a duplicate one prepended.
         turn.parts = compose_turn_parts(&request.text, &outcome.parts);
         if !outcome.assistant_text.trim().is_empty() {
             turn.assistant_text = vec![outcome.assistant_text];
+        }
+        if let Err(error) = self.lifecycle.update_session_turn(history_sequence, &turn) {
+            if let Ok(mut sessions) = self.sessions.lock()
+                && let Some(rec) = sessions.get_mut(session_id)
+            {
+                rec.summary.status = SessionActivityStatus::Unknown;
+                emit_session_updated(self.events.as_ref(), rec.summary.clone());
+            }
+            return Err(error);
         }
         let observed_native = self
             .adapter
@@ -1062,6 +1380,7 @@ impl SessionService for AdapterSessionService {
                     TurnStatus::InProgress | TurnStatus::NeedsHuman => {
                         SessionActivityStatus::Working
                     }
+                    TurnStatus::Unknown => SessionActivityStatus::Unknown,
                     TurnStatus::Completed => SessionActivityStatus::Idle,
                     TurnStatus::Failed | TurnStatus::Cancelled => SessionActivityStatus::Stopped,
                 };
@@ -1079,7 +1398,12 @@ impl SessionService for AdapterSessionService {
                 emit_session_updated(self.events.as_ref(), rec.summary.clone());
             }
         }
-        emit_turn_completed(self.events.as_ref(), turn.clone());
+        if turn.status == TurnStatus::Unknown {
+            self.events
+                .emit(ClientEvent::TurnUpdated { turn: turn.clone() });
+        } else {
+            emit_turn_completed(self.events.as_ref(), turn.clone());
+        }
         Ok(turn)
     }
 
@@ -1108,11 +1432,29 @@ impl SessionService for AdapterSessionService {
     }
 
     fn take_native_questions(&self) -> Result<Vec<NativeQuestionRequest>, SessionError> {
-        let mut adapter = self
+        let mut frames = self
             .adapter
             .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
-        Ok(adapter.take_native_questions())
+            .map_err(|_| SessionError::new("adapter lock"))?
+            .take_native_questions();
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| SessionError::new("sessions lock"))?;
+        for frame in &mut frames {
+            if sessions.contains_key(&frame.session_id) {
+                continue;
+            }
+            let mut matches = sessions
+                .iter()
+                .filter(|(_, record)| record.adapter_session_id == frame.session_id);
+            if let Some((public_id, _)) = matches.next()
+                && matches.next().is_none()
+            {
+                frame.session_id = public_id.clone();
+            }
+        }
+        Ok(frames)
     }
 
     fn take_withdrawn_native(&self) -> Result<Vec<String>, SessionError> {
@@ -1128,12 +1470,14 @@ impl SessionService for AdapterSessionService {
         request: &NativeQuestionRequest,
         reply: serde_json::Value,
     ) -> Result<(), SessionError> {
+        let mut routed = request.clone();
+        routed.session_id = self.resolve_adapter_session_id(&request.session_id);
         let mut adapter = self
             .adapter
             .lock()
             .map_err(|_| SessionError::new("adapter lock"))?;
         adapter
-            .respond_native_question(request, reply)
+            .respond_native_question(&routed, reply)
             .map_err(|error| SessionError::Adapter(error.to_string()))
     }
 
@@ -1595,7 +1939,7 @@ fn map_turn_status(status: AdapterTurnStatus) -> TurnStatus {
         AdapterTurnStatus::Completed => TurnStatus::Completed,
         AdapterTurnStatus::Failed => TurnStatus::Failed,
         AdapterTurnStatus::Interrupted => TurnStatus::Cancelled,
-        AdapterTurnStatus::Unknown => TurnStatus::Failed,
+        AdapterTurnStatus::Unknown => TurnStatus::Unknown,
     }
 }
 
@@ -1603,10 +1947,10 @@ fn map_turn_status(status: AdapterTurnStatus) -> TurnStatus {
 #[cfg(test)]
 pub mod testutil {
     use super::*;
-    use pharos_api::{AdapterManifest, TurnPart};
-    use pharos_codex_adapter::{
+    use pharos_agent_session::{
         AdapterError, InterruptOutcome, StartedSession, StartedTurn, TurnOutcome,
     };
+    use pharos_api::{AdapterManifest, TurnPart};
     use pharos_protocol::AdapterKind;
 
     /// Test adapter whose `wait_turn` reports `timeouts_before_complete` timed-out
@@ -1715,6 +2059,13 @@ pub mod testutil {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_adapter_outcome_is_not_reported_as_failure() {
+        assert_eq!(
+            super::map_turn_status(pharos_agent_session::TurnStatus::Unknown),
+            pharos_api::TurnStatus::Unknown
+        );
+    }
     use super::*;
     use crate::events::RecordingEventSink;
     use pharos_api::{SessionGoal, SessionTodo, TodoStatus};
@@ -1854,6 +2205,23 @@ mod tests {
         assert_eq!(turn.assistant_text, vec!["PHAROS_FAKE_OK".to_string()]);
 
         let events = sink.events();
+        let activity: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ClientEvent::SessionUpdated { session }
+                    if session.session_id == "fake-sess-stream" =>
+                {
+                    Some(session.status)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            activity
+                .windows(2)
+                .any(|pair| pair == [SessionActivityStatus::Working, SessionActivityStatus::Idle]),
+            "a running turn must publish Working before returning to Idle: {activity:?}"
+        );
         // TurnStarted already carries the prompt (no empty user bubble).
         let started = events
             .iter()
@@ -1969,8 +2337,8 @@ mod tests {
         fn start_session(
             &mut self,
             _request: StartSessionRequest,
-        ) -> Result<pharos_codex_adapter::StartedSession, AdapterError> {
-            Ok(pharos_codex_adapter::StartedSession {
+        ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+            Ok(pharos_agent_session::StartedSession {
                 session_id: "sess-life-1".into(),
                 vendor_thread_id: "vendor-life-1".into(),
             })
@@ -1981,8 +2349,8 @@ mod tests {
             session_id: &str,
             _prompt: &str,
             _mode: PromptMode,
-        ) -> Result<pharos_codex_adapter::StartedTurn, AdapterError> {
-            Ok(pharos_codex_adapter::StartedTurn {
+        ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+            Ok(pharos_agent_session::StartedTurn {
                 session_id: session_id.to_owned(),
                 turn_id: "turn-1".into(),
             })
@@ -1991,9 +2359,9 @@ mod tests {
         fn interrupt(
             &mut self,
             session_id: &str,
-        ) -> Result<pharos_codex_adapter::InterruptOutcome, AdapterError> {
+        ) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> {
             self.active = false;
-            Ok(pharos_codex_adapter::InterruptOutcome {
+            Ok(pharos_agent_session::InterruptOutcome {
                 session_id: session_id.to_owned(),
                 turn_id: Some("turn-1".into()),
                 turn_status: Some(AdapterTurnStatus::Interrupted),
@@ -2005,8 +2373,8 @@ mod tests {
             _session_id: &str,
             turn_id: &str,
             _timeout: Duration,
-        ) -> Result<pharos_codex_adapter::TurnOutcome, AdapterError> {
-            Ok(pharos_codex_adapter::TurnOutcome {
+        ) -> Result<pharos_agent_session::TurnOutcome, AdapterError> {
+            Ok(pharos_agent_session::TurnOutcome {
                 turn_id: turn_id.to_owned(),
                 status: AdapterTurnStatus::Completed,
                 raw_status: "completed".into(),
@@ -2019,7 +2387,7 @@ mod tests {
         fn read_turns(
             &mut self,
             _session_id: &str,
-        ) -> Result<Vec<pharos_codex_adapter::TurnOutcome>, AdapterError> {
+        ) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> {
             Ok(Vec::new())
         }
 
@@ -2304,8 +2672,8 @@ mod tests {
         fn start_session(
             &mut self,
             _request: StartSessionRequest,
-        ) -> Result<pharos_codex_adapter::StartedSession, AdapterError> {
-            Ok(pharos_codex_adapter::StartedSession {
+        ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+            Ok(pharos_agent_session::StartedSession {
                 session_id: "sess-wake-1".into(),
                 vendor_thread_id: "vendor-orig-1".into(),
             })
@@ -2315,12 +2683,12 @@ mod tests {
             &mut self,
             _request: StartSessionRequest,
             vendor_session_id: &str,
-        ) -> Result<pharos_codex_adapter::StartedSession, AdapterError> {
+        ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
             self.resumed
                 .lock()
                 .unwrap()
                 .push(vendor_session_id.to_owned());
-            Ok(pharos_codex_adapter::StartedSession {
+            Ok(pharos_agent_session::StartedSession {
                 session_id: "sess-wake-runtime-2".into(),
                 vendor_thread_id: vendor_session_id.to_owned(),
             })
@@ -2331,10 +2699,10 @@ mod tests {
             session_id: &str,
             _prompt: &str,
             _mode: PromptMode,
-        ) -> Result<pharos_codex_adapter::StartedTurn, AdapterError> {
+        ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
             assert_eq!(session_id, "sess-wake-runtime-2");
             *self.rotated_native.lock().unwrap() = Some("vendor-clear-2".into());
-            Ok(pharos_codex_adapter::StartedTurn {
+            Ok(pharos_agent_session::StartedTurn {
                 session_id: session_id.to_owned(),
                 turn_id: "turn-wake-1".into(),
             })
@@ -2347,8 +2715,8 @@ mod tests {
         fn interrupt(
             &mut self,
             session_id: &str,
-        ) -> Result<pharos_codex_adapter::InterruptOutcome, AdapterError> {
-            Ok(pharos_codex_adapter::InterruptOutcome {
+        ) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> {
+            Ok(pharos_agent_session::InterruptOutcome {
                 session_id: session_id.to_owned(),
                 turn_id: None,
                 turn_status: Some(AdapterTurnStatus::Interrupted),
@@ -2360,8 +2728,8 @@ mod tests {
             _session_id: &str,
             turn_id: &str,
             _timeout: Duration,
-        ) -> Result<pharos_codex_adapter::TurnOutcome, AdapterError> {
-            Ok(pharos_codex_adapter::TurnOutcome {
+        ) -> Result<pharos_agent_session::TurnOutcome, AdapterError> {
+            Ok(pharos_agent_session::TurnOutcome {
                 turn_id: turn_id.to_owned(),
                 status: AdapterTurnStatus::Completed,
                 raw_status: "completed".into(),
@@ -2374,7 +2742,7 @@ mod tests {
         fn read_turns(
             &mut self,
             _session_id: &str,
-        ) -> Result<Vec<pharos_codex_adapter::TurnOutcome>, AdapterError> {
+        ) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> {
             Ok(Vec::new())
         }
 
@@ -2441,5 +2809,400 @@ mod tests {
             .unwrap()
             .expect("metadata persisted");
         assert_eq!(stored.native_id.as_deref(), Some("vendor-clear-2"));
+    }
+
+    #[test]
+    fn dead_child_pre_send_broken_pipe_auto_revives_and_resumes_native_id() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct DeadChildFakeAdapter {
+            fail_first_send: Arc<AtomicBool>,
+            resumed: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+
+        impl SessionAdapter for DeadChildFakeAdapter {
+            fn kind(&self) -> pharos_protocol::AdapterKind {
+                pharos_protocol::AdapterKind::Codex
+            }
+
+            fn manifest(&self) -> pharos_api::AdapterManifest {
+                pharos_api::AdapterManifest {
+                    id: "pharos.fake.dead_child".into(),
+                    kind: pharos_protocol::AdapterKind::Codex,
+                    capabilities: vec!["session.resume".into()],
+                }
+            }
+
+            fn supports_resume(&self) -> bool {
+                true
+            }
+
+            fn start_session(
+                &mut self,
+                _request: StartSessionRequest,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                Ok(pharos_agent_session::StartedSession {
+                    session_id: "sess-dead-1".into(),
+                    vendor_thread_id: "native-dead-child-1".into(),
+                })
+            }
+
+            fn resume_session(
+                &mut self,
+                _request: StartSessionRequest,
+                vendor_session_id: &str,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                self.resumed
+                    .lock()
+                    .unwrap()
+                    .push(vendor_session_id.to_owned());
+                Ok(pharos_agent_session::StartedSession {
+                    session_id: "resumed-adapter-sid".into(),
+                    vendor_thread_id: vendor_session_id.to_owned(),
+                })
+            }
+
+            fn send_prompt(
+                &mut self,
+                session_id: &str,
+                _text: &str,
+                _mode: PromptMode,
+            ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+                if self.fail_first_send.swap(false, Ordering::SeqCst) {
+                    return Err(AdapterError::new("Broken pipe (os error 32)").with_pre_send(true));
+                }
+                Ok(pharos_agent_session::StartedTurn {
+                    session_id: session_id.to_owned(),
+                    turn_id: "turn-after-revive".into(),
+                })
+            }
+
+            fn interrupt(
+                &mut self,
+                session_id: &str,
+            ) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> {
+                Ok(pharos_agent_session::InterruptOutcome {
+                    session_id: session_id.to_owned(),
+                    turn_id: None,
+                    turn_status: Some(AdapterTurnStatus::Interrupted),
+                })
+            }
+
+            fn wait_turn(
+                &mut self,
+                _session_id: &str,
+                turn_id: &str,
+                _timeout: Duration,
+            ) -> Result<pharos_agent_session::TurnOutcome, AdapterError> {
+                Ok(pharos_agent_session::TurnOutcome {
+                    turn_id: turn_id.to_owned(),
+                    status: AdapterTurnStatus::Completed,
+                    raw_status: "completed".into(),
+                    assistant_text: "revived after sigkill".into(),
+                    vendor_error: None,
+                    parts: Vec::new(),
+                })
+            }
+
+            fn read_turns(
+                &mut self,
+                _session_id: &str,
+            ) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> {
+                Ok(Vec::new())
+            }
+
+            fn close(&mut self) {}
+        }
+
+        let dir = tempdir().unwrap();
+        let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_under_data_dir(dir.path()).unwrap());
+        let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fail_first_send = Arc::new(AtomicBool::new(true));
+        let sink = Arc::new(RecordingEventSink::new());
+        let service = AdapterSessionService::new(
+            Box::new(DeadChildFakeAdapter {
+                fail_first_send,
+                resumed: resumed.clone(),
+            }),
+            goals,
+            sink,
+            "local",
+            "codex",
+        )
+        .with_lifecycle_store(lifecycle);
+
+        let started = service
+            .start_session(dir.path().to_str().unwrap(), None)
+            .unwrap();
+        let turn = service
+            .send_message(
+                &started.session_id,
+                SendSessionMessageRequest {
+                    text: "ping after child sigkill".into(),
+                    request_id: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(turn.status, TurnStatus::Completed);
+        assert_eq!(
+            turn.assistant_text,
+            vec!["revived after sigkill".to_string()]
+        );
+        assert_eq!(resumed.lock().unwrap().as_slice(), &["native-dead-child-1"]);
+    }
+
+    #[test]
+    fn post_send_unexpected_eof_does_not_auto_retry() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        struct PostSendDropAdapter {
+            send_calls: Arc<AtomicU32>,
+            resumed: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        impl SessionAdapter for PostSendDropAdapter {
+            fn kind(&self) -> pharos_protocol::AdapterKind {
+                pharos_protocol::AdapterKind::Codex
+            }
+            fn manifest(&self) -> pharos_api::AdapterManifest {
+                pharos_api::AdapterManifest {
+                    id: "pharos.fake.post_drop".into(),
+                    kind: pharos_protocol::AdapterKind::Codex,
+                    capabilities: vec!["session.resume".into()],
+                }
+            }
+            fn supports_resume(&self) -> bool {
+                true
+            }
+            fn start_session(
+                &mut self,
+                _request: StartSessionRequest,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                Ok(pharos_agent_session::StartedSession {
+                    session_id: "sess-post-drop-1".into(),
+                    vendor_thread_id: "native-post-drop-1".into(),
+                })
+            }
+            fn resume_session(
+                &mut self,
+                _request: StartSessionRequest,
+                vendor_session_id: &str,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                self.resumed
+                    .lock()
+                    .unwrap()
+                    .push(vendor_session_id.to_owned());
+                Ok(pharos_agent_session::StartedSession {
+                    session_id: "resumed-post-drop".into(),
+                    vendor_thread_id: vendor_session_id.to_owned(),
+                })
+            }
+            fn send_prompt(
+                &mut self,
+                _session_id: &str,
+                _text: &str,
+                _mode: PromptMode,
+            ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+                self.send_calls.fetch_add(1, Ordering::SeqCst);
+                // Post-send drop has pre_send == false even though text says unexpected EOF.
+                Err(AdapterError::new("unexpected EOF while reading response"))
+            }
+            fn interrupt(
+                &mut self,
+                session_id: &str,
+            ) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> {
+                Ok(pharos_agent_session::InterruptOutcome {
+                    session_id: session_id.to_owned(),
+                    turn_id: None,
+                    turn_status: Some(AdapterTurnStatus::Interrupted),
+                })
+            }
+            fn wait_turn(
+                &mut self,
+                _session_id: &str,
+                turn_id: &str,
+                _timeout: Duration,
+            ) -> Result<pharos_agent_session::TurnOutcome, AdapterError> {
+                Ok(pharos_agent_session::TurnOutcome {
+                    turn_id: turn_id.to_owned(),
+                    status: AdapterTurnStatus::Completed,
+                    raw_status: "completed".into(),
+                    assistant_text: String::new(),
+                    vendor_error: None,
+                    parts: Vec::new(),
+                })
+            }
+            fn read_turns(
+                &mut self,
+                _session_id: &str,
+            ) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> {
+                Ok(Vec::new())
+            }
+            fn close(&mut self) {}
+        }
+
+        let dir = tempdir().unwrap();
+        let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_under_data_dir(dir.path()).unwrap());
+        let send_calls = Arc::new(AtomicU32::new(0));
+        let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let service = AdapterSessionService::new(
+            Box::new(PostSendDropAdapter {
+                send_calls: send_calls.clone(),
+                resumed: resumed.clone(),
+            }),
+            goals,
+            Arc::new(RecordingEventSink::new()),
+            "local",
+            "codex",
+        )
+        .with_lifecycle_store(lifecycle);
+
+        let started = service
+            .start_session(dir.path().to_str().unwrap(), None)
+            .unwrap();
+        let err = service
+            .send_message(
+                &started.session_id,
+                SendSessionMessageRequest {
+                    text: "do not duplicate".into(),
+                    request_id: None,
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("unexpected EOF"));
+        assert_eq!(send_calls.load(Ordering::SeqCst), 1);
+        assert!(resumed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn auto_multi_provider_persists_actual_provider_and_revives_across_restart() {
+        struct AutoFakeAdapter(FakeAdapter);
+        impl SessionAdapter for AutoFakeAdapter {
+            fn kind(&self) -> pharos_protocol::AdapterKind {
+                pharos_protocol::AdapterKind::Codex
+            }
+            fn manifest(&self) -> pharos_api::AdapterManifest {
+                self.0.manifest()
+            }
+            fn supports_resume(&self) -> bool {
+                true
+            }
+            fn start_session(
+                &mut self,
+                request: StartSessionRequest,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                self.0.start_session(request)
+            }
+            fn start_session_for_provider(
+                &mut self,
+                provider: pharos_protocol::AdapterKind,
+                _request: StartSessionRequest,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                Ok(pharos_agent_session::StartedSession {
+                    session_id: format!("fake-{}-sess", provider.as_str()),
+                    vendor_thread_id: format!("native-{}-1", provider.as_str()),
+                })
+            }
+            fn resume_session(
+                &mut self,
+                _request: StartSessionRequest,
+                vendor_session_id: &str,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                Ok(pharos_agent_session::StartedSession {
+                    session_id: format!("resumed-{vendor_session_id}"),
+                    vendor_thread_id: vendor_session_id.to_owned(),
+                })
+            }
+            fn send_prompt(
+                &mut self,
+                session_id: &str,
+                text: &str,
+                mode: PromptMode,
+            ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+                self.0.send_prompt(session_id, text, mode)
+            }
+            fn interrupt(
+                &mut self,
+                session_id: &str,
+            ) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> {
+                self.0.interrupt(session_id)
+            }
+            fn wait_turn(
+                &mut self,
+                session_id: &str,
+                turn_id: &str,
+                timeout: Duration,
+            ) -> Result<pharos_agent_session::TurnOutcome, AdapterError> {
+                self.0.wait_turn(session_id, turn_id, timeout)
+            }
+            fn read_turns(
+                &mut self,
+                session_id: &str,
+            ) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> {
+                self.0.read_turns(session_id)
+            }
+            fn close(&mut self) {
+                self.0.close();
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let goals1 = pharos_goals::open_goals_db(dir.path()).unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_under_data_dir(dir.path()).unwrap());
+        let service1 = AdapterSessionService::new(
+            Box::new(AutoFakeAdapter(FakeAdapter::new("fake-auto-1"))),
+            goals1,
+            Arc::new(RecordingEventSink::new()),
+            "local",
+            "auto",
+        )
+        .with_lifecycle_store(lifecycle.clone());
+
+        let s_codex = service1
+            .start_session_with_provider(
+                dir.path().to_str().unwrap(),
+                None,
+                Some(pharos_protocol::AdapterKind::Codex),
+            )
+            .unwrap();
+        let s_cursor = service1
+            .start_session_with_provider(
+                dir.path().to_str().unwrap(),
+                None,
+                Some(pharos_protocol::AdapterKind::Cursor),
+            )
+            .unwrap();
+        assert_eq!(s_codex.agent_type, "codex");
+        assert_eq!(s_cursor.agent_type, "cursor");
+
+        let p_codex = lifecycle
+            .get_session_metadata(&s_codex.session_id)
+            .unwrap()
+            .unwrap();
+        let p_cursor = lifecycle
+            .get_session_metadata(&s_cursor.session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p_codex.agent_type, "codex");
+        assert_eq!(p_cursor.agent_type, "cursor");
+
+        // Fresh service after restart with default agent_type = "auto" can revive both.
+        let goals2 = pharos_goals::open_goals_db(dir.path()).unwrap();
+        let service2 = AdapterSessionService::new(
+            Box::new(AutoFakeAdapter(FakeAdapter::new("fake-auto-2"))),
+            goals2,
+            Arc::new(RecordingEventSink::new()),
+            "local",
+            "auto",
+        )
+        .with_lifecycle_store(lifecycle);
+        let r_codex = service2
+            .revive_existing_session(&s_codex.session_id, None)
+            .unwrap();
+        let r_cursor = service2
+            .revive_existing_session(&s_cursor.session_id, None)
+            .unwrap();
+        assert_eq!(r_codex.agent_type, "codex");
+        assert_eq!(r_cursor.agent_type, "cursor");
     }
 }

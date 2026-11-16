@@ -11,10 +11,10 @@
 //! `user/message` with `source.kind == "user"` does (verified against dsh's own
 //! `turnOutline.prompt` projection in the real captures).
 
+use pharos_agent_session::{TurnOutcome, TurnStatus};
 use pharos_api::{
     NativeQuestionRequest, SessionGoal, SessionTodo, TodoStatus, ToolCallStatus, TurnPart,
 };
-use pharos_codex_adapter::{TurnOutcome, TurnStatus};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,7 +230,7 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
 ///
 /// Returns `Some` with the honest partial parts while a `turn/start` has no
 /// matching `turn/end` (dsh overrides
-/// [`pharos_codex_adapter::SessionAdapter::peek_turn`] with this), and `None`
+/// [`pharos_agent_session::SessionAdapter::peek_turn`] with this), and `None`
 /// when every journaled turn is terminal.
 pub fn peek_open_turn(records: &[Value]) -> Option<TurnOutcome> {
     parse_turns(records)

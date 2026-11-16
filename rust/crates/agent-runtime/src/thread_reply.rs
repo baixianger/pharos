@@ -106,6 +106,8 @@ impl ThreadReplyStore {
             as_member,
             text,
             message_id,
+            target_member_ids: Vec::new(),
+            idempotency_key: None,
         };
         let response =
             post_correlated_reply(self.store()?, &room, request, Some(JOINED_MEMBER_KIND))
@@ -192,6 +194,7 @@ mod tests {
                             text: (*text).into(),
                             target_member_ids: vec![member.into()],
                             reply_to_message_id: None,
+                            idempotency_key: None,
                         },
                     )
                     .unwrap()
@@ -487,6 +490,7 @@ mod tests {
                         text: "undirected".into(),
                         target_member_ids: vec![],
                         reply_to_message_id: None,
+                        idempotency_key: None,
                     },
                 )
                 .unwrap();

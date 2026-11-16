@@ -15,6 +15,7 @@ path = "src/main.rs"
 pharos-http = { workspace = true }
 pharos-api = { workspace = true }
 pharos-store-schema = { workspace = true }
+pharos-thread = { workspace = true }
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tower-http = { workspace = true, features = ["fs", "trace"] }

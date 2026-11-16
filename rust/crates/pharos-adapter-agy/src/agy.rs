@@ -29,6 +29,7 @@ struct ActiveTurn {
 /// Agy ACP (`agy acp --stdio`) session + delivery adapter (S5c).
 pub struct AgySessionAdapter {
     transport: AcpTransport,
+    spawn_options: AcpSpawnOptions,
     /// Pharos session id → vendor ACP sessionId
     sessions: HashMap<String, String>,
     /// session id → active turn
@@ -48,7 +49,7 @@ pub struct AgySessionAdapter {
 impl AgySessionAdapter {
     pub fn connect() -> Result<Self, AdapterError> {
         let executable = resolve_agy_executable().map_err(AdapterError::new)?;
-        Self::connect_executable(&executable, None, true)
+        Self::connect_executable(&executable, None, false)
     }
 
     pub fn connect_executable(
@@ -56,15 +57,17 @@ impl AgySessionAdapter {
         isolated_gemini_dir: Option<&Path>,
         dangerously_skip_permissions: bool,
     ) -> Result<Self, AdapterError> {
-        let transport = AcpTransport::spawn(AcpSpawnOptions {
+        let spawn_options = AcpSpawnOptions {
             executable: executable.to_path_buf(),
             workspace_hint: None,
             isolated_gemini_dir: isolated_gemini_dir.map(Path::to_path_buf),
             app_data_dir_name: "antigravity-cli".into(),
             dangerously_skip_permissions,
-        })?;
+        };
+        let transport = AcpTransport::spawn(spawn_options.clone())?;
         Ok(Self {
             transport,
+            spawn_options,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             turn_history: HashMap::new(),
@@ -78,7 +81,7 @@ impl AgySessionAdapter {
     /// Isolated gemini-dir under msg-test (auth seeded; never logs secrets).
     pub fn connect_isolated(gemini_dir: &Path) -> Result<Self, AdapterError> {
         let executable = resolve_agy_executable().map_err(AdapterError::new)?;
-        Self::connect_executable(&executable, Some(gemini_dir), true)
+        Self::connect_executable(&executable, Some(gemini_dir), false)
     }
 
     fn vendor_session(&self, session_id: &str) -> Result<String, AdapterError> {
@@ -145,18 +148,18 @@ impl AgySessionAdapter {
         cwd: &str,
         model: Option<&str>,
         result: &Value,
-    ) -> StartedSession {
+    ) -> Result<StartedSession, AdapterError> {
         // Hot-swap model via ACP config option. Shape is configId/value
         // (agy 1.5.5); the older `config: {model}` object is rejected.
         if let Some(model) = model.filter(|m| !m.is_empty() && *m != "default") {
-            let _ = self.transport.request(
+            self.transport.request(
                 "session/set_config_option",
                 json!({
                     "sessionId": vendor_session_id,
                     "configId": "model",
                     "value": model,
                 }),
-            );
+            )?;
         }
 
         let session_id = vendor_session_id.clone();
@@ -174,10 +177,10 @@ impl AgySessionAdapter {
         }
         self.surface_ingest.append(&mut items);
         self.surface_mappers.insert(session_id.clone(), mapper);
-        StartedSession {
+        Ok(StartedSession {
             session_id,
             vendor_thread_id: vendor_session_id,
-        }
+        })
     }
 
     pub fn wait_until_idle(
@@ -205,6 +208,7 @@ impl AgySessionAdapter {
                             raw_status: terminal.stop_reason,
                             assistant_text: terminal.assistant_text,
                             vendor_error: terminal.error,
+                            parts: Vec::new(),
                         };
                         self.active_turns.remove(session_id);
                         self.push_history(session_id, outcome);
@@ -225,6 +229,9 @@ impl AgySessionAdapter {
 }
 
 impl SessionAdapter for AgySessionAdapter {
+    fn is_disconnected(&mut self, _session_id: &str) -> bool {
+        self.transport.is_disconnected()
+    }
     fn kind(&self) -> AdapterKind {
         AdapterKind::Agy
     }
@@ -270,12 +277,7 @@ impl SessionAdapter for AgySessionAdapter {
             .ok_or_else(|| AdapterError::new("session/new missing sessionId"))?
             .to_owned();
 
-        Ok(self.finish_session_registration(
-            vendor_session_id,
-            &cwd,
-            request.model.as_deref(),
-            &result,
-        ))
+        self.finish_session_registration(vendor_session_id, &cwd, request.model.as_deref(), &result)
     }
 
     fn supports_resume(&self) -> bool {
@@ -302,7 +304,20 @@ impl SessionAdapter for AgySessionAdapter {
             "cwd": cwd.clone(),
             "mcpServers": [],
         });
-        let result = match self.transport.request("session/load", params.clone()) {
+        let mut load_res = self.transport.request("session/load", params.clone());
+        if let Err(ref err) = load_res {
+            let lower = err.message.to_ascii_lowercase();
+            if lower.contains("broken pipe")
+                || lower.contains("eof")
+                || lower.contains("reader exited")
+                || lower.contains("closed")
+                || lower.contains("not running")
+            {
+                self.transport = AcpTransport::spawn(self.spawn_options.clone())?;
+                load_res = self.transport.request("session/load", params.clone());
+            }
+        }
+        let result = match load_res {
             Ok(value) => value,
             Err(load_err) => {
                 let lower = load_err.message.to_ascii_lowercase();
@@ -325,7 +340,10 @@ impl SessionAdapter for AgySessionAdapter {
             .map(ToOwned::to_owned)
             .unwrap_or(vendor_id);
 
-        Ok(self.finish_session_registration(resolved_id, &cwd, request.model.as_deref(), &result))
+        self.active_turns.remove(vendor_session_id);
+        self.active_turns.remove(&resolved_id);
+
+        self.finish_session_registration(resolved_id, &cwd, request.model.as_deref(), &result)
     }
 
     fn send_prompt(
@@ -340,8 +358,11 @@ impl SessionAdapter for AgySessionAdapter {
                 self.wait_until_idle(session_id, Duration::from_secs(45))?;
             }
             PromptMode::Steer => {
-                // ACP allows mid-turn append via another session/prompt; if no
-                // active turn, behave like Queue.
+                if self.active_turns.contains_key(session_id) {
+                    return Err(AdapterError::new("AGY ACP in-turn steer is not verified")
+                        .with_code("unsupportedOperation")
+                        .with_pre_send(true));
+                }
             }
         }
         let (request_id, turn_id) = self.transport.start_prompt(&vendor, prompt)?;
@@ -425,6 +446,7 @@ impl SessionAdapter for AgySessionAdapter {
             raw_status: terminal.stop_reason,
             assistant_text: terminal.assistant_text,
             vendor_error: terminal.error,
+            parts: Vec::new(),
         };
         self.active_turns.remove(session_id);
         self.push_history(session_id, outcome.clone());
@@ -743,6 +765,31 @@ for line in sys.stdin:
         assert_eq!(
             outcome.assistant_text,
             "loaded:conv-agy-native-42:continue work"
+        );
+
+        // A new ACP process reuses numeric JSON-RPC ids. It must never reuse
+        // a public turn id and return the old cached outcome for a new prompt.
+        adapter.transport.close();
+        adapter
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: work.display().to_string(),
+                    model: None,
+                    mode: None,
+                },
+                "conv-agy-native-42",
+            )
+            .unwrap();
+        let next = adapter
+            .send_prompt(&resumed.session_id, "new work", PromptMode::Queue)
+            .unwrap();
+        assert_ne!(next.turn_id, turn.turn_id);
+        let next_outcome = adapter
+            .wait_turn(&resumed.session_id, &next.turn_id, Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(
+            next_outcome.assistant_text,
+            "loaded:conv-agy-native-42:new work"
         );
 
         adapter.close();

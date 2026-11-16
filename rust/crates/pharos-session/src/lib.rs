@@ -1,6 +1,6 @@
 //! Session service for RFC-007 stream S2.
 //!
-//! Consumes vendor drivers as [`pharos_codex_adapter::SessionAdapter`] (`dyn`).
+//! Consumes vendor drivers as [`pharos_agent_session::SessionAdapter`] (`dyn`).
 //! Emits [`pharos_api::ClientEvent`] shapes for S4 WS bridging.
 //!
 //! Cross-host (mesh) support:

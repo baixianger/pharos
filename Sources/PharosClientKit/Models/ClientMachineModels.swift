@@ -253,6 +253,7 @@ public struct ClientSessionQueueItem: Sendable, Codable, Equatable, Identifiable
     public let position: Int
     public let createdAtMs: Int64
     public let updatedAtMs: Int64
+    public let state: String?
 
     public init(
         itemId: String,
@@ -260,7 +261,8 @@ public struct ClientSessionQueueItem: Sendable, Codable, Equatable, Identifiable
         text: String,
         position: Int,
         createdAtMs: Int64 = 0,
-        updatedAtMs: Int64 = 0
+        updatedAtMs: Int64 = 0,
+        state: String? = nil
     ) {
         self.itemId = itemId
         self.sessionId = sessionId
@@ -268,6 +270,7 @@ public struct ClientSessionQueueItem: Sendable, Codable, Equatable, Identifiable
         self.position = position
         self.createdAtMs = createdAtMs
         self.updatedAtMs = updatedAtMs
+        self.state = state
     }
 }
 

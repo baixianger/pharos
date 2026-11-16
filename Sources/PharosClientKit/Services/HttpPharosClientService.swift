@@ -262,6 +262,25 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         return wire.items.map { $0.asClient() }
     }
 
+    public func drainSessionQueue(sessionId: String) async throws -> [ClientSessionQueueItem] {
+        let sid = Self.encodePathComponent(sessionId)
+        let wire: APISessionQueueListResponse = try await postJSON(
+            path: "api/v1/sessions/\(sid)/queue/drain",
+            body: [String: String]()
+        )
+        return wire.items.map { $0.asClient() }
+    }
+
+    public func reconcileSessionQueueItem(sessionId: String, itemId: String, resolution: String) async throws -> [ClientSessionQueueItem] {
+        let sid = Self.encodePathComponent(sessionId)
+        let iid = Self.encodePathComponent(itemId)
+        let wire: APISessionQueueListResponse = try await postJSON(
+            path: "api/v1/sessions/\(sid)/queue/\(iid)/reconcile",
+            body: ["resolution": resolution]
+        )
+        return wire.items.map { $0.asClient() }
+    }
+
     public func recordSessionProviderHook(
         sessionId: String,
         provider: String? = nil,
@@ -576,9 +595,12 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         broadcast(.approvalResolved(approvalId: approvalId, decision: decision))
     }
 
-    public func sendThreadMessage(threadId: String, text: String) async throws -> ClientThreadMessage {
+    public func sendThreadMessage(threadId: String, text: String, idempotencyKey: String? = nil) async throws -> ClientThreadMessage {
         let encoded = Self.encodePathComponent(threadId)
-        let body: [String: String] = ["text": text]
+        var body: [String: String] = ["text": text]
+        if let key = idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            body["idempotencyKey"] = key
+        }
         let wire: APIThreadMessage = try await postJSON(
             path: "api/v1/threads/\(encoded)/messages",
             body: body

@@ -11,8 +11,9 @@ name = "pharos_adapter_cursor"
 path = "src/lib.rs"
 
 [dependencies]
+agent-client-protocol-schema.workspace = true
 # Traits live in S5a until Phase 0.x contract bump (see handoff).
-pharos-codex-adapter = { path = "../adapter-codex" }
+pharos-agent-session.workspace = true
 pharos-api.workspace = true
 pharos-protocol.workspace = true
 serde_json.workspace = true

@@ -5,7 +5,7 @@
 //! workspace.json. Auth is seeded by copying `~/.dsh/.credentials.yaml` only;
 //! tokens stay in memory and are never logged.
 
-use pharos_codex_adapter::AdapterError;
+use pharos_agent_session::AdapterError;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

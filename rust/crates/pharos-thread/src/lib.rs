@@ -4,11 +4,16 @@
 //! SQLite store on `pharos-store-schema` PHASE0 tables. Does not own HTTP or
 //! iroh — those are S4 / S3.
 
+mod delivery;
 mod error;
 mod reply;
 mod service;
 mod store;
 
+pub use delivery::{
+    AutoChainRecord, DEFAULT_MAX_AUTO_HOPS, SendWithDeliveriesResult, ThreadGitHubRepoRecord,
+    ThreadMemberBindingRecord, ThreadSuperAgentConfig, WakeDeliveryRecord, WakeDeliveryState,
+};
 pub use error::ThreadError;
 pub use reply::{REPLY_ONCE_SCOPE_LOCAL, reply_once_id};
 pub use service::{SenderIdentity, ThreadService};

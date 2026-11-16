@@ -34,7 +34,7 @@ pub use surface_ingest::{
 pub use transport::DshHttpTransport;
 
 // Re-export the shared adapter surface S2 will consume (current location).
-pub use pharos_codex_adapter::{
+pub use pharos_agent_session::{
     AdapterError, DeliveryDispatchResult, DeliveryJob, DeliveryWorker, InterruptOutcome,
     PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn, TurnOutcome,
     TurnStatus, format_delivery_prompt,

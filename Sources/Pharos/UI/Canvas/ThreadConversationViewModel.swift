@@ -229,8 +229,13 @@ public final class ThreadConversationViewModel {
         messages.append(optimisticMsg)
         isSending = true
 
+        let idempotencyKey = UUID().uuidString
         do {
-            let confirmedMsg = try await clientService.sendThreadMessage(threadId: threadId, text: text)
+            let confirmedMsg = try await clientService.sendThreadMessage(
+                threadId: threadId,
+                text: text,
+                idempotencyKey: idempotencyKey
+            )
             // Preserve client human sender identity invariant
             let finalMsg = ClientThreadMessage(
                 id: confirmedMsg.id,

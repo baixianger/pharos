@@ -47,3 +47,6 @@ webui-build/.vite/
 webui-build/dist/
 npm-debug.log*
 .npm/
+
+# Local engineering evidence and temporary probes
+/internal/

@@ -7,25 +7,27 @@
 //!   `--fake` flag; every type is named `Fake*` so they cannot be mistaken for
 //!   production backends.
 
-mod adapter_shims;
 mod approval;
 mod attachments;
 mod bindings;
 mod claude_adapter;
 mod event_bus;
 pub mod fake;
+pub mod github;
 mod member_settings;
+pub mod multi_provider;
 pub mod opencode_adapter;
 mod persist;
 mod question;
 mod real;
 mod real_session;
-mod real_thread;
+pub(crate) mod real_thread;
 pub mod remote_session;
 mod session;
+pub(crate) mod session_queue_worker;
 mod thread;
+pub mod thread_delivery;
 
-pub use adapter_shims::AgyAdapterShim;
 pub use approval::{
     AnsweredQuestionView, ApprovalService, ExtendedResolveApprovalResponse, FileApprovalService,
     InMemoryApprovalService, PendingApprovalListResponse, PendingApprovalView,

@@ -224,6 +224,26 @@ pub fn validate_question_response(
             }
             continue;
         }
+        if let Some(schema) = &question.value_schema {
+            if let Some(value) = question_answer_value(question, answer)? {
+                let validator = jsonschema::options()
+                    .should_validate_formats(true)
+                    .build(schema)
+                    .map_err(|_| {
+                        QuestionStoreError::Invalid(format!(
+                            "invalid schema for question {:?}",
+                            question.id
+                        ))
+                    })?;
+                validator.validate(&value).map_err(|error| {
+                    QuestionStoreError::Invalid(format!(
+                        "invalid answer for question {:?}: {error}",
+                        question.id
+                    ))
+                })?;
+            }
+            continue;
+        }
         for value in &answer.selected {
             if !question
                 .options
@@ -249,7 +269,12 @@ pub fn validate_question_response(
                 .iter()
                 .find(|answer| answer.question_id == question.id);
             let answered = answer.is_some_and(|answer| {
-                !answer.selected.is_empty() || answer.text.as_ref().is_some_and(|t| !t.is_empty())
+                if question.value_schema.is_some() {
+                    !answer.selected.is_empty() || answer.text.is_some() || question.multi_select
+                } else {
+                    !answer.selected.is_empty()
+                        || answer.text.as_ref().is_some_and(|t| !t.is_empty())
+                }
             });
             if !answered {
                 return Err(QuestionStoreError::Invalid(format!(
@@ -260,6 +285,57 @@ pub fn validate_question_response(
         }
     }
     Ok(())
+}
+
+/// Convert the UI's textual choices to the primitive types required by ACP.
+pub fn question_answer_value(
+    question: &Question,
+    answer: &QuestionnaireAnswer,
+) -> Result<Option<serde_json::Value>, QuestionStoreError> {
+    let invalid =
+        || QuestionStoreError::Invalid(format!("invalid answer for question {:?}", question.id));
+    if !question.multi_select
+        && (answer.selected.len() > 1
+            || (!answer.selected.is_empty() && answer.text.as_ref().is_some_and(|v| !v.is_empty())))
+    {
+        return Err(invalid());
+    }
+    if !question.allow_free_text && answer.text.as_ref().is_some_and(|v| !v.is_empty()) {
+        return Err(invalid());
+    }
+    let mut values = Vec::new();
+    for selected in &answer.selected {
+        let option = question
+            .options
+            .iter()
+            .find(|option| option.id == *selected || option.label == *selected)
+            .ok_or_else(invalid)?;
+        values.push(option.id.clone());
+    }
+    if let Some(text) = answer.text.as_ref() {
+        values.push(text.clone());
+    }
+    let schema = question.value_schema.as_ref();
+    if question.multi_select {
+        return Ok(Some(serde_json::json!(values)));
+    }
+    let Some(text) = values.first() else {
+        return Ok(None);
+    };
+    let result = match schema
+        .and_then(|s| s.get("type"))
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("boolean") => serde_json::Value::Bool(text.parse::<bool>().map_err(|_| invalid())?),
+        Some("integer") => serde_json::json!(text.parse::<i64>().map_err(|_| invalid())?),
+        Some("number") => {
+            let value = text.parse::<f64>().map_err(|_| invalid())?;
+            serde_json::Value::Number(serde_json::Number::from_f64(value).ok_or_else(invalid)?)
+        }
+        Some("string") | None => serde_json::Value::String(text.clone()),
+        _ => return Err(invalid()),
+    };
+    Ok(Some(result))
 }
 
 /// Pure in-memory question state machine (shared by the file store and the

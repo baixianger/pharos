@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 /// `CodexStdioTransport`. Prefer this for product-path tests so the shared
 /// daemon worker cannot steal deliveries.
 pub struct StdioAppServer {
+    executable: PathBuf,
+    extra_env: Option<Vec<(String, String)>>,
+    stderr_log: Option<PathBuf>,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -96,6 +99,9 @@ impl StdioAppServer {
                 .ok_or_else(|| AdapterError::new("app-server stdout unavailable"))?,
         );
         let mut server = Self {
+            executable: executable.to_path_buf(),
+            extra_env: extra_env.map(<[_]>::to_vec),
+            stderr_log: stderr_log.map(Path::to_path_buf),
             child,
             stdin,
             stdout,
@@ -116,6 +122,16 @@ impl StdioAppServer {
         Ok(server)
     }
 
+    /// Reconnect with the original home and runtime configuration so native
+    /// session files remain visible to the replacement process.
+    pub fn reconnect(&self) -> Result<Self, AdapterError> {
+        Self::connect_with_env_stderr(
+            &self.executable,
+            self.extra_env.as_deref(),
+            self.stderr_log.as_deref(),
+        )
+    }
+
     pub fn connect_isolated(executable: &Path, codex_home: &Path) -> Result<Self, AdapterError> {
         std::fs::create_dir_all(codex_home)
             .map_err(|error| AdapterError::new(format!("create CODEX_HOME: {error}")))?;
@@ -129,14 +145,38 @@ impl StdioAppServer {
         )
     }
 
+    fn write_frame(writer: &mut impl Write, mut frame: Vec<u8>) -> Result<(), AdapterError> {
+        frame.push(b'\n');
+        let first_written = loop {
+            match writer.write(&frame) {
+                Ok(0) => {
+                    return Err(AdapterError::new("stdin write zero bytes before frame")
+                        .with_pre_send(true));
+                }
+                Ok(n) => break n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    // Only a BrokenPipe on the very first write (0 bytes written) proves
+                    // the frame never entered the provider pipe.
+                    return Err(AdapterError::new(error.to_string())
+                        .with_pre_send(error.kind() == std::io::ErrorKind::BrokenPipe));
+                }
+            }
+        };
+        if first_written < frame.len() {
+            writer
+                .write_all(&frame[first_written..])
+                .map_err(|error| AdapterError::new(error.to_string()).with_pre_send(false))?;
+        }
+        writer
+            .flush()
+            .map_err(|error| AdapterError::new(error.to_string()).with_pre_send(false))
+    }
+
     fn notify(&mut self, method: &str, params: Value) -> Result<(), AdapterError> {
         let payload = serde_json::to_vec(&json!({"method": method, "params": params}))
             .map_err(|error| AdapterError::new(error.to_string()))?;
-        self.stdin
-            .write_all(&payload)
-            .and_then(|_| self.stdin.write_all(b"\n"))
-            .and_then(|_| self.stdin.flush())
-            .map_err(|error| AdapterError::new(error.to_string()))
+        Self::write_frame(&mut self.stdin, payload)
     }
 
     fn write_request(
@@ -147,11 +187,7 @@ impl StdioAppServer {
     ) -> Result<(), AdapterError> {
         let payload = serde_json::to_vec(&json!({"id": id, "method": method, "params": params}))
             .map_err(|error| AdapterError::new(error.to_string()))?;
-        self.stdin
-            .write_all(&payload)
-            .and_then(|_| self.stdin.write_all(b"\n"))
-            .and_then(|_| self.stdin.flush())
-            .map_err(|error| AdapterError::new(error.to_string()))
+        Self::write_frame(&mut self.stdin, payload)
     }
 
     fn read_message(&mut self, timeout: Duration) -> Result<Value, AdapterError> {
@@ -335,4 +371,127 @@ fn seed_codex_home(codex_home: &Path) -> Result<(), AdapterError> {
     // Ensure sessions dir exists so rollouts are not empty-race as often.
     let _ = std::fs::create_dir_all(codex_home.join("sessions"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::SendFailureStage;
+
+    #[test]
+    fn write_frame_distinguishes_zero_byte_pre_send_from_partial_and_flush_broken_pipe() {
+        struct ScriptedWriter {
+            mode: &'static str,
+            calls: usize,
+        }
+        impl Write for ScriptedWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                match self.mode {
+                    "zero_broken_pipe" => Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "pipe closed before byte 0",
+                    )),
+                    "partial_then_broken_pipe" => {
+                        if self.calls == 1 {
+                            Ok(buf.len().clamp(1, 3))
+                        } else {
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::BrokenPipe,
+                                "pipe closed mid-frame",
+                            ))
+                        }
+                    }
+                    "full_then_flush_broken_pipe" => Ok(buf.len()),
+                    _ => Ok(buf.len()),
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.mode == "full_then_flush_broken_pipe" {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "pipe closed on flush",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        // 1. Zero bytes written before BrokenPipe -> PreSendNotDelivered.
+        let mut w1 = ScriptedWriter {
+            mode: "zero_broken_pipe",
+            calls: 0,
+        };
+        let e1 = StdioAppServer::write_frame(&mut w1, b"{\"id\":1}".to_vec()).unwrap_err();
+        assert_eq!(e1.stage, SendFailureStage::PreSendNotDelivered);
+        assert!(e1.is_pre_send());
+
+        // 2. Partial write then BrokenPipe -> UncertainInFlight (must NOT auto-retry!).
+        let mut w2 = ScriptedWriter {
+            mode: "partial_then_broken_pipe",
+            calls: 0,
+        };
+        let e2 = StdioAppServer::write_frame(&mut w2, b"{\"id\":1}".to_vec()).unwrap_err();
+        assert_eq!(e2.stage, SendFailureStage::UncertainInFlight);
+        assert!(!e2.is_pre_send());
+
+        // 3. Full frame written then flush BrokenPipe -> UncertainInFlight (must NOT auto-retry!).
+        let mut w3 = ScriptedWriter {
+            mode: "full_then_flush_broken_pipe",
+            calls: 0,
+        };
+        let e3 = StdioAppServer::write_frame(&mut w3, b"{\"id\":1}".to_vec()).unwrap_err();
+        assert_eq!(e3.stage, SendFailureStage::UncertainInFlight);
+        assert!(!e3.is_pre_send());
+    }
+
+    #[test]
+    fn controllable_subprocess_pre_send_vs_post_frame_disconnect() {
+        // Subprocess exits immediately before reading stdin -> first write hits BrokenPipe -> PreSendNotDelivered.
+        let mut dead = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exit 0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut dead_stdin = dead.stdin.take().unwrap();
+        let _ = dead.wait().unwrap();
+        let err = StdioAppServer::write_frame(&mut dead_stdin, b"{\"id\":1}".to_vec()).unwrap_err();
+        assert!(
+            err.is_pre_send(),
+            "exited child before write must be pre_send: {err:?}"
+        );
+
+        // Subprocess reads full line and exits before replying -> write_frame succeeds, read_message fails -> UncertainInFlight!
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("IFS= read -r line; exit 0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut server = StdioAppServer {
+            executable: PathBuf::from("/bin/sh"),
+            extra_env: None,
+            stderr_log: None,
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            notifications: VecDeque::new(),
+            native_questions: Vec::new(),
+            next_id: 1,
+        };
+        let post_err = server
+            .request(Value::Null, "turn/start", json!({}))
+            .unwrap_err();
+        assert!(
+            !post_err.is_pre_send(),
+            "post-frame disconnect must be uncertain, never pre_send: {post_err:?}"
+        );
+        assert_eq!(post_err.stage, SendFailureStage::UncertainInFlight);
+    }
 }

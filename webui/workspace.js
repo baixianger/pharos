@@ -458,15 +458,16 @@
         card.append(header);
 
         for (const win of Array.isArray(provider.windows) ? provider.windows : []) {
-          const pct = Math.max(0, Math.min(100, Number(win.usedPercent ?? 0)));
+          const pct = typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)
+            ? Math.max(0, Math.min(100, win.usedPercent)) : null;
           const level = pct >= 85 ? "danger" : pct >= 60 ? "warn" : "ok";
           const row = el("div", "gb-machine-quota-row");
           const label = el("span", "gb-machine-quota-label", win.group ? `${win.group} ${win.label}` : (win.label || "Usage"));
           const track = el("div", "gb-machine-quota-bar");
           const fill = el("div", "gb-machine-quota-fill is-" + level);
-          fill.style.width = `${pct}%`;
+          fill.style.width = `${pct ?? 0}%`;
           track.append(fill);
-          const pctText = el("span", "gb-machine-quota-pct", `${Math.round(pct)}%`);
+          const pctText = el("span", "gb-machine-quota-pct", pct === null ? "Unavailable" : `${Math.round(pct)}%`);
           const resetText = el("span", "gb-machine-quota-reset", compactResetCountdown(win.resetsAt));
           row.append(label, track, pctText, resetText);
           card.append(row);
@@ -659,6 +660,7 @@
 
   function renderDetails() {
     const content = $(".gb-detail-content");
+    detachChildren(content);
     content.replaceChildren();
     for (const tab of $$("[data-detail]")) tab.classList.toggle("active", tab.dataset.detail === detailTab);
     const blocks = state.turns.flatMap(turn => turn.steps.flatMap(step => step.blocks.map(block => block.kind)));
@@ -1002,27 +1004,28 @@
 
   function renderSessionQueue() {
     const id = state?.tab === "sessions" ? state.selection : null;
-    const items = id ? queuedFor(id).map(item => ({ id: item.id, text: item.text })) : [];
+    const items = id ? queuedFor(id).map(item => ({ id: item.id, text: item.text, state: item.state || "pending" })) : [];
     window.pharosAPI?.setQueue?.(items, { running: state?.activity === "working" });
   }
 
-  function dispatchSessionSend(id, text, files, steering) {
+  function dispatchSessionSend(id, text, files, steering, queueItemId = null) {
     const requestID = crypto.randomUUID();
-    pendingSubmissions.set(id, { requestID, text, files: files ?? [], revision: draftRevisions.get("sessions:" + id) ?? 0 });
+    pendingSubmissions.set(id, { requestID, text, files: files ?? [], queueItemId, revision: draftRevisions.get("sessions:" + id) ?? 0 });
     command("send", { id, tab: "sessions", text, steer: !!steering, requestID, files: files ?? [] });
   }
 
   function flushQueue(id) {
     if (!id || !state || state.tab !== "sessions") return;
     if (state.activity === "working" || state.approval || pendingSubmissions.has(id)) return;
+    const serverItems = Array.isArray(state.sessionQueue) ? state.sessionQueue : null;
+    if (serverItems && serverItems.length) {
+      command("drainSessionQueue", { id });
+      return;
+    }
     const items = queuedFor(id);
     if (!items.length) return;
-    const item = items.shift();
-    if (item?.id && Array.isArray(state.sessionQueue) && state.sessionQueue.some(q => (q.id || q.itemId) === item.id)) {
-      command("deleteSessionQueueItem", { id, itemId: item.id });
-    }
-    renderSessionQueue();
-    dispatchSessionSend(id, item.text, item.files ?? [], false);
+    const item = items[0];
+    dispatchSessionSend(id, item.text, item.files ?? [], false, item.id);
   }
 
   function onQueueAction(detail) {
@@ -1032,6 +1035,11 @@
     const index = items.findIndex(item => item.id === detail.id);
     if (index === -1) return;
     const serverBacked = Array.isArray(state.sessionQueue) && state.sessionQueue.some(q => (q.id || q.itemId) === detail.id);
+    if (serverBacked && items[index].state === "uncertain" && (detail.action === "retry" || detail.action === "discard")) {
+      command("reconcileSessionQueueItem", { id, itemId: detail.id, resolution: detail.action });
+      return;
+    }
+    if (serverBacked && items[index].state && items[index].state !== "pending") return;
     if (detail.action === "remove") {
       items.splice(index, 1);
       if (serverBacked) command("deleteSessionQueueItem", { id, itemId: detail.id });
@@ -1049,10 +1057,13 @@
       items[index] = { ...items[index], text };
       if (serverBacked) command("updateSessionQueueItem", { id, itemId: detail.id, text });
     } else if (detail.action === "steer") {
+      // A durable item cannot be sent and deleted in separate operations:
+      // the server queue worker could claim it between those requests.
+      if (serverBacked) return;
       if (state.activity !== "working") return;
-      const item = items.splice(index, 1)[0];
-      if (serverBacked) command("deleteSessionQueueItem", { id, itemId: detail.id });
-      dispatchSessionSend(id, item.text, item.files ?? [], true);
+      if (pendingSubmissions.has(id)) return;
+      const item = items[index];
+      dispatchSessionSend(id, item.text, item.files ?? [], true, item.id);
     }
     renderSessionQueue();
   }
@@ -1381,10 +1392,22 @@
     }
     state = next;
     for (const [id, result] of Object.entries(state.submissionResults ?? {})) {
+      const threadPending = pendingThreadIdempotency.get(id);
+      if (threadPending && threadPending.key === result.requestID && result.accepted) {
+        pendingThreadIdempotency.delete(id);
+      }
       const pending = pendingSubmissions.get(id);
       if (!pending || pending.requestID !== result.requestID) continue;
       pendingSubmissions.delete(id);
       if (result.accepted) {
+        if (pending.queueItemId) {
+          const items = queuedFor(id);
+          const index = items.findIndex(item => item.id === pending.queueItemId);
+          if (index !== -1) items.splice(index, 1);
+          if (Array.isArray(state.sessionQueue) && state.sessionQueue.some(item => (item.id || item.itemId) === pending.queueItemId)) {
+            command("deleteSessionQueueItem", { id, itemId: pending.queueItemId });
+          }
+        }
         if (pending.files) {
           const current = attachmentDrafts.get(id) ?? [];
           attachmentDrafts.set(id, current.filter(file => !pending.files.includes(file)));
@@ -1460,7 +1483,7 @@
     error.hidden = state.tab === "sessions" || !state.error;
     error.querySelector("span").textContent = state.error ?? "";
     if (state.tab === "threads" && (reset || changed("messages") || changed("threadKanbanCards") || changed("theme"))) renderThread(reset);
-    if (state.tab === "machines" && (reset || changed("projectSessions") || changed("projectInventoryLoaded") || changed("machineUsage") || changed("machineUsageRefreshing") || changed("machineInventoryStale") || changed("machineSessionFilter") || changed("machineResumeHint") || changed("selection"))) renderProject();
+    if (state.tab === "machines" && (reset || changed("projectSessions") || changed("projectInventoryLoaded") || changed("machineUsage") || changed("machineUsageRefreshing") || changed("machineInventoryStale") || changed("machineStaleProviders") || changed("machineSessionFilter") || changed("machineResumeHint") || changed("selection"))) renderProject();
     if (state.tab === "sessions") {
       const renderer = window.pharosAPI;
       if (changed("theme")) renderer.setTheme(state.theme === "dark");
@@ -1484,7 +1507,7 @@
         sessionQueues.set(state.selection, state.sessionQueue.map(item => {
           const id = item.id || item.itemId;
           const match = existing.find(entry => entry.id === id);
-          return { id, text: item.text, files: match?.files ?? [] };
+          return { id, text: item.text, state: item.state || "pending", files: match?.files ?? [] };
         }));
       }
       if (reset || changed("activity") || changed("approval") || changed("sessionQueue")) renderSessionQueue();
@@ -1771,6 +1794,14 @@
       composer.requestSubmit();
     }
   });
+  const pendingThreadIdempotency = new Map();
+  function threadIdempotencyKeyFor(threadId, text) {
+    const existing = pendingThreadIdempotency.get(threadId);
+    if (existing && existing.text === text) return existing.key;
+    const key = crypto.randomUUID();
+    pendingThreadIdempotency.set(threadId, { text, key });
+    return key;
+  }
   composer.addEventListener("submit", async event => {
     event.preventDefault();
     if (document.activeElement && document.activeElement.closest("#session-config-controls")) return;
@@ -1781,9 +1812,14 @@
     if (files.length && (steering || text.startsWith("/"))) { showAttachmentError("Attachments cannot be used with commands or steering."); return; }
     const preserve = tab === "sessions";
     const queueInstead = preserve && state.activity === "working" && !steering;
+    if (queueInstead && files.length) { showAttachmentError("Queued messages with attachments are not supported yet."); return; }
+    if (queueInstead && !Array.isArray(state.sessionQueue)) { showAttachmentError("The session queue is unavailable."); return; }
+    if (queueInstead && pendingSubmissions.has(id)) return;
     if (queueInstead && text.startsWith("/")) { showAttachmentError("Commands cannot be queued."); return; }
     if (!queueInstead && tab === "sessions" && pendingSubmissions.has(id)) return;
-    const requestID = preserve && !queueInstead ? crypto.randomUUID() : undefined;
+    const requestID = preserve && !queueInstead
+      ? crypto.randomUUID()
+      : (tab === "threads" ? threadIdempotencyKeyFor(id, text) : undefined);
     if (preserve && !queueInstead) pendingSubmissions.set(id, { requestID, text: input.value, files, revision: draftRevisions.get("sessions:" + id) ?? 0 });
     let encodedFiles = [];
     try {
@@ -1805,16 +1841,9 @@
     } catch (_) { pendingSubmissions.delete(id); if (state.selection === id && state.tab === tab) showAttachmentError("Unable to read attachment."); return; }
     if (state.selection !== id || state.tab !== tab) { pendingSubmissions.delete(id); return; }
     if (queueInstead) {
-      queuedFor(id).push({ id: crypto.randomUUID(), text, files: encodedFiles });
-      if (!encodedFiles.length && text && Array.isArray(state.sessionQueue)) {
-        command("enqueueSessionPrompt", { id, text });
-      }
-      input.value = "";
-      drafts.set("sessions:" + id, "");
-      if (files.length) attachmentDrafts.set(id, []);
-      renderAttachments();
-      resizeComposer();
-      renderSessionQueue();
+      const queueRequestID = crypto.randomUUID();
+      pendingSubmissions.set(id, { requestID: queueRequestID, text: input.value, files: [], revision: draftRevisions.get("sessions:" + id) ?? 0 });
+      command("enqueueSessionPrompt", { id, text, requestID: queueRequestID });
       return;
     }
     command("send", { id, tab, text, steer: steering, requestID, files: encodedFiles });

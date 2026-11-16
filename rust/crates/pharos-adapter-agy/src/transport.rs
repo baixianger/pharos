@@ -51,6 +51,7 @@ pub struct AcpTransport {
     initialize_result: Option<Value>,
 }
 
+#[derive(Clone)]
 pub struct AcpSpawnOptions {
     pub executable: PathBuf,
     pub workspace_hint: Option<PathBuf>,
@@ -67,12 +68,21 @@ impl Default for AcpSpawnOptions {
             workspace_hint: None,
             isolated_gemini_dir: None,
             app_data_dir_name: "antigravity-cli".into(),
-            dangerously_skip_permissions: true,
+            dangerously_skip_permissions: false,
         }
     }
 }
 
 impl AcpTransport {
+    pub fn is_disconnected(&mut self) -> bool {
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        self.shared
+            .lock()
+            .map(|state| state.reader_done)
+            .unwrap_or(false)
+    }
     pub fn spawn(options: AcpSpawnOptions) -> Result<Self, AdapterError> {
         if let Some(dir) = options.isolated_gemini_dir.as_ref() {
             seed_isolated_gemini(dir, &options.app_data_dir_name)?;
@@ -173,13 +183,34 @@ impl AcpTransport {
     }
 
     fn write_json(&mut self, value: &Value) -> Result<(), AdapterError> {
-        let payload =
+        let mut frame =
             serde_json::to_vec(value).map_err(|error| AdapterError::new(error.to_string()))?;
-        self.stdin
-            .write_all(&payload)
-            .and_then(|_| self.stdin.write_all(b"\n"))
-            .and_then(|_| self.stdin.flush())
-            .map_err(|error| AdapterError::new(format!("agy acp write: {error}")))
+        frame.push(b'\n');
+        let first_written = loop {
+            match self.stdin.write(&frame) {
+                Ok(0) => {
+                    return Err(
+                        AdapterError::new("agy acp write: zero bytes written").with_pre_send(true)
+                    );
+                }
+                Ok(n) => break n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    return Err(AdapterError::new(format!("agy acp write: {error}"))
+                        .with_pre_send(error.kind() == std::io::ErrorKind::BrokenPipe));
+                }
+            }
+        };
+        if first_written < frame.len() {
+            self.stdin
+                .write_all(&frame[first_written..])
+                .map_err(|error| {
+                    AdapterError::new(format!("agy acp write: {error}")).with_pre_send(false)
+                })?;
+        }
+        self.stdin.flush().map_err(|error| {
+            AdapterError::new(format!("agy acp write: {error}")).with_pre_send(false)
+        })
     }
 
     /// Write the reply to a server→client request (question elicitation,
@@ -210,7 +241,8 @@ impl AcpTransport {
         prompt: &str,
     ) -> Result<(u64, String), AdapterError> {
         let id = self.alloc_id();
-        let turn_id = format!("agy-turn-{id}");
+        // Request IDs restart with each ACP process; public turn IDs must not.
+        let turn_id = format!("agy-turn-{}", uuid::Uuid::new_v4());
         {
             let mut state = self
                 .shared
@@ -410,16 +442,13 @@ fn handle_incoming(shared: &Arc<Mutex<SharedState>>, cv: &Arc<Condvar>, message:
         return;
     };
 
-    // Server→client request (e.g. session/request_permission). Auto-deny is
-    // avoided; product path uses --dangerously-skip-permissions. Still answer
-    // generically so the child does not hang if a request slips through.
+    // Server→client requests are handed to the adapter for user resolution.
     if message.get("method").is_some()
         && message.get("id").is_some()
         && message.get("result").is_none()
         && message.get("error").is_none()
     {
-        // Reader cannot write stdin; stash as notification for the adapter
-        // side. Permission auto-reply is handled at spawn via CLI flag.
+        // Reader cannot write stdin; stash the request for the adapter.
         capture_notification(&mut state.notifications, &message);
         cv.notify_all();
         return;

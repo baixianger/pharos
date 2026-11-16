@@ -291,8 +291,8 @@ final class ThreadRosterFallbackTests: XCTestCase {
         func resolveSessionApproval(sessionId: String, approvalId: String, decision: ApprovalDecision) async throws {
             try await base.resolveSessionApproval(sessionId: sessionId, approvalId: approvalId, decision: decision)
         }
-        func sendThreadMessage(threadId: String, text: String) async throws -> ClientThreadMessage {
-            try await base.sendThreadMessage(threadId: threadId, text: text)
+        func sendThreadMessage(threadId: String, text: String, idempotencyKey: String?) async throws -> ClientThreadMessage {
+            try await base.sendThreadMessage(threadId: threadId, text: text, idempotencyKey: idempotencyKey)
         }
         func setMemberMode(name: String, mode: String) async throws {
             try await base.setMemberMode(name: name, mode: mode)

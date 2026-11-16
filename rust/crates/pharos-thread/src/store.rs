@@ -101,7 +101,7 @@ impl SqliteThreadStore {
         self
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Connection>, ThreadError> {
+    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Connection>, ThreadError> {
         self.conn
             .lock()
             .map_err(|_| ThreadError::Store("db lock poisoned".into()))
@@ -110,6 +110,189 @@ impl SqliteThreadStore {
     fn migrate(&self) -> Result<(), ThreadError> {
         let conn = self.lock()?;
         conn.execute_batch(PHASE0_DDL)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS thread_wake_deliveries (
+                thread_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                member_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                host_id TEXT NOT NULL DEFAULT 'local',
+                provider TEXT NOT NULL DEFAULT '',
+                binding_version INTEGER NOT NULL DEFAULT 1,
+                state TEXT NOT NULL CHECK (state IN ('stored', 'pending', 'in_flight', 'uncertain', 'consumed', 'failed', 'completed')),
+                error TEXT,
+                retry_token TEXT,
+                chain_id TEXT,
+                chain_depth INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL DEFAULT 0,
+                consumed_at REAL,
+                PRIMARY KEY (thread_id, message_id, member_id)
+            );
+            CREATE INDEX IF NOT EXISTS thread_wake_by_session
+                ON thread_wake_deliveries(session_id, state);
+            CREATE TABLE IF NOT EXISTS thread_member_bindings (
+                thread_id TEXT NOT NULL,
+                member_id TEXT NOT NULL,
+                host_id TEXT NOT NULL DEFAULT 'local',
+                provider TEXT NOT NULL DEFAULT '',
+                session_id TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (thread_id, member_id)
+            );
+            CREATE TABLE IF NOT EXISTS thread_auto_chains (
+                chain_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                origin_message_id TEXT NOT NULL,
+                max_hops INTEGER NOT NULL,
+                used_hops INTEGER NOT NULL DEFAULT 0,
+                exhausted_reason TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS thread_superagent_configs (
+                thread_id TEXT PRIMARY KEY,
+                mode TEXT NOT NULL DEFAULT 'none' CHECK (mode IN ('none', 'builtin', 'grokbot')),
+                member_id TEXT,
+                session_id TEXT,
+                host_id TEXT,
+                status TEXT NOT NULL DEFAULT 'unconfigured',
+                updated_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS thread_github_repos (
+                thread_id TEXT NOT NULL,
+                github_host TEXT NOT NULL DEFAULT 'github.com',
+                repo_id TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                installation_id TEXT,
+                allowed_events TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                PRIMARY KEY (thread_id, github_host, repo_id)
+            );
+            CREATE TABLE IF NOT EXISTS github_webhook_deliveries (
+                delivery_id TEXT PRIMARY KEY,
+                github_host TEXT NOT NULL,
+                repo_id TEXT NOT NULL,
+                event_name TEXT NOT NULL,
+                payload_json TEXT,
+                received_at REAL NOT NULL,
+                status TEXT NOT NULL,
+                error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS github_webhook_thread_dispatches (
+                delivery_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                message_id TEXT,
+                error TEXT,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (delivery_id, thread_id)
+            );
+            CREATE TABLE IF NOT EXISTS thread_member_tokens (
+                token_hash TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                member_id TEXT NOT NULL,
+                binding_version INTEGER NOT NULL DEFAULT 0,
+                issued_at REAL NOT NULL,
+                expires_at REAL NOT NULL,
+                revoked_at REAL
+            );
+            CREATE INDEX IF NOT EXISTS thread_member_tokens_by_member
+                ON thread_member_tokens(thread_id, member_id);
+            CREATE TABLE IF NOT EXISTS thread_reply_idempotency (
+                thread_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                as_member TEXT NOT NULL DEFAULT '',
+                text_hash TEXT NOT NULL DEFAULT '',
+                message_id TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY (thread_id, idempotency_key)
+            );
+            CREATE TABLE IF NOT EXISTS thread_send_idempotency (
+                thread_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                sender_id TEXT NOT NULL DEFAULT '',
+                text_hash TEXT NOT NULL DEFAULT '',
+                message_id TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY (thread_id, idempotency_key)
+            );",
+        )?;
+        let mut idem_col_stmt = conn.prepare("PRAGMA table_info(thread_reply_idempotency)")?;
+        let idem_cols: Vec<String> = idem_col_stmt
+            .query_map([], |row| row.get(1))?
+            .collect::<Result<_, _>>()?;
+        drop(idem_col_stmt);
+        if !idem_cols.iter().any(|c| c == "as_member") {
+            conn.execute(
+                "ALTER TABLE thread_reply_idempotency ADD COLUMN as_member TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !idem_cols.iter().any(|c| c == "text_hash") {
+            conn.execute(
+                "ALTER TABLE thread_reply_idempotency ADD COLUMN text_hash TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let mut msg_col_stmt = conn.prepare("PRAGMA table_info(messages)")?;
+        let msg_cols: Vec<String> = msg_col_stmt
+            .query_map([], |row| row.get(1))?
+            .collect::<Result<_, _>>()?;
+        drop(msg_col_stmt);
+        if !msg_cols.iter().any(|c| c == "chain_id") {
+            conn.execute("ALTER TABLE messages ADD COLUMN chain_id TEXT", [])?;
+        }
+        let mut gh_col_stmt = conn.prepare("PRAGMA table_info(github_webhook_deliveries)")?;
+        let gh_cols: Vec<String> = gh_col_stmt
+            .query_map([], |row| row.get(1))?
+            .collect::<Result<_, _>>()?;
+        drop(gh_col_stmt);
+        if !gh_cols.iter().any(|c| c == "payload_json") {
+            conn.execute(
+                "ALTER TABLE github_webhook_deliveries ADD COLUMN payload_json TEXT",
+                [],
+            )?;
+        }
+        // Upgrade legacy 5-column thread_wake_deliveries tables (whose CHECK
+        // constraint only allowed pending/in_flight/uncertain/completed) in place.
+        let mut col_stmt = conn.prepare("PRAGMA table_info(thread_wake_deliveries)")?;
+        let cols: Vec<String> = col_stmt
+            .query_map([], |row| row.get(1))?
+            .collect::<Result<_, _>>()?;
+        drop(col_stmt);
+        if !cols.iter().any(|c| c == "binding_version") {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                CREATE TABLE thread_wake_deliveries_v2 (
+                    thread_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    member_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    host_id TEXT NOT NULL DEFAULT 'local',
+                    provider TEXT NOT NULL DEFAULT '',
+                    binding_version INTEGER NOT NULL DEFAULT 1,
+                    state TEXT NOT NULL CHECK (state IN ('stored', 'pending', 'in_flight', 'uncertain', 'consumed', 'failed', 'completed')),
+                    error TEXT,
+                    retry_token TEXT,
+                    chain_id TEXT,
+                    chain_depth INTEGER NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL DEFAULT 0,
+                    consumed_at REAL,
+                    PRIMARY KEY (thread_id, message_id, member_id)
+                );
+                INSERT INTO thread_wake_deliveries_v2 (thread_id, message_id, member_id, session_id, state)
+                SELECT thread_id, message_id, member_id, session_id,
+                       CASE WHEN state = 'completed' THEN 'consumed' ELSE state END
+                FROM thread_wake_deliveries;
+                DROP TABLE thread_wake_deliveries;
+                ALTER TABLE thread_wake_deliveries_v2 RENAME TO thread_wake_deliveries;
+                CREATE INDEX IF NOT EXISTS thread_wake_by_session
+                    ON thread_wake_deliveries(session_id, state);
+                COMMIT;",
+            )?;
+        }
         let applied: Option<u32> = conn
             .query_row(
                 "SELECT version FROM schema_migrations WHERE version = ?1",
@@ -125,6 +308,63 @@ impl SqliteThreadStore {
             )?;
         }
         Ok(())
+    }
+
+    /// Persist a target exactly once. A changed Session binding is a conflict,
+    /// never an excuse to route a previous delivery to a different agent.
+    pub fn enqueue_thread_wake(
+        &self,
+        thread: &str,
+        message_id: &str,
+        member: &str,
+        session: &str,
+    ) -> Result<(), ThreadError> {
+        if [thread, message_id, member, session]
+            .iter()
+            .any(|value| value.trim().is_empty())
+        {
+            return Err(ThreadError::InvalidRequest("empty wake identifier".into()));
+        }
+        let conn = self.lock()?;
+        let (room_id, _) = Self::resolve_room(&conn, thread)?;
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 AND room_id = ?2)",
+            params![message_id, room_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(ThreadError::NotFound(message_id.into()));
+        }
+        Self::member_nick(&conn, &room_id, member)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO thread_wake_deliveries (thread_id, message_id, member_id, session_id, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+            params![room_id, message_id, member, session],
+        )?;
+        let stored: String = conn.query_row(
+            "SELECT session_id FROM thread_wake_deliveries WHERE thread_id = ?1 AND message_id = ?2 AND member_id = ?3",
+            params![room_id, message_id, member], |row| row.get(0),
+        )?;
+        if stored != session {
+            return Err(ThreadError::InvalidRequest(
+                "wake target binding changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Atomically claim pending work; never re-claim an ambiguous send.
+    pub fn claim_thread_wake(
+        &self,
+        thread: &str,
+        message: &str,
+        member: &str,
+    ) -> Result<bool, ThreadError> {
+        let conn = self.lock()?;
+        let (room_id, _) = Self::resolve_room(&conn, thread)?;
+        Ok(conn.execute(
+            "UPDATE thread_wake_deliveries SET state = 'in_flight' WHERE thread_id = ?1 AND message_id = ?2 AND member_id = ?3 AND state = 'pending'",
+            params![room_id, message, member],
+        )? == 1)
     }
 
     fn ensure_human_in_room(conn: &Connection, room_id: &str) -> Result<(), ThreadError> {
@@ -219,7 +459,10 @@ impl SqliteThreadStore {
             .optional()?)
     }
 
-    fn resolve_room(conn: &Connection, thread: &str) -> Result<(String, String), ThreadError> {
+    pub(crate) fn resolve_room(
+        conn: &Connection,
+        thread: &str,
+    ) -> Result<(String, String), ThreadError> {
         // Accept either room name or room id.
         if let Some(id) = Self::room_id_by_name(conn, thread)? {
             return Ok((id, thread.to_string()));
@@ -234,7 +477,7 @@ impl SqliteThreadStore {
         row.ok_or_else(|| ThreadError::NotFound(thread.to_string()))
     }
 
-    fn member_nick(
+    pub(crate) fn member_nick(
         conn: &Connection,
         room_id: &str,
         member_id: &str,
@@ -248,7 +491,7 @@ impl SqliteThreadStore {
         .ok_or_else(|| ThreadError::MemberNotFound(member_id.to_string()))
     }
 
-    fn load_messages(
+    pub(crate) fn load_messages(
         &self,
         thread: &str,
         limit: Option<u32>,
@@ -327,7 +570,7 @@ impl SqliteThreadStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn insert_message(
+    pub(crate) fn insert_message(
         conn: &Connection,
         id: &str,
         room_id: &str,
@@ -358,7 +601,7 @@ impl SqliteThreadStore {
         Ok(())
     }
 
-    fn to_cli(m: &StoredMessage) -> CliThreadMessage {
+    pub(crate) fn to_cli(m: &StoredMessage) -> CliThreadMessage {
         CliThreadMessage {
             id: m.id.clone(),
             thread: m.room_name.clone(),
@@ -383,7 +626,7 @@ impl SqliteThreadStore {
         }
     }
 
-    fn to_api(m: &StoredMessage) -> ThreadMessage {
+    pub(crate) fn to_api(m: &StoredMessage) -> ThreadMessage {
         ThreadMessage {
             id: m.id.clone(),
             thread_id: m.room_name.clone(),
@@ -392,7 +635,8 @@ impl SqliteThreadStore {
             sender_avatar_seed: None,
             text: m.text.clone(),
             timestamp: format_ts(m.ts),
-            receipt: ThreadReceiptState::Delivered,
+            // A room record proves persistence, not that any recipient saw it.
+            receipt: ThreadReceiptState::UnverifiedFallback,
             target_member_ids: m.target_member_ids.clone(),
             reply_to: match (
                 &m.reply_to_message_id,
@@ -409,7 +653,7 @@ impl SqliteThreadStore {
         }
     }
 
-    fn resolve_target_members(
+    pub(crate) fn resolve_target_members(
         conn: &Connection,
         room_id: &str,
         sender_id: &str,
@@ -487,7 +731,7 @@ impl SqliteThreadStore {
         Ok(resolved)
     }
 
-    fn is_one_on_one_agent_room(
+    pub(crate) fn is_one_on_one_agent_room(
         conn: &Connection,
         room_id: &str,
         member_id: &str,
@@ -888,6 +1132,8 @@ impl ThreadService for SqliteThreadStore {
                 as_member: as_member.to_string(),
                 text: text.to_string(),
                 message_id: message_id.map(str::to_string),
+                target_member_ids: Vec::new(),
+                idempotency_key: None,
             },
         )?;
         Ok(ThreadReplyPayload {
@@ -912,7 +1158,7 @@ impl ThreadService for SqliteThreadStore {
     }
 }
 
-fn unix_secs() -> f64 {
+pub(crate) fn unix_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -925,7 +1171,7 @@ fn rfc3339_now() -> String {
     format!("{secs}")
 }
 
-fn format_ts(ts: f64) -> String {
+pub(crate) fn format_ts(ts: f64) -> String {
     // API wants RFC3339; keep a stable numeric-derived string when time crate
     // formatting is unavailable. S4 may pretty-print.
     if ts <= 0.0 {
@@ -959,6 +1205,48 @@ mod tests {
     }
 
     #[test]
+    fn wake_claim_is_durable_and_does_not_replay_uncertain_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica.sqlite3");
+        let store = SqliteThreadStore::open(&path).unwrap();
+        store.join("t", "human", "Human", Some("human")).unwrap();
+        store.join("t", "agent", "Agent", Some("agent")).unwrap();
+        let msg = store
+            .send_message(
+                "t",
+                &SenderIdentity {
+                    member_id: "human".into(),
+                    nick: "Human".into(),
+                },
+                SendThreadMessageRequest {
+                    text: "hello".into(),
+                    target_member_ids: vec![],
+                    reply_to_message_id: None,
+                    idempotency_key: None,
+                },
+            )
+            .unwrap();
+        store
+            .enqueue_thread_wake("t", &msg.id, "agent", "session-a")
+            .unwrap();
+        store
+            .enqueue_thread_wake("t", &msg.id, "agent", "session-a")
+            .unwrap();
+        assert!(
+            store
+                .enqueue_thread_wake("t", &msg.id, "agent", "session-b")
+                .is_err()
+        );
+        let second = SqliteThreadStore::open(&path).unwrap();
+        assert!(store.claim_thread_wake("t", &msg.id, "agent").unwrap());
+        assert!(!second.claim_thread_wake("t", &msg.id, "agent").unwrap());
+        drop(store);
+        drop(second);
+        let reopened = SqliteThreadStore::open(&path).unwrap();
+        assert!(!reopened.claim_thread_wake("t", &msg.id, "agent").unwrap());
+    }
+
+    #[test]
     fn send_and_reply_once_idempotent() {
         let store = seeded();
         let msg = store
@@ -972,9 +1260,13 @@ mod tests {
                     text: "@Pharos hi".into(),
                     target_member_ids: vec![grokbot::MEMBER_ID.into()],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();
+        assert_eq!(msg.receipt, ThreadReceiptState::UnverifiedFallback);
+        let persisted = store.list_messages("t1", Some(10), None).unwrap();
+        assert_eq!(persisted[0].receipt, ThreadReceiptState::UnverifiedFallback);
         let r1 = store
             .cli_reply("t1", grokbot::MEMBER_ID, "ack", Some(&msg.id))
             .unwrap();
@@ -1002,6 +1294,7 @@ mod tests {
                     text: "one".into(),
                     target_member_ids: vec![],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();
@@ -1013,6 +1306,7 @@ mod tests {
                     text: "two".into(),
                     target_member_ids: vec![],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();
@@ -1037,6 +1331,7 @@ mod tests {
                     text: "@Pharos ping".into(),
                     target_member_ids: vec![grokbot::MEMBER_ID.into()],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();
@@ -1078,6 +1373,7 @@ mod tests {
                     text: "please check the failing build".into(),
                     target_member_ids: vec![],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();
@@ -1111,6 +1407,7 @@ mod tests {
                     text: "hey @codex@mini review the API".into(),
                     target_member_ids: vec![],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();
@@ -1127,6 +1424,7 @@ mod tests {
                     text: "@all sync up on the release".into(),
                     target_member_ids: vec![],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();

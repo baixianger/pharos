@@ -10,24 +10,21 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pharos_api::AdapterManifest;
-use pharos_codex_adapter::{
+use pharos_agent_session::{
     AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
     StartedSession, StartedTurn, TurnOutcome, TurnStatus,
 };
+use pharos_api::AdapterManifest;
 use pharos_protocol::AdapterKind;
 use serde_json::Value;
 
-static NEXT_LOCAL_ID: AtomicU64 = AtomicU64::new(1);
-
 fn local_id(prefix: &str) -> String {
-    let id = NEXT_LOCAL_ID.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{id}")
+    format!("{prefix}-{}", uuid::Uuid::new_v4())
 }
 
 #[derive(Default)]
@@ -38,6 +35,7 @@ struct TurnShared {
     interrupted: bool,
     done: bool,
     exit_ok: Option<bool>,
+    terminated_by_signal: bool,
 }
 
 struct ActiveTurn {
@@ -355,6 +353,15 @@ impl SessionAdapter for OpenCodeCliAdapter {
                 vendor_error: None,
                 parts: Vec::new(),
             }
+        } else if guard.terminated_by_signal {
+            TurnOutcome {
+                turn_id: turn_id.to_owned(),
+                status: TurnStatus::Unknown,
+                raw_status: "process_terminated".into(),
+                assistant_text: guard.assistant_text.clone(),
+                vendor_error: guard.error_message.clone(),
+                parts: Vec::new(),
+            }
         } else if guard.exit_ok == Some(false) || guard.error_message.is_some() {
             TurnOutcome {
                 turn_id: turn_id.to_owned(),
@@ -403,6 +410,8 @@ impl SessionAdapter for OpenCodeCliAdapter {
             status: if guard.done {
                 if guard.interrupted {
                     TurnStatus::Interrupted
+                } else if guard.terminated_by_signal {
+                    TurnStatus::Unknown
                 } else if guard.exit_ok == Some(false) || guard.error_message.is_some() {
                     TurnStatus::Failed
                 } else {
@@ -485,13 +494,14 @@ fn read_opencode_turn(
     let mut stderr_buf = String::new();
     let _ = stderr.read_to_string(&mut stderr_buf);
 
-    let exit_ok = if let Ok(mut guard) = child_arc.lock()
+    let exit_status = if let Ok(mut guard) = child_arc.lock()
         && let Some(mut child) = guard.take()
     {
-        child.wait().map(|status| status.success()).unwrap_or(false)
+        child.wait().ok()
     } else {
-        false
+        None
     };
+    let exit_ok = exit_status.is_some_and(|status| status.success());
 
     if let Ok(mut state) = shared.lock() {
         if state.assistant_text.is_empty() && !plain_fallback.trim().is_empty() {
@@ -506,6 +516,7 @@ fn read_opencode_turn(
             }
         }
         state.exit_ok = Some(exit_ok);
+        state.terminated_by_signal = exit_status.is_none_or(|status| status.code().is_none());
         state.done = true;
     }
     cv.notify_all();
@@ -554,7 +565,7 @@ fn apply_opencode_event(shared: &Arc<Mutex<TurnShared>>, cv: &Arc<Condvar>, even
     }
 }
 
-fn resolve_opencode_executable() -> Result<PathBuf, String> {
+pub(crate) fn resolve_opencode_executable() -> Result<PathBuf, String> {
     if let Some(raw) = std::env::var_os("PHAROS_OPENCODE_BIN") {
         let path = PathBuf::from(raw);
         if path.is_file() {
@@ -569,6 +580,7 @@ fn resolve_opencode_executable() -> Result<PathBuf, String> {
         "opencode",
         "/opt/homebrew/bin/opencode",
         "/usr/local/bin/opencode",
+        "/Applications/OpenCode.app/Contents/Resources/opencode-cli",
     ] {
         let path = PathBuf::from(candidate);
         if path.is_absolute() {

@@ -4,12 +4,12 @@ use crate::cli::{
     ActiveCliTurn, CliTurnResult, SpawnPromptOpts, agent_version, create_chat, spawn_prompt,
 };
 use crate::resolve::{home_dir, resolve_agent_executable};
-use pharos_api::AdapterManifest;
-use pharos_codex_adapter::{
+use pharos_agent_session::{
     AdapterError, DeliveryDispatchResult, DeliveryJob, DeliveryWorker, InterruptOutcome,
     PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn, TurnOutcome,
     TurnStatus, format_delivery_prompt,
 };
+use pharos_api::AdapterManifest;
 use pharos_protocol::AdapterKind;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

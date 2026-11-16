@@ -1,0 +1,838 @@
+//! Multi-provider `SessionAdapter` router.
+//!
+//! Routes session operations to the exact provider adapter (`codex`, `dsh`,
+//! `agy`, `cursor-acp`, `claude`, `opencode`) that owns a given `session_id`,
+//! using in-memory ownership plus durable `LifecycleStore` metadata across
+//! restarts. Never guesses a fallback provider.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pharos_agent_session::{
+    AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
+    StartedSession, StartedTurn, TurnOutcome,
+};
+use pharos_api::{AdapterKind, AdapterManifest, NativeQuestionRequest, SessionProgress};
+use pharos_protocol::session_lifecycle::{LifecycleVerbCapability, SessionLifecycleCapabilities};
+use pharos_session::LifecycleStore;
+
+pub struct MultiProviderAdapter {
+    adapters: HashMap<String, Box<dyn SessionAdapter>>,
+    default_provider: String,
+    session_owners: HashMap<String, String>,
+    /// Public Pharos ID -> (configured instance key, native session ID).
+    instance_sessions: HashMap<String, (String, String)>,
+    lifecycle: Option<Arc<LifecycleStore>>,
+}
+
+impl MultiProviderAdapter {
+    pub fn new(
+        adapters: HashMap<String, Box<dyn SessionAdapter>>,
+        default_provider: impl Into<String>,
+    ) -> Self {
+        Self {
+            adapters,
+            default_provider: default_provider.into(),
+            session_owners: HashMap::new(),
+            instance_sessions: HashMap::new(),
+            lifecycle: None,
+        }
+    }
+
+    pub fn with_lifecycle_store(mut self, lifecycle: Arc<LifecycleStore>) -> Self {
+        self.lifecycle = Some(lifecycle);
+        self
+    }
+
+    pub fn registered_providers(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.adapters.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    fn resolve_provider(&self, session_or_vendor_id: &str) -> Result<String, AdapterError> {
+        if let Some(owner) = self.session_owners.get(session_or_vendor_id) {
+            return Ok(owner.clone());
+        }
+        if let Some(lifecycle) = self.lifecycle.as_ref() {
+            if let Ok(Some(meta)) = lifecycle.get_session_metadata(session_or_vendor_id) {
+                let normalized = normalize_provider_key(&meta.agent_type);
+                if self.adapters.contains_key(&normalized) {
+                    return Ok(normalized);
+                }
+                return Err(AdapterError::new(format!(
+                    "provider {:?} for session {session_or_vendor_id} is not available on this host",
+                    meta.agent_type
+                ))
+                .with_code("unsupportedOperation"));
+            }
+            if let Ok(matches) = lifecycle.list_session_metadata_by_native_id(session_or_vendor_id)
+            {
+                if matches.len() > 1 {
+                    return Err(AdapterError::new(format!(
+                        "native session id {session_or_vendor_id} is ambiguous across {} sessions",
+                        matches.len()
+                    ))
+                    .with_code("ambiguousSessionId"));
+                }
+                if let Some(meta) = matches.into_iter().next() {
+                    let normalized = normalize_provider_key(&meta.agent_type);
+                    if self.adapters.contains_key(&normalized) {
+                        return Ok(normalized);
+                    }
+                    return Err(AdapterError::new(format!(
+                        "provider {:?} for session {session_or_vendor_id} is not available on this host",
+                        meta.agent_type
+                    ))
+                    .with_code("unsupportedOperation"));
+                }
+            }
+        }
+        Err(AdapterError::new(format!(
+            "no provider owner found for session {session_or_vendor_id}"
+        )))
+    }
+
+    fn adapter_for_session_mut(
+        &mut self,
+        session_id: &str,
+    ) -> Result<&mut Box<dyn SessionAdapter>, AdapterError> {
+        let provider = self.resolve_provider(session_id)?;
+        self.adapters.get_mut(&provider).ok_or_else(|| {
+            AdapterError::new(format!("provider {provider} is unavailable"))
+                .with_code("unsupportedOperation")
+        })
+    }
+
+    fn native_for(&self, session_id: &str) -> String {
+        self.instance_sessions
+            .get(session_id)
+            .map(|(_, native)| native.clone())
+            .unwrap_or_else(|| session_id.to_owned())
+    }
+
+    fn public_for(&self, provider: &str, native: &str) -> Option<String> {
+        self.instance_sessions
+            .iter()
+            .find(|(_, (owner, id))| owner == provider && id == native)
+            .map(|(public, _)| public.clone())
+    }
+}
+
+fn normalize_provider_key(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "gemini" | "gemini-cli" | "antigravity" => "agy".to_string(),
+        "claude-code" => "claude".to_string(),
+        "cursor_acp" => "cursor-acp".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn merge_verb_capability<F>(
+    adapters: &HashMap<String, Box<dyn SessionAdapter>>,
+    pick: F,
+) -> LifecycleVerbCapability
+where
+    F: Fn(&SessionLifecycleCapabilities) -> &LifecycleVerbCapability,
+{
+    let mut supported = false;
+    let mut requires_confirmation = false;
+    let mut stops_running_work = false;
+    let mut permanent = false;
+    for adapter in adapters.values() {
+        let caps = adapter.lifecycle_capabilities();
+        let v = pick(&caps);
+        if v.supported {
+            supported = true;
+            requires_confirmation |= v.requires_confirmation;
+            stops_running_work |= v.stops_running_work;
+            permanent |= v.permanent;
+        }
+    }
+    LifecycleVerbCapability {
+        supported,
+        requires_confirmation,
+        stops_running_work,
+        permanent,
+    }
+}
+
+impl SessionAdapter for MultiProviderAdapter {
+    fn is_disconnected(&mut self, session_id: &str) -> bool {
+        let native = self.native_for(session_id);
+        self.adapter_for_session_mut(session_id)
+            .map(|adapter| adapter.is_disconnected(&native))
+            .unwrap_or(false)
+    }
+    fn kind(&self) -> AdapterKind {
+        self.adapters
+            .get(&self.default_provider)
+            .map(|a| a.kind())
+            .unwrap_or(AdapterKind::Codex)
+    }
+
+    fn manifest(&self) -> AdapterManifest {
+        self.adapters
+            .get(&self.default_provider)
+            .map(|a| a.manifest())
+            .unwrap_or(AdapterManifest {
+                id: "multi-provider".into(),
+                kind: AdapterKind::Codex,
+                capabilities: Default::default(),
+            })
+    }
+
+    fn start_session(
+        &mut self,
+        request: StartSessionRequest,
+    ) -> Result<StartedSession, AdapterError> {
+        let target_provider = normalize_provider_key(&self.default_provider);
+        if target_provider.starts_with("acp:") {
+            return Err(
+                AdapterError::new("select an explicit ACP providerInstanceId")
+                    .with_code("unsupportedOperation"),
+            );
+        }
+        let adapter = self.adapters.get_mut(&target_provider).ok_or_else(|| {
+            AdapterError::new(format!("provider {target_provider} is not configured"))
+                .with_code("unsupportedOperation")
+        })?;
+        let started = adapter.start_session(request)?;
+        self.session_owners
+            .insert(started.session_id.clone(), target_provider);
+        Ok(started)
+    }
+
+    fn start_session_for_provider(
+        &mut self,
+        provider: AdapterKind,
+        request: StartSessionRequest,
+    ) -> Result<StartedSession, AdapterError> {
+        let target_provider = normalize_provider_key(provider.as_str());
+        let adapter = self.adapters.get_mut(&target_provider).ok_or_else(|| {
+            AdapterError::new(format!(
+                "provider `{}` is not configured on this server",
+                provider.as_str()
+            ))
+            .with_code("unsupportedOperation")
+        })?;
+        let started = adapter.start_session(request)?;
+        self.session_owners
+            .insert(started.session_id.clone(), target_provider);
+        Ok(started)
+    }
+
+    fn start_session_for_instance(
+        &mut self,
+        instance: &str,
+        request: StartSessionRequest,
+    ) -> Result<StartedSession, AdapterError> {
+        let key = format!("acp:{instance}");
+        let adapter = self.adapters.get_mut(&key).ok_or_else(|| {
+            AdapterError::new(format!("ACP instance {instance:?} is not configured"))
+                .with_code("unsupportedOperation")
+        })?;
+        let started = adapter.start_session(request)?;
+        let public = format!("acp-{}", uuid::Uuid::new_v4());
+        self.instance_sessions
+            .insert(public.clone(), (key.clone(), started.session_id));
+        self.session_owners.insert(public.clone(), key);
+        Ok(StartedSession {
+            session_id: public,
+            vendor_thread_id: started.vendor_thread_id,
+        })
+    }
+
+    fn send_prompt(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+        mode: PromptMode,
+    ) -> Result<StartedTurn, AdapterError> {
+        let native = self.native_for(session_id);
+        let mut turn = self
+            .adapter_for_session_mut(session_id)?
+            .send_prompt(&native, prompt, mode)?;
+        turn.session_id = session_id.to_owned();
+        Ok(turn)
+    }
+
+    fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+        let native = self.native_for(session_id);
+        let mut result = self
+            .adapter_for_session_mut(session_id)?
+            .interrupt(&native)?;
+        result.session_id = session_id.to_owned();
+        Ok(result)
+    }
+
+    fn wait_turn(
+        &mut self,
+        session_id: &str,
+        turn_id: &str,
+        timeout: Duration,
+    ) -> Result<TurnOutcome, AdapterError> {
+        let native = self.native_for(session_id);
+        self.adapter_for_session_mut(session_id)?
+            .wait_turn(&native, turn_id, timeout)
+    }
+
+    fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+        let native = self.native_for(session_id);
+        self.adapter_for_session_mut(session_id)?
+            .read_turns(&native)
+    }
+
+    fn peek_turn(&mut self, session_id: &str) -> Option<TurnOutcome> {
+        let provider = self.resolve_provider(session_id).ok()?;
+        let native = self.native_for(session_id);
+        self.adapters.get_mut(&provider)?.peek_turn(&native)
+    }
+
+    fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+        let mut out = Vec::new();
+        let keys: Vec<_> = self.adapters.keys().cloned().collect();
+        for key in keys {
+            let frames = self
+                .adapters
+                .get_mut(&key)
+                .map(|adapter| adapter.take_native_questions())
+                .unwrap_or_default();
+            for mut frame in frames {
+                if let Some(public) = self.public_for(&key, &frame.session_id) {
+                    frame.session_id = public;
+                }
+                out.push(frame);
+            }
+        }
+        out
+    }
+
+    fn take_withdrawn_native(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        for adapter in self.adapters.values_mut() {
+            out.extend(adapter.take_withdrawn_native());
+        }
+        out
+    }
+
+    fn respond_native_question(
+        &mut self,
+        request: &NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<(), AdapterError> {
+        let native = self.native_for(&request.session_id);
+        let mut routed = request.clone();
+        routed.session_id = native;
+        self.adapter_for_session_mut(&request.session_id)?
+            .respond_native_question(&routed, reply)
+    }
+
+    fn take_progress_updates(&mut self) -> Vec<(String, SessionProgress)> {
+        let mut out = Vec::new();
+        for adapter in self.adapters.values_mut() {
+            out.extend(adapter.take_progress_updates());
+        }
+        out
+    }
+
+    fn take_surface_ingest(&mut self) -> Vec<pharos_api::SurfaceIngestItem> {
+        let mut out = Vec::new();
+        for adapter in self.adapters.values_mut() {
+            out.extend(adapter.take_surface_ingest());
+        }
+        out
+    }
+
+    fn supports_mode_update(&self) -> bool {
+        self.adapters
+            .values()
+            .any(|adapter| adapter.supports_mode_update())
+    }
+
+    fn supports_mode_update_for_session(&self, session_id: &str) -> bool {
+        self.resolve_provider(session_id)
+            .ok()
+            .and_then(|provider| self.adapters.get(&provider))
+            .is_some_and(|adapter| adapter.supports_mode_update())
+    }
+
+    fn set_mode(&mut self, session_id: &str, mode: &str) -> Result<(), AdapterError> {
+        let native = self.native_for(session_id);
+        self.adapter_for_session_mut(session_id)?
+            .set_mode(&native, mode)
+    }
+
+    fn lifecycle_capabilities(&self) -> SessionLifecycleCapabilities {
+        SessionLifecycleCapabilities {
+            archive: merge_verb_capability(&self.adapters, |c| &c.archive),
+            restore: merge_verb_capability(&self.adapters, |c| &c.restore),
+            delete: merge_verb_capability(&self.adapters, |c| &c.delete),
+            list_archived: self
+                .adapters
+                .values()
+                .any(|a| a.lifecycle_capabilities().list_archived),
+        }
+    }
+
+    fn lifecycle_capabilities_for_session(&self, session_id: &str) -> SessionLifecycleCapabilities {
+        self.resolve_provider(session_id)
+            .ok()
+            .and_then(|provider| self.adapters.get(&provider))
+            .map(|adapter| adapter.lifecycle_capabilities())
+            .unwrap_or_default()
+    }
+
+    fn supports_resume_for_session(&self, session_id: &str) -> bool {
+        self.resolve_provider(session_id)
+            .ok()
+            .and_then(|provider| self.adapters.get(&provider))
+            .is_some_and(|adapter| adapter.supports_resume())
+    }
+
+    fn set_archived(
+        &mut self,
+        session_id: &str,
+        archived: bool,
+        stop_activity: bool,
+    ) -> Result<(), AdapterError> {
+        self.adapter_for_session_mut(session_id)?
+            .set_archived(session_id, archived, stop_activity)
+    }
+
+    fn supports_resume(&self) -> bool {
+        self.adapters.values().any(|a| a.supports_resume())
+    }
+
+    fn resume_session(
+        &mut self,
+        request: StartSessionRequest,
+        vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        let provider = self.resolve_provider(vendor_session_id)?;
+        let adapter = self.adapters.get_mut(&provider).ok_or_else(|| {
+            AdapterError::new(format!("provider {provider} is unavailable"))
+                .with_code("unsupportedOperation")
+        })?;
+        let started = adapter.resume_session(request, vendor_session_id)?;
+        self.session_owners
+            .insert(started.session_id.clone(), provider);
+        Ok(started)
+    }
+
+    fn resume_session_for(
+        &mut self,
+        session_id: &str,
+        request: StartSessionRequest,
+        vendor_session_id: &str,
+    ) -> Result<StartedSession, AdapterError> {
+        let provider = self.resolve_provider(session_id)?;
+        let started = self
+            .adapters
+            .get_mut(&provider)
+            .ok_or_else(|| AdapterError::new("provider instance unavailable"))?
+            .resume_session(request, vendor_session_id)?;
+        if provider.starts_with("acp:") {
+            self.instance_sessions.insert(
+                session_id.to_owned(),
+                (provider.clone(), started.session_id),
+            );
+            self.session_owners.insert(session_id.to_owned(), provider);
+            Ok(StartedSession {
+                session_id: session_id.to_owned(),
+                vendor_thread_id: started.vendor_thread_id,
+            })
+        } else {
+            self.session_owners
+                .insert(started.session_id.clone(), provider);
+            Ok(started)
+        }
+    }
+
+    fn native_session_id(&self, session_id: &str) -> Option<String> {
+        if let Some((_, native)) = self.instance_sessions.get(session_id) {
+            return Some(native.clone());
+        }
+        let provider = self.resolve_provider(session_id).ok()?;
+        self.adapters.get(&provider)?.native_session_id(session_id)
+    }
+
+    fn delete_session(
+        &mut self,
+        session_id: &str,
+        confirm_session_id: &str,
+    ) -> Result<bool, AdapterError> {
+        self.adapter_for_session_mut(session_id)?
+            .delete_session(session_id, confirm_session_id)
+    }
+
+    fn close(&mut self) {
+        for adapter in self.adapters.values_mut() {
+            adapter.close();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pharos_agent_session::TurnStatus;
+    use pharos_session::SessionMetadataRecord;
+
+    struct StubAdapter {
+        kind: AdapterKind,
+        label: &'static str,
+    }
+
+    impl SessionAdapter for StubAdapter {
+        fn kind(&self) -> AdapterKind {
+            self.kind
+        }
+        fn manifest(&self) -> AdapterManifest {
+            AdapterManifest {
+                id: self.label.into(),
+                kind: self.kind,
+                capabilities: Default::default(),
+            }
+        }
+        fn start_session(
+            &mut self,
+            _request: StartSessionRequest,
+        ) -> Result<StartedSession, AdapterError> {
+            Ok(StartedSession {
+                session_id: format!("sess-{}", self.label),
+                vendor_thread_id: format!("vendor-{}", self.label),
+            })
+        }
+        fn send_prompt(
+            &mut self,
+            session_id: &str,
+            _prompt: &str,
+            _mode: PromptMode,
+        ) -> Result<StartedTurn, AdapterError> {
+            Ok(StartedTurn {
+                session_id: session_id.to_string(),
+                turn_id: format!("turn-{}", self.label),
+            })
+        }
+        fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+            Ok(InterruptOutcome {
+                session_id: session_id.to_string(),
+                turn_id: None,
+                turn_status: Some(TurnStatus::Interrupted),
+            })
+        }
+        fn wait_turn(
+            &mut self,
+            _session_id: &str,
+            turn_id: &str,
+            _timeout: Duration,
+        ) -> Result<TurnOutcome, AdapterError> {
+            Ok(TurnOutcome {
+                turn_id: turn_id.to_string(),
+                status: TurnStatus::Completed,
+                raw_status: "completed".into(),
+                vendor_error: None,
+                assistant_text: self.label.to_string(),
+                parts: Vec::new(),
+            })
+        }
+        fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+            Ok(Vec::new())
+        }
+        fn supports_resume(&self) -> bool {
+            true
+        }
+        fn resume_session(
+            &mut self,
+            _request: StartSessionRequest,
+            vendor_session_id: &str,
+        ) -> Result<StartedSession, AdapterError> {
+            Ok(StartedSession {
+                session_id: format!("resumed-{}", self.label),
+                vendor_thread_id: vendor_session_id.to_string(),
+            })
+        }
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn named_instances_namespace_identical_native_ids_and_resume_by_public_id() {
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        let adapters = || {
+            let mut entries: HashMap<String, Box<dyn SessionAdapter>> = HashMap::new();
+            for id in ["acp:a", "acp:b"] {
+                entries.insert(
+                    id.into(),
+                    Box::new(StubAdapter {
+                        kind: AdapterKind::Acp,
+                        label: "same",
+                    }),
+                );
+            }
+            entries
+        };
+        let mut router =
+            MultiProviderAdapter::new(adapters(), "acp:a").with_lifecycle_store(store.clone());
+        let request = StartSessionRequest {
+            workspace_path: "/tmp".into(),
+            model: None,
+            mode: None,
+        };
+        let a = router
+            .start_session_for_instance("a", request.clone())
+            .unwrap();
+        let b = router
+            .start_session_for_instance("b", request.clone())
+            .unwrap();
+        assert_ne!(a.session_id, b.session_id);
+        assert_eq!(
+            router.native_session_id(&a.session_id),
+            router.native_session_id(&b.session_id)
+        );
+        for (session, instance) in [(&a, "a"), (&b, "b")] {
+            store
+                .upsert_session_metadata(&SessionMetadataRecord {
+                    session_id: session.session_id.clone(),
+                    host_id: "local".into(),
+                    agent_type: format!("acp:{instance}"),
+                    workspace_path: "/tmp".into(),
+                    native_id: Some("vendor-same".into()),
+                    mode: None,
+                    model: None,
+                    title: String::new(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .unwrap();
+        }
+        let mut reopened =
+            MultiProviderAdapter::new(adapters(), "acp:a").with_lifecycle_store(store);
+        assert_eq!(
+            reopened
+                .resume_session_for(&a.session_id, request.clone(), "vendor-same")
+                .unwrap()
+                .session_id,
+            a.session_id
+        );
+        assert_eq!(
+            reopened
+                .resume_session_for(&b.session_id, request, "vendor-same")
+                .unwrap()
+                .session_id,
+            b.session_id
+        );
+        assert_eq!(reopened.resolve_provider(&a.session_id).unwrap(), "acp:a");
+        assert_eq!(reopened.resolve_provider(&b.session_id).unwrap(), "acp:b");
+    }
+
+    #[test]
+    fn routes_sessions_by_lifecycle_provider_without_cross_talk() {
+        let dir = tempfile::tempdir().unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_under_data_dir(dir.path()).unwrap());
+        lifecycle
+            .upsert_session_metadata(&SessionMetadataRecord {
+                session_id: "s-agy".into(),
+                host_id: "local".into(),
+                agent_type: "agy".into(),
+                workspace_path: "/tmp".into(),
+                native_id: Some("agy-native-1".into()),
+                mode: Some("safe".into()),
+                model: None,
+                title: "AGY".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .unwrap();
+        lifecycle
+            .upsert_session_metadata(&SessionMetadataRecord {
+                session_id: "s-dsh".into(),
+                host_id: "local".into(),
+                agent_type: "dsh".into(),
+                workspace_path: "/tmp".into(),
+                native_id: Some("dsh-native-1".into()),
+                mode: Some("safe".into()),
+                model: None,
+                title: "DSH".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .unwrap();
+
+        let mut adapters: HashMap<String, Box<dyn SessionAdapter>> = HashMap::new();
+        adapters.insert(
+            "agy".into(),
+            Box::new(StubAdapter {
+                kind: AdapterKind::Codex,
+                label: "agy-impl",
+            }),
+        );
+        adapters.insert(
+            "dsh".into(),
+            Box::new(StubAdapter {
+                kind: AdapterKind::Dsh,
+                label: "dsh-impl",
+            }),
+        );
+
+        let mut router = MultiProviderAdapter::new(adapters, "agy").with_lifecycle_store(lifecycle);
+        let t_agy = router
+            .send_prompt("s-agy", "hi", PromptMode::Queue)
+            .unwrap();
+        let t_dsh = router
+            .send_prompt("s-dsh", "hi", PromptMode::Queue)
+            .unwrap();
+        assert_eq!(t_agy.turn_id, "turn-agy-impl");
+        assert_eq!(t_dsh.turn_id, "turn-dsh-impl");
+        assert!(
+            router
+                .send_prompt("s-unknown", "hi", PromptMode::Queue)
+                .is_err()
+        );
+
+        let resumed_dsh = router
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: "/tmp".into(),
+                    model: None,
+                    mode: None,
+                },
+                "dsh-native-1",
+            )
+            .unwrap();
+        assert_eq!(resumed_dsh.session_id, "resumed-dsh-impl");
+    }
+
+    #[test]
+    fn respond_native_question_routes_only_to_owning_provider_never_broadcasts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountingQuestionAdapter {
+            kind: AdapterKind,
+            calls: Arc<AtomicUsize>,
+        }
+        impl SessionAdapter for CountingQuestionAdapter {
+            fn kind(&self) -> AdapterKind {
+                self.kind
+            }
+            fn manifest(&self) -> AdapterManifest {
+                AdapterManifest {
+                    id: self.kind.as_str().to_string(),
+                    kind: self.kind,
+                    capabilities: Default::default(),
+                }
+            }
+            fn start_session(
+                &mut self,
+                _: StartSessionRequest,
+            ) -> Result<StartedSession, AdapterError> {
+                unreachable!()
+            }
+            fn send_prompt(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: PromptMode,
+            ) -> Result<StartedTurn, AdapterError> {
+                unreachable!()
+            }
+            fn interrupt(&mut self, _: &str) -> Result<InterruptOutcome, AdapterError> {
+                unreachable!()
+            }
+            fn wait_turn(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: Duration,
+            ) -> Result<TurnOutcome, AdapterError> {
+                unreachable!()
+            }
+            fn read_turns(&mut self, _: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+                Ok(Vec::new())
+            }
+            fn close(&mut self) {}
+            fn respond_native_question(
+                &mut self,
+                _request: &NativeQuestionRequest,
+                _reply: serde_json::Value,
+            ) -> Result<(), AdapterError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_under_data_dir(dir.path()).unwrap());
+        lifecycle
+            .upsert_session_metadata(&SessionMetadataRecord {
+                session_id: "s-dsh-q".into(),
+                host_id: "local".into(),
+                agent_type: "dsh".into(),
+                workspace_path: "/tmp".into(),
+                native_id: Some("same-native-id".into()),
+                mode: None,
+                model: None,
+                title: "DSH".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .unwrap();
+        lifecycle
+            .upsert_session_metadata(&SessionMetadataRecord {
+                session_id: "s-agy-q".into(),
+                host_id: "local".into(),
+                agent_type: "agy".into(),
+                workspace_path: "/tmp".into(),
+                native_id: Some("same-native-id".into()),
+                mode: None,
+                model: None,
+                title: "AGY".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .unwrap();
+
+        let agy_calls = Arc::new(AtomicUsize::new(0));
+        let dsh_calls = Arc::new(AtomicUsize::new(0));
+        let mut adapters: HashMap<String, Box<dyn SessionAdapter>> = HashMap::new();
+        adapters.insert(
+            "agy".into(),
+            Box::new(CountingQuestionAdapter {
+                kind: AdapterKind::Codex,
+                calls: Arc::clone(&agy_calls),
+            }),
+        );
+        adapters.insert(
+            "dsh".into(),
+            Box::new(CountingQuestionAdapter {
+                kind: AdapterKind::Dsh,
+                calls: Arc::clone(&dsh_calls),
+            }),
+        );
+
+        let mut router = MultiProviderAdapter::new(adapters, "agy").with_lifecycle_store(lifecycle);
+        let req = NativeQuestionRequest {
+            native_id: serde_json::json!("q-1"),
+            method: "user-questions/request".into(),
+            payload: serde_json::json!({}),
+            session_id: "s-dsh-q".into(),
+        };
+        router
+            .respond_native_question(&req, serde_json::json!({"answer": "ok"}))
+            .unwrap();
+        assert_eq!(dsh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(agy_calls.load(Ordering::SeqCst), 0);
+
+        let unknown_req = NativeQuestionRequest {
+            session_id: "s-missing".into(),
+            ..req
+        };
+        assert!(
+            router
+                .respond_native_question(&unknown_req, serde_json::json!({"answer": "ok"}))
+                .is_err()
+        );
+        assert_eq!(dsh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(agy_calls.load(Ordering::SeqCst), 0);
+    }
+}

@@ -92,7 +92,7 @@ function element(tag = 'div') {
     blur() {},
     remove() {},
     closest() { return null; },
-    contains() { return false; },
+    contains(other) { return children.some(child => child === other || child?.contains?.(other)); },
     getBoundingClientRect() { return { width: 120, height: 28, top: 0, right: 120, bottom: 28, left: 0 }; },
     setRangeText() {},
     requestSubmit() {}
@@ -110,6 +110,9 @@ const noopRenderers = {
 
 function boot() {
   const root = element();
+  const detached = [];
+  const commands = [];
+  const windowListeners = new Map();
   root.id = 'grok-ui-mockup';
   const document = {
     getElementById: id => (id === 'grok-ui-mockup' ? root : element()),
@@ -125,11 +128,11 @@ function boot() {
       shapes: ['sphere'],
       colors: { black: { light: '#000000', dark: '#ffffff' } },
       palette: () => ({ primary: '#000000', bubble: '#ffffff' }),
-      mount: () => ({ update() {}, detach() {}, spin() {} })
+      mount: host => ({ update() {}, detach() { detached.push(host); }, spin() {} })
     },
-    pharosTransport: { dispatch() {}, start() {} },
+    pharosTransport: { dispatch: (action, payload) => commands.push({ action, payload }), start() {} },
     pharosAPI: noopRenderers,
-    addEventListener() {}
+    addEventListener: (type, listener) => windowListeners.set(type, listener)
   };
   vm.runInNewContext(source, {
     window, document, crypto: { randomUUID: () => 'test-uuid' },
@@ -142,11 +145,42 @@ function boot() {
   return {
     window,
     root,
+    detached,
+    commands,
+    emit: (type, detail) => windowListeners.get(type)?.({ detail }),
     chat: root.querySelector('.gb-chat'),
     hero: root.querySelector('#dsh-composer-hero'),
     update: state => window.pharosWorkspace.update(state)
   };
 }
+
+test('durable queued messages cannot be steered without an atomic server operation', () => {
+  const harness = boot();
+  const session = state({ activity: 'working', sessionQueue: [{ itemId: 'q1', text: 'follow up' }] });
+  harness.update(session);
+  harness.emit('pharos-queue', { action: 'steer', id: 'q1' });
+  assert.equal(harness.commands.some(command => command.action === 'send'), false);
+  assert.equal(harness.commands.some(command => command.action === 'deleteSessionQueueItem'), false);
+});
+
+test('uncertain queued items require an explicit reconciliation action', () => {
+  const harness = boot();
+  harness.update(state({ activity: 'idle', sessionQueue: [{ itemId: 'q1', text: 'follow up', state: 'uncertain' }] }));
+  harness.emit('pharos-queue', { action: 'remove', id: 'q1' });
+  assert.equal(harness.commands.some(command => command.action === 'deleteSessionQueueItem'), false);
+  harness.emit('pharos-queue', { action: 'retry', id: 'q1' });
+  assert.equal(harness.commands.find(command => command.action === 'reconcileSessionQueueItem')?.payload.resolution, 'retry');
+});
+
+test('rebuilding thread details detaches old member avatars', () => {
+  const harness = boot();
+  harness.root.querySelector('.gb-app').classList.remove('gb-no-details');
+  const thread = state({ tab: 'threads', selection: 't', members: [{ id: 'agent', name: 'Agent' }] });
+  harness.update(thread);
+  const before = harness.detached.length;
+  harness.update({ ...thread, members: [{ id: 'agent', name: 'Agent', status: 'working' }] });
+  assert.ok(harness.detached.length > before, 'replaced member avatar driver is stopped');
+});
 
 function state(overrides = {}) {
   return {
@@ -474,6 +508,20 @@ test('Threads sidebar filter controls (All / 1-on-1 / Group) and New Thread moda
   assert.equal(participantsList.children[2].getAttribute('aria-pressed'), 'true');
 });
 
+test('Machines update stale providers and never display unknown quota as zero', () => {
+  const harness = boot();
+  const machine = state({
+    tab: 'machines', selection: 'mini', machineInventoryStale: true,
+    machineStaleProviders: ['claude'],
+    machineUsage: { providers: [{ id: 'codex', windows: [{ label: '5h', usedPercent: null }] }] }
+  });
+  harness.update(machine);
+  const stream = harness.root.querySelector('#project-stream');
+  assert.equal(stream.children[4].children[0].children[1].children[2].textContent, 'Unavailable');
+  harness.update({ ...machine, machineStaleProviders: ['codex'] });
+  assert.match(stream.children[0].textContent, /codex/);
+});
+
 test('Machines stream renders per-machine platform usage cards, stale banner, provenance badges, and session filter pills', () => {
   const harness = boot();
   const futureReset = new Date(Date.now() + 3 * 3600 * 1000 + 120 * 1000).toISOString();
@@ -644,11 +692,11 @@ test('Sessions details renders Worktree Git shipping controls and forwards queue
 
   // Queue hydrated + moveUp dispatches PATCH updateSessionQueueItem
   const plain = value => JSON.parse(JSON.stringify(value));
-  assert.deepEqual(plain(queueSnapshots.at(-1)), [{ id: 'q-1', text: 'first' }, { id: 'q-2', text: 'second' }]);
+  assert.deepEqual(plain(queueSnapshots.at(-1)), [{ id: 'q-1', text: 'first', state: 'pending' }, { id: 'q-2', text: 'second', state: 'pending' }]);
   for (const fn of winListeners['pharos-queue'] ?? []) {
     fn({ detail: { id: 'q-2', action: 'moveUp' } });
   }
-  assert.deepEqual(plain(queueSnapshots.at(-1)), [{ id: 'q-2', text: 'second' }, { id: 'q-1', text: 'first' }]);
+  assert.deepEqual(plain(queueSnapshots.at(-1)), [{ id: 'q-2', text: 'second', state: 'pending' }, { id: 'q-1', text: 'first', state: 'pending' }]);
   assert.ok(dispatches.some(d => d.action === 'updateSessionQueueItem' && d.payload.itemId === 'q-2' && d.payload.action === 'moveUp'));
 
   // Details inspector includes Git & Worktree group with Commit, Push, Create PR, Clean Worktree, and compare link

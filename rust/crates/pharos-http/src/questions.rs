@@ -49,6 +49,17 @@ async fn mark_dead_questions(
                 .sessions
                 .has_live_interaction(&question.request_id)
                 .await
+            && state
+                .sessions
+                .get_session(&question.session_id)
+                .await
+                .is_ok_and(|session| {
+                    matches!(
+                        session.status,
+                        pharos_api::SessionActivityStatus::Stopped
+                            | pharos_api::SessionActivityStatus::Unknown
+                    )
+                })
         {
             if let Err(error) = state
                 .questions
@@ -114,6 +125,58 @@ pub async fn session_interactions(
         questions,
         capabilities: capabilities(caps),
     }))
+}
+
+/// A dead provider request cannot be answered. Only an explicit dismissal can
+/// remove it and unblock follow-ups; this never sends a response to an Agent.
+pub async fn dismiss_stale_question(
+    State(state): State<AppState>,
+    Path((id, request_id)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let question =
+        state
+            .questions
+            .get(&request_id)
+            .await?
+            .ok_or_else(|| PharosApiError::InvalidRequest {
+                message: format!("question {request_id} not found"),
+            })?;
+    if question.session_id != id {
+        return Err(PharosApiError::InvalidRequest {
+            message: "question belongs to another session".into(),
+        }
+        .into());
+    }
+    if question.state != "pending" || state.sessions.has_live_interaction(&request_id).await {
+        return Err(PharosApiError::Conflict {
+            message: "question is not stale".into(),
+        }
+        .into());
+    }
+    let session = state.sessions.get_session(&id).await?;
+    if !matches!(
+        session.status,
+        pharos_api::SessionActivityStatus::Stopped | pharos_api::SessionActivityStatus::Unknown
+    ) {
+        return Err(PharosApiError::Conflict {
+            message: "session is still active; question cannot be dismissed".into(),
+        }
+        .into());
+    }
+    state.questions.withdraw(&request_id).await?;
+    state
+        .events
+        .publish(pharos_api::ClientEvent::QuestionExpired {
+            request_id: request_id.clone(),
+            reason: "stale request dismissed without an answer".into(),
+        });
+    let queue_state = state.clone();
+    tokio::spawn(async move {
+        crate::services::session_queue_worker::drain_if_ready(&queue_state, &id).await;
+    });
+    Ok(Json(
+        serde_json::json!({"ok": true, "requestId": request_id, "state": "withdrawn"}),
+    ))
 }
 
 /// Resolve one question idempotently: first answer wins, the provider reply is
@@ -203,6 +266,18 @@ pub async fn resolve_question(
             return Err(ApiError::from_capability_error(error));
         }
     }
+    crate::services::thread_delivery::replay_pending_wakes_for_session(
+        &state,
+        &id,
+        Some(&request_id),
+    )
+    .await;
+    let queue_state = state.clone();
+    let queue_session_id = id.clone();
+    tokio::spawn(async move {
+        crate::services::session_queue_worker::drain_if_ready(&queue_state, &queue_session_id)
+            .await;
+    });
     Ok(Json(response))
 }
 

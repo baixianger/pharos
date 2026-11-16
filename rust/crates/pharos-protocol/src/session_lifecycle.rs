@@ -184,6 +184,8 @@ pub fn lifecycle_capabilities_for(kind: AdapterKind) -> SessionLifecycleCapabili
             list_archived: true,
         },
         AdapterKind::Cursor
+        | AdapterKind::CursorAcp
+        | AdapterKind::Acp
         | AdapterKind::Claude
         | AdapterKind::Agy
         | AdapterKind::Grokbot

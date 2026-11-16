@@ -149,6 +149,7 @@ fn rust_grokbot_member_thread_mention_reply_when_enabled() {
                 text: format!("@{DISPLAY_NICK} Reply exactly {marker}. Keep it short."),
                 target_member_ids: vec![MEMBER_ID.into()],
                 reply_to_message_id: None,
+                idempotency_key: None,
             },
         )
         .expect("send directed");

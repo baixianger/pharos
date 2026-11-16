@@ -81,26 +81,118 @@ fn constant_time_eq(expected: &[u8], candidate: &[u8]) -> bool {
     diff == 0
 }
 
+#[derive(Clone)]
+struct BearerAuthState {
+    token: AuthToken,
+    thread_store: Option<Arc<pharos_thread::SqliteThreadStore>>,
+}
+
+enum MemberCapabilityTarget<'a> {
+    Reply {
+        thread_id: &'a str,
+    },
+    MemberMessagesOrAck {
+        thread_id: &'a str,
+        member_id: &'a str,
+    },
+}
+
+fn parse_member_capability_route(path: &str) -> Option<MemberCapabilityTarget<'_>> {
+    let rest = path.strip_prefix("/api/v1/threads/")?;
+    if let Some(thread_id) = rest.strip_suffix("/reply")
+        && !thread_id.is_empty()
+        && !thread_id.contains('/')
+    {
+        return Some(MemberCapabilityTarget::Reply { thread_id });
+    }
+    let (thread_id, member_rest) = rest.split_once("/members/")?;
+    if thread_id.is_empty() || thread_id.contains('/') {
+        return None;
+    }
+    let member_id = member_rest
+        .strip_suffix("/messages")
+        .or_else(|| member_rest.strip_suffix("/ack"))?;
+    if member_id.is_empty() || member_id.contains('/') {
+        return None;
+    }
+    Some(MemberCapabilityTarget::MemberMessagesOrAck {
+        thread_id,
+        member_id,
+    })
+}
+
+fn valid_member_token_for_route(
+    store: Option<&pharos_thread::SqliteThreadStore>,
+    target: MemberCapabilityTarget<'_>,
+    raw_token: &str,
+) -> bool {
+    let Some(store) = store else {
+        return false;
+    };
+    match target {
+        MemberCapabilityTarget::Reply { thread_id } => store
+            .verify_any_active_member_token(thread_id, raw_token)
+            .unwrap_or(false),
+        MemberCapabilityTarget::MemberMessagesOrAck {
+            thread_id,
+            member_id,
+        } => {
+            if member_id == "human" {
+                return false;
+            }
+            store
+                .verify_member_token(thread_id, member_id, raw_token)
+                .unwrap_or(false)
+        }
+    }
+}
+
 /// Axum middleware: require a valid bearer token on API routes.
 ///
 /// Accepts `Authorization: Bearer <token>` (scheme case-insensitive) or the
 /// `token` query parameter. Unauthenticated liveness paths
-/// ([`UNAUTHENTICATED_PATHS`]) pass through.
+/// ([`UNAUTHENTICATED_PATHS`]) pass through, and member-capability routes
+/// carrying a cryptographically verified `X-Pharos-Member-Token` (never for
+/// `human`) pass through to per-member handler checks.
+async fn require_bearer_with_state(
+    State(auth): State<BearerAuthState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    if UNAUTHENTICATED_PATHS.contains(&path) {
+        return next.run(request).await;
+    }
+    if let Some(target) = parse_member_capability_route(path)
+        && let Some(raw_token) = request
+            .headers()
+            .get("x-pharos-member-token")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && valid_member_token_for_route(auth.thread_store.as_deref(), target, raw_token)
+    {
+        return next.run(request).await;
+    }
+
+    let candidate = header_token(&request).or_else(|| query_token(&request));
+    if candidate.is_some_and(|candidate| auth.token.matches(&candidate)) {
+        return next.run(request).await;
+    }
+
+    unauthorized()
+}
+
 pub async fn require_bearer(
     State(token): State<AuthToken>,
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    if UNAUTHENTICATED_PATHS.contains(&request.uri().path()) {
-        return next.run(request).await;
-    }
-
-    let candidate = header_token(&request).or_else(|| query_token(&request));
-    if candidate.is_some_and(|candidate| token.matches(&candidate)) {
-        return next.run(request).await;
-    }
-
-    unauthorized()
+    let auth = BearerAuthState {
+        token,
+        thread_store: None,
+    };
+    require_bearer_with_state(State(auth), request, next).await
 }
 
 /// Apply [`require_bearer`] to every route currently in `router`.
@@ -108,7 +200,24 @@ pub async fn require_bearer(
 /// Routes/fallback added after this call are not wrapped, so build the API
 /// router first and add the static-file fallback afterwards.
 pub fn with_bearer_auth(router: Router, token: AuthToken) -> Router {
-    router.layer(middleware::from_fn_with_state(token, require_bearer))
+    with_bearer_auth_and_store(router, token, None)
+}
+
+/// Apply bearer auth while cryptographically verifying `X-Pharos-Member-Token`
+/// against `thread_store` on member-capability routes.
+pub fn with_bearer_auth_and_store(
+    router: Router,
+    token: AuthToken,
+    thread_store: Option<Arc<pharos_thread::SqliteThreadStore>>,
+) -> Router {
+    let state = BearerAuthState {
+        token,
+        thread_store,
+    };
+    router.layer(middleware::from_fn_with_state(
+        state,
+        require_bearer_with_state,
+    ))
 }
 
 fn header_token(request: &axum::extract::Request) -> Option<String> {
@@ -218,6 +327,93 @@ mod tests {
         let (status, body) = call(app(), request).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, "threads-ok");
+    }
+
+    #[tokio::test]
+    async fn member_token_bypasses_bearer_only_on_verified_member_capability_routes() {
+        let store = Arc::new(pharos_thread::SqliteThreadStore::open_in_memory().unwrap());
+        store.join("t1", "human", "Human", Some("human")).unwrap();
+        store.join("t1", "m1", "M1", Some("codex")).unwrap();
+        store.join("t1", "m2", "M2", Some("codex")).unwrap();
+        let valid_m1_token = store.issue_member_token("t1", "m1", 3600.0, true).unwrap();
+
+        let app = with_bearer_auth_and_store(
+            Router::new()
+                .route(
+                    "/api/v1/threads/{id}/reply",
+                    axum::routing::post(|| async { "reply-handler" }),
+                )
+                .route(
+                    "/api/v1/threads/{id}/members/{member_id}/messages",
+                    axum::routing::get(|| async { "messages-handler" }),
+                )
+                .route(
+                    "/api/v1/threads/{id}/members/{member_id}/ack",
+                    axum::routing::post(|| async { "ack-handler" }),
+                )
+                .route(
+                    "/api/v1/threads/{id}/members/{member_id}/token",
+                    axum::routing::post(|| async { "mint-handler" }),
+                ),
+            token(),
+            Some(store),
+        );
+        // Valid member token is allowed into /reply, /members/m1/messages, /members/m1/ack.
+        let reply_req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/threads/t1/reply")
+            .header("x-pharos-member-token", &valid_m1_token)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, body) = call(app.clone(), reply_req).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "reply-handler");
+
+        let read_req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/threads/t1/members/m1/messages")
+            .header("x-pharos-member-token", &valid_m1_token)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, body) = call(app.clone(), read_req).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "messages-handler");
+
+        // Arbitrary/forged non-empty member header is 401 (never bypasses Bearer!).
+        let forged_req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/threads/t1/reply")
+            .header("x-pharos-member-token", "forged-non-empty")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        unauthorized_body(app.clone(), forged_req).await;
+
+        // Cross-member access on /members/m2/messages is 401.
+        let cross_req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/threads/t1/members/m2/messages")
+            .header("x-pharos-member-token", &valid_m1_token)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        unauthorized_body(app.clone(), cross_req).await;
+
+        // `human` cannot be accessed with a member token (401).
+        let human_req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/threads/t1/members/human/messages")
+            .header("x-pharos-member-token", &valid_m1_token)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        unauthorized_body(app.clone(), human_req).await;
+
+        // Member token must NOT bypass Bearer auth on admin token-minting routes.
+        let mint_req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/threads/t1/members/m1/token")
+            .header("x-pharos-member-token", &valid_m1_token)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        unauthorized_body(app, mint_req).await;
     }
 
     #[tokio::test]

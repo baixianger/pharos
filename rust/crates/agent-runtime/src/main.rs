@@ -292,7 +292,7 @@ impl Runtime {
             "session.discover" => self.forward(discovery_request(request)),
             "session.perform" => match action_request(request) {
                 Ok(request) => self.forward(request),
-                Err(response) => response,
+                Err(response) => *response,
             },
             "codex.status" => AdapterResponse::success(
                 request.id,
@@ -327,7 +327,7 @@ impl Runtime {
                         }
                         response
                     }
-                    Err(response) => response,
+                    Err(response) => *response,
                 }
             }
             method if method.contains('/') => self.forward(request),
@@ -433,9 +433,9 @@ fn discovery_request(request: AdapterRequest) -> AdapterRequest {
     }
 }
 
-fn action_request(request: AdapterRequest) -> Result<AdapterRequest, AdapterResponse> {
+fn action_request(request: AdapterRequest) -> Result<AdapterRequest, Box<AdapterResponse>> {
     if !valid_adapter(&request.params) {
-        return Err(failure(request.id, -32602, "unknown adapter"));
+        return Err(Box::new(failure(request.id, -32602, "unknown adapter")));
     }
     let action = request
         .params
@@ -448,7 +448,11 @@ fn action_request(request: AdapterRequest) -> Result<AdapterRequest, AdapterResp
         .and_then(Value::as_str)
         .unwrap_or("");
     if thread_id.is_empty() {
-        return Err(failure(request.id, -32602, "providerSessionID is required"));
+        return Err(Box::new(failure(
+            request.id,
+            -32602,
+            "providerSessionID is required",
+        )));
     }
     let mut params = request
         .params
@@ -465,11 +469,11 @@ fn action_request(request: AdapterRequest) -> Result<AdapterRequest, AdapterResp
         "attach" | "resume" | "relaunch" => "thread/resume",
         "fork" => "thread/fork",
         _ => {
-            return Err(failure(
+            return Err(Box::new(failure(
                 request.id,
                 -32602,
                 format!("action {action:?} is unsupported by the Codex adapter"),
-            ));
+            )));
         }
     };
     Ok(AdapterRequest {
@@ -480,7 +484,7 @@ fn action_request(request: AdapterRequest) -> Result<AdapterRequest, AdapterResp
     })
 }
 
-fn vendor_request(request: AdapterRequest) -> Result<AdapterRequest, AdapterResponse> {
+fn vendor_request(request: AdapterRequest) -> Result<AdapterRequest, Box<AdapterResponse>> {
     let method = match request.method.as_str() {
         "codex.thread.list" => "thread/list",
         "codex.thread.read" => "thread/read",
@@ -491,11 +495,11 @@ fn vendor_request(request: AdapterRequest) -> Result<AdapterRequest, AdapterResp
         "codex.turn.interrupt" => "turn/interrupt",
         "codex.events" => "codex.events",
         _ => {
-            return Err(failure(
+            return Err(Box::new(failure(
                 request.id,
                 -32601,
                 format!("Method not found: {}", request.method),
-            ));
+            )));
         }
     };
     Ok(AdapterRequest {

@@ -1,3 +1,7 @@
+//! Historical shim retained as unreferenced source during the contract migration.
+//! AGY now implements `pharos-agent-session::SessionAdapter` directly; this
+//! module is not compiled or used by the application.
+//!
 //! Adapter shims for the web binary's single `Box<dyn SessionAdapter>` roster.
 //!
 //! `pharos-adapter-agy` mirrors the S5a [`SessionAdapter`] trait because the
@@ -9,18 +13,18 @@
 //! need no shim; only agy's mirrored trait does.
 
 use pharos_adapter_agy::SessionAdapter as AgySessionAdapterTrait;
-use pharos_api::{AdapterManifest, NativeQuestionRequest};
-use pharos_codex_adapter::{
+use pharos_agent_session::{
     AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
     StartedSession, StartedTurn, TurnOutcome, TurnStatus,
 };
+use pharos_api::{AdapterManifest, NativeQuestionRequest};
 use pharos_protocol::AdapterKind;
 
 /// Forward an [`pharos_adapter_agy::AgySessionAdapter`] through the S5a trait.
 pub struct AgyAdapterShim(pub pharos_adapter_agy::AgySessionAdapter);
 
 fn adapt_error(error: pharos_adapter_agy::AdapterError) -> AdapterError {
-    AdapterError::new(error.message)
+    AdapterError::new(error.message).with_pre_send(error.pre_send)
 }
 
 fn adapt_status(status: pharos_adapter_agy::TurnStatus) -> TurnStatus {

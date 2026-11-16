@@ -94,6 +94,7 @@ pub fn activity_status_from_wire(status: HostSessionActivityStatus) -> SessionAc
 pub fn turn_status_to_wire(status: TurnStatus) -> HostSessionTurnStatus {
     match status {
         TurnStatus::InProgress => HostSessionTurnStatus::InProgress,
+        TurnStatus::Unknown => HostSessionTurnStatus::Unknown,
         TurnStatus::Completed => HostSessionTurnStatus::Completed,
         TurnStatus::Failed => HostSessionTurnStatus::Failed,
         TurnStatus::Cancelled => HostSessionTurnStatus::Cancelled,
@@ -104,6 +105,7 @@ pub fn turn_status_to_wire(status: TurnStatus) -> HostSessionTurnStatus {
 pub fn turn_status_from_wire(status: HostSessionTurnStatus) -> TurnStatus {
     match status {
         HostSessionTurnStatus::InProgress => TurnStatus::InProgress,
+        HostSessionTurnStatus::Unknown => TurnStatus::Unknown,
         HostSessionTurnStatus::Completed => TurnStatus::Completed,
         HostSessionTurnStatus::Failed => TurnStatus::Failed,
         HostSessionTurnStatus::Cancelled => TurnStatus::Cancelled,

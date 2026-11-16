@@ -1,6 +1,6 @@
 //! Headless Cursor `agent` CLI process helpers (public CLI only).
 
-use pharos_codex_adapter::{AdapterError, TurnOutcome, TurnStatus};
+use pharos_agent_session::{AdapterError, TurnOutcome, TurnStatus};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};

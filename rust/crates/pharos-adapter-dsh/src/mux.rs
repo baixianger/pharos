@@ -21,7 +21,7 @@
 //! shutdown while still replying to server Ping control frames (tungstenite
 //! queues and flushes Pongs automatically on the next read).
 
-use pharos_codex_adapter::AdapterError;
+use pharos_agent_session::AdapterError;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};

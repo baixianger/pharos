@@ -70,6 +70,11 @@ impl RealThreadService {
         }
     }
 
+    /// Access the underlying durable SQLite store.
+    pub fn store(&self) -> &Arc<SqliteThreadStore> {
+        &self.store
+    }
+
     fn publish_message(&self, message: &ThreadMessage) {
         self.events.publish(ClientEvent::ThreadMessageReceived {
             thread_message: message.clone(),
@@ -350,6 +355,7 @@ mod tests {
                     text: "hello".into(),
                     target_member_ids: vec!["grokbot".into()],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .await
@@ -398,6 +404,7 @@ mod tests {
                     text: "hello".into(),
                     target_member_ids: vec![],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .await
@@ -444,6 +451,7 @@ mod tests {
                     text: "@Pharos ping".into(),
                     target_member_ids: vec!["grokbot".into()],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .await
@@ -455,6 +463,8 @@ mod tests {
                     as_member: "grokbot".into(),
                     text: "pong".into(),
                     message_id: Some(message.id.clone()),
+                    target_member_ids: Vec::new(),
+                    idempotency_key: None,
                 },
             )
             .await
@@ -466,6 +476,8 @@ mod tests {
                     as_member: "grokbot".into(),
                     text: "pong".into(),
                     message_id: Some(message.id.clone()),
+                    target_member_ids: Vec::new(),
+                    idempotency_key: None,
                 },
             )
             .await
@@ -526,6 +538,7 @@ mod tests {
                     text: "hi".into(),
                     target_member_ids: vec![],
                     reply_to_message_id: None,
+                    idempotency_key: None,
                 },
             )
             .await

@@ -333,6 +333,8 @@ pub struct SendThreadMessageRequest {
     pub target_member_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// CLI / API reply as a Thread member (S1 grokbot uses `as_member = "grokbot"`).
@@ -343,6 +345,10 @@ pub struct ReplyThreadMessageRequest {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_member_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -419,6 +425,7 @@ pub enum Provider {
     Dsh,
     McpElicitation,
     CursorAcp,
+    Acp,
     /// The argv `agent --print` transport: no request/reply channel.
     CursorCli,
     OpenCode,
@@ -697,6 +704,9 @@ pub struct Question {
     /// A required question in an accepted batch must be present and non-empty.
     #[serde(default = "default_true")]
     pub required: bool,
+    /// Provider-declared primitive JSON Schema, used to validate typed answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_schema: Option<Value>,
 }
 
 fn default_true() -> bool {
@@ -715,6 +725,7 @@ impl Question {
             allow_free_text: false,
             secret: false,
             required: true,
+            value_schema: None,
         }
     }
 
@@ -760,6 +771,7 @@ impl From<&QuestionOption> for Question {
             allow_free_text: option.allows_free_text(),
             secret: option.is_secret(),
             required: true,
+            value_schema: None,
         }
     }
 }
@@ -988,6 +1000,8 @@ pub struct SessionProgress {
 #[serde(rename_all = "snake_case")]
 pub enum TurnStatus {
     InProgress,
+    /// The connection ended before a terminal result was observed.
+    Unknown,
     Completed,
     Failed,
     Cancelled,
@@ -1668,6 +1682,8 @@ mod tests {
             as_member: grokbot::MEMBER_ID.to_string(),
             text: "hi".into(),
             message_id: Some("m1".into()),
+            target_member_ids: Vec::new(),
+            idempotency_key: None,
         };
         let v = serde_json::to_value(&req).unwrap();
         assert_eq!(v["asMember"], "grokbot");

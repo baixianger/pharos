@@ -5,12 +5,12 @@ use crate::host::{DshHost, DshHostConfig};
 use crate::mux::{DshEventMux, MuxEvent};
 use crate::surface_ingest::{self, DshChanges, DshSurfaceFrames};
 use crate::transport::DshHttpTransport;
-use pharos_api::{AdapterManifest, NativeQuestionRequest, SessionProgress, SurfaceIngestItem};
-use pharos_codex_adapter::{
+use pharos_agent_session::{
     AdapterError, DeliveryDispatchResult, DeliveryJob, DeliveryWorker, InterruptOutcome,
     PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn, TurnOutcome,
     TurnStatus, format_delivery_prompt,
 };
+use pharos_api::{AdapterManifest, NativeQuestionRequest, SessionProgress, SurfaceIngestItem};
 use pharos_protocol::session_surface::{GitSection, ProjectTreeSection};
 use pharos_protocol::{AdapterKind, DeliveryState};
 use serde_json::{Value, json};
@@ -69,6 +69,8 @@ pub fn msg_test_root() -> PathBuf {
 pub struct DshSessionAdapter {
     /// Managed Host process; `None` only in tests that speak to mock servers.
     host: Option<DshHost>,
+    /// Configuration for restarting the same managed Host and its session store.
+    host_config: Option<DshHostConfig>,
     transport: DshHttpTransport,
     /// Pharos session id → vendor dsh session id
     sessions: HashMap<String, String>,
@@ -118,16 +120,18 @@ impl DshSessionAdapter {
     /// the Host lifetime. A mux failure is recorded (and surfaced on every
     /// answer attempt) instead of failing the whole Host or inventing an id.
     pub fn connect_isolated(dsh_home: &Path, workspace: &Path) -> Result<Self, AdapterError> {
-        let host = DshHost::start(DshHostConfig {
+        let host_config = DshHostConfig {
             dsh_home: dsh_home.to_path_buf(),
             workspace: workspace.to_path_buf(),
             ..DshHostConfig::default()
-        })?;
+        };
+        let host = DshHost::start(host_config.clone())?;
         let port = host.port();
         let mut transport = DshHttpTransport::new(port, host.token())?;
         let (event_mux, event_mux_error) = open_event_mux(&mut transport, port);
         Ok(Self {
             host: Some(host),
+            host_config: Some(host_config),
             transport,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
@@ -148,6 +152,26 @@ impl DshSessionAdapter {
             surface_balance_attempted: false,
             last_surface_projection_scan: None,
         })
+    }
+
+    /// Reconnect only after the managed child is known to have exited. The
+    /// existing home is reused so native session IDs still refer to the same
+    /// persistent DSH session store.
+    fn restart_exited_host(&mut self) -> Result<(), AdapterError> {
+        let Some(config) = self.host_config.clone() else {
+            return Err(AdapterError::new("DSH Host restart is not configured"));
+        };
+        let host = DshHost::start(config)?;
+        let port = host.port();
+        let mut transport = DshHttpTransport::new(port, host.token())?;
+        let (event_mux, event_mux_error) = open_event_mux(&mut transport, port);
+        self.event_mux = event_mux;
+        self.event_client_id = None;
+        self.event_mux_error = event_mux_error;
+        self.transport = transport;
+        self.host = Some(host);
+        self.active_turns.clear();
+        Ok(())
     }
 
     /// Bind the `$events` stream generation id from a captured `ready` frame.
@@ -184,6 +208,7 @@ impl DshSessionAdapter {
         let (event_mux, event_mux_error) = open_event_mux(&mut transport, mux_port);
         Ok(Self {
             host: None,
+            host_config: None,
             transport,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
@@ -673,10 +698,8 @@ impl SessionAdapter for DshSessionAdapter {
                 "dsh resume_session received empty vendor_session_id",
             ));
         }
-        if let Some(host) = self.host.as_mut()
-            && !host.is_running()
-        {
-            return Err(AdapterError::new("DSH Host is not running"));
+        if self.host.as_mut().is_some_and(|host| !host.is_running()) {
+            self.restart_exited_host()?;
         }
         let workspace = self.resolve_workspace(&request);
         // Best-effort unarchive in case the persisted session was previously archived.
@@ -729,7 +752,37 @@ impl SessionAdapter for DshSessionAdapter {
         mode: PromptMode,
     ) -> Result<StartedTurn, AdapterError> {
         let vendor = self.vendor_session(session_id)?;
-        let before = self.max_turn_number(&vendor)?;
+        // Check before any request is sent. This is the only failure here for
+        // which the Session layer may safely revive and retry the prompt.
+        if self.host.as_mut().is_some_and(|host| !host.is_running()) {
+            return Err(AdapterError::new("DSH Host is not running").with_pre_send(true));
+        }
+        if mode == PromptMode::Steer {
+            let turn_id = self.active_turns.get(session_id).cloned().ok_or_else(|| {
+                AdapterError::new("cannot steer: DSH session has no active turn")
+                    .with_pre_send(true)
+            })?;
+            // Steer is an input to the existing turn, not a request to start a
+            // new one. Waiting for a new turn/start would report a timeout even
+            // when the Host already accepted and delivered the input.
+            self.transport.send_prompt(&vendor, prompt, mode)?;
+            return Ok(StartedTurn {
+                session_id: session_id.to_owned(),
+                turn_id,
+            });
+        }
+        let before = match self.max_turn_number(&vendor) {
+            Ok(before) => before,
+            Err(error) => {
+                // The child can exit between the initial liveness check and
+                // session/page. No prompt has been dispatched at this point.
+                if self.host.as_mut().is_some_and(|host| !host.is_running()) {
+                    return Err(AdapterError::new("DSH Host exited before prompt dispatch")
+                        .with_pre_send(true));
+                }
+                return Err(error);
+            }
+        };
         self.transport.send_prompt(&vendor, prompt, mode)?;
         let deadline = Instant::now() + Duration::from_secs(30);
         let turn_id = loop {
@@ -1547,5 +1600,34 @@ mod tests {
             !captured.iter().any(|item| item.contains("thread/create")),
             "resume_session must never create a brand-new thread: {captured:?}"
         );
+    }
+
+    #[test]
+    fn steer_targets_the_existing_turn_without_waiting_for_a_new_one() {
+        let (http_port, http_rx, _http_handle) = mock_http_host();
+        let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript::default());
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port)
+            .expect("adapter over mock Host");
+        adapter
+            .sessions
+            .insert("local-session".into(), "native-session".into());
+
+        let error = adapter
+            .send_prompt("local-session", "too early", PromptMode::Steer)
+            .expect_err("must not send a steer without an active turn");
+        assert!(error.is_pre_send());
+        assert!(http_rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+        adapter
+            .active_turns
+            .insert("local-session".into(), "turn_7".into());
+        let started = adapter
+            .send_prompt("local-session", "change direction", PromptMode::Steer)
+            .expect("steer should be accepted into the existing turn");
+        assert_eq!(started.turn_id, "turn_7");
+        let request = recv_within(&http_rx, "session/prompt request");
+        assert!(request.contains("/api/session/prompt"), "{request}");
+        assert!(request.contains("\"mode\":\"steer\""), "{request}");
+        assert!(http_rx.recv_timeout(Duration::from_millis(50)).is_err());
     }
 }

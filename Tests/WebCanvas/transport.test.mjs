@@ -77,6 +77,18 @@ test('native transport forwards actions to WebKit without HTTP', async () => {
   assert.equal(calls[2].action, 'cancelled');
 });
 
+test('queue enqueue reports rejection to the workspace', async () => {
+  const data = webData({ '/api/v1/sessions/s/queue': { items: [] } });
+  const { window, snapshots } = boot({ data, respond: call =>
+    call.path === '/api/v1/sessions/s/queue' && call.method === 'POST'
+      ? fail(503, 'queue unavailable') : null
+  });
+  window.pharosTransport.start();
+  await settle();
+  await window.pharosTransport.dispatch('enqueueSessionPrompt', { id: 's', text: 'keep me', requestID: 'queue-1' });
+  assert.deepEqual(plain(snapshots.at(-1).submissionResults.s), { requestID: 'queue-1', accepted: false });
+});
+
 test('web transport loads session config, session attachments and the persisted human identity', async () => {
   const metadata = { attachmentId: 'att-1', sessionId: 's', filename: 'notes.txt', contentType: 'text/plain', sizeBytes: 5, sha256: 'abc', createdAt: '2026-01-01T00:00:00Z' };
   const data = webData({ '/api/v1/sessions/s/attachments': { attachments: [metadata] } });
@@ -1012,6 +1024,24 @@ test('web transport drives thread Kanban CRUD, SuperAgent dispatch, and join pro
     if (call.path === '/api/v1/threads/t1/superagent/dispatch' && call.method === 'POST') {
       return ok({ threadId: 't1', objective: jsonBody(call).objective, maxRounds: jsonBody(call).maxRounds, roundsExecuted: 1, summaryMessageId: 'msg-sa', cards: [...cards] });
     }
+    if (call.path.startsWith('/api/v1/threads/t1/join-prompt') && call.method === 'GET') {
+      return ok({
+        threadId: 't1',
+        prompt: 'Join Pharos thread t1. Use GET /api/v1/threads/t1/messages, POST /api/v1/threads/t1/ack, GET /api/v1/threads/t1/kanban, and POST /hooks.'
+      });
+    }
+    if (call.path === '/api/v1/threads/t1/deliveries/m1/codex/reconcile' && call.method === 'POST') {
+      return ok({ threadId: 't1', updated: true });
+    }
+    if (call.path === '/api/v1/threads/t1/superagent' && call.method === 'PUT') {
+      return ok({ threadId: 't1', mode: jsonBody(call).mode });
+    }
+    if (call.path === '/api/v1/threads/t1/github/repos' && call.method === 'POST') {
+      return ok({ threadId: 't1', fullName: jsonBody(call).fullName });
+    }
+    if (call.path === '/api/v1/threads/t1/github/repos/github.com/42' && call.method === 'DELETE') {
+      return ok({ threadId: 't1', removed: true });
+    }
   };
 
   const { window, calls, snapshots } = boot({ data, respond });
@@ -1044,4 +1074,21 @@ test('web transport drives thread Kanban CRUD, SuperAgent dispatch, and join pro
   await settle();
   assert.match(snapshots.at(-1).threadJoinPrompt, /\/api\/v1\/threads\/t1\/kanban/);
   assert.match(snapshots.at(-1).threadJoinPrompt, /\/hooks/);
+
+  await window.pharosTransport.dispatch('reconcileThreadDelivery', { id: 't1', messageId: 'm1', memberId: 'codex', state: 'consumed' });
+  await settle();
+  assert.ok(calls.some(c => c.path === '/api/v1/threads/t1/deliveries/m1/codex/reconcile' && c.method === 'POST'));
+
+  await window.pharosTransport.dispatch('setThreadSuperAgent', { id: 't1', mode: 'grokbot', memberId: 'sa-1' });
+  await settle();
+  const saCfgCall = calls.find(c => c.path === '/api/v1/threads/t1/superagent' && c.method === 'PUT');
+  assert.equal(jsonBody(saCfgCall).mode, 'grokbot');
+
+  await window.pharosTransport.dispatch('bindThreadGitHubRepo', { id: 't1', githubHost: 'github.com', repoId: '42', fullName: 'octocat/pharos', allowedEvents: ['pull_request'] });
+  await settle();
+  assert.ok(calls.some(c => c.path === '/api/v1/threads/t1/github/repos' && c.method === 'POST'));
+
+  await window.pharosTransport.dispatch('unbindThreadGitHubRepo', { id: 't1', githubHost: 'github.com', repoId: '42' });
+  await settle();
+  assert.ok(calls.some(c => c.path === '/api/v1/threads/t1/github/repos/github.com/42' && c.method === 'DELETE'));
 });

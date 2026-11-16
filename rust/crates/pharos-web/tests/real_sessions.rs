@@ -228,13 +228,28 @@ async fn real_thread_roundtrip_persists_across_restart() {
         assert_eq!(messages.len(), 1, "one message after send: {messages:?}");
         assert_eq!(messages[0]["text"], "hello");
 
-        // Reply as grokbot, correlated to the human message.
-        let (status, reply) = post_json(
+        // Reply as grokbot, correlated to the human message using a capability token.
+        let (tok_st, tok_body) = post_json(
             &client,
-            format!("{base}/api/v1/threads/http-thread-1/reply"),
-            json!({ "asMember": "grokbot", "text": "ack", "messageId": message_id }),
+            format!("{base}/api/v1/threads/http-thread-1/members/grokbot/token"),
+            json!({}),
         )
         .await;
+        assert_eq!(tok_st, StatusCode::OK, "token: {tok_body}");
+        let member_token = tok_body["memberToken"]
+            .as_str()
+            .expect("memberToken")
+            .to_string();
+
+        let reply_res = client
+            .post(format!("{base}/api/v1/threads/http-thread-1/reply"))
+            .header("x-pharos-member-token", &member_token)
+            .json(&json!({ "asMember": "grokbot", "text": "ack", "messageId": message_id }))
+            .send()
+            .await
+            .expect("reply post");
+        let status = reply_res.status();
+        let reply: Value = reply_res.json().await.expect("reply json");
         assert_eq!(status, StatusCode::OK, "reply: {reply}");
         assert_eq!(reply["ok"], true);
         assert_eq!(reply["replyTo"], message_id);
@@ -382,6 +397,209 @@ async fn bearer_token_auth_over_real_http() {
     let (status, js) = get_text(&client, format!("{base}/dsh-stream.js")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!js.is_empty());
+
+    handle.abort();
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn github_webhook_bypasses_bearer_auth_but_requires_hmac() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let token = AuthToken::new("top-secret-bearer").expect("token");
+    let (addr, handle) = serve_ephemeral_with_token(webui(), real_state(dir.path()), Some(token))
+        .await
+        .expect("serve ephemeral with token");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // Normal API routes still require Bearer auth.
+    let res = client
+        .get(format!("{base}/api/v1/threads"))
+        .send()
+        .await
+        .expect("threads");
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // GitHub webhook route reaches HMAC verification without a Bearer token,
+    // failing closed at the webhook handler (never 401 from Bearer middleware).
+    let hook_res = client
+        .post(format!("{base}/api/v1/github/webhooks"))
+        .header("x-github-event", "issues")
+        .header("x-github-delivery", "deliv-bearer-test")
+        .body(r#"{"action":"opened","repository":{"id":123}}"#)
+        .send()
+        .await
+        .expect("webhook");
+    let hook_status = hook_res.status();
+    assert_ne!(hook_status, StatusCode::UNAUTHORIZED);
+    assert!(
+        hook_status == StatusCode::BAD_GATEWAY || hook_status == StatusCode::BAD_REQUEST,
+        "unexpected webhook status without Bearer token: {hook_status}"
+    );
+
+    handle.abort();
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = real_state(dir.path());
+    let store = state.thread_store.as_ref().expect("thread_store").clone();
+    store
+        .join("t-gate-e", "human", "Human", Some("human"))
+        .unwrap();
+    store
+        .join("t-gate-e", "agent-a", "AgentA", Some("dsh"))
+        .unwrap();
+    store
+        .join("t-gate-e", "agent-b", "AgentB", Some("codex"))
+        .unwrap();
+    let tok_a = store
+        .issue_member_token("t-gate-e", "agent-a", 300.0, true)
+        .unwrap();
+
+    // Also test remote host delivery explicitly fails with remote_host_token_channel_unsupported.
+    store
+        .upsert_binding(
+            "t-gate-e",
+            "agent-b",
+            "remote-mac",
+            "codex",
+            "remote-sess-1",
+        )
+        .unwrap();
+    let human = pharos_thread::SenderIdentity {
+        member_id: "human".into(),
+        nick: "Human".into(),
+    };
+    let sent = store
+        .send_message_with_deliveries(
+            "t-gate-e",
+            &human,
+            pharos_api::SendThreadMessageRequest {
+                text: "@AgentB remote ping".into(),
+                target_member_ids: vec!["agent-b".into()],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+            None,
+            true,
+            pharos_thread::DEFAULT_MAX_AUTO_HOPS,
+        )
+        .unwrap();
+    let remote_outcome = pharos_http::services::thread_delivery::deliver_single_wake(
+        &state,
+        &sent.deliveries[0],
+        false,
+    )
+    .await
+    .expect("delivery record");
+    assert_eq!(
+        remote_outcome.state,
+        pharos_thread::WakeDeliveryState::Failed
+    );
+    assert_eq!(
+        remote_outcome.error.as_deref(),
+        Some("remote_host_token_channel_unsupported")
+    );
+
+    let admin_token = AuthToken::new("gate-e-admin-bearer").expect("token");
+    let (addr, handle) = serve_ephemeral_with_token(webui(), state, Some(admin_token))
+        .await
+        .expect("serve ephemeral with token");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Agent A cannot read or ack Agent B's messages (401 at auth middleware or 403 at route).
+    let res = client
+        .get(format!(
+            "{base}/api/v1/threads/t-gate-e/members/agent-b/messages"
+        ))
+        .header("X-Pharos-Member-Token", &tok_a)
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(
+        res.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+
+    let res = client
+        .post(format!(
+            "{base}/api/v1/threads/t-gate-e/members/agent-b/ack"
+        ))
+        .header("X-Pharos-Member-Token", &tok_a)
+        .json(&json!({"upToMessageId": sent.message.id}))
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(
+        res.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+
+    // 2. Agent A cannot reply as Agent B or as human.
+    let res = client
+        .post(format!("{base}/api/v1/threads/t-gate-e/reply"))
+        .header("X-Pharos-Member-Token", &tok_a)
+        .json(&json!({"asMember": "agent-b", "text": "spoofed b"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(
+        res.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+
+    let res = client
+        .post(format!("{base}/api/v1/threads/t-gate-e/reply"))
+        .header("X-Pharos-Member-Token", &tok_a)
+        .json(&json!({"asMember": "human", "text": "spoofed human"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(
+        res.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+
+    // 3. Agent A cannot read/ack human messages.
+    let res = client
+        .get(format!(
+            "{base}/api/v1/threads/t-gate-e/members/human/messages"
+        ))
+        .header("X-Pharos-Member-Token", &tok_a)
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(
+        res.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+
+    // 4. Forged/empty token cannot access member routes (401 from Bearer middleware).
+    let res = client
+        .get(format!(
+            "{base}/api/v1/threads/t-gate-e/members/agent-a/messages"
+        ))
+        .header("X-Pharos-Member-Token", "forged-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. After revoking Agent A's token, Agent A is rejected even on its own route.
+    store.revoke_member_tokens("t-gate-e", "agent-a").unwrap();
+    let res = client
+        .get(format!(
+            "{base}/api/v1/threads/t-gate-e/members/agent-a/messages"
+        ))
+        .header("X-Pharos-Member-Token", &tok_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
     handle.abort();
     let _ = handle.await;

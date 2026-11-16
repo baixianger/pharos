@@ -24,11 +24,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pharos_api::{AdapterManifest, NativeQuestionRequest};
-use pharos_codex_adapter::{
+use pharos_agent_session::{
     AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
     StartedSession, StartedTurn, TurnOutcome, TurnStatus,
 };
+use pharos_api::{AdapterManifest, NativeQuestionRequest};
 use pharos_protocol::AdapterKind;
 use serde_json::{Value, json};
 

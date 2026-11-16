@@ -12,6 +12,24 @@ use crate::services::{
     ThreadBindingService, ThreadService,
 };
 
+/// Per-`session_id` async mutex registry serializing Thread wake deliveries,
+/// approval/question replay, and `drain_session_queue` so two tasks never
+/// race a session's head-of-line queue.
+#[derive(Clone, Default)]
+pub struct SessionDispatchLocks {
+    locks: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl SessionDispatchLocks {
+    pub fn lock_for(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+}
+
 /// Application state mounted on every API route.
 #[derive(Clone)]
 pub struct AppState {
@@ -37,6 +55,14 @@ pub struct AppState {
     pub surfaces: Arc<SurfaceHub>,
     /// Local + mesh host descriptors and 60s cached agent presence probes (P8).
     pub hosts: Arc<HostRegistry>,
+    /// Durable SQLite Thread store for transactional wake deliveries, bindings,
+    /// programmatic anti-loop chains, SuperAgent config, and GitHub repos.
+    pub thread_store: Option<Arc<pharos_thread::SqliteThreadStore>>,
+    /// Host data directory for out-of-band member capability token files (`0600`)
+    /// and local reachable `public-base-url` discovery.
+    pub data_dir: Option<std::path::PathBuf>,
+    /// Per-session async dispatch lock shared across Thread wakes and session queue drain.
+    pub session_dispatch_locks: SessionDispatchLocks,
 }
 
 impl AppState {
@@ -125,12 +151,34 @@ impl AppState {
             attachments,
             surfaces,
             hosts: Arc::new(HostRegistry::with_local_host()),
+            thread_store: None,
+            data_dir: None,
+            session_dispatch_locks: SessionDispatchLocks::default(),
         }
+    }
+
+    /// Acquire the per-`session_id` async dispatch lock.
+    pub fn session_dispatch_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.session_dispatch_locks.lock_for(session_id)
     }
 
     /// Replace the host registry (tests / mesh peer wiring).
     pub fn with_hosts(mut self, hosts: Arc<HostRegistry>) -> Self {
         self.hosts = hosts;
+        self
+    }
+
+    /// Attach the host data directory (used for `0600` out-of-band member
+    /// capability token files and local base URL discovery).
+    pub fn with_data_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.data_dir = Some(dir.into());
+        self
+    }
+
+    /// Attach the durable SQLite Thread store (used for transactional wake
+    /// deliveries, anti-loop chains, SuperAgent config, and GitHub bindings).
+    pub fn with_thread_store(mut self, store: Arc<pharos_thread::SqliteThreadStore>) -> Self {
+        self.thread_store = Some(store);
         self
     }
 

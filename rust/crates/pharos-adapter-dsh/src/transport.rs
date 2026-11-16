@@ -2,7 +2,7 @@
 //! Mirrors Swift `DshWebHttpWsTransport` without WebSocket — product waits use
 //! `session/page` journal polls (same cold path as Swift seed readiness).
 
-use pharos_codex_adapter::{AdapterError, PromptMode};
+use pharos_agent_session::{AdapterError, PromptMode};
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{COOKIE, SET_COOKIE};
 use reqwest::redirect::Policy;

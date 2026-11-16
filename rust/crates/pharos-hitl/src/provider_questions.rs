@@ -38,6 +38,8 @@ pub enum QuestionProvider {
     /// (`allowMultiple`, answers by `selectedOptionIds`), `cursor/create_plan`
     /// and `session/request_permission`.
     CursorAcp,
+    /// Standard ACP permission requests without vendor extensions.
+    Acp,
     /// Cursor Agent **argv** CLI (`agent --print`): no request/reply channel.
     /// See [`cursor_argv_lacks_native_questions`].
     Cursor,
@@ -55,6 +57,7 @@ impl QuestionProvider {
             Self::Dsh => "dsh",
             Self::AgyAcp => "agy",
             Self::CursorAcp => "cursor-acp",
+            Self::Acp => "acp",
             Self::Cursor => "cursor",
             Self::ClaudeCode => "claude",
         }
@@ -63,11 +66,15 @@ impl QuestionProvider {
     /// Map a Pharos adapter label (manifest `agentType`) to the provider whose
     /// native question protocol that adapter speaks.
     pub fn from_adapter_label(label: &str) -> Option<Self> {
+        if label.trim().to_ascii_lowercase().starts_with("acp:") {
+            return Some(Self::Acp);
+        }
         match label.trim().to_ascii_lowercase().as_str() {
             "codex" => Some(Self::Codex),
             "dsh" => Some(Self::Dsh),
             "agy" | "antigravity" => Some(Self::AgyAcp),
             "cursor-acp" | "cursor_acp" => Some(Self::CursorAcp),
+            "acp" | "opencode" => Some(Self::Acp),
             "cursor" => Some(Self::Cursor),
             "claude" | "claude-code" | "claudecode" => Some(Self::ClaudeCode),
             _ => None,
@@ -261,6 +268,7 @@ fn provider_native(provider: QuestionProvider) -> (Provider, Transport) {
         QuestionProvider::Dsh => (Provider::Dsh, Transport::EventWaterfall),
         QuestionProvider::AgyAcp => (Provider::Antigravity, Transport::AcpStdio),
         QuestionProvider::CursorAcp => (Provider::CursorAcp, Transport::AcpStdio),
+        QuestionProvider::Acp => (Provider::Acp, Transport::AcpStdio),
         QuestionProvider::Cursor => (Provider::CursorCli, Transport::Argv),
         QuestionProvider::ClaudeCode => (Provider::ClaudeCode, Transport::ToolCallback),
     }
@@ -330,6 +338,7 @@ pub fn map_inbound(
         // Antigravity's ACP question frame is not verified: it is gated off so
         // no live outbound path is invented (permission approvals remain).
         QuestionProvider::AgyAcp => None,
+        QuestionProvider::Acp => map_acp_elicitation(&normalized, session_id),
         QuestionProvider::ClaudeCode => map_claude(&normalized, session_id),
         QuestionProvider::CursorAcp => map_cursor_acp(&normalized, session_id),
         QuestionProvider::Cursor => None,
@@ -390,13 +399,14 @@ pub fn map_approval_inbound(
             method,
             &["request_permission", "create_plan", "create/plan"],
         ),
+        QuestionProvider::Acp => look_like(method, &["session/request_permission"]),
         QuestionProvider::Cursor => false,
     };
     if !is_approval {
         return None;
     }
     let mut available_choices = match provider {
-        QuestionProvider::CursorAcp => vec![
+        QuestionProvider::CursorAcp | QuestionProvider::Acp => vec![
             "allowedOnce".to_owned(),
             "allowedAlways".to_owned(),
             "rejected".to_owned(),
@@ -404,6 +414,27 @@ pub fn map_approval_inbound(
         ],
         _ => vec!["allowedOnce".to_owned(), "rejected".to_owned()],
     };
+    if matches!(
+        provider,
+        QuestionProvider::CursorAcp | QuestionProvider::Acp
+    ) && look_like(method, &["session/request_permission"])
+        && let Some(options) = params.get("options").and_then(Value::as_array)
+    {
+        available_choices.clear();
+        for (kind, decision) in [
+            ("allow_once", "allowedOnce"),
+            ("allow_always", "allowedAlways"),
+            ("reject_once", "rejected"),
+        ] {
+            if options
+                .iter()
+                .any(|option| option.get("kind").and_then(Value::as_str) == Some(kind))
+            {
+                available_choices.push(decision.to_owned());
+            }
+        }
+        available_choices.push("cancelled".to_owned());
+    }
     if let Some(options) = params.get("options").and_then(Value::as_array) {
         let has_cancel = options.iter().any(|option| {
             option
@@ -415,7 +446,7 @@ pub fn map_approval_inbound(
         if has_cancel
             && matches!(
                 provider,
-                QuestionProvider::AgyAcp | QuestionProvider::CursorAcp
+                QuestionProvider::AgyAcp | QuestionProvider::CursorAcp | QuestionProvider::Acp
             )
             && !available_choices.iter().any(|choice| choice == "cancelled")
         {
@@ -474,7 +505,7 @@ pub fn map_approval_outbound(
             json!({ "action": "decline" })
         }),
         // Cursor ACP permission outcome: selected option id / cancelled.
-        QuestionProvider::CursorAcp => with_id(if cancelled {
+        QuestionProvider::CursorAcp | QuestionProvider::Acp => with_id(if cancelled {
             json!({ "outcome": "cancelled" })
         } else {
             json!({
@@ -526,6 +557,9 @@ pub fn map_outbound(
         QuestionProvider::AgyAcp => json!({
             "error": "antigravity question elicitation is unverified and not shipped"
         }),
+        QuestionProvider::Acp => {
+            outbound_acp_elicitation(native_id, questions, answers, disposition)
+        }
         QuestionProvider::ClaudeCode => outbound_claude(native_id, questions, answers, disposition),
         QuestionProvider::CursorAcp => outbound_cursor(native_id, questions, answers, disposition),
         QuestionProvider::Cursor => json!({
@@ -879,9 +913,15 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                 .to_owned();
             let mut labels = Vec::new();
             let mut details = Vec::new();
-            for (index, option) in prop
+            let options_schema = if prop.get("type").and_then(Value::as_str) == Some("array") {
+                prop.get("items").unwrap_or(&prop)
+            } else {
+                &prop
+            };
+            for (index, option) in options_schema
                 .get("enum")
-                .or_else(|| prop.get("oneOf"))
+                .or_else(|| options_schema.get("oneOf"))
+                .or_else(|| options_schema.get("anyOf"))
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default()
@@ -889,7 +929,7 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                 .enumerate()
             {
                 let (option_id, label) = match &option {
-                    Value::String(label) => (format!("{key}-{index}"), label.clone()),
+                    Value::String(label) => (label.clone(), label.clone()),
                     Value::Object(map) => {
                         let label = map
                             .get("const")
@@ -902,7 +942,12 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                                     .or_else(|| Some(value.to_string()))
                             })
                             .unwrap_or_else(|| format!("{key}-{index}"));
-                        (label.clone(), label)
+                        let title = map
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&label)
+                            .to_owned();
+                        (label, title)
                     }
                     _ => continue,
                 };
@@ -912,6 +957,16 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                     label,
                     description: None,
                 });
+            }
+            if prop.get("type").and_then(Value::as_str) == Some("boolean") {
+                for (id, label) in [("true", "Yes"), ("false", "No")] {
+                    labels.push(label.into());
+                    details.push(QuestionOptionDetail {
+                        id: id.into(),
+                        label: label.into(),
+                        description: None,
+                    });
+                }
             }
             let multi = prop
                 .get("type")
@@ -933,16 +988,74 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                     Some(details)
                 },
                 is_multi_select: multi,
-                allows_free_text: Some(details_len_is_zero(&prop)),
+                allows_free_text: Some(
+                    prop.get("type").and_then(Value::as_str) != Some("boolean")
+                        && details_len_is_zero(options_schema),
+                ),
                 is_secret: None,
             }
         })
         .collect()
 }
 
+fn map_acp_elicitation(message: &Value, session_id: &str) -> Option<MappedQuestion> {
+    if method_of(message) != "elicitation/create" {
+        return None;
+    }
+    let params = params_of(message);
+    if params.get("mode").and_then(Value::as_str) != Some("form") {
+        return None;
+    }
+    let schema = params.get("requestedSchema")?;
+    let questions = questions_from_json_schema(
+        schema,
+        params.get("message").and_then(Value::as_str).unwrap_or(""),
+    );
+    let mut mapped = wrap(
+        QuestionProvider::Acp,
+        message,
+        session_id,
+        "elicitation",
+        sanitize_questions(questions, false, true),
+        "elicitation/create",
+    )?;
+    let required = schema.get("required").and_then(Value::as_array);
+    for question in &mut mapped.request.questions {
+        question.required =
+            required.is_some_and(|items| items.iter().any(|id| id.as_str() == Some(&question.id)));
+        question.value_schema = schema
+            .get("properties")
+            .and_then(|properties| properties.get(&question.id))
+            .cloned();
+    }
+    Some(mapped)
+}
+
+fn outbound_acp_elicitation(
+    native_id: Option<&Value>,
+    questions: &[Question],
+    answers: &[QuestionnaireAnswer],
+    disposition: QuestionAnswerDisposition,
+) -> Value {
+    if disposition != QuestionAnswerDisposition::Answered {
+        return with_id(native_id, json!({"action": "cancel"}));
+    }
+    let mut content = serde_json::Map::new();
+    for answer in answers {
+        let Some(question) = questions.iter().find(|q| q.id == answer.question_id) else {
+            continue;
+        };
+        if let Ok(Some(value)) = crate::question_store::question_answer_value(question, answer) {
+            content.insert(question.id.clone(), value);
+        }
+    }
+    with_id(native_id, json!({"action": "accept", "content": content}))
+}
+
 fn details_len_is_zero(prop: &Value) -> bool {
     prop.get("enum")
         .or_else(|| prop.get("oneOf"))
+        .or_else(|| prop.get("anyOf"))
         .and_then(Value::as_array)
         .is_none_or(|options| options.is_empty())
 }
@@ -1357,6 +1470,107 @@ mod tests {
 
     fn questions(request: &QuestionRequest) -> &[Question] {
         &request.questions
+    }
+
+    #[test]
+    fn acp_form_maps_options_and_returns_native_values() {
+        let input = json!({"id": 4, "method":"elicitation/create", "params":{
+            "mode":"form", "sessionId":"s", "message":"Choose",
+            "requestedSchema":{"type":"object", "required":["q0"], "properties":{
+                "q0":{"type":"string", "title":"Colour", "oneOf":[{"const":"r", "title":"Red"},{"const":"b", "title":"Blue"}]},
+                "q0_custom":{"type":"string", "title":"Other"},
+                "many":{"type":"array", "items":{"type":"string", "anyOf":[{"const":"B","title":"Bee"},{"const":"A","title":"A"}]}}
+            }}
+        }});
+        let mapped = map_inbound(QuestionProvider::Acp, &input, "s").unwrap();
+        let q = &mapped.request.questions;
+        let colour = q.iter().find(|x| x.id == "q0").unwrap();
+        assert!(colour.required);
+        assert_eq!(colour.options[0].label, "Red");
+        assert_eq!(colour.options[0].id, "r");
+        assert!(!q.iter().find(|x| x.id == "q0_custom").unwrap().required);
+        assert!(q.iter().find(|x| x.id == "many").unwrap().multi_select);
+        let answer = map_outbound(
+            QuestionProvider::Acp,
+            &mapped.request.native,
+            q,
+            &[
+                q_answer("q0", &["Red"], None),
+                q_answer("many", &["Bee"], None),
+            ],
+            QuestionAnswerDisposition::Answered,
+        );
+        assert_eq!(
+            answer["result"],
+            json!({"action":"accept", "content":{"q0":"r", "many":["B"]}})
+        );
+        let cancel = map_outbound(
+            QuestionProvider::Acp,
+            &mapped.request.native,
+            q,
+            &[],
+            QuestionAnswerDisposition::Cancelled,
+        );
+        assert_eq!(cancel["result"], json!({"action":"cancel"}));
+    }
+
+    #[test]
+    fn acp_typed_forms_enforce_constraints_and_preserve_json_types() {
+        let input = json!({"id": 12, "method":"elicitation/create", "params":{
+          "mode":"form", "sessionId":"s", "requestedSchema":{"type":"object", "required":["age","enabled","ratio","email","choices"], "properties":{
+            "age":{"type":"integer","minimum":18,"maximum":120},
+            "enabled":{"type":"boolean"}, "ratio":{"type":"number","minimum":0},
+            "email":{"type":"string","format":"email","maxLength":30},
+            "choices":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"string","enum":["a","b"]}}
+          }}
+        }});
+        let mapped = map_inbound(QuestionProvider::Acp, &input, "s").unwrap();
+        let questions = &mapped.request.questions;
+        let answers = vec![
+            q_answer("age", &[], Some("42")),
+            q_answer("enabled", &["Yes"], None),
+            q_answer("ratio", &[], Some("0.5")),
+            q_answer("email", &[], Some("a@example.com")),
+            q_answer("choices", &["a"], None),
+        ];
+        crate::question_store::validate_question_response(
+            questions,
+            QuestionAnswerDisposition::Answered,
+            &answers,
+        )
+        .unwrap();
+        let reply = map_outbound(
+            QuestionProvider::Acp,
+            &mapped.request.native,
+            questions,
+            &answers,
+            QuestionAnswerDisposition::Answered,
+        );
+        assert_eq!(
+            reply["result"]["content"],
+            json!({"age":42,"enabled":true,"ratio":0.5,"email":"a@example.com","choices":["a"]})
+        );
+        for (id, value) in [
+            ("age", "17"),
+            ("age", "1.5"),
+            ("ratio", "NaN"),
+            ("email", "not-an-email"),
+        ] {
+            let mut bad = answers.clone();
+            bad.iter_mut()
+                .find(|answer| answer.question_id == id)
+                .unwrap()
+                .text = Some(value.into());
+            assert!(
+                crate::question_store::validate_question_response(
+                    questions,
+                    QuestionAnswerDisposition::Answered,
+                    &bad
+                )
+                .is_err(),
+                "{id}={value}"
+            );
+        }
     }
 
     #[test]

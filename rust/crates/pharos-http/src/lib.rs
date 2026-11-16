@@ -17,12 +17,13 @@ pub mod router;
 pub mod services;
 pub mod state;
 pub mod surface;
+pub mod thread_routes;
 pub mod web_routes;
 pub mod ws;
 
 pub use approvals::{APPROVALS_ROUTE, ApprovalsQuery, list_approvals};
 pub use pharos_hitl::{migrate_legacy_questionnaire_approvals, migrate_legacy_questionnaire_files};
-pub use router::api_router;
+pub use router::{api_router, api_router_without_webhook, github_webhook_router};
 pub use services::{
     ApprovalService, ConfigModeOption, CreateSessionRequest, CreateThreadRequest, EventBus,
     EventSubscriber, ExtendedResolveApprovalResponse, FakeEventBus, FakeSessionService,

@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use pharos_agent_session::SessionAdapter;
 use pharos_api::{
     ApprovalRequest, CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus,
     NativeQuestionRequest, PharosApiError, ProjectSummary, QuestionRequest, QuestionResponse,
@@ -22,7 +23,6 @@ use pharos_api::{
     SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
     SteerSessionRequest,
 };
-use pharos_codex_adapter::SessionAdapter;
 use pharos_goals::GoalsStore;
 use pharos_hitl::{
     QuestionProvider, QuestionnaireAnswer, StoredDecision, map_approval_inbound,
@@ -83,6 +83,10 @@ pub struct RealSessionService {
     /// honestly instead of inventing data.
     surfaces: Option<Arc<SurfaceHub>>,
     lifecycle: Option<Arc<LifecycleStore>>,
+    /// Per-session async submission gate shared across normal `send_message`,
+    /// `drain_session_queue`, and Thread direct deliveries (never held by
+    /// `steer` or approval/question resolution).
+    submission_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// One deferred provider interaction tracked for answer delivery.
@@ -166,6 +170,7 @@ impl RealSessionService {
             modes: Mutex::new(HashMap::new()),
             surfaces: None,
             lifecycle: None,
+            submission_gates: Mutex::new(HashMap::new()),
         }
     }
 
@@ -196,13 +201,45 @@ impl RealSessionService {
             modes: Mutex::new(HashMap::new()),
             surfaces: None,
             lifecycle: Some(lifecycle),
+            submission_gates: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn submission_gate(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self
+            .submission_gates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .entry(session_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    async fn send_message_unlocked(
+        &self,
+        session_id: &str,
+        request: SendSessionMessageRequest,
+    ) -> Result<CanonicalTurn, PharosApiError> {
+        let session_id = session_id.to_owned();
+        self.on_live(move |service| {
+            service
+                .send_message(&session_id, request)
+                .map_err(map_session_error)
+        })
+        .await
     }
 
     /// Attach the right-panel surface hub (builder form) so adapter ingestion
     /// reaches the projection/store (REPORT §9 Phase 2/3).
     pub fn attach_surface_hub(mut self, hub: Arc<SurfaceHub>) -> Self {
         self.surfaces = Some(hub);
+        self
+    }
+
+    pub fn with_supported_agents(mut self, supported: Vec<String>) -> Self {
+        self.unavailable_agents = known_agent_names(&supported);
+        self.supported_agents = supported;
         self
     }
 
@@ -288,7 +325,15 @@ impl RealSessionService {
     /// Register a newly started live session with the surface hub (idempotent;
     /// a hub failure is logged and never faked).
     fn open_surface_session(&self, session_id: &str) {
-        let (Some(hub), Some(adapter)) = (self.surfaces.as_ref(), self.surface_adapter()) else {
+        let adapter = if self.agent_type == "auto" {
+            self.live
+                .as_ref()
+                .and_then(|service| service.get_session(session_id).ok())
+                .and_then(|session| surface_adapter_for_agent(&session.agent_type))
+        } else {
+            self.surface_adapter()
+        };
+        let (Some(hub), Some(adapter)) = (self.surfaces.as_ref(), adapter) else {
             return;
         };
         if let Err(error) = hub.open_session(session_id, adapter) {
@@ -377,19 +422,6 @@ impl RealSessionService {
             .unwrap_or_else(|| "safe".to_owned()))
     }
 
-    /// Live-adapter mid-session mode capability, read off the tokio worker.
-    async fn supports_mode_update(&self) -> Result<bool, PharosApiError> {
-        self.on_live(|service| Ok(service.supports_mode_update()))
-            .await
-    }
-
-    async fn supports_resume(&self) -> Result<bool, PharosApiError> {
-        if self.live.is_none() {
-            return Ok(false);
-        }
-        self.on_live(|service| Ok(service.supports_resume())).await
-    }
-
     /// The config view for an existing live session: a real mode control plus
     /// read-only capabilities. The model is omitted because no adapter exposes
     /// a model list here — never invent one.
@@ -397,10 +429,18 @@ impl RealSessionService {
         &self,
         session_id: &str,
     ) -> Result<SessionConfigView, PharosApiError> {
-        let readonly = !self.supports_mode_update().await?;
-        let revive = self.supports_resume().await.unwrap_or(false);
+        let sid_mode = session_id.to_owned();
+        let readonly = !self
+            .on_live(move |service| Ok(service.supports_mode_update_for_session(&sid_mode)))
+            .await?;
+        let sid_resume = session_id.to_owned();
+        let revive = self
+            .on_live(move |service| Ok(service.supports_resume_for_session(&sid_resume)))
+            .await
+            .unwrap_or(false);
+        let sid_caps = session_id.to_owned();
         let lifecycle = self
-            .on_live(|service| Ok(service.lifecycle_capabilities()))
+            .on_live(move |service| Ok(service.lifecycle_capabilities_for_session(&sid_caps)))
             .await
             .unwrap_or_default();
         Ok(SessionConfigView {
@@ -487,14 +527,67 @@ impl RealSessionService {
         }
         let mut announced = 0;
         for native in natives {
-            let Some((family, provider)) = map_native_frame(&self.agent_type, &native) else {
+            let agent_type = if self.agent_type == "auto" {
+                service
+                    .get_session(&native.session_id)
+                    .ok()
+                    .map(|session| session.agent_type)
+                    .or_else(|| {
+                        self.lifecycle
+                            .as_ref()
+                            .and_then(|store| {
+                                store
+                                    .get_session_metadata(&native.session_id)
+                                    .ok()
+                                    .flatten()
+                            })
+                            .map(|metadata| metadata.agent_type)
+                    })
+            } else {
+                Some(self.agent_type.clone())
+            };
+            let Some((mut family, provider)) = agent_type
+                .as_deref()
+                .and_then(|agent| map_native_frame(agent, &native))
+            else {
                 continue;
             };
-            let key = family.key();
+            if self.agent_type == "auto" {
+                match &mut family {
+                    PendingFamily::Approval { request } => {
+                        request.approval_id =
+                            format!("{}:{}", native.session_id, request.approval_id)
+                    }
+                    PendingFamily::Question { request } => {
+                        request.request_id = format!("{}:{}", native.session_id, request.request_id)
+                    }
+                }
+            }
+            let mut key = family.key();
             {
                 let mut seen = self.native_seen.lock().map_err(|_| Self::lock_error())?;
-                if !seen.insert(key) {
-                    continue;
+                if !seen.insert(key.clone()) {
+                    if self
+                        .native_pending
+                        .lock()
+                        .map_err(|_| Self::lock_error())?
+                        .contains_key(family.id())
+                    {
+                        continue;
+                    }
+                    // JSON-RPC request IDs may restart from zero when a CLI
+                    // reconnects. Give the new interaction a fresh durable ID.
+                    let suffix = uuid::Uuid::new_v4();
+                    match &mut family {
+                        PendingFamily::Approval { request } => {
+                            request.approval_id = format!("{}:{suffix}", request.approval_id)
+                        }
+                        PendingFamily::Question { request } => {
+                            request.request_id = format!("{}:{suffix}", request.request_id)
+                        }
+                    }
+                    key = family.key();
+                    seen.insert(key);
                 }
             }
             let event = match &family {
@@ -636,13 +729,9 @@ impl SessionService for RealSessionService {
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, PharosApiError> {
-        let session_id = session_id.to_owned();
-        self.on_live(move |service| {
-            service
-                .send_message(&session_id, request)
-                .map_err(map_session_error)
-        })
-        .await
+        let gate = self.submission_gate(session_id);
+        let _guard = gate.lock().await;
+        self.send_message_unlocked(session_id, request).await
     }
 
     async fn steer(
@@ -662,8 +751,10 @@ impl SessionService for RealSessionService {
     async fn hitl_capabilities(
         &self,
     ) -> Result<Vec<pharos_api::ProviderHitlCapabilities>, PharosApiError> {
-        Ok(pharos_api::hitl_capabilities_for(&self.agent_type)
-            .into_iter()
+        Ok(self
+            .supported_agents
+            .iter()
+            .filter_map(|agent| pharos_api::hitl_capabilities_for(agent))
             .collect())
     }
 
@@ -739,19 +830,15 @@ impl SessionService for RealSessionService {
         request: CreateSessionRequest,
     ) -> Result<SessionSummary, PharosApiError> {
         let has_target = request.target.is_some();
-        if let Some(provider) = request.provider {
-            let matches_configured = provider.as_str() == self.agent_type
-                || (provider == AdapterKind::Cursor && self.agent_type.starts_with("cursor"));
-            if !matches_configured {
-                return Err(unsupported_operation(
-                    "provider",
-                    format!(
-                        "this server is configured for `{}` rather than `{}`",
-                        self.agent_type,
-                        provider.as_str()
-                    ),
-                ));
-            }
+        let requested_provider = request.provider;
+        let instance = request.provider_instance_id.clone();
+        let model = request.model.clone();
+        if instance.is_some()
+            && requested_provider.is_some_and(|provider| provider != AdapterKind::Acp)
+        {
+            return Err(PharosApiError::InvalidRequest {
+                message: "providerInstanceId requires provider acp".into(),
+            });
         }
         let path = request.resolved_workspace_path()?;
         if has_target && !std::path::Path::new(&path).is_dir() {
@@ -765,7 +852,13 @@ impl SessionService for RealSessionService {
         let summary = self
             .on_live(move |service| {
                 service
-                    .start_session(&path, mode.as_deref())
+                    .start_session_with_options(
+                        &path,
+                        mode.as_deref(),
+                        requested_provider,
+                        instance.as_deref(),
+                        model.as_deref(),
+                    )
                     .map_err(map_session_error)
             })
             .await?;
@@ -871,7 +964,11 @@ impl SessionService for RealSessionService {
                 message: "configuration patch must set at least one field".into(),
             });
         };
-        if !self.supports_mode_update().await? {
+        let sid_mode = session_id.to_owned();
+        if !self
+            .on_live(move |service| Ok(service.supports_mode_update_for_session(&sid_mode)))
+            .await?
+        {
             return Err(unsupported_field(
                 "mode",
                 format!(
@@ -984,21 +1081,38 @@ impl SessionService for RealSessionService {
                     ),
                 });
             };
-            let reply = map_approval_outbound(
+            let reply = if matches!(
                 pending.provider,
-                request
-                    .native
-                    .native_id
-                    .as_ref()
-                    .or(Some(&pending.native.native_id)),
-                matches!(
-                    decision,
-                    StoredDecision::AllowedOnce
-                        | StoredDecision::AllowedSession
-                        | StoredDecision::AllowedAlways
-                ),
-                matches!(decision, StoredDecision::Cancelled),
-            );
+                QuestionProvider::CursorAcp | QuestionProvider::Acp | QuestionProvider::AgyAcp
+            ) && pending.native.method == "session/request_permission"
+            {
+                match acp_permission_reply(&pending.native.payload, decision) {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        self.native_pending
+                            .lock()
+                            .map_err(|_| Self::lock_error())?
+                            .insert(approval_id.to_string(), pending);
+                        return Err(error);
+                    }
+                }
+            } else {
+                map_approval_outbound(
+                    pending.provider,
+                    request
+                        .native
+                        .native_id
+                        .as_ref()
+                        .or(Some(&pending.native.native_id)),
+                    matches!(
+                        decision,
+                        StoredDecision::AllowedOnce
+                            | StoredDecision::AllowedSession
+                            | StoredDecision::AllowedAlways
+                    ),
+                    matches!(decision, StoredDecision::Cancelled),
+                )
+            };
             if let Err(error) = self.respond_native(pending.native.clone(), reply).await {
                 // Keep it pending so a retry can still deliver.
                 self.native_pending
@@ -1040,10 +1154,17 @@ impl SessionService for RealSessionService {
         if self.live.is_none() {
             return false;
         }
-        self.native_pending
-            .lock()
-            .map(|pending| pending.contains_key(interaction_id))
-            .unwrap_or(false)
+        let session_id = self.native_pending.lock().ok().and_then(|pending| {
+            pending
+                .get(interaction_id)
+                .map(|entry| entry.native.session_id.clone())
+        });
+        let Some(session_id) = session_id else {
+            return false;
+        };
+        self.live
+            .as_ref()
+            .is_some_and(|service| !service.is_adapter_disconnected(&session_id))
     }
 
     async fn resolve_approval_with_native(
@@ -1072,6 +1193,13 @@ impl SessionService for RealSessionService {
             return Err(PharosApiError::Conflict {
                 message: format!(
                     "approval {approval_id} has no native correlation; a reply cannot be addressed"
+                ),
+            });
+        }
+        if native.transport == pharos_api::Transport::AcpStdio {
+            return Err(PharosApiError::Conflict {
+                message: format!(
+                    "approval {approval_id} no longer has a live ACP request; reconnect and request approval again"
                 ),
             });
         }
@@ -1292,6 +1420,96 @@ impl SessionService for RealSessionService {
         if !deleted {
             return Err(PharosApiError::SessionNotFound {
                 id: item_id.to_owned(),
+            });
+        }
+        let items = store
+            .list_session_queue(session_id)
+            .map_err(map_session_error)?
+            .into_iter()
+            .map(queue_item_view)
+            .collect();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items,
+        })
+    }
+
+    async fn drain_session_queue(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        self.ensure_session_known_or_discovered(session_id).await?;
+        let gate = self.submission_gate(session_id);
+        let _guard = gate.lock().await;
+        let store = self.queue_store()?;
+        if let Some(item) = store
+            .claim_next_session_queue_item(session_id)
+            .map_err(map_session_error)?
+        {
+            match self
+                .send_message_unlocked(
+                    session_id,
+                    SendSessionMessageRequest {
+                        text: item.text.clone(),
+                        request_id: Some(format!("queue:{}", item.item_id)),
+                    },
+                )
+                .await
+            {
+                Ok(_) => {
+                    if !store
+                        .ack_session_queue_item(session_id, &item.item_id)
+                        .map_err(map_session_error)?
+                    {
+                        return Err(PharosApiError::OperationFailed {
+                            message: "queue item acknowledgement was not recorded".into(),
+                        });
+                    }
+                }
+                Err(err) => {
+                    let pre_send = matches!(
+                        err,
+                        PharosApiError::SessionNotFound { .. }
+                            | PharosApiError::InvalidRequest { .. }
+                    );
+                    if !store
+                        .release_session_queue_item(session_id, &item.item_id, !pre_send)
+                        .map_err(map_session_error)?
+                    {
+                        return Err(PharosApiError::OperationFailed {
+                            message: "queue item failure state was not recorded".into(),
+                        });
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        let items = store
+            .list_session_queue(session_id)
+            .map_err(map_session_error)?
+            .into_iter()
+            .map(queue_item_view)
+            .collect();
+        Ok(SessionQueueListResponse {
+            session_id: session_id.to_owned(),
+            items,
+        })
+    }
+
+    async fn reconcile_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        retry: bool,
+    ) -> Result<SessionQueueListResponse, PharosApiError> {
+        self.ensure_session_known_or_discovered(session_id).await?;
+        let store = self.queue_store()?;
+        if !store
+            .reconcile_session_queue_item(session_id, item_id, retry)
+            .map_err(map_session_error)?
+        {
+            return Err(PharosApiError::Conflict {
+                message: "queue item is not awaiting reconciliation".into(),
             });
         }
         let items = store
@@ -1539,6 +1757,7 @@ fn queue_item_view(record: pharos_session::SessionQueueRecord) -> SessionQueueIt
         position: record.position,
         created_at_ms: record.created_at_ms,
         updated_at_ms: record.updated_at_ms,
+        state: record.state,
     }
 }
 
@@ -1583,12 +1802,61 @@ fn no_adapter_error() -> PharosApiError {
     }
 }
 
+/// ACP option IDs are agent-defined; never fabricate an ID from the decision.
+fn acp_permission_reply(
+    payload: &serde_json::Value,
+    decision: StoredDecision,
+) -> Result<serde_json::Value, PharosApiError> {
+    use agent_client_protocol_schema::v1::{
+        RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome,
+    };
+    if decision == StoredDecision::Cancelled {
+        return serde_json::to_value(RequestPermissionResponse::new(
+            RequestPermissionOutcome::Cancelled,
+        ))
+        .map_err(|error| PharosApiError::OperationFailed {
+            message: format!("encode ACP permission reply: {error}"),
+        });
+    }
+    let kind = match decision {
+        StoredDecision::AllowedOnce => "allow_once",
+        StoredDecision::AllowedAlways => "allow_always",
+        StoredDecision::Rejected => "reject_once",
+        StoredDecision::Skipped | StoredDecision::Cancelled | StoredDecision::AllowedSession => {
+            return Err(PharosApiError::InvalidRequest {
+                message: "unsupported ACP permission decision".into(),
+            });
+        }
+    };
+    let option = payload
+        .get("options")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|options| {
+            options
+                .iter()
+                .find(|option| option.get("kind").and_then(serde_json::Value::as_str) == Some(kind))
+        })
+        .and_then(|option| option.get("optionId"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| PharosApiError::InvalidRequest {
+            message: format!("ACP agent did not offer {kind}"),
+        })?;
+    serde_json::to_value(RequestPermissionResponse::new(
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.to_owned())),
+    ))
+    .map_err(|error| PharosApiError::OperationFailed {
+        message: format!("encode ACP permission reply: {error}"),
+    })
+}
+
 fn known_agent_names(supported: &[String]) -> Vec<String> {
     [
         AdapterKind::Codex,
         AdapterKind::Dsh,
         AdapterKind::Agy,
         AdapterKind::Cursor,
+        AdapterKind::CursorAcp,
+        AdapterKind::Acp,
         AdapterKind::Grokbot,
         AdapterKind::Claude,
         AdapterKind::OpenCode,
@@ -1652,15 +1920,33 @@ pub fn map_session_error(error: SessionError) -> PharosApiError {
 mod tests {
     use std::time::Duration;
 
-    use pharos_api::{
-        AdapterManifest, QuestionAnswerDisposition, SendSessionMessageRequest, TurnStatus,
-    };
-    use pharos_codex_adapter::{
+    use pharos_agent_session::{
         AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
         StartedSession, StartedTurn, TurnOutcome, TurnStatus as AdapterTurnStatus,
     };
+    use pharos_api::{
+        AdapterManifest, QuestionAnswerDisposition, SendSessionMessageRequest, TurnStatus,
+    };
 
     use super::*;
+
+    #[test]
+    fn acp_permission_uses_offered_ids_and_does_not_widen_decisions() {
+        let payload = serde_json::json!({"options": [
+            {"kind": "allow_once", "optionId": "provider-42"},
+            {"kind": "reject_once", "optionId": "provider-deny"}
+        ]});
+        assert_eq!(
+            acp_permission_reply(&payload, StoredDecision::AllowedOnce).unwrap(),
+            serde_json::json!({"outcome": {"outcome": "selected", "optionId": "provider-42"}})
+        );
+        assert_eq!(
+            acp_permission_reply(&payload, StoredDecision::Rejected).unwrap(),
+            serde_json::json!({"outcome": {"outcome": "selected", "optionId": "provider-deny"}})
+        );
+        assert!(acp_permission_reply(&payload, StoredDecision::AllowedAlways).is_err());
+        assert!(acp_permission_reply(&payload, StoredDecision::AllowedSession).is_err());
+    }
 
     struct FakeAdapter;
 
