@@ -37,7 +37,7 @@ Sessions 和 Threads 使用同一个 Agent 接入层；ACP 与原生接口是该
 | Cursor ACP | ACP `session/prompt`；已接通直投正文 | Gate G 携带 `provider="cursor-acp"` 建会话返回 `422`（历史探针 v2 曾建会话） | 集成测试通过；真实 Agent 自主调用 `未验证` | 模拟/持久测试通过；真实审批 `未验证` | 历史探针 v2 曾通过 `SIGKILL` 恢复；本轮 Gate G 建会话 `422` 未进入后续步骤 | `2026.11.10-731fb78` 需核对 `POST /api/v1/sessions` 的 `provider` 字段约定 |
 | Cursor CLI argv | 独立 CLI 路径 | 实测 `200`（无头回合 `cancelled`） | `pharos thread reply` CLI 实测 `rc=0` -> `consumed` | 模拟/持久测试通过；真实审批 `未验证` | 每轮拉起新 CLI（回合 `cancelled`） | 活动回合 Steer 实测返回 `502 unsupported` |
 | Claude CLI | 原生 CLI 适配路径 | 未验证（本机未安装） | 未验证 | 未验证 | 未验证 | 本机未安装 `claude` |
-| OpenCode | 默认 Sessions 接入已改为官方 ACP 通道 | Threads 未验证 | 未验证 | 未验证 | Threads 恢复未验证 | Sessions 的审批和迁移测试不代表 Threads 通过 |
+| OpenCode | `opencode` / Auto 默认使用 2.x `opencode serve`，按需启动私有 tmux 托管服务；`opencode-acp` 保留原 ACP 接入。1.x HTTP 尚未实现，需选 ACP | 真实 2.2.4 测试普通消息、工具审批，以及单选提问和回答通过；表单取消、复杂字段和 `custom` 自由输入仍未完成 | 真实审批期间入队，批准后自动完成；真实崩溃期间尚未发送的队列保留，恢复新消息后完成 | Steer 暂不支持 | 真实测试 Pharos 重启重连及杀死专属 OpenCode 服务后使用同一 native ID 继续；真实审批中途服务退出后回合记为 unknown，失效审批撤回且恢复原会话 | 当前原生问题使用现有 ACP 规范化映射，元数据的 transport 字段仍标为 ACP，需修正；隔离测试证据见 `internal/evidence/2026-11-16_opencode_http_approval.json`、`2026-11-16_opencode_http_question_v2.json`、`2026-11-16_managed_opencode_live.json` |
 | 通用 ACP 长尾 Agent | 目标：共享 ACP 接入 | 未实现/未验证 | 未验证 | 未验证 | 未验证 | 通用配置尚待实现；分 Agent 独立记录能力 |
 | 外部已运行 Agent | `/join` + `join-prompt`（`asMember` + `X-Pharos-Member-Token`） | 未验证 | `pharos thread join/reply` + Bearer/Member-Token 权限隔离测试通过 | 未验证 | 未验证 | 本地已实现 `0600` `--data-dir` token 文件带外传递；远端跨主机令牌通道未验证 |
 | 内置 SuperAgent / Grok Bot | 已接入统一 `reply_message_with_deliveries` + `DEFAULT_MAX_AUTO_HOPS` | 模拟测试通过；真实 Grok Bot `未验证` | 模拟/本地 CLI 通过；真实联动 `未验证` | 模拟测试通过 | 未验证 | 不再绕过统一投递直调 `sessions.send_message` 冒充回复 |
