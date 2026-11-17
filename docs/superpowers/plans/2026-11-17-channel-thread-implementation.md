@@ -1,0 +1,176 @@
+---
+summary: Tonight continues backend, CLI/runtime and shared core cleanup, tests, review and local commits; Web and Swift UI work and acceptance are deferred by the user, with existing WIP preserved.
+---
+
+# Channel + Thread Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. User-selected execution is a serial agent loop, not parallel writers.
+
+**Goal:** Migrate the existing group-chat Thread to Channel and add real child Threads with distinct streams and explicit Agent routing across the backend and all first-party consumers.
+
+**Architecture:** One `pharos-chat` store and delivery engine handles typed Channel/Thread destinations. Parent membership bounds child access; conversation-scoped bindings reuse the existing Sessions transport, wake and hook mechanisms. The migration preserves historical identities and uncertainty rather than translating old groups into artificial child Threads.
+
+**Tech Stack:** Rust/Axum/rusqlite, existing Pharos CLI, JavaScript/WebCanvas, Swift 6.x/SwiftPM on macOS 26.
+
+**Spec:** [Channel + Thread design](../../2026-11-17_channel-thread-design.md). Read it and [GLOSSARY](../../../GLOSSARY.md) before implementation.
+
+## Latest scope — overnight, 2026-11-17
+
+The user's latest instruction is authoritative: **tonight work only on backend, CLI and other shared core implementations. Defer Web and Swift UI work.** Preserve all existing UI/client source and evidence; do not roll it back, continue UI changes, run UI acceptance, or treat its outstanding checks as tonight's completion gates. Tasks 6–7 below retain historical implementation/evidence and remaining checks for a later UI pass. Swift ClientKit changes/checks are also parked tonight; Rust API/protocol contracts remain in scope.
+
+Tonight's ordered queue:
+
+1. Finish Task 8 backend adapter cleanup, including the supplied-store constructor regression; run targeted tests after each coherent step.
+2. Complete canonical core/protocol/runtime/CLI naming and authority audit without changing Web or Swift consumers. Record any resulting consumer follow-up for the deferred UI pass.
+3. Run Rust formatting, strict Clippy, appropriate workspace tests and server/CLI builds; retain explicit evidence for environment failures.
+4. Refresh owned authenticated HTTP + actual CLI/backend-restart acceptance and independently inspect stored scopes, identities, receipts, cursors and events.
+5. Complete one fresh-context read-only review of the backend/CLI/core change; fix material findings with regressions, then update backend contracts and cutover notes.
+6. Commit verified, attributable work on a local branch. Preserve unrelated inherited WIP and keep incomplete work on the branch with a note; never stage the whole dirty tree indiscriminately. No push is authorized.
+
+Questions requiring user input, irreversible actions or proposed plan changes go **at the top of the handoff notes**; continue independent items. Decide routine implementation details and record why in the ledger. The morning handoff lists finished work, failures and the smallest useful starting point. The existing native Goal's older wording includes UI work and a no-commit restriction; these two newer user instructions supersede that wording. Do not create another Goal/controller.
+
+## Global Constraints
+
+- Preserve baseline `dad3d4afb6f9df0212f506ea457cc459379bbafc` **and all inherited uncommitted WIP**. The working tree, not HEAD, is the input. Baseline paths/hashes are recorded before the loop starts.
+- Work in `/Users/baixianger/personal/pharos`; no reset, cleanup, new worktree that omits WIP, push, external message, live data migration or restart of the user's app. Local branch creation and commits of verified attributable work are now authorized; preserve inherited WIP.
+- Channel has a main stream; Thread belongs to exactly one Channel and has its own stream. No Group/Topic entity, private Threads or many-parent child.
+- `@` chooses recipients independently from destination. Channel no-target human message is transcript-only; Thread no-target human message routes only to its explicitly bound default assignee.
+- One shared Sessions runtime; exact binding epoch and owner/native identity remain authoritative. Uncertain work never replays automatically. Hook sequence is per actual Session across conversations.
+- Existing room UUIDs become Channel IDs; all old messages remain main-stream messages. Schema version 3, first-party contracts version 0.2.0. Root `/api/v1/threads` returns 410.
+- Vendor/native `thread/*`, Rust runtime threads, HITL channels, Gossip topics and third-party DSH code retain their actual names.
+- Execute test cycles for changed behavior; inspect stored rows/events/artifacts. Local simulated tests cannot close real-provider/cross-machine acceptance.
+- A denied or unsupported external probe is recorded and skipped while independent work remains. Do not repeat the prior `ps`/Terminal-denied probe or weaken process identity checks.
+- Skill defaults for worktrees, intermediate approvals and workspace deletion are overridden by these user-selected constraints and the user's explicit instruction to configure a loop after planning. Keep evidence; no separate plan-approval round is required.
+
+## Review Focus
+
+1. **Deferred tonight with Tasks 6–7:** a delayed UI send/reply after switching views must retain its captured destination; retain earlier evidence and pending UI checks.
+2. Parent removal or rebind during an awaited wake must invalidate child authority without replaying uncertain work (Task 3 tests).
+3. Two store entry points opening an old DB in either order, including interrupted migration, must produce the same identities and states (Task 1/2 tests).
+4. An encoded ID, cross-parent Thread, foreign root/reply or equal idempotency key in different scopes must never cross a conversation boundary (Task 4 tests).
+5. A shared Session must retain FIFO and one hook sequence while inactive recovery remains the same native identity (Task 3/8 tests).
+
+## File and interface map
+
+| Responsibility | Files |
+| --- | --- |
+| Canonical entities/wire contract | `rust/crates/pharos-api/src/lib.rs`, `rust/crates/pharos-protocol/src/`, new `rust/crates/pharos-chat/src/model.rs` |
+| Shared schema/migration | `rust/crates/pharos-store-schema/src/lib.rs`, new `src/chat_migration.rs`, `rust/crates/pharos-replica/src/store.rs` |
+| Durable collaboration core | Rename `rust/crates/pharos-thread` to `rust/crates/pharos-chat`; split existing `store.rs` only at schema/entity/routing seams needed for this change |
+| HTTP/delivery | Replace `services/thread.rs`, `real_thread.rs`, `thread_delivery.rs` with shared chat service/delivery; new `channel_routes.rs`, true `thread_routes.rs`; `state.rs`, `router.rs`, `web_routes.rs` |
+| Authentication | `rust/crates/pharos-web/src/auth.rs`, member-token store; preserve decoded exact-identity checks |
+| CLI/runtime/replica | `pharos-cli/src/main.rs`, `agent-runtime/src/thread_reply.rs`, `thread_service.rs`, `replica_bridge.rs`, `grokbot_bridge.rs`, `pharos-grokbot/src/`, replica row/protocol mappings |
+| Web | `webui/transport.js`, `workspace.js`, `workspace.html`, related tests; Pharos-owned `webui-build/src/pharos-host` only where it consumes collaboration DTOs |
+| Native client | `Sources/PharosClientKit/{Models,Services,Events}`, `Sources/Pharos/UI/{Canvas,Navigation,Shell}`, affected app/ClientKit tests |
+| Bundled assets | `Sources/Pharos/Resources/WebCanvas`, synchronized from matching `webui` sources; retain Session WIP |
+
+**Canonical interfaces to introduce:** `ConversationRef` as defined in the spec; `ChannelSummary`, true `ThreadSummary`, `ChatMessage`, `SendChatMessageRequest`, `ReplyChatMessageRequest`, `ChatReceiptState`. `SqliteChatStore` exposes `create_channel`, `get_channel`, `create_thread`, `get_thread`, `list_messages`, `send_message`, `reply_once` with typed conversation arguments. Keep existing operational algorithms behind scope-aware methods; never infer kind from a string ID. Rust fields use snake_case and JSON uses camelCase.
+
+## Task 1: Versioned migration with semantic preservation
+
+**Files:** Modify `rust/crates/pharos-store-schema/{Cargo.toml,src/lib.rs}`; create `src/chat_migration.rs` and `tests/chat_migration.rs`; inspect existing store supplemental DDL before mapping it.
+
+**Interfaces:** Produce `pub fn migrate_chat_v3(conn: &mut rusqlite::Connection) -> rusqlite::Result<()>`, atomic/idempotent and usable from both stores. Declare canonical v3 DDL, schema metadata and newer-version refusal. Do not activate this on live/default store opens until Task 2 migrates consumers.
+
+- [x] Add `legacy_room_becomes_channel_without_child`: seed v1/v2 plus supplemental bindings, token, hook, chain, idempotency, GitHub and Kanban rows; assert original room UUID/title becomes Channel, all original message IDs remain main-stream, no child exists.
+- [x] Add `migration_preserves_uncertainty_and_revokes_legacy_caps`: retain exact Session/host/provider/epoch, ordering, uncertain/in-flight and stop reasons; old token must reject with recorded migration revocation, without turning an uncertain row pending. Retained response JSON has the correct Channel interpretation.
+- [x] Add `migration_is_atomic_and_idempotent`: an induced failure leaves old schema/data and version untouched; retry then second open makes no changes. Include v1, v2 and already-v3 fixtures, plus a future-version refusal. Watch these tests fail before implementation.
+- [x] Implement the migration using one transaction and explicit old-to-new maps; preserve immutable IDs and tombstones. Handle optional supplemental tables so replica-only databases migrate too. Never modify historical migration SQL as a substitute for a new version.
+- [x] Run `cargo test --manifest-path rust/Cargo.toml -p pharos-store-schema`; inspect fixture row assertions and transaction rollback, not only exit status. Record evidence and complete Task 1 in the handoff.
+
+## Task 2: Shared chat core, real Channel/Thread entities and store cutover
+
+**Files:** Rename `rust/crates/pharos-thread` → `rust/crates/pharos-chat`; modify workspace/dependent Cargo manifests and lockfile; `pharos-store-schema/src/lib.rs`, `pharos-replica/src/store.rs`; add `pharos-chat/src/model.rs` and `tests/conversation_scopes.rs`.
+
+**Interfaces:** Consume Task 1 migration. Produce typed `ConversationRef`, `SqliteChatStore`, `ChatError`, core Channel/Thread CRUD and scoped message/idempotency/receipt APIs. `create_thread(channel_id, title, root_message_id, project_ids, idempotency_key)` validates parent/root; assignment is a later update after binding. `list_messages(&ConversationRef, ...)` never combines streams.
+
+- [x] Add `channel_and_child_have_disjoint_streams`, `root_message_stays_in_main_stream`, `same_key_in_different_conversations_is_independent`, `same_key_different_payload_conflicts`, `title_change_keeps_id`, `archived_thread_requires_reopen`, `project_links_do_not_grant_execution`. Assert stored scope and receipt rows.
+- [x] Add `store_open_order_is_equivalent`: chat→replica and replica→chat on equivalent copied legacy DBs preserve semantic snapshots. Add reopen tests ensuring legacy supplemental initialization cannot recreate the old schema after v3.
+- [x] Implement the model/schema/store rename and true child lifecycle. Activate the migration on both store opens via the shared entry point. Update first-party crate imports; temporary compilation adapters must be clearly marked and removed by Task 8.
+- [x] Move old group-level Kanban/repository ownership to Channel; preserve old operational data. Rename replica/RPC message mappings and keep version-gated legacy decoding only where necessary for retained historical records.
+- [x] Run `cargo test --manifest-path rust/Cargo.toml -p pharos-store-schema -p pharos-chat -p pharos-replica`. Retain the existing subprocess persistence and capability tests under the renamed crate; fix regressions before proceeding.
+
+## Task 3: Explicit recipients, binding scope, wake and hook recovery
+
+**Files:** `pharos-chat/src/{store,delivery,hooks}.rs`, `pharos-http/src/services/{bindings,chat_delivery}.rs`, `state.rs`; update existing `tests/wake_capability_guard.rs` and new `tests/chat_routing.rs`.
+
+**Interfaces:** Consume `ConversationRef`. Shared `resolve_recipients(conversation, verified_author, explicit_targets)` yields exact member IDs; the store applies default assignment only for human child messages. Delivery/capability identities include conversation kind/ID plus existing immutable attempt identity. No new provider runtime.
+
+- [x] Add routing table tests matching every row in the spec. Assert Channel no-target has zero delivery rows, child default produces one, explicit targets replace default, Agent no-target produces zero, and invalid targets do not partially create a misleading message.
+- [x] Add `parent_leave_revokes_child_waiter`, `child_rebind_during_revive_cannot_mint_token`, `no_implicit_parent_session_fallback`, `assignment_loss_does_not_choose_replacement`, `archive_blocks_unsent_but_preserves_uncertain`.
+- [x] Extend FIFO/restart tests to Channel + two children sharing one Session, with another Session blocked by uncertainty. Extend hook tests for per-Session sequence across scopes, stale callbacks and revoked member reports. Use explicitly simulated Session seams for these deterministic races.
+- [x] Implement scoped membership/participation, admission, credentials, assignment, archive and hook transitions by adapting the existing state machines and lock ordering. Preserve same native-ID recovery and human approval pauses.
+- [x] Run `cargo test --manifest-path rust/Cargo.toml -p pharos-chat -p pharos-http --test chat_routing --test wake_capability_guard` plus existing store tests. Save exact commands and race outcomes; simulation does not close the real recovery gate.
+
+## Task 4: HTTP, authentication, events and OpenAPI
+
+**Files:** `pharos-api/src/lib.rs`, `pharos-protocol/src/` version/event/error contracts; `pharos-http/src/{router,channel_routes,thread_routes,web_routes,state}.rs`, `services/{chat,real_chat}.rs`; `pharos-web/src/{auth,lib,main}.rs`; new `pharos-http/tests/channels_threads_api.rs`, update server E2E tests.
+
+**Interfaces:** New DTOs and full route table from spec. Chat service accepts `ConversationRef`; Channel and child handlers construct it after parent validation. Token authentication matches decoded scope, member, binding epoch and attempt. Event `chatMessageReceived` carries the same captured conversation.
+
+- [x] Inventory **all** old thread method/path pairs from current router/OpenAPI, map group-level operations to Channel and shared child operations to typed child prefixes. Account explicitly for bindings, join/read/ack/wake/leave/hooks, capabilities, admission/reconciliation, SuperAgent and Channel-only Kanban/GitHub.
+- [x] Add authenticated tests for main and child read/send/reply/create/update/archive, default assignment, wrong parent, foreign reply/root, encoded IDs, scoped idempotency and revoked parent capabilities. Assert response JSON, emitted event scope and actual SQLite rows together.
+- [x] Add `legacy_root_threads_is_410`, `member_token_cannot_administer_parent`, `child_token_cannot_write_main`, `parent_token_does_not_implicitly_authorize_child`. Old paths never become an authorization bypass.
+- [x] Implement routes/auth/DTO/events together; bump first-party contracts to 0.2.0 consistently. New errors and OpenAPI examples must explain the destination/recipient distinction without exposing credentials.
+- [x] Run `cargo test --manifest-path rust/Cargo.toml -p pharos-api -p pharos-protocol -p pharos-http -p pharos-web`; exercise an actual local authenticated server with provider adapter disabled, inspect persisted scope/event artifacts. Label the latter HTTP/store acceptance, not Agent execution.
+
+## Task 5: CLI and first-party Agent reply producers
+
+**Files:** `pharos-cli/src/main.rs`; rename product-group `agent-runtime/src/thread_{reply,service}.rs` as appropriate; `replica_bridge.rs`, `grokbot_bridge.rs`, `pharos-grokbot/src/`; wake instruction generation; new `pharos-cli/tests/chat_commands.rs`.
+
+**Interfaces:** Commands specified in design: Channel operations take `--channel`; child Thread operations take both `--channel` and `--thread`. CLI JSON uses canonical conversation fields. Generated instructions and scoped credential files match the exact conversation captured at admission.
+
+- [x] Add executable CLI tests that create/list/read/send/reply to a Channel and two children and inspect resulting stored message scopes. Assert an old `thread` call lacking parent fails with a migration hint and cannot publish anywhere.
+- [x] Add a generated-command test that actually executes the emitted reply instruction against a local authenticated server, with a non-secret private token fixture; verify wrong parent and stale token rejection. Do not settle for string matching.
+- [x] Migrate first-party reply resolution, Grokbot and replica consumers; preserve vendor/native thread protocol identifiers and existing reply-once identity.
+- [x] User clarification: verified Session enrollment/binding automatically and additively links the owner-host workspace Project, reusing existing host/path mappings. Manual resources remain; missing/unbound cwd stays unknown; leave/rebind does not remove links. Reuse `projects`/`project_checkouts`, without a new project subsystem, clone or credential discovery. Add API/CLI regressions for local/remote host-qualified locations, known repo mappings, retry dedup and retained manual links; revisit the earlier enrollment seam atomically.
+- [x] Run CLI/runtime/Grokbot tests and build `pharos`/`pharos-web`; retain generated-command and owned backend-process restart JSON/SQLite evidence. Current producer suite: 145 pass, one unchanged iroh netmon environment test explicitly filtered after its recorded full-run failure; not an unrestricted full-suite pass. `task5-cli-owned-restart/independent-inspection.json` proves streams 1/2/1, stable restart reply identity, read cursor and revoked capabilities. See handoff for commands and remaining external wake/provider gates.
+
+## Task 6: Web Channel/Thread navigation and send capture — deferred tonight
+
+**Files:** `webui/{transport.js,workspace.js,workspace.html}`, relevant CSS only if needed; new `Tests/WebCanvas/channel-thread.test.mjs`, update affected transport tests. Modify Pharos-owned host gateway only for collaboration contracts it actually consumes.
+
+**Interfaces:** State stores an explicit selected `ConversationRef`; message lists, event routing, unread state, request paths and pending sends key by it. Shared bubble/composer works for both destinations. Channel sidebar expands child Threads; child creation/assignment/archive is explicit.
+
+- [x] Add behavior tests for separate main/child transcripts, correct paths/IDs, explicit mention recipients, no-assignee state, assignment override and child event attribution. Preserve existing Sessions composer/approval tests.
+- [x] Add `delayed_send_keeps_original_conversation`: start a send in child A, switch to main/child B before response, then resolve; both request and displayed receipt belong to A. Cover draft isolation and delayed events after switching.
+- [x] Implement the minimal navigation/composer changes with one primary destination label. Avoid permanent explanatory paragraphs or duplicate state badges.
+- [x] Run `node --test Tests/WebCanvas/*.test.mjs`. Capture an actual rendered UI showing main and child with disjoint markers when browser access is available; if denied, record the visual gate and continue Swift work. Synchronize matching bundled resources before the final asset gate.
+
+Checkpoint: 193 WebCanvas tests pass, including meaningful delayed send/error, per-scope drafts/recipients/read/event/receipt regressions. Actual current transport source ran against an owned real HTTP/SQLite backend; current source hashes, stored marker scope and process cleanup were independently inspected in `task6-web-owned-http-current/`. This is functional transport acceptance with VM document/WebSocket seams, not rendered-browser acceptance. Ego XPC startup failed, browser access host was unavailable, and automatic approval review rejected selecting existing Safari due to unrelated private UI exposure. Visual gate is retained in `task6-visual-gate.json`; no bypass/retry.
+
+## Task 7: Swift ClientKit, native navigation and bundled assets — deferred tonight
+
+**Files:** `Sources/PharosClientKit/{Models,Services,Events}` collaboration types and HTTP mappings; `Sources/Pharos/UI/Canvas` shared chat/view models; `UI/Navigation/NavigationRosterView.swift`, `UI/Shell/{WorkspaceStateMapping,PharosMainShellView,WorkspaceWebView}.swift`; affected tests including `Tests/PharosTests/ThreadChatAndReceiptTests.swift`; matching `Sources/Pharos/Resources/WebCanvas`.
+
+**Interfaces:** `ClientConversationRef`, `ClientChannelSummary`, true `ClientThreadSummary`, `ClientChatMessage`; service operations and events accept typed destinations. Native bridge serializes the canonical DTO, without rewriting Session/provider identifiers.
+
+- [x] Add ClientKit request/decoding tests for all new destination forms, title/ID separation, archived state and API errors. Test escaped paths with spaces/`&`/encoded separators against the existing HTTP seam. XCTest source added; execution remains gated. Current direct production SDK probe has 30 checks / 31 URLProtocol requests; owned real HTTP evidence and exact boundaries are in the handoff.
+- [x] Add native view-model tests for switching conversations during an awaited send, separate drafts/unread/receipts and child assignment. Keep prior SessionCreation and approval WIP behavior. Current direct VM/controller/bridge probes pass; XCTest sources added but execution remains environment-gated.
+- [x] Implement models/services/navigation/bridge as a coherent consumer migration, sharing rendering where appropriate. Sync WebCanvas mirrors from actual Web sources; do not regenerate or overwrite unrelated Session edits. Canonical Mock and affected tests migrated; retired Swift group APIs/DTOs/events/VM removed after preserving full source snapshots.
+- [ ] Run `swift test --filter PharosClientKitTests`, relevant Pharos chat/view-model tests, `swift build`, and the full WebCanvas suite including asset equality. Inspect native rendering when available; record any denied/unsupported UI test separately. **Unverified environment gates remain:** ordinary SwiftPM manifest failed sandbox_apply EPERM; selected CLT has no XCTest and no SwiftUIMacros.StateMacro plugin for full Shell type-check. No unchanged retry/bypass. Current allowed evidence: 85 direct compiler/runtime checks, 32 actual SDK/native-controller owned HTTP checks and 197 Web tests; this does not turn SwiftPM/native rendering green. Task 7 source implementation is complete; independent Task 8 audit/review proceeds with these gates explicit.
+
+## Task 8: Backend/CLI/core review, acceptance and operator handoff — active tonight
+
+**Files:** Tests and implementation fixes found by review; `docs/{CLIENT-API,MESSAGE-MODEL,BACKEND-MATRIX}.md`, `GLOSSARY.md`, design/plan and `docs/handoff-channels-threads.md`; evidence under `internal/evidence/2026-11-17_channel-thread-implementation/`.
+
+**Interfaces:** A fresh-context read-only reviewer receives the spec, latest backend/CLI/core scope, baseline dirty-file manifest, implementation diff and verification artifacts. Web and Swift implementation/acceptance are deferred; note cross-contract follow-up without making UI changes tonight. No new writer runs concurrently with the reviewer.
+
+- [ ] Audit backend/CLI/core first-party names contextually (Web/Swift deferred): old group `Thread*`/`threadId`/`rooms` references must be migrated or documented in an explicit historical/migration allowlist. Confirm true child Threads, native vendor threads and runtime threads remain correct. Remove temporary aliases from Task 2.
+- [ ] Run `cargo fmt --manifest-path rust/Cargo.toml --check`, `cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings`, appropriate full workspace tests, server/CLI build. WebCanvas and Swift build/tests are deferred tonight. Attribute pre-existing/environment failures from actual evidence; do not silently waive new failures.
+- [ ] Execute local authenticated HTTP + actual CLI markers into main and two children, restart the owned test backend, and inspect retained rows, receipt/idempotency, read cursors, event attribution and scope-exact revoked credentials. Confirm no marker leaks between streams.
+- [ ] Review migration and removal/rebind/recovery races with backend Review Focus conditions 2–5; condition 1 remains in the deferred UI pass. Fix material findings and reproduce each with a meaningful regression. Record review evidence separately from implementer claims.
+- [ ] Preserve the old real-provider/cross-host gates. Only inspect a new independently provided result or use a genuinely authorized supported surface; do not retry denied routes. No fake Agent reply can close this gate.
+- [ ] Rewrite current docs/handoff with implemented vs pending behavior, exact files and latest artifacts, breaking deployment/migration steps, stop/resume loop instructions and remaining owners. Mark local implementation complete separately from externally blocked acceptance.
+
+## Execution state and stop rules
+
+Current execution uses the native Goal explicitly authorized by the user on 2026-11-17 in thread `01a1ea09-916e-7ca1-80b5-1746fc096417`. Tasks 1–5 have locally verified checkpoints; execute the latest overnight backend/CLI/core queue under Task 8 serially with one writer and workspace-write/automatic approval review. Tasks 6–7 and UI acceptance are deferred tonight, preserving their earlier WIP/evidence. No permission bypass, new credential materialization or additional CLI controller. Each continuation reads this plan, the design and `docs/handoff-channels-threads.md`, records changed files and verification artifacts, then returns structured task progress. A task only advances after its specified checks and a reviewable artifact exist.
+
+Partial work resumes the same task. A blocked task records the concrete restriction and next independent task; tasks depending on missing prerequisites stay queued. Honor the native Goal lifecycle and check the handoff's STOP marker between coherent chunks. Repeated no-progress continuations must be recorded honestly; do not treat an execution failure or exhausted budget as product completion. Explicit stop leaves WIP/evidence intact. No login service or reboot persistence is installed.
+
+The historical controller at `internal/scripts/channel_thread_loop.py` remains environment-blocked and inactive. Its former 16-iteration/12-hour run bounds and 45-minute turn timeout are controller settings, not limits on the newly authorized native Goal. Do not retry its denied nested sandbox or run it alongside native execution. See the handoff and native Goal state for current status and evidence.
+
+## Plan self-review
+
+The full design maps to Tasks 1–8; tonight's completion boundary is the backend/CLI/core queue above. Deferred UI implementation/acceptance remains a later task, not a backend failure or a passing UI gate. All five Review Focus items have named behavior tests. Channel/Thread/conversation field names and the shared core are consistent across task interfaces. The baseline source audit is saved in `internal/reviews/2026-11-17_channel-thread-naming-audit.md`. The plan distinguishes local implementation, rendered UI checks and blocked real-provider acceptance; completing one does not complete the others.
