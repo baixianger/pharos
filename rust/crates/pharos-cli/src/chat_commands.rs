@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 use url::Url;
-const HELP: &str = "channel create|list|get|read|send|reply|join|leave --channel ID; thread create|list --channel ID; thread get|read|send|reply|join|leave|assign|archive|reopen --channel ID --thread ID. Use --owner-token-file PATH or --token-file PATH; secrets never belong in arguments.";
+const HELP: &str = "channel create|list|get|read|send|reply|join|leave --channel ID; thread create|list --channel ID; thread get|read|read-capability|send|reply|join|leave|assign|archive|reopen --channel ID --thread ID. Use --owner-token-file PATH or --token-file PATH; secrets never belong in arguments.";
 struct Options {
     values: HashMap<String, Vec<String>>,
     clear_assignee: bool,
@@ -91,7 +91,7 @@ struct Request {
     suffix: Vec<String>,
     body: Value,
     query: Vec<(String, String)>,
-    join: bool,
+    save_capability: bool,
 }
 fn prepare(child: bool, operation: &str, options: &Options) -> Result<Request, String> {
     // The legacy migration guard deliberately precedes every other validation.
@@ -131,7 +131,7 @@ fn prepare(child: bool, operation: &str, options: &Options) -> Result<Request, S
         suffix: vec![],
         body: Value::Null,
         query: vec![],
-        join: false,
+        save_capability: false,
     };
     match operation {
         "create" => {
@@ -205,6 +205,13 @@ fn prepare(child: bool, operation: &str, options: &Options) -> Result<Request, S
                 request.body["idempotencyKey"] = json!(key);
             }
         }
+        "read-capability" if child => {
+            request.method = "POST";
+            request.suffix.push("read-capabilities".into());
+            request.body = json!({"memberId":options.required("--as")?});
+            absolute(options.required("--token-out")?, "--token-out")?;
+            request.save_capability = true;
+        }
         "join" | "leave" | "ack" | "bind" => {
             let member = options.required("--as")?;
             request.method = if operation == "bind" { "PUT" } else { "POST" };
@@ -216,7 +223,7 @@ fn prepare(child: bool, operation: &str, options: &Options) -> Result<Request, S
             request.body = json!({});
             if operation == "join" {
                 absolute(options.required("--token-out")?, "--token-out")?;
-                request.join = true;
+                request.save_capability = true;
                 if let Some(nick) = options.get("--nick") {
                     request.body["nick"] = json!(nick);
                 }
@@ -392,7 +399,7 @@ fn execute(child: bool, mut args: Vec<String>) -> Result<Value, (u8, String)> {
         .map(token_file)
         .transpose()
         .map_err(|e| (1, e))?;
-    let mut output: Option<File> = if request.join {
+    let mut output: Option<File> = if request.save_capability {
         let path = options.get("--token-out").expect("validated token output");
         Some(private_options().write(true).create_new(true).open(path).map_err(|_|(1,"cannot reserve new private --token-out file; existing files are never overwritten".into()))?)
     } else {
@@ -436,13 +443,8 @@ fn execute(child: bool, mut args: Vec<String>) -> Result<Value, (u8, String)> {
             .get("memberToken")
             .and_then(Value::as_str)
             .filter(|t| !t.is_empty())
-            .ok_or_else(|| {
-                (
-                    1,
-                    "enrollment response omitted the scoped capability".into(),
-                )
-            })?;
-        writeln!(file,"{token}").and_then(|_|file.sync_all()).map_err(|_|(1,"enrolled, but saving the capability failed; revoke this member's token before retrying".into()))?;
+            .ok_or_else(|| (1, "capability response omitted the scoped token".into()))?;
+        writeln!(file,"{token}").and_then(|_|file.sync_all()).map_err(|_|(1,"grant issued, but saving the capability failed; revoke this member's token before retrying".into()))?;
         if let Some(map) = value.as_object_mut() {
             map.remove("memberToken");
             map.insert("tokenFile".into(), json!(options.get("--token-out")));

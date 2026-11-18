@@ -569,3 +569,131 @@ async fn encoded_ids_are_decoded_once_and_titles_are_not_addresses() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn explicit_child_read_grant_reads_without_join_and_denies_every_mutation() {
+    let (_root, state, app) = setup();
+    let store = state.chat_store.as_ref().unwrap();
+    use pharos_chat::{ChatService, ConversationRef};
+    let c = store
+        .create_channel(
+            "public child",
+            &[],
+            &["reader".into(), "other".into()],
+            "read-c",
+        )
+        .unwrap();
+    let t = store
+        .create_thread(&c.channel_id, "subject", None, &[], "read-t")
+        .unwrap();
+    let parent = ConversationRef::channel(&c.channel_id);
+    let scope = ConversationRef::thread(&c.channel_id, &t.thread_id);
+    let base = format!("/api/v1/channels/{}/threads/{}", c.channel_id, t.thread_id);
+    let parent_token = store.issue_chat_member_token(&parent, "reader").unwrap();
+    let (status, _) = call(&app, Method::GET, &base, Value::Null, Some(&parent_token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, grant) = call(
+        &app,
+        Method::POST,
+        &format!("{base}/read-capabilities"),
+        json!({"memberId":"reader"}),
+        Some(&parent_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(grant["permission"], "read");
+    assert_eq!(grant["expiresInSeconds"], 3600);
+    let token = grant["memberToken"].as_str().unwrap();
+    for suffix in ["", "/messages", "/members"] {
+        let (status, _) = call(
+            &app,
+            Method::GET,
+            &format!("{base}{suffix}"),
+            Value::Null,
+            Some(token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{suffix}");
+    }
+    for (method, suffix, body) in [
+        (
+            Method::POST,
+            "/messages",
+            json!({"text":"denied","targetMemberIds":[]}),
+        ),
+        (
+            Method::POST,
+            "/reply",
+            json!({"text":"denied","asMember":"reader","idempotencyKey":"denied"}),
+        ),
+        (
+            Method::PUT,
+            "/bindings/reader",
+            json!({"sessionId":"denied"}),
+        ),
+        (Method::POST, "/members/reader/wake", json!({})),
+        (Method::POST, "/members/reader/ack", json!({})),
+        (Method::POST, "/members/reader/hooks", json!({})),
+        (Method::POST, "/members/reader/leave", json!({})),
+        (
+            Method::POST,
+            "/read-capabilities",
+            json!({"memberId":"reader"}),
+        ),
+        (
+            Method::PATCH,
+            "",
+            json!({"defaultAssigneeMemberId":"reader"}),
+        ),
+    ] {
+        let (status, _) = call(&app, method, &format!("{base}{suffix}"), body, Some(token)).await;
+        assert!(status.is_client_error(), "{suffix}: {status}");
+    }
+    assert!(store.list_messages(&scope, None, None).unwrap().is_empty());
+    assert!(store.chat_bindings(&scope).unwrap().is_empty());
+    assert!(
+        !store
+            .chat_members(&scope)
+            .unwrap()
+            .iter()
+            .any(|m| m["memberId"] == "reader")
+    );
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        &format!("{base}/read-capabilities"),
+        json!({"memberId":"other"}),
+        Some(&parent_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let foreign = store
+        .create_channel("foreign", &[], &["reader".into()], "foreign-read")
+        .unwrap();
+    let wrong = format!(
+        "/api/v1/channels/{}/threads/{}/read-capabilities",
+        foreign.channel_id, t.thread_id
+    );
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        &wrong,
+        json!({"memberId":"reader"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, owner_grant) = call(
+        &app,
+        Method::POST,
+        &format!("{base}/read-capabilities"),
+        json!({"memberId":"other"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(owner_grant["memberToken"].is_string());
+    store.revoke_chat_member_tokens(&parent, "reader").unwrap();
+    let (status, _) = call(&app, Method::GET, &base, Value::Null, Some(token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

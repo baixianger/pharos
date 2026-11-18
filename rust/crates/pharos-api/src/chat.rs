@@ -135,3 +135,10 @@ pub fn format_chat_timestamp(seconds: f64) -> Result<String, String> {
         .format(&time::format_description::well_known::Rfc3339)
         .map_err(|e| e.to_string())
 }
+
+/// Explicit grant request; member callers may name only their verified identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChildReadCapabilityRequest {
+    pub member_id: String,
+}

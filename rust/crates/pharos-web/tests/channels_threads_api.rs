@@ -328,3 +328,114 @@ async fn rebind_while_reply_body_is_awaited_rechecks_capability_inside_write() {
         1
     );
 }
+
+#[tokio::test]
+async fn parent_can_acquire_an_exact_read_grant_but_cannot_use_it_to_execute() {
+    let f = fixture().await;
+    let reader = f
+        .store
+        .enroll_chat_member(&f.main, "reader", "Reader", None)
+        .unwrap();
+    let c = client();
+    let base = format!(
+        "{}/api/v1/channels/{}/threads/{}",
+        f.url,
+        f.main.id(),
+        f.child.id()
+    );
+    assert_eq!(
+        c.get(&base)
+            .header("x-pharos-member-token", &reader.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = c
+        .post(format!("{base}/read-capabilities"))
+        .header("x-pharos-member-token", &reader.token)
+        .json(&json!({"memberId":"reader"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let grant: Value = response.json().await.unwrap();
+    let token = grant["memberToken"].as_str().unwrap();
+    for suffix in ["", "/messages", "/members"] {
+        let response = c
+            .get(format!("{base}{suffix}"))
+            .header("x-pharos-member-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{suffix}");
+        let value: Value = response.json().await.unwrap();
+        if suffix == "/messages" {
+            assert_eq!(value["messages"][0]["text"], "origin marker");
+        }
+    }
+    for (method, suffix) in [
+        (reqwest::Method::POST, "/messages"),
+        (reqwest::Method::POST, "/reply"),
+        (reqwest::Method::POST, "/read-capabilities"),
+        (reqwest::Method::PATCH, ""),
+        (reqwest::Method::PUT, "/bindings/reader"),
+        (reqwest::Method::POST, "/members/reader/ack"),
+        (reqwest::Method::POST, "/members/reader/wake"),
+        (reqwest::Method::POST, "/members/reader/hooks"),
+        (reqwest::Method::GET, "/members/reader/hooks"),
+        (reqwest::Method::POST, "/members/reader/leave"),
+    ] {
+        assert_eq!(
+            c.request(method, format!("{base}{suffix}"))
+                .header("x-pharos-member-token", token)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED,
+            "{suffix}"
+        );
+    }
+    assert!(
+        !f.store
+            .chat_members(&f.child)
+            .unwrap()
+            .iter()
+            .any(|m| m["memberId"] == "reader")
+    );
+    assert_eq!(
+        f.store.list_messages(&f.child, None, None).unwrap().len(),
+        1
+    );
+    let foreign = format!(
+        "{}/api/v1/channels/{}/threads/{}/read-capabilities",
+        f.url,
+        f.other,
+        f.child.id()
+    );
+    assert_eq!(
+        c.post(&foreign)
+            .header("x-pharos-member-token", &reader.token)
+            .json(&json!({"memberId":"reader"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    f.store
+        .revoke_chat_member_tokens(&f.main, "reader")
+        .unwrap();
+    assert_eq!(
+        c.get(&base)
+            .header("x-pharos-member-token", token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}

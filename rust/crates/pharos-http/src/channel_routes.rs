@@ -46,6 +46,10 @@ pub fn routes() -> Router<AppState> {
             get(messages).post(send_message),
         )
         .route(
+            "/api/v1/channels/{channelId}/threads/{threadId}/read-capabilities",
+            post(read_capability),
+        )
+        .route(
             "/api/v1/channels/{channelId}/threads/{threadId}/reply",
             post(reply_message),
         )
@@ -246,4 +250,22 @@ async fn reply_message(
         Some(token) => service.reply_member(&scope, token, body)?,
         None => service.reply_owner(&scope, body)?,
     }))
+}
+
+async fn read_capability(
+    State(state): State<AppState>,
+    Path(path): Path<HashMap<String, String>>,
+    headers: HeaderMap,
+    chat::ChatJson(body): chat::ChatJson<pharos_api::chat::ChildReadCapabilityRequest>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let scope = conversation(&path)?;
+    let token = chat::store(&state)?
+        .issue_child_read_capability(&scope, &body.member_id, chat::member_token(&headers)?)
+        .map_err(chat::map_chat_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            json!({"conversation":scope,"memberId":body.member_id,"memberToken":token,"permission":"read","expiresInSeconds":3600}),
+        ),
+    ))
 }

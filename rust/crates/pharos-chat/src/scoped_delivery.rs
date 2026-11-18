@@ -60,6 +60,7 @@ impl SqliteChatStore {
                 return Err(ChatError::CapabilityRejected("wrong member".into()));
             }
         }
+        tx.execute("UPDATE chat_child_read_capabilities SET revoked_at=COALESCE(revoked_at,CAST(strftime('%s','now') AS REAL)),revocation_reason='membership_left' WHERE channel_id=?1 AND (?2 IS NULL OR thread_id=?2) AND member_id=?3 AND revoked_at IS NULL",params![scope.channel_id(),scope.thread_id(),member])?;
         let changed = if scope.thread_id().is_some() {
             let changed=tx.execute("UPDATE thread_participants SET deleted=1 WHERE channel_id=?1 AND thread_id=?2 AND member_id=?3 AND deleted=0",params![scope.channel_id(),scope.id(),member])?>0;
             Self::invalidate_scoped_binding(&tx, scope, member, "thread_left")?;

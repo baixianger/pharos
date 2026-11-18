@@ -80,7 +80,7 @@ pub fn require_read(
 ) -> ApiResult<()> {
     if let Some(token) = member_token(headers)? {
         store(state)?
-            .authenticate_chat_token(scope, token)
+            .authenticate_chat_read_token(scope, token)
             .map_err(map_chat_error)?
             .ok_or_else(|| {
                 forbidden_member(

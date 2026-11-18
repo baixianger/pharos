@@ -149,6 +149,7 @@ pub fn migrate_chat_v3(conn: &mut Connection) -> rusqlite::Result<()> {
             return Err(rusqlite::Error::InvalidQuery);
         }
         tx.execute_batch(include_str!("chat_lifecycle.sql"))?;
+        tx.execute_batch(include_str!("chat_read_capabilities.sql"))?;
         return tx.commit();
     }
     // Old chat opens sometimes recorded v2 without applying the additive v2
@@ -220,6 +221,7 @@ pub fn migrate_chat_v3(conn: &mut Connection) -> rusqlite::Result<()> {
         CREATE VIEW messages AS SELECT RAISE(ABORT,'Pharos schema 3 requires upgraded clients') AS id,NULL AS room_id,NULL AS author_member_id,NULL AS author_nick,NULL AS text,NULL AS ts,NULL AS reply_to_message_id,NULL AS target_member_ids_json,NULL AS attachments_json;")?;
     tx.execute("INSERT INTO schema_migrations VALUES (3,'channel_thread_split',strftime('%Y-%m-%dT%H:%M:%fZ','now'))", [])?;
     tx.execute_batch(include_str!("chat_lifecycle.sql"))?;
+    tx.execute_batch(include_str!("chat_read_capabilities.sql"))?;
     let invalid: bool = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
     if invalid {
         return Err(rusqlite::Error::InvalidQuery);

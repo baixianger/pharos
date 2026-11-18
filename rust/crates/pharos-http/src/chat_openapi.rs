@@ -60,6 +60,12 @@ pub(crate) fn install(doc: &mut Value) {
             },
         );
     }
+    operation(
+        paths,
+        "/api/v1/channels/{channelId}/threads/{threadId}/read-capabilities",
+        "post",
+        "ChildReadCapability",
+    );
     for (path, method, response) in [
         ("/api/v1/channels", "get", "ChannelList"),
         ("/api/v1/channels", "post", "ChannelSummary"),
@@ -121,6 +127,8 @@ pub(crate) fn install(doc: &mut Value) {
                 Some("CreateThreadRequest")
             } else if method == "post" && path.ends_with("/messages") {
                 Some("SendChatMessageRequest")
+            } else if method == "post" && path.ends_with("/read-capabilities") {
+                Some("ChildReadCapabilityRequest")
             } else if path.ends_with("/reply") {
                 Some("ReplyChatMessageRequest")
             } else if method == "patch" && path.ends_with("{threadId}") {
@@ -142,6 +150,8 @@ pub(crate) fn install(doc: &mut Value) {
     doc["info"]["version"] = json!(pharos_api::CONTRACTS_VERSION);
     let schemas = doc["components"]["schemas"].as_object_mut();
     let mut canonical = serde_json::Map::new();
+    canonical.insert("ChildReadCapabilityRequest".into(), json!({"type":"object","additionalProperties":false,"required":["memberId"],"properties":{"memberId":{"type":"string"}}}));
+    canonical.insert("ChildReadCapability".into(), json!({"type":"object","required":["conversation","memberId","memberToken","permission","expiresInSeconds"],"properties":{"conversation":{"$ref":"#/components/schemas/ConversationRef"},"memberId":{"type":"string"},"memberToken":{"type":"string","description":"Returned once; save privately and never log."},"permission":{"const":"read"},"expiresInSeconds":{"const":3600}}}));
     canonical.insert("ConversationRef".into(),json!({"oneOf":[{"type":"object","additionalProperties":false,"required":["kind","channelId"],"properties":{"kind":{"const":"channel"},"channelId":{"type":"string"}}},{"type":"object","additionalProperties":false,"required":["kind","channelId","threadId"],"properties":{"kind":{"const":"thread"},"channelId":{"type":"string"},"threadId":{"type":"string"}}}]}));
     canonical.insert("ChatReceiptState".into(),json!({"type":"string","enum":["stored","pending","delivered","deliveryUncertain","consumed","deliveryRejected","deliveryMixed","unverifiedFallback"]}));
     for (name, fields, required) in [

@@ -88,12 +88,14 @@ struct BearerAuthState {
 }
 
 enum MemberCapabilityRoute {
+    ReadGrant,
     ScopeRead,
     Messages,
     Reply,
     SelfMember(&'static str),
 }
 struct MemberCapabilityTarget {
+    read_only: bool,
     conversation: pharos_chat::ConversationRef,
     member_id: Option<String>,
 }
@@ -106,6 +108,7 @@ fn parse_member_capability_route(path: &str) -> Option<MemberCapabilityRoute> {
     let rest = if child { &parts[3..] } else { &parts[1..] };
     match rest {
         [] => Some(MemberCapabilityRoute::ScopeRead),
+        ["read-capabilities"] if child => Some(MemberCapabilityRoute::ReadGrant),
         ["threads"] if !child => Some(MemberCapabilityRoute::ScopeRead),
         ["members"] => Some(MemberCapabilityRoute::ScopeRead),
         ["messages"] => Some(MemberCapabilityRoute::Messages),
@@ -126,18 +129,27 @@ fn valid_member_token_for_route(
     target: MemberCapabilityTarget,
     raw_token: &str,
 ) -> bool {
-    store
-        .and_then(|s| {
-            s.authenticate_chat_token(&target.conversation, raw_token)
-                .ok()
-                .flatten()
-        })
-        .is_some_and(|cap| {
-            target
-                .member_id
-                .as_ref()
-                .is_none_or(|member| member == &cap.member_id)
-        })
+    let Some(store) = store else {
+        return false;
+    };
+    let member = if target.read_only {
+        store
+            .authenticate_chat_read_token(&target.conversation, raw_token)
+            .ok()
+            .flatten()
+    } else {
+        store
+            .authenticate_chat_token(&target.conversation, raw_token)
+            .ok()
+            .flatten()
+            .map(|cap| cap.member_id)
+    };
+    member.is_some_and(|member| {
+        target
+            .member_id
+            .as_ref()
+            .is_none_or(|expected| expected == &member)
+    })
 }
 
 /// Axum middleware: require a valid bearer token on API routes.
@@ -164,8 +176,9 @@ async fn require_bearer_with_state(
     // Use the same strict, exactly-once path decoding as the actual handlers.
     // Raw URI segments would reject spaces/Unicode/encoded '@'; hand-decoding
     // again could authorize a different literal-percent identity.
-    let method = &parts.method;
+    let method = parts.method.clone();
     let allowed = match &route {
+        Some(MemberCapabilityRoute::ReadGrant) => method == axum::http::Method::POST,
         Some(MemberCapabilityRoute::ScopeRead) => method == axum::http::Method::GET,
         Some(MemberCapabilityRoute::Messages) => {
             method == axum::http::Method::GET || method == axum::http::Method::POST
@@ -185,7 +198,10 @@ async fn require_bearer_with_state(
             .and_then(|Path(ids)| {
                 let channel = ids.get("channelId")?;
                 let conversation = match ids.get("threadId") {
-                    Some(thread) => pharos_chat::ConversationRef::thread(channel, thread),
+                    Some(thread) if !matches!(route, Some(MemberCapabilityRoute::ReadGrant)) => {
+                        pharos_chat::ConversationRef::thread(channel, thread)
+                    }
+                    Some(_) => pharos_chat::ConversationRef::channel(channel),
                     None => pharos_chat::ConversationRef::channel(channel),
                 };
                 let member_id = if matches!(route, Some(MemberCapabilityRoute::SelfMember(_))) {
@@ -194,6 +210,13 @@ async fn require_bearer_with_state(
                     None
                 };
                 Some(MemberCapabilityTarget {
+                    read_only: method == axum::http::Method::GET
+                        && matches!(
+                            route,
+                            Some(
+                                MemberCapabilityRoute::ScopeRead | MemberCapabilityRoute::Messages
+                            )
+                        ),
                     conversation,
                     member_id,
                 })

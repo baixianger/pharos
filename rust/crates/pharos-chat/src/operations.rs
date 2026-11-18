@@ -146,10 +146,16 @@ impl SqliteChatStore {
         scope: &ConversationRef,
         member: &str,
     ) -> Result<usize, ChatError> {
-        let conn = self.lock()?;
-        Self::validate_conversation(&conn, scope, false)?;
-        Ok(conn.execute("UPDATE chat_member_tokens SET revoked_at=COALESCE(revoked_at,CAST(strftime('%s','now') AS REAL)),revocation_reason='owner_revoked' WHERE conversation_kind=?1 AND channel_id=?2 AND conversation_id=?3 AND member_id=?4 AND revoked_at IS NULL",params![scope.kind(),scope.channel_id(),scope.id(),member])?)
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::validate_conversation(&tx, scope, false)?;
+        // Count before the parent-token trigger can revoke the same grants.
+        let reads = tx.execute("UPDATE chat_child_read_capabilities SET revoked_at=COALESCE(revoked_at,CAST(strftime('%s','now') AS REAL)),revocation_reason='owner_revoked' WHERE channel_id=?1 AND (?2 IS NULL OR thread_id=?2) AND member_id=?3 AND revoked_at IS NULL",params![scope.channel_id(),scope.thread_id(),member])?;
+        let writes = tx.execute("UPDATE chat_member_tokens SET revoked_at=COALESCE(revoked_at,CAST(strftime('%s','now') AS REAL)),revocation_reason='owner_revoked' WHERE conversation_kind=?1 AND channel_id=?2 AND conversation_id=?3 AND member_id=?4 AND revoked_at IS NULL",params![scope.kind(),scope.channel_id(),scope.id(),member])?;
+        tx.commit()?;
+        Ok(reads + writes)
     }
+
     pub fn ack_chat_messages(
         &self,
         scope: &ConversationRef,

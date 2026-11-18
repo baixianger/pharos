@@ -698,3 +698,118 @@ async fn cli_enrollment_links_local_and_remote_projects_without_guessing_unknown
     );
     assert!(!f.state.sessions.list_sessions().await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_cli_saves_a_read_grant_privately_and_reads_without_joining() {
+    let f = serve().await;
+    let store = f.state.chat_store.as_ref().unwrap();
+    let c = store
+        .create_channel("CLI read", &[], &["reader".into()], "read-c")
+        .unwrap();
+    let t = store
+        .create_thread(&c.channel_id, "CLI child", None, &[], "read-t")
+        .unwrap();
+    let parent = ConversationRef::channel(&c.channel_id);
+    let child = ConversationRef::thread(&c.channel_id, &t.thread_id);
+    store
+        .send_message(
+            &child,
+            &SenderIdentity {
+                member_id: "human".into(),
+                nick: "Human".into(),
+            },
+            SendChatMessageRequest {
+                text: "public history marker".into(),
+                target_member_ids: vec![],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+        )
+        .unwrap();
+    let parent_file = f.root.path().join("parent.token");
+    private_file(
+        &parent_file,
+        &store.issue_chat_member_token(&parent, "reader").unwrap(),
+    );
+    let output_file = f.root.path().join("read.token");
+    let a = args(&[
+        "thread",
+        "read-capability",
+        "--channel",
+        &c.channel_id,
+        "--thread",
+        &t.thread_id,
+        "--as",
+        "reader",
+        "--token-file",
+        parent_file.to_str().unwrap(),
+        "--token-out",
+        output_file.to_str().unwrap(),
+        "--base-url",
+        &f.url,
+    ]);
+    let out = run(a, f.root.path().into()).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["permission"], "read");
+    assert!(value.get("memberToken").is_none());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&output_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let token = std::fs::read_to_string(&output_file).unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(token.trim()));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(token.trim()));
+    let read = args(&[
+        "thread",
+        "read",
+        "--channel",
+        &c.channel_id,
+        "--thread",
+        &t.thread_id,
+        "--token-file",
+        output_file.to_str().unwrap(),
+        "--base-url",
+        &f.url,
+    ]);
+    let out = run(read, f.root.path().into()).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["messages"][0]["text"], "public history marker");
+    let send = args(&[
+        "thread",
+        "send",
+        "--channel",
+        &c.channel_id,
+        "--thread",
+        &t.thread_id,
+        "--text",
+        "denied",
+        "--token-file",
+        output_file.to_str().unwrap(),
+        "--base-url",
+        &f.url,
+    ]);
+    assert_eq!(run(send, f.root.path().into()).await.status.code(), Some(1));
+    assert!(
+        !store
+            .chat_members(&child)
+            .unwrap()
+            .iter()
+            .any(|m| m["memberId"] == "reader")
+    );
+    assert_eq!(store.list_messages(&child, None, None).unwrap().len(), 1);
+}
