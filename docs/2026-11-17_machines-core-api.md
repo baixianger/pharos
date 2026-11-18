@@ -1,5 +1,5 @@
 ---
-summary: Machines core/API connects authenticated owner reads and scoped durable observations with Magpie quota reuse; physical two-machine acceptance, expanded discovery and remaining hardware/account freshness checks stay open.
+summary: Machines core/API owner transport passes actual two-Mac recovery; interval CPU and strict hardware parsing pass919tests; current discovery integration and fresh account quota remain open.
 ---
 
 # Machines core and HTTP contract
@@ -9,6 +9,16 @@ This pass implements backend/protocol behavior only. Web, Swift, Widget and CLI 
 ## Current Goal amendment — 2026-11-18
 
 Core and API only; Web/Swift/Widget/CLI UI remain deferred. The user approved direct reuse of suitable Magpie implementations in the remaining Machines feature instead of architecture-only imitation. Inspect and pin upstream source, callable contracts, license and tests; count actual upstream behavior/tests as evidence while independently verifying Pharos integration and owner/freshness semantics. Current research revision: `88b65d7584a542222dd6314298a467375c6823af`. Source inspection is not an upstream test pass or a Pharos integration result. Existing host trust and identity remain Pharos's authority; do not invent a parallel pairing system. [Active work and acceptance checklist](handoff-machines.md#active-goal--machines-coreapi-only-2026-11-18).
+
+## Hardware checkpoint — 2026-11-18
+
+Source `40ac1e9` uses one requested interval of per-processor Mach CPU counters instead of summed process averages. The CPU percentage includes every logical processor’s user/system/nice/idle tick deltas and is already normalized across the host; optional `cpuSampleWindowMs` carries actual elapsed time, normally at least250ms. No tick progress, missing/changed topology or an invalid interval produces no CPU value. There is no persistent sampler, process enumeration or weakened PID guard. Legacy imported CPU samples without an interval remain readable without implying interval semantics.
+
+Memory used is active+wired+occupied compressor pages, with the actual VM page size and checked arithmetic; missing components or used greater than physical total are unavailable. This is not Activity Monitor App Memory. GPU values must be finite within0..100. Disk used is root-filesystem total minus available, with checked byte conversion; APFS shared-container semantics still apply. Passive requests reuse a sample and explicit refresh obtains a new one.
+
+Exact-source verification:919Rustpasses,0failed/ignored,15known environment filters,90harnesses; strict workspace Clippy, fmt and normal backend build pass. `internal/evidence/2026-11-18_machines-core-api/hardware-final-verification.json` records source and binary hashes plus preserved1241UI/client files and77unrelated WIP paths. Updated exact-binary actual mac-mini/mac-air acceptance passes31/31checks, including both CPU intervals/sources and independent memory/disk totals,194/96native Session records, owner transport, refresh, durable disconnect cache, both restarts, reconnection and unpaired refusal. Every owned backend exits0 and both original worktrees remain unchanged. Physical result: `two-host-acceptance/owned-machines-20261118-203507-e8236c07/result.json` under the same evidence root. Primary bindings were checked against SDK27.2 Mach headers; the macOS-only dependency is mach2 0.7.0.
+
+The discovery audit separately runs24pinned upstream tests and identifies CLI startup migrations/account probes and inventory truncation. A headless library feasibility helper builds with explicit provider scope, isolated Magpie-owned cache/config, accounts disabled and unknown source completeness. It has not been shipped/integrated; see `discovery-interface-audit.json`.
 
 ## Routes and ownership
 
@@ -176,13 +186,13 @@ No periodic machine sampler or network quota poller was added. Each sessions req
 | AGY discovered Sessions | Known JSON/JSONL stores plus read-only `conversation_summaries.db` | Fixture coverage exists; current actual scan reports a stale AGY source, so completeness is unverified. |
 | DSH / Cursor / OpenCode discovered Sessions | Existing known JSON/JSONL paths | No supported local rows observed in this audit; modern vendor database layouts and actual resume capability still need adapter-specific validation. |
 | Account quota / remaining balance | Optional owning-host Magpie quota gateway; no vendor parsers/auth stores duplicated | Actual cached Claude/Cursor/Codex observations compared; original stale/deferred samples preserved. Actual gateway refresh exercised with an authenticated synthetic vendor. A new live vendor read is not claimed. |
-| CPU | Existing normalized sum of process `%CPU` averages | Actual values observed on both remote Macs and preserved over owner transport. This source is not instantaneous system duty cycle; semantics audit remains open. |
+| CPU | One on-demand interval over per-processor Mach counters, plus actual `cpuSampleWindowMs` | Exact-source arithmetic/unknown-state checks and919Rustpasses; final committed binary passes31actual two-host checks including CPU intervals, native OS totals, passive reuse, refresh and recovery. |
 | GPU | macOS IOAccelerator utilization counters | Actual local values observed; unsupported/unreadable counters remain absent. |
 | Memory | macOS `hw.memsize` and `vm_stat` | Actual16GiBtotals and computed used values observed on both remote Macs, matching owner transport; original local constrained surface remains unavailable. |
 | Disk | `df -k /`, bytes and used fraction | Actual local sample observed. macOS shared-volume capacity semantics apply; not per-project storage usage. |
 | Remote Host | Persisted registration, paired machine RPC, real owning HTTP hook/caller and scoped durable observation cache | Controlled tests and25actual two-host checks pass, including source-preserving hardware/inventory, restart/disconnect/reconnect and unpaired transport refusal. Live remote account quota remains separate. |
 | Widget / UI | Excluded | No visual or installed Widget acceptance claimed. |
 
-The broader Machines feature is not complete. Persisted identity/registration, selected-owner dispatch and direct Magpie cached quota reuse are connected with evidence above. Owning-host HTTP transport/cache composition and actual cross-machine identity/exchange/restart/disconnect/reconnect are verified in the frozen checkpoint. Remaining work includes fresh authenticated quota acceptance where supported, current-format discovery/direct reuse and hardware semantics.
+The broader Machines feature is not complete. Persisted identity/registration, selected-owner dispatch and direct Magpie cached quota reuse are connected with evidence above. Owning-host HTTP transport/cache composition and actual cross-machine identity/exchange/restart/disconnect/reconnect are verified in the frozen checkpoint. Remaining work includes fresh authenticated quota acceptance where supported and current-format discovery/direct reuse. Hardware semantics and final-source two-host verification pass at40ac1e9.
 
 Research: [OpenTelemetry Host conventions](https://opentelemetry.io/docs/specs/semconv/resource/host/) distinguish persistent unique host identity from descriptive host names; this supports the next transport's identity requirement, but does not make the current `local` alias globally unique. Magpie reuse is evidenced above against the actual gateway/client. The installed [gateway quota implementation](https://github.com/yetone/magpie/blob/5cf1d3846ae4458160fe0ef7ae162e369b5e2574/internal/gateway/gateway.go) and [quota data contract](https://github.com/yetone/magpie/blob/5cf1d3846ae4458160fe0ef7ae162e369b5e2574/internal/provider/quotas.go) support its loopback/retained-report semantics; source inspection and runtime/test evidence are recorded separately.
