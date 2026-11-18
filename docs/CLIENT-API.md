@@ -1,8 +1,12 @@
+---
+summary: ClientKit 保留 Session rich 模型；Channel 与真实子级 Thread 共享轻量 ChatMessage，0.2.0 backend 契约已实现；旧 0.1 示例为历史参考，UI 验收另行进行。
+---
+
 # Pharos Client API Specification (`PharosClientKit`)
 
----
-summary: Official specification for PharosClientKit, the single versioned boundary library connecting the SwiftUI desktop client to the Pharos backend runtime. Specifies the Canonical Message and Event Model, DTOs, PharosClientService protocol, streaming events, and explicit backend error handling per RFC-006.
----
+**2026-11-18 backend checkpoint:** The current WIP implements contract **0.2.0** with a Channel main stream and real child Threads, sharing one typed store and delivery engine. Canonical wire shapes are defined in [Rust chat DTOs](../rust/crates/pharos-api/src/chat.rs) and [ConversationRef](../rust/crates/pharos-protocol/src/chat.rs); the [design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) remain authoritative. Root `/api/v1/threads` is retired with HTTP 410. The retired Rust group services, DTOs, events and title-routing adapters have been removed; this WIP is not an authorized live-data cutover. Older group-level Thread examples are historical v0.1 material, not the new child contract. Web and Swift UI work/acceptance are deferred tonight; provider and cross-host acceptance remain separate. Current artifacts and exact limits are in the [handoff](handoff-channels-threads.md).
+
+
 
 - Authority & Design Reference: [RFC-006: Unified Client and Backend Integration](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md)
 
@@ -23,10 +27,15 @@ In accordance with RFC-006 and Invariant 1:
    - Client sends requests to the host node owning the session; host drives local vendor service (Codex daemon UDS, dsh web Host HTTP/WS, agy ACP stdio) and streams canonical events back over mesh.
    - Uniform path for local and remote hosts.
    - Uses the **Canonical Rich Message Model** (`CanonicalTurn`, `CanonicalStep`, `CanonicalBlock`, `CanonicalStreamingDelta`, `CanonicalApprovalRequest`).
-2. **THREAD (Multi-Agent Group Conversation)**:
-   - Multi-agent collaboration room over durable mesh mailbox (RFC-005 point-to-point delivery).
-   - **Implicit Human Participant**: Human is an implicit, invisible participant of every thread by default (never in roster, can always send, receives all messages and replies, default reply target).
-   - **Plain Chat Bubbles**: Uses the lightweight `ClientThreadMessage` DTO (sender ID, avatar seed, text, timestamp, delivery receipts). Agents emit only their final plain text reply upon turn completion.
+2. **COLLABORATION (Channel main stream and child Threads)**:
+   - Both use lightweight chat messages carrying an explicit `ClientConversationRef`; main and child streams are disjoint.
+   - Channel no-target human messages remain transcript-only; child messages may use an explicitly configured default assignee. Explicit targets override that default.
+   - The human owner is the personal application's implicit administrator. Agent access and replies require exact scoped membership/capabilities.
+   - Agent publication is an explicit CLI/API action. A Session completing does not automatically publish its final text.
+
+### Collaboration boundary (backend contract 0.2.0)
+
+The canonical boundary uses `ClientConversationRef`, `ClientChannelSummary`, true `ClientThreadSummary` and `ClientChatMessage`. Backend fetch/send/reply operations take typed destinations; child creation/listing takes the parent Channel ID. HTTP requests and events retain the captured scope. See [the canonical lightweight wire model](MESSAGE-MODEL.md#42-channelthread-message-dto-contract-020) and Rust DTOs above. Swift-specific declarations below remain **historical 0.1 examples** where they use the old group API; update those examples in the deferred client pass. They are not evidence of native/UI acceptance.
 
 ---
 
@@ -183,7 +192,7 @@ In accordance with `GOAL.md` (Added 16:18):
   - Surfaces explicit error `PharosClientError.backendUnreachable(backend: String, reason: String)` to the client UI.
   - Emits `.backendError` event into the event stream.
   - For Threads, emits an error delivery receipt to the sender.
-  - After a daemon restart, Pharos re-establishes the connection and resumes the underlying session/thread before re-dispatching queued deliveries.
+  - After restart, Pharos resumes only through verified owner/native Session identity. Confirmed-unsent queued work may dispatch; unconfirmed prior submissions remain uncertain and require reconciliation.
 
 ---
 

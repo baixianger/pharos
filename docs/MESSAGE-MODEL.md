@@ -1,8 +1,12 @@
+---
+summary: Session 使用 rich turns；Channel 主流与 Thread 子流使用带明确 conversation 的轻量消息；Agent 必须经 CLI/API 显式发布，不能自动广播 Session 输出。
+---
+
 # Pharos Canonical Message & Event Model
 
----
-summary: Specification of the Pharos Canonical Message & Event Model companion to RFC-006. Evaluates dsh web, Codex app-server, Antigravity ACP, and the public Agent Client Protocol (ACP) standard. Recommends a Pharos Superset Canonical Model combining dsh's hierarchical blocks and turn state with ACP's typed content model and lossless rawVendorPayload preservation for Sessions, alongside lightweight plain chat bubbles for Threads with Grok Bot inspired styling.
----
+**2026-11-18 backend checkpoint:** The current WIP implements contract **0.2.0** with a Channel main stream and real child Threads, sharing one typed store and delivery engine. Canonical wire shapes are defined in [Rust chat DTOs](../rust/crates/pharos-api/src/chat.rs) and [ConversationRef](../rust/crates/pharos-protocol/src/chat.rs); the [design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) remain authoritative. Root `/api/v1/threads` is retired with HTTP 410. The retired Rust group services, DTOs, events and title-routing adapters have been removed; this WIP is not an authorized live-data cutover. Older group-level Thread examples are historical v0.1 material, not the new child contract. Web and Swift UI work/acceptance are deferred tonight; provider and cross-host acceptance remain separate. Current artifacts and exact limits are in the [handoff](handoff-channels-threads.md).
+
+
 
 - Authority & Design Reference: [RFC-006: Unified Client and Backend Integration](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md)
 
@@ -13,18 +17,21 @@ As established in [RFC-006](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md), 
 ### The Two Interaction Modes (RFC-006 §1 & GOAL.md 15:02):
 1. **SESSION (1:1 Direct Chat over Mesh)**:
    - In the generic Session view, the human talks directly to one agent session over the mesh.
-   - The client dispatches requests to the Pharos node on the host that owns the session. That host node drives the vendor's central service locally (Codex app-server daemon / dsh web Host in tmux / agy ACP stdio) and streams canonical events back over the mesh to the client.
+   - The client dispatches requests to the Pharos node on the host that owns the session. That host node drives the vendor's central service locally (Codex app-server daemon / Pharos-owned managed dsh HTTP service / agy ACP stdio) and streams canonical events back over the mesh to the client.
    - Local and remote hosts use the exact same path.
    - Operates under the **Canonical Rich Message & Event Model** (turns, steps, thinking, typing deltas, tool execution cards, approval waterfalls).
-2. **THREAD (Multi-Agent Group Conversation)**:
-   - The human posts in a group conversation and addresses specific agents. Point-to-point mesh deliveries follow RFC-005.
-   - **Implicit Human Participant**: The human is an **implicit, invisible participant of every thread** by default. They are never listed in the roster, but can always post, receive all messages and replies, and serve as the default reply target. No join step is needed.
-   - **Plain Chat Bubbles**: Threads do NOT use the rich hierarchical block model. Messages are simple chat bubbles (`ClientThreadMessage`: sender ID, avatar seed, text, timestamp, delivery receipts). An agent's thread reply is strictly its final text, with zero intermediate thinking, tool, or step events.
+2. **COLLABORATION (Channel main stream and child Threads)**:
+   - Channel membership bounds access; each child Thread has a separate subject and message stream.
+   - Both use lightweight `ClientChatMessage` with typed `conversation`, not Session thinking/tool/step blocks.
+   - Destination and recipients are independent. A plain Channel message activates nobody; a child may explicitly assign a default Agent for ordinary human messages.
+   - Only explicit verified Agent CLI/API replies enter the selected stream. Rich Session completion is not a publication trigger.
+
+The old group entity is Channel in 0.2. Child Threads are separate entities. Section 4.2 describes the implemented backend wire shape; historical vendor and visual research does not establish current UI acceptance.
 
 ### Core Architectural Invariants:
 1. **Lossless Translation with `rawVendorPayload`**: No backend metadata is ever silently dropped. Every canonical message, step, tool call, and approval preserves `rawVendorPayload: [String: JSONValue]` containing the unadulterated wire payload.
 2. **Dual-Phase Streaming (Deltas vs Committed Blocks)**: Live interactive turns stream ephemeral token deltas (`textDelta`, `reasoningDelta`, `toolCallDelta`) into active chat bubbles. Upon turn completion, the adapter commits authoritative, durable blocks.
-3. **Strict Scope Separation (Sessions vs Threads)**: Per RFC-006 §3, the Rich Canonical Message Model applies EXCLUSIVELY to SESSIONS. THREADS use the lightweight plain chat bubble DTO (`ClientThreadMessage`).
+3. **Strict Scope Separation**: Rich canonical turns apply to Sessions; Channel main streams and child Threads share the lightweight `ClientChatMessage` model. No rich Session event becomes a published chat reply without an explicit action.
 4. **Stable Composite Identifiers for Reconnect & Replay**: Because some backends (Codex, agy) lack global sequence numbers, the session model establishes composite keys: `(sessionId, turnId, stepId, blockId)` and optional monotonic sequence `seq` to ensure idempotent deduplication and gap reconciliation.
 5. **Thread Visual Presentation (Grok Bot Reference)**: Thread chat views adopt the refined bubble and composer geometry from Grok Bot UI research (`2026-11-05_ui-design.md`) as layout and interaction ideas, while adhering strictly to public-repo IP boundaries (100% Pharos-original Swift code, tokens, and Canvas rendering).
 6. **UI Render Protection via Event Coalescing (RFC-006 §4)**: The backend service coalesces high-frequency streaming deltas before pushing to the client event stream to guarantee smooth 60/120fps UI rendering without per-token redraw storms.
@@ -288,57 +295,40 @@ public struct CanonicalQuestionOption: Sendable, Codable, Equatable {
 }
 ```
 
-### 4.2 Thread Message DTO (`ClientThreadMessage`)
+### 4.2 Channel/Thread message DTO (contract 0.2.0)
 
-Threads represent multi-agent collaborative task rosters where agents and the human operator converse over the durable Pharos Mesh Mailbox (following RFC-005 point-to-point delivery).
+A Channel main stream and each child Thread store separate lightweight messages. A child has exactly one parent; a parent root message is referenced as metadata and is never copied into the child stream. Rich thinking, tools and ordinary Session completion remain in Sessions. An Agent must explicitly publish through the authorized chat CLI/API; Session final text is never a publication trigger.
 
-Per user directive (RFC-006 §1 & GOAL.md 15:00/15:02), **Threads do NOT use the rich hierarchical block model**:
-- **Implicit Human Participant**: The human is an **implicit, invisible participant of every thread** by default. They are never listed in the roster, but can always post messages into the thread (addressing specific agents), receive all messages and replies, and serve as the default reply target for agents. No join step is needed.
-- **Plain Chat Bubbles Only**: Agents emit **only their final committed plain text reply** upon turn completion.
-- There are **no intermediate thinking/reasoning blocks, no tool execution steps, and no token-level streaming deltas**.
-- Messages are represented by a clean, lightweight DTO:
+The shared backend `ChatMessage` has the following JSON shape:
 
-```swift
-// MARK: - Thread Message DTO (Plain Chat Bubbles)
-
-public struct ClientThreadMessage: Identifiable, Sendable, Codable, Equatable {
-    public let id: String                     // e.g. "thmsg-01..."
-    public let threadId: String               // e.g. "th-collab-01"
-    public let senderId: String               // memberID or "human"
-    public let senderName: String             // e.g. "Pai", "Codex-1", "DSH-Mini"
-    public let senderType: SenderType         // .human, .agent
-    public let avatarSeed: UInt64             // deterministic avatar seed
-    public let text: String                   // final completed message text
-    public let timestamp: Date
-    public var status: ThreadMessageStatus    // pending, delivered, consumed, completed
-    public var receipts: [ClientDeliveryReceipt]
-    public var attachments: [ThreadAttachment]?
-}
-
-public enum SenderType: String, Sendable, Codable, Equatable {
-    case human
-    case agent
-}
-
-public struct ClientDeliveryReceipt: Sendable, Codable, Equatable {
-    public let recipientMemberName: String
-    public let stage: ReceiptStage            // accepted, injected, consumed, completed
-    public let updatedAt: Date
-}
-
-public enum ReceiptStage: String, Sendable, Codable, Equatable {
-    case accepted
-    case injected
-    case consumed
-    case completed
-}
-
-public struct ThreadAttachment: Sendable, Codable, Equatable {
-    public let id: String
-    public let name: String
-    public let urlString: String
+```json
+{
+  "id": "message-uuid",
+  "conversation": {"kind": "thread", "channelId": "channel-uuid", "threadId": "child-uuid"},
+  "senderId": "human",
+  "senderName": "Human",
+  "senderAvatarSeed": null,
+  "text": "Check this change",
+  "timestamp": "2026-11-17T22:00:00Z",
+  "receipt": "stored",
+  "targetMemberIds": [],
+  "replyTo": null
 }
 ```
+
+A main-stream destination is exactly `{"kind":"channel","channelId":"channel-uuid"}`. Kind, parent and child ID travel together in requests, events, bindings, coordinator configuration, automatic chains and delivery records. A title or a bare ID cannot establish scope. Optional `replyTo` contains `messageId`, `senderName` and `preview`, all from the same conversation. The shared engine returns this same projection, including RFC3339 timestamps and receipt state; no legacy group DTO is used by its producer result.
+
+Recipients are explicit IDs independent of text. A human Channel message without targets is transcript-only. A human child message without targets uses only that child's explicitly bound default assignee; explicit targets replace the default. Literal `@name` or `@all` text grants nothing. The human owner has a stable membership identity; display nicknames do not create or replace identity. Parent membership bounds child participation, and a shared actual Session retains one FIFO/context/hook sequence across its conversation bindings.
+
+Receipt meanings are distinct: `stored` proves transcript persistence, `pending` proves queued or in-flight work, `delivered` proves accepted body delivery, and `consumed` requires the corresponding acknowledgement. `deliveryUncertain` is retained without automatic replay. Known rejections and partial admission have their own `deliveryRejected`/`deliveryMixed` states. Unknown persisted states return an error; they never become a successful delivery or an invented terminal failure. Canonical `chatMessageReceived` and `chatReceiptUpdated` events retain the exact destination.
+
+### Replica synchronization (contract 0.2.0)
+
+Replica pull uses an exact optional `conversation` and a complete `cursor: {ts, messageId}`; `conversation: null` deliberately requests all streams. Retired `roomId`, `sinceTs`, misspelled scope fields and mixed Channel/Thread identities fail decoding rather than widening a scoped request. `limit` must be 1–4096. Pages use the same stable `(ts, id)` order for filtering and continuation, including equal timestamps.
+
+A response contains `channels`, `threads`, `messages`, `rootMessages` and `nextCursor`. `messages` is only the requested regular page. `rootMessages` carries the exact parent-main anchors needed to materialize that page's metadata, separately from child history and separately from the continuation cursor. Scoped responses include only their parent Channel and applicable Thread metadata. Applying a batch stores parent anchors before root-linked Threads, then child messages, atomically. Dependencies never advance `nextCursor`; duplicate page application preserves identities. Push carries the same explicit `rootMessages` dependencies. All peer callers must move together to these current 0.2.0 wire shapes; older request bodies are explicitly rejected.
+
+Both canonical SQLite store entry points install the same idempotent archive lifecycle guard. An archived Thread's definitely-unsent `pending` deliveries become `failed` with `thread_archived`; `in_flight` and `uncertain` retain their identity and state. Opening an earlier schema-v3 checkpoint repairs only archived pending rows within the migration transaction. Reopening a Thread does not resurrect cancelled work. This additive guard retains schema version 3; it does not authorize opening or migrating the user's live database.
 
 ### 4.3 Thread Chat Window Visual Styling (Grok Bot Reference)
 

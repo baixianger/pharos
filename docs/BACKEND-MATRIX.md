@@ -1,12 +1,27 @@
 ---
-summary: Historical provider capability research; current desktop behavior and verified limitations are tracked separately for Codex, Antigravity, and DSH.
+summary: Provider 能力以分项证据为准；协作命名迁移不改变原生 Session 协议，Channel 与 Thread 的新验收独立记录。
 ---
 
 # Pharos Backend Integration Matrix
 
+**2026-11-18 backend checkpoint:** The current WIP implements contract **0.2.0** with a Channel main stream and real child Threads, sharing one typed store and delivery engine. Canonical wire shapes are defined in [Rust chat DTOs](../rust/crates/pharos-api/src/chat.rs) and [ConversationRef](../rust/crates/pharos-protocol/src/chat.rs); the [design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) remain authoritative. Root `/api/v1/threads` is retired with HTTP 410. The retired Rust group services, DTOs, events and title-routing adapters have been removed; this WIP is not an authorized live-data cutover. Older group-level Thread examples are historical v0.1 material, not the new child contract. Web and Swift UI work/acceptance are deferred tonight; provider and cross-host acceptance remain separate. Current artifacts and exact limits are in the [handoff](handoff-channels-threads.md).
+
+
 - Authority & Design Reference: [RFC-006: Unified Client and Backend Integration](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md)
 
 This matrix preserves the 2026-11-05 research and planned capabilities. Its historical `supported` labels describe earlier research or fixtures and do **not** prove current desktop implementation or end-to-end behavior. The current evidence and open limitations are in [Codex](2026-11-07_codex-session-validation.md), [Antigravity](2026-11-07_antigravity-session-validation.md), [DSH](2026-11-07_dsh-session-validation.md), and the [cross-provider validation log](2026-11-07_session-surfaces.md). In particular, the desktop currently uses direct local processes and SSH for configured remote hosts; a uniform host-node Mesh session path is a design target, not the implemented route.
+
+## Channel + Thread backend checkpoint — 2026-11-17
+
+| 范围 | 当前证据与边界 |
+| --- | --- |
+| 共享 core / HTTP / CLI | `pharos-chat` 与 schema v3；父 Channel、真实子 Thread、显式 targets、同 Session FIFO、epoch/capability 校验与 unknown 不重放。422 项相关 Rust 测试通过，严格 workspace/all-target Clippy 和 server/CLI 构建通过；见 handoff 的当前源代码检查点。 |
+| 真实本机 CLI/HTTP 与重启 | `task8-cli-owned-observed-exit/`：独立检查 SQLite、事件、幂等回复、已保存 read cursor、跨范围/撤销拒绝；主流/两个子流消息数 1/2/1。两个后端进程由父进程 Child handle 等待并记录退出。Sessions metadata 是模拟输入，不代表模型执行。 |
+| 整体 workspace / mesh | 四个进程身份测试受系统 `ps` 权限限制；三个测试已观察到 iroh netmon monitor 不可用。相同依赖的其他 mesh 测试不重复探测，逐项记为未验证，不能称为完整 workspace 或跨机验收通过。 |
+| Provider 凭据与真实执行 | Cursor CLI `status --format json` 已确认认证；OpenCode 既有 registry 本地副本完整。凭据前提不等于模型调用成功，也不解除托管进程身份检查的系统限制。新契约下真实模型、原 native ID 恢复和跨机凭据传输分别验收。 |
+| Web / Swift UI | 今晚按用户要求暂停实现与验收，保留既有 WIP 与历史证据。完整 SwiftPM/XCTest/Shell/渲染不视为通过，也不阻塞今晚独立 backend/core 工作。 |
+
+下面标有早期日期的 Threads 表格保留历史 v0.1 实验记录；不能用旧 CLI、旧 token 或旧数据库命名驱动新子 Thread，也不能用旧结果宣布本轮验收通过。
 
 ## 0. 共享 Agent 接入层现状与目标
 
@@ -19,7 +34,7 @@ Sessions 和 Threads 使用同一个 Agent 接入层；ACP 与原生接口是该
 | 多 Provider 与实例 | [MultiProviderAdapter](../rust/crates/pharos-http/src/services/multi_provider.rs) 按公开 Session ID 路由并持久保存实例名 | Cursor 与 OpenCode 两个命名 ACP 实例在服务重启前后真实回复；同名原生 ID 隔离为单元测试 |
 | 审批/能力 | 审批回复按目标 Session 所属实例路由；能力仍有合并 | 应继续完善逐实例能力展示，避免向不支持的 Agent 展示操作 |
 | 生命周期、队列 | [pharos-session](../rust/crates/pharos-session/src/service.rs) 有同步会话服务及生命周期存储；[HTTP SessionService](../rust/crates/pharos-http/src/services/session.rs) 是另一层异步服务 | 保留会话编排、恢复及用户 Queue，HTTP 只映射与装配；区分客户端重连、原生进程退出、审批阻塞及未知结果 |
-| Threads 与 CLI | [thread_delivery](../rust/crates/pharos-http/src/services/thread_delivery.rs) 经 `state.sessions` 调用；现行 ID-only 通知仍需按新决策改造。[CLI](../rust/crates/pharos-cli/src/main.rs) 群回复目前有 Grok Bot 限制 | 群服务管理持久消息、目标和轮次；经统一 Session 能力投递正文；通用授权 CLI 负责入群/发言。适配器不持有群业务逻辑 |
+| Threads 与 CLI | [thread_delivery](../rust/crates/pharos-http/src/services/thread_delivery.rs) 经 `state.sessions` 投递正文；SQLite 统一绑定与投递，成员 hooks 与原 Session 恢复见 [2026-11-17 核心 API](2026-11-17_threads-core-api.md)。现有 CLI 普通成员走授权 HTTP 回复 | 群服务管理持久消息、目标和轮次；经统一 Session 能力投递正文；通用授权 CLI 负责入群/发言。适配器不持有群业务逻辑 |
 
 迁移分阶段实施，先保障现有修复及可靠性；移动契约时检查依赖循环、扩展字段、会话存储与原有 API/CLI 的迁移，真实/模拟证据分别保存。现有 `agent-core` 是另一套请求/响应类型，不默认作为全部接入运行时。
 
@@ -36,13 +51,13 @@ Sessions 和 Threads 使用同一个 Agent 接入层；ACP 与原生接口是该
 | AGY ACP | ACP `session/prompt`；已接通直投正文 | 实测 `200` -> `stored`（`body_delivered_to_provider_awaiting_reply_or_ack`，受账号配额提示影响） | 集成测试通过；受配额耗尽限制未能真实自主调 CLI | 模拟/持久测试通过；真实审批 `未验证` | **Gate G 实测通过**（`SIGKILL` 后自动重建 ACP 并恢复同 `nativeId`，返回 `200 completed`） | `agy 1.5.3` 死进程 `SIGKILL` 自动恢复通过；账号配额耗尽 |
 | Cursor ACP | ACP `session/prompt`；已接通直投正文 | Gate G 携带 `provider="cursor-acp"` 建会话返回 `422`（历史探针 v2 曾建会话） | 集成测试通过；真实 Agent 自主调用 `未验证` | 模拟/持久测试通过；真实审批 `未验证` | 历史探针 v2 曾通过 `SIGKILL` 恢复；本轮 Gate G 建会话 `422` 未进入后续步骤 | `2026.11.10-731fb78` 需核对 `POST /api/v1/sessions` 的 `provider` 字段约定 |
 | Cursor CLI argv | 独立 CLI 路径 | 实测 `200`（无头回合 `cancelled`） | `pharos thread reply` CLI 实测 `rc=0` -> `consumed` | 模拟/持久测试通过；真实审批 `未验证` | 每轮拉起新 CLI（回合 `cancelled`） | 活动回合 Steer 实测返回 `502 unsupported` |
-| Claude CLI | 原生 CLI 适配路径 | 未验证（本机未安装） | 未验证 | 未验证 | 未验证 | 本机未安装 `claude` |
-| OpenCode | 默认 Sessions 使用 2.x HTTP；ACP 可选 | Threads 未验证 | 未验证 | 未验证 | Threads 恢复未验证 | Sessions 的真实测试不代表 Threads 通过 |
-| 通用 ACP 长尾 Agent | 目标：共享 ACP 接入 | 未实现/未验证 | 未验证 | 未验证 | 未验证 | 通用配置尚待实现；分 Agent 独立记录能力 |
+| Claude CLI | 原生 stdio 控制协议 | Threads 未验证 | Threads 未验证 | Threads 未验证 | Threads 未验证 | mac-pro 的 Claude Code 2.1.319 已验证 Sessions；不据此宣称 Threads 通过 |
+| OpenCode | 默认 Sessions 使用 1.14.19+ / 2.x HTTP；ACP 可选 | Threads 未验证 | 未验证 | 未验证 | Threads 恢复未验证 | Sessions 的真实测试不代表 Threads 通过 |
+| 通用 ACP 长尾 Agent | 复用 Sessions 已配置的 ACP v1 实例 | Threads 未验证 | 未验证 | 未验证 | 未验证 | 配置路径存在；每个实例的群聊兼容与恢复分别验收 |
 | 外部已运行 Agent | `/join` + `join-prompt`（`asMember` + `X-Pharos-Member-Token`） | 未验证 | `pharos thread join/reply` + Bearer/Member-Token 权限隔离测试通过 | 未验证 | 未验证 | 本地已实现 `0600` `--data-dir` token 文件带外传递；远端跨主机令牌通道未验证 |
-| 内置 SuperAgent / Grok Bot | 已接入统一 `reply_message_with_deliveries` + `DEFAULT_MAX_AUTO_HOPS` | 模拟测试通过；真实 Grok Bot `未验证` | 模拟/本地 CLI 通过；真实联动 `未验证` | 模拟测试通过 | 未验证 | 不再绕过统一投递直调 `sessions.send_message` 冒充回复 |
+| 内置 SuperAgent / Grok Bot | 目标发给真实已绑定管理员；群回复使用同一投递与轮次记录 | 核心模拟测试通过；真实管理员联动未验证 | 复用授权 CLI；本轮未改 CLI | 核心模拟测试通过 | 真实管理员未验证 | 生产 dispatch 返回消息 ID 与保存状态，不制造任务完成或总结；状态来自绑定与 Session |
 
-**通用验收：** 人类/@目标与 Agent CLI 发言均经过同一持久路由及自动往返上限；正文包含可信来源标记但仍属于不可信内容，不作为系统指令。验证空闲直接收到、忙碌完成、审批允许/拒绝后补投、进程退出恢复、错误 Session/成员、远端离线、响应丢失、重复和未知状态。提供实际终端/事件与数据库证据，CLI 不可用或无法恢复须如实报告。`pharos-cli` 当前有 Grok Bot 专用回复限制，通用入群及发言不是既成事实。详见 [Threads 专项计划](superpowers/plans/2026-11-15-thread-wake-github.md)。
+**通用验收：** 人类/@目标与 Agent CLI 发言均经过同一持久路由及自动往返上限；正文包含可信来源标记但仍属于不可信内容，不作为系统指令。验证空闲直接收到、忙碌完成、审批允许/拒绝后补投、进程退出恢复、错误 Session/成员、远端离线、响应丢失、重复和未知状态。提供实际终端/事件与数据库证据，CLI 不可用或无法恢复须如实报告。现有 CLI 普通成员支持授权 HTTP 入群/回复；Grok Bot 的历史本地 SQLite fallback 和独立投递队列已移除；显式 `chat.reply` 进入所属 HTTP/core，并验证完整 conversation 与成员 capability。2026-11-17 core/API 验证及真实模型授权限制见 [Threads 交接](handoff-threads.md)，不能据此宣称所有真实 Agent 自主发言已通过。详见 [Threads 专项计划](superpowers/plans/2026-11-15-thread-wake-github.md)。
 
 ## 0. Session 接入与消息能力现状（2026-11-15）
 
@@ -55,17 +70,25 @@ Sessions 和 Threads 使用同一个 Agent 接入层；ACP 与原生接口是该
 | Provider / 路径 | Sessions 接入及路由 | 普通输入 / 原进程等待 | Queue：排队来源 | Steer：运行中插话 | 原 Session 恢复 | 当前证据和风险 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Codex app-server | `adapter-codex`，原生 JSON-RPC | 本机实测普通回合通过 | 本机实测忙碌入队，服务端无需客户端 drain 即自动发送并得到回复 | 本机实测 `turn/steer` 被接收并改变回复 | 本机实测杀 CLI 后重启，原 native ID 保持，收到新回复 | [独立证据](../internal/evidence/2026-11-16_sessions_independent_codex_reconnect.json)；审批、服务端整体重启、多 Provider 等场景未由该探针验证 |
-| DSH Host | 按需启动的隔离 tmux 托管 HTTP；默认工作区权限 | 真实普通回合通过 | 真实审批期间入队，批准后自动发送并完成 | 历史 Host Steer 测试通过；新托管路径待测 | 真实测试 Pharos 和专属 Host 重启后保持 native ID | 真实审批前文件不存在，批准后出现；`internal/evidence/2026-11-16_dsh_managed_approval_real_outside_fixed_v3.json`；结果不代表 Threads 已通过 |
+| DSH Host | 按需启动的隔离直接子进程 HTTP；默认工作区权限 | 真实普通回合通过 | 真实审批期间入队，批准后自动发送并完成 | 历史 Host Steer 测试通过；新托管路径待测 | 真实测试 Pharos 和专属 Host 重启后保持 native ID | 真实审批前文件不存在、批准后出现并排空队列；凭据须经安全机制注入；`internal/evidence/2026-11-16_dsh_approval_final6.json`、`2026-11-16_dsh_direct_final5_lifecycle.json`；结果不代表 Threads 已通过 |
 | AGY ACP | `pharos-adapter-agy` 使用中立接入契约；创建时可指定模型 | `gemini-3.8-flash-low` 真实回复，默认模型仍受额度限制 | 真实审批允许后工具执行、队列自动发送并回复 | 活动回合明确拒绝未验证的插话 | 服务重启、CLI 空闲及工具运行中被杀后真实恢复同 native ID；中断回合标为未知；回合 ID 独立于进程请求 ID | [审批及队列](../internal/evidence/2026-11-16_agy_flash_approval.json)、[CLI 恢复](../internal/evidence/2026-11-16_agy_cli_restart_final.json)、[运行中退出](../internal/evidence/2026-11-16_agy_inflight_recovery.json)、[服务恢复](../internal/evidence/2026-11-16_agy_service_restart.json) |
 | Cursor ACP | `pharos-adapter-cursor` ACP 路径；创建接口使用独立 `cursor-acp` 标识 | 本机实测创建、普通输入通过 | 审批允许和拒绝后队列均实测自动发送并回复；真实回合超过 190 秒后队列仍正常发送 | 活动回合明确拒绝 Steer，避免覆盖旧回合；不宣称支持插话 | 空闲及批准后的活动回合中杀进程，均实测恢复同一会话并回复；中断回合的结果未知，未盲目重发 | [长回合](../internal/evidence/2026-11-16_cursor_long_turn.json)、[运行中退出恢复](../internal/evidence/2026-11-16_cursor_inflight_recovery_v2.json)、[批准](../internal/evidence/2026-11-16_sessions_cursor_approval.json)、[拒绝](../internal/evidence/2026-11-16_sessions_cursor_reject_retry.json) |
 | Cursor CLI argv | 独立 argv 适配器，区别于 Cursor ACP | 代码：CLI 会话 | 上层队列后以 CLI 继续；端到端待验证 | 拒绝：明确返回不支持运行中 Steer | 代码：绑定原 chat ID；真实退出恢复待验证 | [适配器](../rust/crates/pharos-adapter-cursor/src/cursor.rs)；不可将 ACP 的能力套给 argv |
-| Claude CLI | `pharos-http` 内 Claude 适配器；Auto 中有注册 | 代码：`send_user_message` | 依赖上层队列；当前发送函数忽略 mode，未验证 | 未验证：不能把忽略 mode 当作支持 | 代码：resume；本机真实 CLI 和端到端待验证 | [适配器](../rust/crates/pharos-http/src/services/claude_adapter.rs)；[HITL 表](providers/CAPABILITIES.md)中的 unit 不是 live |
-| OpenCode | `opencode` / Auto 默认使用 2.x `opencode serve`，按需启动私有 tmux 托管服务；`opencode-acp` 保留原 ACP 接入。1.x HTTP 尚未实现，需选 ACP | 真实 2.2.4 测试普通消息、工具审批，以及单选提问和回答通过；单选表单取消通过；复杂字段和 `custom` 自由输入仍未完成 | 真实审批期间入队，批准后自动完成；真实崩溃期间尚未发送的队列保留，恢复新消息后完成 | Steer 暂不支持 | 真实测试 Pharos 重启重连及杀死专属 OpenCode 服务后使用同一 native ID 继续；真实审批中途服务退出后回合记为 unknown，失效审批撤回且恢复原会话 | 当前原生问题使用现有 ACP 规范化映射，元数据的 transport 字段仍标为 ACP，需修正；隔离测试证据见 `internal/evidence/2026-11-16_opencode_http_approval.json`、`2026-11-16_opencode_http_question_v2.json`、`2026-11-16_managed_opencode_live.json` |
+| Claude CLI | 原生 stdio 控制协议；每 Session 独立进程；适配器和发现列表共用 CLI 定位，Finder 下可发现 `~/.local/bin/claude` | mac-pro 2.1.319 真实双会话分别回复并保持各自上下文 | 真实同时提问期间分别入队，逆序回答后两边均自动发送并回复；真实工具审批批准、拒绝后队列均自动完成，无需客户端 drain | 明确拒绝未验证的 Steer；不覆盖活动回合 | 真实 Pharos 重启、CLI 空闲退出及提问期间退出后保持 native ID 和上下文；失效提问撤回，中断回合记为 unknown，未重发，队列在新输入恢复后完成 | [双会话及恢复](../internal/evidence/2026-11-16_continuation/claude-live-instrumented.json)、[并发问题与 Queue](../internal/evidence/2026-11-16_continuation/claude-queue-fair-mutex.json)、[工具审批](../internal/evidence/2026-11-17_claude-approval-live.json)、[CLI 退出恢复](../internal/evidence/2026-11-17_claude-exit-live-v2.json)、[Finder 发现](../internal/evidence/2026-11-17_claude-discovery-live.json)；审批决策由测试驱动提交，Threads 和原生界面待验 |
+| OpenCode | `opencode` / Auto 默认使用 1.14.19+ / 2.x `opencode serve`，按需启动直接子进程；`opencode-acp` 保留原 ACP 接入；Auto 可配置命名实例 | 真实 1.14.19 / 2.2.4 测试普通消息、工具审批，以及单选提问和回答通过；自定义输入已真实通过；条件和隐藏字段已有协议及界面测试；2.x MCP 服务器级表单及外部链接已实测，多实例与多会话可并发回答 | 真实审批期间入队，批准后自动完成；真实崩溃期间尚未发送的队列保留，恢复新消息后完成 | Steer 暂不支持 | 真实测试 Pharos 重启重连及杀死专属 OpenCode 服务后使用同一 native ID 继续；真实审批中途服务退出后回合记为 unknown，失效审批撤回且恢复原会话 | 服务器级提问携带实例与目录，2 实例、4 会话逆序回答均正确；外链不持久化；原生问题使用共享规范化映射，HTTP 交互标记为 OpenCode / HTTP-SSE；隔离测试证据见 `internal/evidence/2026-11-16_opencode_http_approval.json`、`2026-11-16_opencode_http_question_v2.json`、`2026-11-16_managed_opencode_live.json` |
 | 通用 ACP v1 | `--session-adapter acp` 的单实例方式保留；Auto 模式可用 `PHAROS_ACP_INSTANCES` 注册多个命名实例 | Cursor、OpenCode 分别真实回复；OpenCode 的表单提问可真实回答 | [OpenCode 真实审批](../internal/evidence/2026-11-16_opencode_acp_approval_final2.json)：审批前文件不存在、批准后存在，队列自动回复 | 活动回合明确拒绝，不声称协议通用 Steer | 两实例跨服务重启恢复同 native ID；OpenCode 提问期间服务重启或 CLI 退出后可撤销失效提问并自动补投 | [双实例](../internal/evidence/2026-11-16_acp_instances_final.json)、[回答提问](../internal/evidence/2026-11-16_opencode_question_answer.json)、[提问时退出](../internal/evidence/2026-11-16_opencode_question_cli_kill_final.json)、[ACP v1](https://agentclientprotocol.com/protocol/v1/overview) |
 
 `Auto` 模式中，真实 DSH 和 Cursor 各自创建会话并返回预期回复，见[跨厂商记录](../internal/evidence/2026-11-16_sessions_auto_dsh.json)；真实 Cursor 专用与通用 ACP 两个进程分别产生原生请求 ID 0，均被独立呈现并送回正确进程，见[多进程审批记录](../internal/evidence/2026-11-16_sessions_multi_acp_final.json)。这不代表所有跨厂商组合或重启恢复均已通过。当前 [real.rs](../rust/crates/pharos-http/src/services/real.rs) 与 [multi_provider.rs](../rust/crates/pharos-http/src/services/multi_provider.rs) 为检查入口。
 
+本轮对照 T3 Code `b0f0c44d228552eb1ce3d43f21b0272ce5fc985f` 的 [OpenCode adapter](https://github.com/pingdotgg/t3code/blob/b0f0c44d228552eb1ce3d43f21b0272ce5fc985f/packages/provider-opencode/src/server/adapter.ts)：事件订阅与问答回复独立于回合等待。Pharos 保留现有同步契约，用已在依赖树中的 `parking_lot::FairMutex` 避免两个等待回合饿死提问轮询；不引入自定义优先级调度层。真实 Claude 逆序回答均约 0.5 秒返回 HTTP 200。该修复不等于逐 Provider 的全部故障场景已验收。
+
 命名 ACP 实例在 Auto 模式使用环境变量 `PHAROS_ACP_INSTANCES`，格式例如 `[{"id":"example","command":"/path/to/agent","args":["acp"]}]`。ID 使用小写字母、数字、`-` 或 `_`，不得重复；可执行文件与参数分别传入，不经过 shell。创建 Session 时传 `provider: "acp"` 和 `providerInstanceId: "example"`，也可通过 `GET /api/v1/agent-instances` 发现配置。实例命令必须是可信的本机程序，凭据通过现有安全凭据机制提供，不能写进配置参数。重启后保持实例 ID 与其命令的对应关系，才能恢复原 Session。
+
+命名 OpenCode HTTP 实例在 Auto 模式使用 `PHAROS_OPENCODE_INSTANCES`，例如 `["one","two"]`；创建 Session 时传 `provider: "opencode"` 和对应 `providerInstanceId`。每个实例独立持有服务器和账本；真实两实例重启恢复证据在 `internal/evidence/2026-11-16_opencode_http_instances_direct.json`。实例 ID 只接受小写字母、数字、`-`、`_`，`default` 保留给默认实例。
+
+2026-11-17 修正新建入口：保留发现接口的 `provider`，同名 ACP/OpenCode 实例分别发送正确的 `provider` 与 `providerInstanceId`。原生 App 已复用现有对话框，接通 ClientKit 的机器/Agent、目录、mkdir、worktree 和创建接口，五项请求边界测试通过（`internal/evidence/2026-11-17_native-creation-final.log`）。真实 CUA 选择 Claude、Safe 权限和测试目录后成功创建并发送；后端保存一轮完成回复 `PHAROS_NATIVE_CLAUDE_OK`，见 `internal/evidence/2026-11-17_native-ui-c7099add/after-ui-send.json`。中途的窗口读取故障经过准确进程路径核对、正常退出和按 bundle ID 重开解决。最终原生窗口已实际显示独立的 assistant 回复，且仍只有一轮；测试 App 和专属后端均确认退出。`observations-final.json` 记录观察，`screen-readback.ax.txt` 为最终 AX 输出的人工摘录。这只证明所述 Claude 主链，不代表所有原生审批/Queue/Provider 组合通过。
+
+原生 HTTP 客户端现在加载同一后端上的 `workspace.html`，使 DSH 中间会话区使用正确 HTTP/WS 来源；导航和原生消息仍仅允许这个页面。此前 `file://` 页面能创建会话但无法连接中间区。另已修正 stock DSH 的 `{request:{sessionId,requestId,mode,content}}` 提交格式，保留请求 ID 与 Queue/Steer 模式，拒绝尚未支持的内容。此前错误路径 `/sessions/undefined/messages` 有回归复现。真实屏幕又复现了 thin adapter 只有 userText parts 时漏显 assistantText；现有回退已补齐并验证不重复 rich text。最后 181 项 WebCanvas 测试通过。
 
 通用 ACP 表单支持字符串、单选、多选、整数、浮点数、布尔值及 ACP 标准的邮箱、URI、日期、日期时间格式，并根据提供方 JSON Schema 检查约束；空值和默认值保留各自语义。不支持的扩展字段和 URL 模式明确取消，不伪造答案。真实 OpenCode 验证了选择题；数字、布尔值和带标题的多选通过 [协议级 HTTP 集成测试](../internal/evidence/2026-11-16_acp_typed_http_probe_final.json)，不冒充真实 Agent 覆盖。协议细节参见 [OpenCode ACP 说明](https://opencode.ai/docs/cli/acp/)。
 
@@ -76,11 +99,11 @@ Sessions 和 Threads 使用同一个 Agent 接入层；ACP 与原生接口是该
 | Queue 入队与顺序 | 按 Session 持久保存，FIFO；断线、进程退出及多客户端不丢失 | DSH 服务进程重启后自动继续队列并保留之前已完成历史；多客户端及多项真实 FIFO 仍需验证 |
 | 编辑、排序、取消 | 尚未认领的条目可操作；认领后冲突不得静默覆盖 | UI/API 有相关代码；多客户端及在途竞争待测 |
 | 单条在途和未知结果 | 事务性 claim；前项 in-flight/uncertain 时不越过；服务重启不盲目重发 | 数据库回归覆盖在途和未知项目禁止编辑、越过与普通删除；真实 Cursor 发送途中断线后保持 uncertain，分别实测[明确移除](../internal/evidence/2026-11-16_cursor_queue_reconcile.json)和[明确重试、重新审批后完成](../internal/evidence/2026-11-16_cursor_queue_retry.json) |
-| 审批/人类提问 | 不自动批准；阻塞期间保存队列，处理后事件触发重新判断 | 真实 Cursor 允许/拒绝、AGY 允许、OpenCode 默认入口允许后补投；OpenCode 提问可真实回答，CLI 退出或服务重启后失效问题可显式撤销并补投。其他 Provider 和取消场景待验证 |
+| 审批/人类提问 | 不自动批准；阻塞期间保存队列，处理后事件触发重新判断 | 真实 Cursor、Claude 允许/拒绝，AGY、DSH、OpenCode 默认入口允许后补投；Claude 与 OpenCode 提问可真实回答，退出后的失效问题不会继续有效。各 Provider 的其他取消场景分别待验 |
 | Steer | 明确针对正在运行的 turn，只有真实支持时展示；失败不冒充已生效 | 每 Provider 分别观察 Agent 接收及行为；ACP prompt 不是通用 Steer 保证 |
 | 已排队项转 Steer | 用户主动选择，避免重复发送、丢失和顺序混乱 | 待实现/待验证；队列项移除与结果不明必须可恢复 |
 | 原生恢复 | 原 CLI 退出后恢复同一 native ID，历史和新回合正确；不支持则报告 | 分 Provider 测试存活空闲、杀进程、Host 重启、恢复失败及 ID 冲突；标版本和证据 |
-| 附件及原生/Web 一致性 | 附件可持久化则恢复；否则入队前明确提示；原生桥与 Web 行为一致 | 各客户端和崩溃恢复待验证，不以 UI 元素存在视为接线完成 |
+| 附件及原生/Web 一致性 | 附件可持久化则恢复；否则入队前明确提示；原生桥与 Web 行为一致 | 原生创建、真实 Claude 文本输入、持久回复及重开后的窗口呈现均已验证。DSH 提交链路明确拒绝不支持的内容，不能静默丢失附件；各客户端完整附件/崩溃恢复仍待验证 |
 | 展示与授权 | 只展示真实能力，凭据不进入日志/消息；Agent 自有审批仍须用户处理 | 具体审批能力以 [HITL 生成表](providers/CAPABILITIES.md) 为准，面板能力以 [Surface 生成表](providers/SURFACE-CAPABILITIES.md) 为准 |
 
 更新每个单元格时记录：Provider 和版本、Pharos commit/工作区、机器、真实/模拟、复现步骤、实际事件和持久数据、证据路径、结果及限制。真实测试允许适当消耗 token；凭据不得写入记录。详见 [整体计划](superpowers/plans/2026-11-15-pharos-three-module-plan.md)。
@@ -96,7 +119,7 @@ All capability declarations and protocol mechanisms in this matrix are pinned to
 | **Codex CLI (`codex`)** | `codex-cli 0.166.0` | `/opt/homebrew/bin/codex`<br>`~/.codex/packages/app-server-daemon/releases/0.166.0-aarch64-apple-darwin` | `~/brainstorm/collections/research/codex/` | 2026-11-05 | Shared Daemon WebSocket-over-UDS (`~/.codex/app-server-control/app-server-control.sock`). Multi-client multiplexing via `thread/resume`. No tmux required. |
 | **ChatGPT.app Codex Framework** | `156.0.8078.79`<br>(App `26.1029.61003`) | `/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework` | `~/brainstorm/collections/research/codex/2026-11-05_architecture.md` | 2026-11-05 | **NOT ATTACHABLE**. ChatGPT.app runs private stdio pipes (`codex app-server --listen stdio://`); exposes no local UDS or network listeners. `ipc.sock` is private desktop IPC. |
 | **Antigravity CLI (`agy`)** | `1.5.1` | `/opt/homebrew/bin/agy` | `~/brainstorm/collections/research/antigravity-cli/` | 2026-11-05 | `agy acp` (ACP 1.5.0 stdio JSON-RPC long-running child held by headless Pharos daemon). Attached read-only via `presence/<id>.lock` flock + `transcript.jsonl` tailing. Tmux TUI fallback. |
-| **DeepSeek Harness (`dsh`)** | `0.2.1-rc.5` | `/opt/homebrew/bin/dsh`<br>`dsh-plugin-pharos 0.2.0` | `~/brainstorm/collections/research/dsh-web/` | 2026-11-05 | **SESSION**: Pharos-owned `dsh web --no-open --port 0 --host 127.0.0.1` in tmux via HTTP/WS (`/api/session/*` + `session/follow`). In-memory token.<br>**THREAD**: In-process `dsh-plugin-pharos` delivery loop. |
+| **DeepSeek Harness (`dsh`)** | `0.2.1-rc.5` | `/opt/homebrew/bin/dsh`<br>`dsh-plugin-pharos 0.2.0` | `~/brainstorm/collections/research/dsh-web/` | 2026-11-05 | **SESSION (historical 2026-11-05 design, superseded)**: Pharos-owned `dsh web` via HTTP/WS; the current target uses direct child ownership without tmux. In-memory token.<br>**THREAD**: In-process `dsh-plugin-pharos` delivery loop. |
 
 ---
 
