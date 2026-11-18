@@ -11,12 +11,13 @@ summary: Provider 能力以分项证据为准；协作命名迁移不改变原�
 
 This matrix preserves the 2026-11-05 research and planned capabilities. Its historical `supported` labels describe earlier research or fixtures and do **not** prove current desktop implementation or end-to-end behavior. The current evidence and open limitations are in [Codex](2026-11-07_codex-session-validation.md), [Antigravity](2026-11-07_antigravity-session-validation.md), [DSH](2026-11-07_dsh-session-validation.md), and the [cross-provider validation log](2026-11-07_session-surfaces.md). In particular, the desktop currently uses direct local processes and SSH for configured remote hosts; a uniform host-node Mesh session path is a design target, not the implemented route.
 
-## Channel + Thread backend checkpoint — 2026-11-17
+## Channel + Thread backend checkpoint — 2026-11-18
 
 | 范围 | 当前证据与边界 |
 | --- | --- |
-| 共享 core / HTTP / CLI | `pharos-chat` 与 schema v3；父 Channel、真实子 Thread、显式 targets、同 Session FIFO、epoch/capability 校验与 unknown 不重放。422 项相关 Rust 测试通过，严格 workspace/all-target Clippy 和 server/CLI 构建通过；见 handoff 的当前源代码检查点。 |
-| 真实本机 CLI/HTTP 与重启 | `task8-cli-owned-observed-exit/`：独立检查 SQLite、事件、幂等回复、已保存 read cursor、跨范围/撤销拒绝；主流/两个子流消息数 1/2/1。两个后端进程由父进程 Child handle 等待并记录退出。Sessions metadata 是模拟输入，不代表模型执行。 |
+| 共享 core / HTTP / CLI | `pharos-chat` 与 schema v3；父 Channel、真实子 Thread、显式 targets、同 Session FIFO、epoch/capability 校验与 unknown 不重放。Task9 全 workspace 测试855通过、0失败、15个明确环境过滤，严格 workspace/all-target Clippy 和 server/CLI 构建通过；见 handoff 的源代码和证据检查点。 |
+| 真实本机 CLI/HTTP 与重启 | `task9-current-chat-owned/`：独立检查 SQLite、事件、幂等回复、已保存 read cursor、跨范围/撤销拒绝；主流/两个子流消息数 1/2/1。两个后端进程由父进程 Child handle 等待并记录退出。Sessions metadata 是模拟输入，不代表模型执行。 |
+| 子 Thread 只读授权 | 显式申请的单子级授权独立于写凭据；不要求参与，也不新增参与、绑定、游标或唤醒。`task9-child-read-openapi-owned/` 实际 CLI/三个后端进程验证读取与撤销跨重启，独立 SQLite 检查通过；父进程观察到全部退出。 |
 | 整体 workspace / mesh | 四个进程身份测试受系统 `ps` 权限限制；三个测试已观察到 iroh netmon monitor 不可用。相同依赖的其他 mesh 测试不重复探测，逐项记为未验证，不能称为完整 workspace 或跨机验收通过。 |
 | Provider 凭据与真实执行 | Cursor CLI `status --format json` 已确认认证；OpenCode 既有 registry 本地副本完整。凭据前提不等于模型调用成功，也不解除托管进程身份检查的系统限制。新契约下真实模型、原 native ID 恢复和跨机凭据传输分别验收。 |
 | Web / Swift UI | 今晚按用户要求暂停实现与验收，保留既有 WIP 与历史证据。完整 SwiftPM/XCTest/Shell/渲染不视为通过，也不阻塞今晚独立 backend/core 工作。 |

@@ -330,6 +330,12 @@ A response contains `channels`, `threads`, `messages`, `rootMessages` and `nextC
 
 Both canonical SQLite store entry points install the same idempotent archive lifecycle guard. An archived Thread's definitely-unsent `pending` deliveries become `failed` with `thread_archived`; `in_flight` and `uncertain` retain their identity and state. Opening an earlier schema-v3 checkpoint repairs only archived pending rows within the migration transaction. Reopening a Thread does not resurrect cancelled work. This additive guard retains schema version 3; it does not authorize opening or migrating the user's live database.
 
+### Child read authority (contract 0.2.0)
+
+Explicit child read authority is additive schema-v3 state in `chat_child_read_capabilities`, installed atomically/idempotently by both store entry points. Only token hashes persist, separately from execution tokens. `POST /channels/{c}/threads/{t}/read-capabilities` returns HTTP 201 with `{conversation,memberId,memberToken,permission:"read",expiresInSeconds:3600}`; it does not create participation, binding, cursor or delivery state.
+
+Authenticated owner or a live parent member token (its own identity only, excluding attempt-bound wake tokens) may request it. Reads require the exact parent/child, active parent membership and an unexpired/unrevoked grant. Channel leave/revoke and exact-child revoke durably invalidate grants; later rejoin or restart cannot restore them. CLI `thread read-capability --channel C --thread T --as MEMBER --token-out /absolute/path/token` saves into a new mode-0600 file and strips the token from output; ordinary `thread read` consumes it without `--as`.
+
 ### 4.3 Thread Chat Window Visual Styling (Grok Bot Reference)
 
 The visual design and interaction ergonomics of the Thread chat window are informed by the Grok Bot 0.78.5 UI reverse-engineering research (`~/brainstorm/collections/design/grok-bot/2026-11-05_ui-design.md`):

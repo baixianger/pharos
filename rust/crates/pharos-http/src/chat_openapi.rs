@@ -233,12 +233,23 @@ fn strings() -> Value {
 }
 fn operation(paths: &mut serde_json::Map<String, Value>, path: &str, method: &str, response: &str) {
     let params=path.split('/').filter_map(|p|p.strip_prefix('{')?.strip_suffix('}')).map(|name|json!({"name":name,"in":"path","required":true,"schema":{"type":"string"},"description":"Immutable exact ID, percent-decoded once; never a display title."})).collect::<Vec<_>>();
-    let status = if method == "post" && (path == "/api/v1/channels" || path.ends_with("/threads")) {
+    let read_grant = method == "post" && path.ends_with("/read-capabilities");
+    let status = if method == "post"
+        && (path == "/api/v1/channels" || path.ends_with("/threads") || read_grant)
+    {
         "201"
     } else {
         "200"
     };
     let mut responses = json!({"400":{"description":"invalidRequest or invalidRecipient; no partial admission"},"401":{"description":"Owner authentication or valid scoped member capability required"},"403":{"description":"forbiddenMemberToken or forbiddenAdminAction"},"404":{"description":"conversationNotFound; exact parent or reference mismatch"},"409":{"description":"conflict; archived destination, changed idempotency payload, or stale binding"}});
     responses[status] = json!({"description":response});
-    paths.entry(path.to_owned()).or_insert_with(|| json!({}))[method] = json!({"summary":format!("{} {}",method.to_uppercase(),response),"parameters":params,"description":"Destination determines the transcript; targetMemberIds determines Agent recipients. Owner main-stream messages without targets are transcript-only. Human child messages without targets use the explicit eligible child assignee. Textual @mentions grant no delivery authority. Member capabilities are exact-scope; parent capability grants no child authority.","responses":responses});
+    if read_grant {
+        responses[status]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/ChildReadCapability"}}});
+    }
+    let description = if read_grant {
+        "Owner authentication or an active parent member capability may acquire an exact-child read grant for one hour. A member caller may grant only to its own identity; attempt-bound wake credentials cannot issue grants. The grant reads child metadata, members and history, never enrolls participation, binds a Session, acknowledges messages, sends replies or wakes an Agent. A parent credential is not accepted directly on ordinary child routes. Channel leave/revoke and exact-child revoke invalidate read grants durably across rejoin and restart. Save the returned token privately; only its hash persists."
+    } else {
+        "Destination determines the transcript; targetMemberIds determines Agent recipients. Owner main-stream messages without targets are transcript-only. Human child messages without targets use the explicit eligible child assignee. Textual @mentions grant no delivery authority. Member capabilities are exact-scope; parent capability grants no child authority."
+    };
+    paths.entry(path.to_owned()).or_insert_with(|| json!({}))[method] = json!({"summary":format!("{} {}",method.to_uppercase(),response),"parameters":params,"description":description,"responses":responses});
 }

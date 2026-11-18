@@ -33,6 +33,8 @@ In accordance with RFC-006 and Invariant 1:
    - The human owner is the personal application's implicit administrator. Agent access and replies require exact scoped membership/capabilities.
    - Agent publication is an explicit CLI/API action. A Session completing does not automatically publish its final text.
 
+   - A Channel member who is not a child participant can explicitly acquire a one-hour read-only grant using `POST /api/v1/channels/{channelId}/threads/{threadId}/read-capabilities` with `{memberId}`. Owner authentication may grant to an active parent member; a parent member token may grant only to its own identity. The returned exact-child token reads child metadata/members/history and never authorizes publication, enrollment, binding, acknowledgements, hooks or wake-ups. Parent tokens themselves remain invalid on ordinary child routes.
+
 ### Collaboration boundary (backend contract 0.2.0)
 
 The canonical boundary uses `ClientConversationRef`, `ClientChannelSummary`, true `ClientThreadSummary` and `ClientChatMessage`. Backend fetch/send/reply operations take typed destinations; child creation/listing takes the parent Channel ID. HTTP requests and events retain the captured scope. See [the canonical lightweight wire model](MESSAGE-MODEL.md#42-channelthread-message-dto-contract-020) and Rust DTOs above. Swift-specific declarations below remain **historical 0.1 examples** where they use the old group API; update those examples in the deferred client pass. They are not evidence of native/UI acceptance.

@@ -697,3 +697,25 @@ async fn explicit_child_read_grant_reads_without_join_and_denies_every_mutation(
     let (status, _) = call(&app, Method::GET, &base, Value::Null, Some(token)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn child_read_capability_openapi_matches_the_created_grant_and_authority() {
+    let (_root, _state, app) = setup();
+    let (status, spec) = call(&app, Method::GET, "/openapi.json", Value::Null, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let operation =
+        &spec["paths"]["/api/v1/channels/{channelId}/threads/{threadId}/read-capabilities"]["post"];
+    assert!(operation["responses"]["201"].is_object());
+    assert!(operation["responses"].get("200").is_none());
+    assert_eq!(
+        operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ChildReadCapabilityRequest"
+    );
+    assert_eq!(
+        operation["responses"]["201"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ChildReadCapability"
+    );
+    let properties = &spec["components"]["schemas"]["ChildReadCapability"]["properties"];
+    assert_eq!(properties["permission"]["const"], "read");
+    assert_eq!(properties["expiresInSeconds"]["const"], 3600);
+}
