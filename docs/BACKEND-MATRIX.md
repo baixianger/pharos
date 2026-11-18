@@ -4,6 +4,38 @@ summary: Provider 能力以分项证据为准；协作命名迁移不改变原�
 
 # Pharos Backend Integration Matrix
 
+## Provider support snapshot — 2026-11-18
+
+This snapshot describes the backend on the current branch. “Live” below means the
+specific real-provider scenario recorded in the linked handoff, not every feature
+or every version of that provider. Older tables below are dated historical
+records. Session delivery, model completion, Thread collaboration and machine
+quota are separate checks.
+
+| Provider and transport | Implementation | Verified scope and remaining boundaries |
+| --- | --- | --- |
+| Codex app-server | [JSON-RPC adapter](../rust/crates/adapter-codex/src/codex.rs) | Real local Session input, queue, steer and same-native-ID CLI recovery were observed. Current child-Thread agent round trip has not been verified for Codex. Native quota was read locally and on mac-mini. |
+| DSH | [Managed direct Host and HTTP adapter](../rust/crates/pharos-adapter-dsh/src/managed_host.rs), with event mux | Real Session approval, queue and same-native-ID Host recovery were observed. A historical group Thread reply passed; this does not verify the current child-Thread contract. New managed-path steer remains unverified. |
+| Antigravity (AGY) | [ACP adapter](../rust/crates/pharos-adapter-agy/src/agy.rs) | Real Session reply, approval/queue and recovery were observed for the recorded model. Current child-Thread round trip remains unverified. Native quota passed locally; remote AGY quota was unavailable on both tested Macs. |
+| Cursor ACP | [ACP adapter](../rust/crates/pharos-adapter-cursor/src/acp.rs) | Real local child-Thread context fetch and CLI reply passed twice across backend/ACP restart with the same native Session. Active-turn steer is rejected. This does not establish cross-host or arbitrary-crash recovery. Native quota passed locally and on both tested Macs. |
+| Cursor argv | [Separate CLI adapter](../rust/crates/pharos-adapter-cursor/src/cursor.rs) | Separate transport from ACP; no native interactive approval/question channel. Current child-Thread end-to-end and same-session exit recovery remain unverified. |
+| Claude Code | [Native streaming CLI control adapter](../rust/crates/pharos-http/src/services/claude_adapter.rs) | Prior real Sessions, approvals, queue and same-ID recovery passed on mac-pro; the later Session API audit hit expired OAuth. Current child-Thread round trip and native subscription quota remain unverified. |
+| OpenCode | [Managed HTTP adapter](../rust/crates/pharos-http/src/services/opencode_http_adapter.rs); [optional ACP adapter](../rust/crates/pharos-http/src/services/opencode_adapter.rs) | Real Sessions, questions, approvals, queue and recovery passed for recorded versions. Current child-Thread real-provider acceptance remains open: the process-identity check was denied in the test environment. A separate real summary attempt returned HTTP 402; it did not prove a summary. |
+| Configured ACP v1 | [Instance routing](../rust/crates/pharos-http/src/services/multi_provider.rs) | Real Cursor and OpenCode named instances were exercised; this is not a guarantee for arbitrary ACP implementations or versions. |
+
+The [Channel + Thread handoff](handoff-channels-threads.md) records the current
+Cursor evidence and its exact scope. Thread history is fetched on demand via CLI;
+it is not automatically injected. Real AI summaries and cross-host Thread delivery
+remain separate acceptance items. The [Machines handoff](handoff-machines.md)
+records local and two-host quota evidence and unavailable states; the embedded
+Magpie-derived readers do not require a separate Magpie installation. Machine
+inventory does not by itself prove a provider can resume or complete a turn.
+
+For exact question and approval flags, see the generated
+[HITL capabilities](providers/CAPABILITIES.md). Its live-evidence sidecar is a
+specific older test suite, not a comprehensive current-provider acceptance list;
+it does not include all newer Session evidence or OpenCode's managed path.
+
 **2026-11-18 backend checkpoint:** The current WIP implements contract **0.2.0** with a Channel main stream and real child Threads, sharing one typed store and delivery engine. Canonical wire shapes are defined in [Rust chat DTOs](../rust/crates/pharos-api/src/chat.rs) and [ConversationRef](../rust/crates/pharos-protocol/src/chat.rs); the [design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) remain authoritative. Root `/api/v1/threads` is retired with HTTP 410. The retired Rust group services, DTOs, events and title-routing adapters have been removed; this WIP is not an authorized live-data cutover. Older group-level Thread examples are historical v0.1 material, not the new child contract. Web and Swift UI work/acceptance are deferred tonight; provider and cross-host acceptance remain separate. Current artifacts and exact limits are in the [handoff](handoff-channels-threads.md).
 
 

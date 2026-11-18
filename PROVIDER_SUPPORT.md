@@ -1,4 +1,16 @@
+---
+summary: Historical HITL protocol detail; current provider implementation and acceptance are tracked in docs/BACKEND-MATRIX.md.
+---
+
 # Provider support — agent-initiated questions & permission approvals
+
+**Current status:** Use the [backend integration matrix](docs/BACKEND-MATRIX.md)
+for current transport and verified-provider scope. The round-based text below is
+historical and does not reflect later Claude and OpenCode live Session tests or
+the current Channel/Thread implementation. In particular, “Claude CLI not
+installed” and “OpenCode not wired” below describe the earlier test environment,
+not the current code. The generated HITL flags remain useful for their stated
+contract, while their live-evidence sidecar represents only its own test suite.
 
 Round 4 (`rust/web-session-dshstyle`). Pharos's contract is the **union** of
 provider capabilities: every provider maps to/from its own native format for
