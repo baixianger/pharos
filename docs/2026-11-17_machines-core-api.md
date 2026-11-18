@@ -1,5 +1,5 @@
 ---
-summary: Machines core/API keeps owning-host observations separate, reports source/freshness explicitly and merges read-only Session discovery by native identity; remote transport and authenticated account quota remain unimplemented acceptance gaps.
+summary: Machines core/API persists the mesh owner, isolates owner reads and directly reuses Magpie quota observations; remote transport, expanded discovery and physical two-machine acceptance remain open.
 ---
 
 # Machines core and HTTP contract
@@ -18,7 +18,7 @@ Core and API only; Web/Swift/Widget/CLI UI remain deferred. The user approved di
 | `GET /api/v1/hosts/{hostId}` | One descriptor; unknown ID returns 404. |
 | `GET /api/v1/hosts/{hostId}/agents` | Cached installation/auth-presence probes; `refresh=1` requests a new probe. Presence checks stat known paths or check environment-variable existence, without reading secret values. |
 | `GET /api/v1/machines/{hostId}/sessions` | Merge this Host's managed Sessions and discovered Sessions; owner availability and discovery failures are explicit. |
-| `GET /api/v1/machines/{hostId}/usage` | Provider observations and hardware data for that Host; `refresh=1`, `true` or `yes` explicitly resamples local hardware. |
+| `GET /api/v1/machines/{hostId}/usage` | Provider observations and hardware for that Host. Explicit refresh resamples local hardware and requests the configured local Magpie gateway's normal quota report; ordinary quota reads use its retained report. |
 
 Existing Bearer authentication protects these routes in `pharos-web`; Thread member capabilities do not grant machine administration access. Unknown machine IDs return 404 unless existing Session metadata identifies that Host, in which case the synthetic descriptor is **unreachable**, not evidence of a live remote connection. Session backend failures propagate instead of becoming a successful empty list.
 
@@ -38,6 +38,22 @@ Controlled evidence: `internal/evidence/2026-11-18_machines-core-api/identity-re
 
 Actual protected HTTP/process evidence: `internal/evidence/2026-11-18_machines-core-api/local-http-restart/result.json`. Anonymous access was rejected, alias and canonical responses agreed, and an owned backend process restart retained the stored owner ID. A second owned local process/data directory had a distinct ID. All three owned processes exited and the task-only API credential was removed. This ran on one physical Mac and made no UI or vendor requests.
 
+### Direct Magpie quota reuse — 2026-11-18
+
+Source commit `05b5eb75c1b3cdffa06a25753bffc805b5e1b48b`. Current verification:890Rustpasses,0failures/ignored,15known environment filters across84harnesses; strict workspace Clippy, fmt and backend/probe builds pass. Inspected evidence: `internal/evidence/2026-11-18_machines-core-api/quota-verification.json`.
+
+`pharos-http::magpie::MagpieQuotaClient` calls Magpie's supported `GET /v1/magpie/quotas` interface instead of implementing vendor login, quota parsing or credential migration. Configure the local backend with `PHAROS_MAGPIE_URL`, an explicit loopback origin such as `http://127.0.0.1:3425`. It stays disabled when that setting is absent. An optional `PHAROS_MAGPIE_TOKEN` comes through the credential registry; an explicitly empty/invalid token is rejected. Magpie also documents keyless access for its owning loopback client. A configured key that is refused is never retried anonymously. No user app/configuration was switched to this backend during verification.
+
+Ordinary reads use `?kept=1`, which asks no vendor. Explicit refresh uses Magpie's normal quota endpoint and respects its caching/read policy; it does not guarantee a newly collected sample. No reset, spend, login, configuration or account-migration endpoint is called. There is no background collector. The client accepts loopback origins only, disables proxies and redirects, bounds response size and request duration, and excludes cards whose upstream `from` names another Magpie. Remote Machines requests cannot use the local Magpie reader: their observations must come through their authenticated owner transport.
+
+Account rows carry `provider`, `quotaKind`, account/plan labels when supplied, optional reported balance and typed windows. They are separate from platform Session totals. Account Session counts and tokens are absent when attribution is unknown; those totals never become an account quota. Percentage windows retain numeric `usedPercent`. Counted windows preserve `usedAmount`, `limitAmount` and `unit`; unlimited, text and wallet windows omit meaningless percentages. `group` names a lane and `sharedPool` retains a shared pool. Do not sum card balances or allowances into a machine total: upstream accounts can share funds/pools.
+
+`readAt`/`asOf` supply the original sample time; report assembly time and `lastServedAt` never replace it. An upstream retained/deferred reading is stale even if young. Missing, malformed or future sample times make quota values unavailable. Invalid window fields are omitted with partial metadata. Provider error text is normalized without reflecting credentials or URLs. A transient gateway failure retains known values with their original time and a stale reason; denied gateway access clears cached account cards. Account `loggedIn` reflects a successful dated source observation, not a new login check; unavailable/unknown authentication is absent. Legacy platform rows still describe stat-only native presence, not verified account authentication.
+
+**Consumer migration:** `MachineUsageWindow.usedPercent`, `MachineProviderUsage.sessionCount` and `loggedIn` are now optional. Existing percentage/count/bool payloads retain their numeric/bool JSON shape. Consumers must handle absent values as unknown and support units, unlimited/text windows and account rows; do not default them to zero/false. Web/Swift/ClientKit adaptation is deferred, and their source was not changed or accepted here.
+
+Evidence distinguishes three scopes. Nine selected upstream tests at revision `88b65d7584a542222dd6314298a467375c6823af` passed. `magpie-interop/` runs a Pharos-owned overlay against the actual pinned gateway and an authenticated synthetic vendor: passive reads triggered no vendor request; one explicit read supplied a dated balance; owned temporary configuration was removed. `magpie-live-cached/` compares the actual installed/running Magpie **0.1.4473** with the actual Pharos client: three real cached account observations matched identity, plan, values/windows and source times. Names/users/plans are omitted from retained evidence. Its exact installed source tag is `5cf1d3846ae4458160fe0ef7ae162e369b5e2574`; its loopback and retained-report contracts were checked before reading. All three samples were correctly reported stale. This is live cached interoperability, **not** proof that Pharos made a new authenticated vendor request or completed two-machine acceptance.
+
 ## Observation metadata
 
 `MachineSessionsResponse`, `MachineUsageSnapshot`, `MachineProviderUsage` and `MachineSystemMetrics` add an optional `observation`:
@@ -55,7 +71,7 @@ Actual protected HTTP/process evidence: `internal/evidence/2026-11-18_machines-c
 
 Hardware samples older than 60 seconds are marked stale on read, without creating a new sample or background timer. Invalid, missing or more-than-five-seconds-future timestamps make externally supplied numeric metrics unavailable; reading a file never stamps it as a new sample. Percentages outside 0–100 and used capacities exceeding total capacity are omitted. Old valid cached values remain available with stale metadata until explicit refresh. A missing metric is unknown/unavailable, not zero.
 
-Local `.pharos/usage.json` is an explicit discovery-root telemetry fixture/import seam, not a provider quota collector. Provider records require its top-level `sampledAt` to retain quota/token values. Hardware uses `systemMetrics.sampledAt`; malformed/unreadable metric telemetry is unavailable. Invalid quota percentages are omitted. No production code reads account quota from credentials or copies a different Host's local fixture.
+Local `.pharos/usage.json` is an explicit discovery-root telemetry fixture/import seam, not a provider quota collector. Provider records require its top-level `sampledAt` to retain quota/token values. Hardware uses `systemMetrics.sampledAt`; malformed/unreadable metric telemetry is unavailable. Invalid quota percentages are omitted. Pharos never derives quota from credential contents or copies a different Host's local fixture. The configured Magpie adapter reads its owning-host quota API.
 
 ## Discovery and usage semantics
 
@@ -74,7 +90,7 @@ No periodic machine sampler or network quota poller was added. Each sessions req
 | Codex / Claude discovered Sessions | Known local JSONL stores and existing cache | Actual local discovery exercised; malformed files and duplicate identities covered. Partial token observations only. |
 | AGY discovered Sessions | Known JSON/JSONL stores plus read-only `conversation_summaries.db` | Fixture coverage exists; current actual scan reports a stale AGY source, so completeness is unverified. |
 | DSH / Cursor / OpenCode discovered Sessions | Existing known JSON/JSONL paths | No supported local rows observed in this audit; modern vendor database layouts and actual resume capability still need adapter-specific validation. |
-| Account quota / remaining balance | No authenticated provider collector wired | Unavailable; no quota windows fabricated. A trusted import fixture is not live account acceptance. |
+| Account quota / remaining balance | Optional owning-host Magpie quota gateway; no vendor parsers/auth stores duplicated | Actual cached Claude/Cursor/Codex observations compared; original stale/deferred samples preserved. Actual gateway refresh exercised with an authenticated synthetic vendor. A new live vendor read is not claimed. |
 | CPU | Existing normalized sum of process `%CPU` averages | Current execution surface returns no value. This source is not an instantaneous system CPU duty-cycle measurement. |
 | GPU | macOS IOAccelerator utilization counters | Actual local values observed; unsupported/unreadable counters remain absent. |
 | Memory | macOS `hw.memsize` and `vm_stat` | Current execution surface yields no usable sample; unavailable. |
@@ -82,6 +98,6 @@ No periodic machine sampler or network quota poller was added. Each sessions req
 | Remote Host | Descriptor and cached Session metadata only | No real owning-host machine transport or remote metric/quota acceptance yet. |
 | Widget / UI | Excluded | No visual or installed Widget acceptance claimed. |
 
-The broader Machines feature is not complete. Persisted identity/registration and selected-owner dispatch are now connected, with controlled and actual local-process evidence above. Remaining work includes authenticated owning-host observation transport, real cross-machine identity/restart/disconnect/reconnect acceptance, provider account quota adapters, current-format discovery coverage and hardware acceptance.
+The broader Machines feature is not complete. Persisted identity/registration, selected-owner dispatch and direct Magpie cached quota reuse are connected with evidence above. Remaining work includes authenticated owning-host observation transport, real cross-machine identity/restart/disconnect/reconnect acceptance, fresh authenticated quota acceptance where supported, current-format discovery coverage and hardware acceptance.
 
-Research: [OpenTelemetry Host conventions](https://opentelemetry.io/docs/specs/semconv/resource/host/) distinguish persistent unique host identity from descriptive host names; this supports the next transport's identity requirement, but does not make the current `local` alias globally unique. [Magpie's current README](https://github.com/yetone/magpie/blob/main/README.md#usage-and-cost) separately describes Sessions, usage and quota features; no Magpie gateway, credentials or account adapters were imported. Research is design context, not runtime evidence.
+Research: [OpenTelemetry Host conventions](https://opentelemetry.io/docs/specs/semconv/resource/host/) distinguish persistent unique host identity from descriptive host names; this supports the next transport's identity requirement, but does not make the current `local` alias globally unique. Magpie reuse is evidenced above against the actual gateway/client. The installed [gateway quota implementation](https://github.com/yetone/magpie/blob/5cf1d3846ae4458160fe0ef7ae162e369b5e2574/internal/gateway/gateway.go) and [quota data contract](https://github.com/yetone/magpie/blob/5cf1d3846ae4458160fe0ef7ae162e369b5e2574/internal/provider/quotas.go) support its loopback/retained-report semantics; source inspection and runtime/test evidence are recorded separately.
