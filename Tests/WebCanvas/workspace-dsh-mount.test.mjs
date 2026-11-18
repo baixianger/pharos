@@ -16,10 +16,10 @@ const html = rawHtml.replace(/<!--[\s\S]*?-->/g, '');
 
 test('the dsh mount node exists and is outside the Pharos mockup subtree', () => {
   assert.match(html, /<div id="dsh-panes" aria-label="Session conversation"><\/div>/);
-  const mockupClose = html.indexOf('<aside id="thread-overflow"');
+  const mockupClose = html.indexOf('<aside id="channel-overflow"');
   const mockupEnd = html.indexOf('</div>', mockupClose);
   const mount = html.indexOf('<div id="dsh-panes"');
-  assert.ok(mockupClose !== -1, 'thread overflow aside present');
+  assert.ok(mockupClose !== -1, 'Channel overflow aside present');
   assert.ok(mount > mockupEnd, 'mount node is after the Pharos mockup markup');
   assert.ok(mount > html.indexOf('</main>'), 'mount node is a body-level sibling');
 });

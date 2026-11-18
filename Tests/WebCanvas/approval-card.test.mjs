@@ -362,10 +362,64 @@ test('typed ACP numbers render with the provider bounds', () => {
   assert.equal(field.step, '1');
 });
 
+test('conditional form reveals only active fields and skips hidden defaults', () => {
+  const harness = boot();
+  harness.window.pharosAPI.setApproval(null, [], null, {
+    requestId: 'q-condition', sessionId: 's1', answerable: true,
+    questions: [
+      { id: 'confirm', prompt: 'Continue?', required: true, options: [{id:'true',label:'Yes'},{id:'false',label:'No'}], valueSchema: {type:'boolean'} },
+      { id: 'hidden', prompt: 'Hidden', valueSchema: {type:'string', default:'seed', 'x-pharos-hidden':true} },
+      { id: 'reason', prompt: 'Why not?', required: true, options:[], allowFreeText:true, valueSchema: {type:'string', 'x-pharos-when':[{key:'confirm',op:'eq',value:false}]} }
+    ]
+  }, []);
+  assert.equal(harness.slot.querySelector('.dsh-question-title').textContent, 'Continue?');
+  const buttons = harness.slot.querySelectorAll('.dsh-question-option');
+  buttons[1].click();
+  harness.slot.querySelector('.primary').click();
+  assert.equal(harness.slot.querySelector('.dsh-question-title').textContent, 'Why not?');
+});
+
+test('conditional form omits inactive answers on submission', () => {
+  const harness = boot();
+  const calls = [];
+  harness.window.pharosTransport.dispatch = (action, payload) => calls.push({action,payload});
+  harness.window.pharosAPI.setApproval(null, [], null, {
+    requestId:'conditional', sessionId:'s1', answerable:true,
+    questions:[
+      {id:'confirm',prompt:'Continue?',required:true,options:[{id:'true',label:'Yes'},{id:'false',label:'No'}],valueSchema:{type:'boolean'}},
+      {id:'reason',prompt:'Why not?',required:true,options:[],allowFreeText:true,valueSchema:{type:'string','x-pharos-when':[{key:'confirm',op:'eq',value:false}]}},
+      {id:'hidden',prompt:'Hidden',valueSchema:{type:'string',default:'seed','x-pharos-hidden':true}}
+    ]
+  }, []);
+  harness.slot.querySelectorAll('.dsh-question-option')[0].click();
+  harness.slot.querySelector('.primary').click();
+  assert.equal(calls[0].action,'resolveQuestion');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].payload.answers)), {confirm:['Yes']});
+});
+
 test('webui and packaged dsh-stream assets stay byte-identical (asset_sync)', async () => {
   for (const name of ['dsh-stream.js', 'dsh-stream.css']) {
     const webui = await readFile(new URL(`../../webui/${name}`, import.meta.url));
     const packaged = await readFile(canvas(name));
     assert.ok(webui.equals(packaged), `${name} must be identical in webui/ and Sources/.../WebCanvas/`);
   }
+});
+
+test('server question cards remain independent and display instance and directory', () => {
+  const harness = boot();
+  const questions = [
+    {requestId:'first', scope:{kind:'server',providerInstance:'opencode:one',directory:'/one'}, questions:[{id:'a',prompt:'First',options:[]}]},
+    {requestId:'second', scope:{kind:'server',providerInstance:'opencode:two',directory:'/two'}, questions:[{id:'b',prompt:'Second',options:[]}]}
+  ];
+  harness.window.pharosAPI.setServerQuestions(questions);
+  const slot = harness.document.getElementById('server-question-slot');
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.children.length, 2);
+  assert.match(slot.children[0].textContent, /opencode:one.*\/one/);
+  assert.match(slot.children[1].textContent, /opencode:two.*\/two/);
+  const old = slot.children[0];
+  harness.window.pharosAPI.setServerQuestions([questions[0]]);
+  assert.equal(slot.children[0], old, 'unchanged card preserves the draft');
+  harness.window.pharosAPI.setServerQuestions([questions[0]], {first:1});
+  assert.notEqual(slot.children[0], old, 'a rejected submission unlocks a fresh retry card');
 });

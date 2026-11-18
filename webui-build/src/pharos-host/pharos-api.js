@@ -195,11 +195,11 @@ export function livePharosApi(options = {}) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       }),
-    sendMessage: (id, text) =>
-      request(`/api/v1/sessions/${encodeId(id)}/messages`, {
+    sendMessage: (id, text, options = {}) =>
+      request(`/api/v1/sessions/${encodeId(id)}/${options.mode === 'steer' ? 'steer' : 'messages'}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, ...(typeof options.requestId === 'string' ? { requestId: options.requestId } : {}) }),
       }),
     stopSession: (id) =>
       request(`/api/v1/sessions/${encodeId(id)}/stop`, { method: 'POST' }),

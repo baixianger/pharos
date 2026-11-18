@@ -86,10 +86,11 @@ function event(log, type, time, data, surface = false) {
   return record
 }
 
-/** Parts of one Pharos turn, guarding against a stale/old backend without parts. */
+/** Keep thin-adapter replies when only the known user prompt has rich parts. */
 function partsOf(turn) {
-  if (Array.isArray(turn.parts) && turn.parts.length > 0) return turn.parts
-  const fallback = []
+  const parts = Array.isArray(turn.parts) ? turn.parts : []
+  if (parts.some(part => part?.type === 'text')) return parts
+  const fallback = [...parts]
   if (Array.isArray(turn.assistantText)) {
     for (const text of turn.assistantText) {
       if (typeof text === 'string' && text !== '') fallback.push({ type: 'text', text })

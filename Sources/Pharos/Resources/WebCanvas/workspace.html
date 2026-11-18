@@ -51,7 +51,7 @@
       </button>
       <div class="gb-tabs pharos-nav" aria-label="Workspace views">
         <button type="button" data-tab="sessions" aria-selected="true">Sessions</button>
-        <button type="button" data-tab="threads" aria-selected="false">Threads</button>
+        <button type="button" data-tab="channels" aria-selected="false">Channels</button>
         <button type="button" data-tab="machines" aria-selected="false">Machines</button>
       </div>
       <input type="search" id="roster-search" aria-label="Search conversations" placeholder="Search…" hidden>
@@ -63,13 +63,8 @@
         </div>
         <button type="button" class="gb-icon session-new-button" data-action="openNewSessionModal" aria-label="New session">+</button>
       </div>
-      <div id="thread-sidebar-controls" class="session-sidebar-controls" aria-label="Thread filters and creation" hidden>
-        <div id="thread-kind-filter" class="session-archive-filter" role="group" aria-label="Filter threads">
-          <button type="button" data-action="setThreadKindFilter" data-filter="all" aria-pressed="true">All</button>
-          <button type="button" data-action="setThreadKindFilter" data-filter="direct" aria-pressed="false">1-on-1</button>
-          <button type="button" data-action="setThreadKindFilter" data-filter="group" aria-pressed="false">Group</button>
-        </div>
-        <button type="button" class="gb-icon session-new-button" data-action="openNewThreadModal" aria-label="New thread">+</button>
+      <div id="channel-sidebar-controls" class="session-sidebar-controls" aria-label="Channel creation" hidden>
+        <button type="button" class="gb-icon session-new-button" data-action="openNewChannelModal" aria-label="New channel">+</button>
       </div>
       <div id="session-inventory-issues" role="status" hidden></div>
       <div class="gb-bot-list" aria-label="Conversations"></div>
@@ -88,8 +83,10 @@
           <span class="gb-avatar gb-current"></span><span class="gb-bot-name"></span>
         </button>
       </div>
+      <div id="server-question-slot" class="dsh-stream theme-light dsh-server-questions" aria-label="Server input requests" hidden></div>
       <div id="conversation-error" role="alert" hidden><span></span><button type="button" data-action="dismissError">Dismiss</button></div>
-      <div class="gb-transcript" id="thread-stream" aria-label="Thread messages" hidden></div>
+      <div id="chat-controls" class="gb-chat-controls" hidden></div>
+      <div class="gb-transcript" id="chat-stream" aria-label="Channel messages" hidden></div>
       <div class="dsh-stream theme-light" id="session-stream" aria-label="Session messages" hidden>
         <div id="stream-container">
           <div id="dsh-command-result" class="dsh-hint" role="status" hidden></div>
@@ -129,7 +126,8 @@
             <div class="gb-attachment-error" role="status" hidden></div>
             <input type="file" id="session-files" multiple hidden>
             <form class="gb-composer">
-              <textarea rows="1" aria-label="Message"></textarea>
+              <div id="chat-targets" class="gb-chat-targets" hidden></div>
+          <textarea rows="1" aria-label="Message"></textarea>
               <button type="button" class="gb-icon dsh-composer-plus" aria-label="Composer actions" aria-expanded="false" data-action="composer-menu"><svg><use href="#plus"/></svg></button>
               <div id="session-config-controls" class="dsh-composer-chips" aria-label="Session configuration" hidden></div>
               <button type="button" class="gb-icon dsh-composer-stop" aria-label="Stop generating" data-action="stop" hidden><svg><use href="#stop"/></svg></button>
@@ -167,7 +165,7 @@
       <div class="gb-detail-content"></div>
     </aside>
   </main>
-  <aside id="thread-overflow" aria-label="Additional thread members" hidden></aside>
+  <aside id="channel-overflow" aria-label="Additional channel members" hidden></aside>
   <div id="session-row-menu" class="session-row-menu" role="menu" aria-label="Session actions" hidden></div>
   <div id="session-archive-toast" class="session-archive-toast" role="status" hidden>
     <span class="session-archive-toast-text">Session archived. You can undo or filter archived sessions</span>
@@ -184,13 +182,13 @@
       </div>
     </div>
   </div>
-  <div id="new-thread-modal" class="gb-permission-confirm" role="dialog" aria-modal="true" aria-labelledby="new-thread-title" hidden>
+  <div id="new-channel-modal" class="gb-permission-confirm" role="dialog" aria-modal="true" aria-labelledby="new-channel-title" hidden>
     <div class="gb-permission-confirm-card new-session-card">
-      <strong id="new-thread-title">New thread</strong>
-      <div id="new-thread-body" class="new-session-body"></div>
+      <strong id="new-channel-title">New channel</strong>
+      <div id="new-channel-body" class="new-session-body"></div>
       <div class="gb-permission-confirm-actions">
-        <button type="button" class="gb-button" data-action="closeNewThreadModal">Cancel</button>
-        <button type="button" class="gb-button" data-action="createNewThread">Create Thread</button>
+        <button type="button" class="gb-button" data-action="closeNewChannelModal">Cancel</button>
+        <button type="button" class="gb-button" data-action="createNewChannel">Create Channel</button>
       </div>
     </div>
   </div>

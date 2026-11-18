@@ -1125,13 +1125,22 @@ export function createHostGateway(options) {
         return { sessionId: summary?.sessionId ?? '' }
       }
       case 'session/prompt': {
-        const sessionId = args?.sessionId
-        const content = Array.isArray(args?.content) ? args.content : []
+        const request = args?.request
+        const sessionId = request?.sessionId
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          throw hostError('gateway/invalid-prompt', 'Prompt requires a session identity')
+        }
+        const content = request?.content
+        if (!Array.isArray(content) || content.some((part) => !isRecord(part) || part.type !== 'text' || typeof part.text !== 'string')) {
+          throw hostError('gateway/unsupported-content', 'This prompt content is not supported')
+        }
+        if (!['queue', 'steer'].includes(request.mode)) {
+          throw hostError('gateway/invalid-prompt', 'Prompt requires Queue or Steer mode')
+        }
         const text = content
-          .filter((part) => isRecord(part) && part.type === 'text' && typeof part.text === 'string')
           .map((part) => part.text)
           .join('\n')
-        await api.sendMessage(sessionId, text)
+        await api.sendMessage(sessionId, text, { requestId: request.requestId, mode: request.mode })
         return { accepted: true }
       }
       case 'session/cancel':

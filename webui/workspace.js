@@ -3,15 +3,16 @@
   const $ = selector => root.querySelector(selector);
   const $$ = selector => [...root.querySelectorAll(selector)];
   const app = $(".gb-app");
-  const transcript = $("#thread-stream");
+  const transcript = $("#chat-stream");
   const composer = $(".gb-composer");
   const input = composer.querySelector("textarea");
   const menu = $(".gb-composer-menu");
   const search = $("#roster-search");
-  const overflow = $("#thread-overflow");
+  const overflow = $("#channel-overflow");
   const avatar = window.pharosAvatars;
   const avatarMounts = new Map();
   const drafts = new Map();
+  const chatTargetDrafts = new Map();
   const draftRevisions = new Map();
   const pendingSubmissions = new Map();
   const sessionQueues = new Map();
@@ -25,7 +26,7 @@
   let isSteering = false;
   let pendingPermission = null;
   let lastStopEscape = 0;
-  let threadBindingDraft = { sessionId: "", nickname: "" };
+  let channelBindingDraft = { sessionId: "", nickname: "" };
   let overflowAnchor;
   let overflowTimer;
   let openSessionMenuId = null;
@@ -34,17 +35,20 @@
   let baseBranchInput = null;
   let branchNameInput = null;
   let permissionPresetSelect = null;
-  let newThreadTitleInput = null;
+  let newChannelTitleInput = null;
   let gitCommitMessage = "";
-  let superAgentObjective = "";
-  let superAgentMaxRounds = 2;
+  const superAgentObjectives = new Map();
+  const superAgentBudgets = new Map();
+  const pendingSuperAgentRequests = new Map();
+  function superAgentObjectiveFor(id = state?.selection) { return superAgentObjectives.get(id) ?? ''; }
+  function superAgentBudgetFor(id = state?.selection) { return superAgentBudgets.get(id) ?? 6; }
   let kanbanCardTitle = "";
 
-  function refreshThreadBindingButton() {
-    const button = $('[data-action=bindThreadSession]');
+  function refreshChannelBindingButton() {
+    const button = $('[data-action=bindChannelSession]');
     if (!button) return;
-    const name = threadBindingDraft.nickname.trim();
-    button.disabled = !!state.threadBindingInFlight || !(state.threadBindingCandidates ?? []).some(item => item.sessionId === threadBindingDraft.sessionId) ||
+    const name = channelBindingDraft.nickname.trim();
+    button.disabled = !!state.channelBindingInFlight || !(state.channelBindingCandidates ?? []).some(item => item.sessionId === channelBindingDraft.sessionId) ||
       !/^[A-Za-z0-9_@.-]{1,40}$/.test(name) || name === "human" || name === "tester";
   }
 
@@ -56,7 +60,9 @@
   }
 
   function command(name, payload = {}) {
-    window.pharosTransport.dispatch(name, payload);
+    const captured = state?.tab === 'channels' && payload.tab !== 'sessions'
+      ? { conversation: state.conversation, ...payload } : payload;
+    window.pharosTransport.dispatch(name, captured);
   }
 
   // The Rust transport reports the Session adapter's real capability flags;
@@ -124,11 +130,11 @@
     overflowAnchor = anchor;
     anchor.setAttribute("aria-expanded", "true");
     overflow.hidden = false;
-    overflow.append(el("div", "thread-overflow-heading", members.length + " more " + (members.length === 1 ? "member" : "members")));
-    const list = el("ul", "thread-overflow-list");
+    overflow.append(el("div", "channel-overflow-heading", members.length + " more " + (members.length === 1 ? "member" : "members")));
+    const list = el("ul", "channel-overflow-list");
     overflow.append(list);
     members.forEach((member, index) => {
-      const item = el("li", "thread-overflow-item");
+      const item = el("li", "channel-overflow-item");
       item.style.setProperty("--member-delay", Math.min(index, 10) * 32 + "ms");
       list.append(item);
       item.append(memberAvatar(member, 25), el("span", "", member.name));
@@ -140,7 +146,7 @@
   }
 
   function memberAvatar(member, size) {
-    const host = el("span", "gb-avatar thread-member-avatar");
+    const host = el("span", "gb-avatar channel-member-avatar");
     host.style.setProperty("--member-size", size + "px");
     host.title = member.name;
     host.setAttribute("aria-hidden", "true");
@@ -148,16 +154,16 @@
     return host;
   }
 
-  function threadRow(button, copy, members) {
-    const group = el("div", "thread-roster-row");
+  function channelRow(button, copy, members) {
+    const group = el("div", "channel-roster-row");
     group.classList.toggle("selected", button.classList.contains("selected"));
-    const grid = el("span", "thread-member-grid");
+    const grid = el("span", "channel-member-grid");
     grid.dataset.count = Math.min(members.length, 4);
     grid.setAttribute("aria-hidden", "true");
     for (const member of members.slice(0, members.length > 4 ? 3 : 4)) grid.append(memberAvatar(member, 17));
-    if (members.length > 4) grid.append(el("span", "thread-grid-overflow", "…"));
+    if (members.length > 4) grid.append(el("span", "channel-grid-overflow", "…"));
     button.append(grid, copy);
-    const stack = el("div", "thread-member-stack");
+    const stack = el("div", "channel-member-stack");
     stack.setAttribute("role", "group");
     stack.setAttribute("aria-label", "Members: " + members.map(member => member.name).join(", "));
     const overlap = members.length <= 4 ? "-6px" : Math.max(-16, Math.round(-6 - (members.length - 4) * 1.8)) + "px";
@@ -286,12 +292,8 @@
       const filterBtn = $("#session-archive-filter [data-filter=" + filterValue + "]");
       if (filterBtn) filterBtn.setAttribute("aria-pressed", String((state.sessionArchiveFilter ?? "active") === filterValue));
     }
-    const threadControls = $("#thread-sidebar-controls");
-    if (threadControls) threadControls.hidden = state.tab !== "threads";
-    for (const kindValue of ["all", "direct", "group"]) {
-      const kindBtn = $("#thread-kind-filter [data-filter=" + kindValue + "]");
-      if (kindBtn) kindBtn.setAttribute("aria-pressed", String((state.threadKindFilter ?? "all") === kindValue));
-    }
+    const channelControls = $("#channel-sidebar-controls");
+    if (channelControls) channelControls.hidden = state.tab !== "channels";
     const list = $(".gb-bot-list");
     hideOverflow();
     hideSessionRowMenu();
@@ -303,14 +305,30 @@
       const button = el("button", "gb-bot" + (selected ? " selected" : ""));
       button.type = "button";
       button.dataset.select = row.id;
-      button.setAttribute("aria-label", state.tab === "threads" ? row.title + ", " + row.subtitle : row.title);
+      if (row.conversation) button.dataset.conversation = JSON.stringify(row.conversation);
+      button.setAttribute("aria-label", row.title);
       button.setAttribute("aria-current", String(selected));
       const host = el("span", "gb-avatar");
       const copy = el("span", "gb-bot-copy");
       copy.append(el("span", "", row.title));
       if (row.subtitle) copy.append(el("span", "gb-muted gb-small", row.subtitle));
-      if (state.tab === "threads" && row.members?.length) {
-        list.append(threadRow(button, copy, row.members));
+      if (state.tab === 'channels') {
+        if (row.unreadCount) copy.append(el('span', 'gb-unread-count', String(row.unreadCount)));
+        if (row.conversation?.kind === 'thread') {
+          button.classList.add('gb-chat-child');
+          if (row.status === 'archived') copy.append(el('span', 'gb-archived-badge', 'Archived'));
+          button.append(copy); list.append(button);
+        } else {
+          const group = channelRow(button, copy, row.members ?? []);
+          if (row.conversation && row.childCount > 0) {
+            const toggle = el('button', 'gb-icon gb-channel-toggle', (state.collapsedChannels ?? []).includes(row.conversation.channelId) ? '›' : '⌄');
+            toggle.type = 'button'; toggle.dataset.action = 'toggleChannel'; toggle.dataset.channelId = row.conversation.channelId;
+            toggle.setAttribute('aria-label', 'Toggle Threads in ' + row.title);
+            toggle.setAttribute('aria-expanded', String(!(state.collapsedChannels ?? []).includes(row.conversation.channelId)));
+            group.prepend(toggle);
+          }
+          list.append(group);
+        }
         continue;
       }
       if (state.tab === "sessions") {
@@ -566,11 +584,11 @@
     { key: "done", label: "Done" }
   ];
 
-  function renderThread(reset) {
+  function renderChannel(reset) {
     const pinned = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 70;
     detachChildren(transcript);
     transcript.replaceChildren();
-    const kanbanCards = Array.isArray(state.threadKanbanCards) ? state.threadKanbanCards : [];
+    const kanbanCards = Array.isArray(state.channelKanbanCards) ? state.channelKanbanCards : [];
     if (kanbanCards.length) {
       const strip = el("div", "gb-kanban-strip");
       for (const col of KANBAN_COLUMNS) {
@@ -640,9 +658,9 @@
         bubble.append(quote);
       }
       bubble.append(...paragraphs(message.text));
-      for (const attachment of message.attachments) bubble.append(el("span", "gb-inline-code gb-attachment", attachment.filename));
+      for (const attachment of message.attachments ?? []) bubble.append(el("span", "gb-inline-code gb-attachment", attachment.filename));
       if (isUser) {
-        const receipts = { pending: "Sending…", delivered: "Delivered", consumed: "Consumed", unverified_fallback: "Unverified", delivery_uncertain: "Delivery uncertain — check before retrying", delivery_rejected: "Delivery blocked — agent identity is ambiguous", delivery_mixed: "Some deliveries blocked or uncertain — check before retrying" };
+        const receipts = { stored: "Saved", pending: "Pending", delivered: "Delivered", consumed: "Consumed", unverifiedFallback: "Unverified", deliveryUncertain: "Delivery uncertain — check before retrying", deliveryRejected: "Delivery blocked — agent identity is ambiguous", deliveryMixed: "Some deliveries blocked or uncertain — check before retrying" };
         const receipt = el("span", "gb-receipt", receipts[message.receipt]);
         bubble.append(receipt);
       }
@@ -703,15 +721,15 @@
       content.append(log.length ? el("pre", "gb-terminal", log.join("\n\n")) : el("div", "gb-muted gb-small", "Disconnected · no terminal output"));
       return;
     }
-    if (state.tab === "threads") {
+    if (state.tab === "channels") {
       const agentCount = (state.members ?? []).filter(member => member.id !== "human").length;
-      const threadTypeLabel = agentCount <= 1 ? "1-on-1 Thread" : "Group Thread · " + state.members.length + " members";
+      const channelTypeLabel = agentCount <= 1 ? "1-on-1 Channel" : "Group Channel · " + state.members.length + " members";
       const summaryGroup = el("div", "gb-settings-group");
-      summaryGroup.append(settingsRow("Type", threadTypeLabel));
+      summaryGroup.append(settingsRow("Type", channelTypeLabel));
       const members = el("div", "gb-settings-group");
       for (const member of state.members) {
         const status = (member.status || (member.id === "human" ? "online" : "unknown")).replaceAll("_", " ");
-        const labelNode = el("span", "gb-thread-member-row");
+        const labelNode = el("span", "gb-channel-member-row");
         labelNode.append(memberAvatar({
           id: member.id,
           name: member.name || member.id,
@@ -723,18 +741,18 @@
         row.append(labelNode, el("span", "gb-muted gb-small", roleLabel + " · " + hostLabel + " · " + status));
         members.append(row);
       }
-      content.append(el("div", "gb-settings-label", "Thread"), summaryGroup,
+      content.append(el("div", "gb-settings-label", "Channel"), summaryGroup,
         el("div", "gb-settings-label", "Members"),
-        state.members.length ? members : el("div", "gb-muted gb-small", "No thread members"));
-      if (state.canBindThreadSession) {
-        content.append(el("div", "gb-settings-label gb-thread-binding-label", "Add Session to Thread"));
-        const candidates = state.threadBindingCandidates ?? [];
+        state.members.length ? members : el("div", "gb-muted gb-small", "No channel members"));
+      if (state.canBindChannelSession) {
+        content.append(el("div", "gb-settings-label gb-channel-binding-label", state.conversation?.kind === "thread" ? "Bind Thread Session" : "Add Session"));
+        const candidates = state.channelBindingCandidates ?? [];
         if (!candidates.length) {
           content.append(el("div", "gb-muted gb-small", "No available Sessions"));
         } else {
-          const group = el("div", "gb-settings-group gb-thread-binding");
+          const group = el("div", "gb-settings-group gb-channel-binding");
           const select = el("select", "gb-select");
-          select.dataset.action = "threadBindingSession";
+          select.dataset.action = "channelBindingSession";
           select.setAttribute("aria-label", "Session to add");
           const placeholder = el("option", "", "Choose a Session…");
           placeholder.value = ""; select.append(placeholder);
@@ -742,15 +760,24 @@
             const option = el("option", "", candidate.agentType.toUpperCase() + " · " + candidate.title + " · @" + (candidate.machineId || "local") + " · " + candidate.sessionId);
             option.value = candidate.sessionId; select.append(option);
           }
-          select.value = threadBindingDraft.sessionId;
-          const name = el("input", "gb-select");
-          name.type = "text"; name.dataset.action = "threadBindingNickname";
-          name.placeholder = "Member name (e.g. coder@mini)"; name.setAttribute("aria-label", "Member name"); name.maxLength = 40;
-          name.value = threadBindingDraft.nickname;
-          const add = el("button", "gb-button", state.threadBindingInFlight ? "Adding…" : "Add to Thread");
-          add.type = "button"; add.dataset.action = "bindThreadSession";
+          select.value = channelBindingDraft.sessionId;
+          const child = state.conversation?.kind === 'thread';
+          const name = el(child ? 'select' : 'input', 'gb-select');
+          name.dataset.action = 'channelBindingNickname';
+          name.setAttribute('aria-label', child ? 'Channel member' : 'Member name');
+          if (child) {
+            const placeholder = el('option', '', 'Choose a Channel member…'); placeholder.value = ''; name.append(placeholder);
+            for (const member of (state.chatRecipients ?? []).filter(member => member.id !== 'human')) {
+              const option = el('option', '', member.name || member.id); option.value = member.id; name.append(option);
+            }
+          } else {
+            name.type = 'text'; name.placeholder = 'Member name (e.g. coder@mini)'; name.maxLength = 40;
+          }
+          name.value = channelBindingDraft.nickname;
+          const add = el("button", "gb-button", state.channelBindingInFlight ? "Binding…" : "Bind Session");
+          add.type = "button"; add.dataset.action = "bindChannelSession";
           group.append(select, name, add); content.append(group);
-          refreshThreadBindingButton();
+          refreshChannelBindingButton();
         }
       }
       if (state.selection) {
@@ -760,20 +787,29 @@
         objInput.type = "text";
         objInput.placeholder = "SuperAgent objective…";
         objInput.dataset.action = "superAgentObjective";
-        objInput.value = superAgentObjective;
+        objInput.value = superAgentObjectiveFor();
         const roundsSelect = el("select", "gb-select");
-        roundsSelect.dataset.action = "superAgentRounds";
-        for (const r of [1, 2, 3, 4, 5]) {
-          const opt = el("option", "", `${r} round${r > 1 ? "s" : ""}`);
+        roundsSelect.dataset.action = "superAgentLimit";
+        roundsSelect.setAttribute("aria-label", "Automatic delivery limit");
+        for (const r of [1, 2, 3, 4, 5, 6]) {
+          const opt = el("option", "", `${r} automatic ${r === 1 ? "delivery" : "deliveries"}`);
           opt.value = String(r);
-          opt.selected = r === superAgentMaxRounds;
+          opt.selected = r === superAgentBudgetFor();
           roundsSelect.append(opt);
         }
-        const dispatchBtn = el("button", "gb-button", state.threadSuperAgentInFlight ? "Dispatching…" : "Dispatch");
+        const dispatchBtn = el("button", "gb-button", state.channelSuperAgentInFlight ? "Dispatching…" : "Dispatch");
         dispatchBtn.type = "button";
         dispatchBtn.dataset.action = "dispatchSuperAgent";
-        dispatchBtn.disabled = !!state.threadSuperAgentInFlight || !superAgentObjective.trim();
-        saGroup.append(objInput, roundsSelect, dispatchBtn);
+        dispatchBtn.disabled = !!state.channelSuperAgentInFlight || !superAgentObjectiveFor().trim() || !state.chatSuperAgent?.memberId;
+        const coordinator = el('select', 'gb-select');
+        coordinator.dataset.action = 'setChatCoordinator'; coordinator.setAttribute('aria-label', 'Coordinator');
+        const none = el('option', '', state.chatSuperAgent ? 'None' : 'Unavailable'); none.value = ''; coordinator.append(none);
+        for (const member of state.members.filter(member => member.id !== 'human' && member.sessionId)) {
+          const option = el('option', '', member.name || member.id); option.value = member.id; coordinator.append(option);
+        }
+        coordinator.value = state.chatSuperAgent?.memberId || '';
+        coordinator.disabled = !state.chatSuperAgent || state.chatThread?.status === 'archived';
+        saGroup.append(coordinator, objInput, roundsSelect, dispatchBtn);
         content.append(saGroup);
 
         content.append(el("div", "gb-settings-label", "Kanban"));
@@ -794,10 +830,10 @@
         const joinGroup = el("div", "gb-settings-group");
         const copyBtn = el("button", "gb-button", "Copy Join Prompt");
         copyBtn.type = "button";
-        copyBtn.dataset.action = "copyThreadJoinPrompt";
+        copyBtn.dataset.action = "copyChannelJoinPrompt";
         joinGroup.append(copyBtn);
-        if (state.threadJoinPrompt) {
-          const preview = el("code", "gb-join-prompt", state.threadJoinPrompt);
+        if (state.channelJoinPrompt) {
+          const preview = el("code", "gb-join-prompt", state.channelJoinPrompt);
           joinGroup.append(preview);
         }
         content.append(joinGroup);
@@ -1068,6 +1104,42 @@
     renderSessionQueue();
   }
 
+  function renderChatRecipients() {
+    const container = $('#chat-targets');
+    if (!container) return;
+    container.replaceChildren();
+    const targets = state?.tab === 'channels' ? chatTargetDrafts.get(state.selection) ?? [] : [];
+    for (const id of targets) {
+      const member = (state.chatRecipients ?? state.members ?? []).find(member => member.id === id);
+      const remove = el('button', 'gb-chat-recipient', (member?.name || id) + ' ×');
+      remove.type = 'button'; remove.dataset.action = 'removeChatRecipient'; remove.dataset.memberId = id;
+      remove.setAttribute('aria-label', 'Remove recipient ' + (member?.name || id));
+      container.append(remove);
+    }
+    container.hidden = !targets.length;
+  }
+  function renderChatControls() {
+    const container = $('#chat-controls');
+    if (!container) return;
+    container.replaceChildren();
+    container.hidden = state?.tab !== 'channels' || !state.conversation;
+    if (container.hidden) return;
+    const create = el('button', 'gb-button', 'New Thread');
+    create.type = 'button'; create.dataset.action = 'openNewThreadModal'; container.append(create);
+    if (state.conversation.kind !== 'thread') return;
+    const assignee = el('select', 'gb-select');
+    assignee.dataset.action = 'assignThread'; assignee.setAttribute('aria-label', 'Thread assignee');
+    const empty = el('option', '', 'Unassigned'); empty.value = ''; assignee.append(empty);
+    for (const member of (state.members ?? []).filter(member => member.id !== 'human' && member.sessionId)) {
+      const option = el('option', '', member.name || member.id); option.value = member.id; assignee.append(option);
+    }
+    assignee.value = state.chatThread?.defaultAssigneeMemberId || '';
+    assignee.disabled = state.chatThread?.status === 'archived'; container.append(assignee);
+    const archived = state.chatThread?.status === 'archived';
+    const toggle = el('button', 'gb-button', archived ? 'Reopen' : 'Archive');
+    toggle.type = 'button'; toggle.dataset.action = archived ? 'reopenThread' : 'archiveThread'; container.append(toggle);
+  }
+
   function resizeComposer() {
     const send = composer.querySelector("button[type=submit]");
     const sessionPane = state?.tab === "sessions";
@@ -1118,12 +1190,12 @@
       button.dataset.action = "steering";
       menu.append(button);
     } else {
-      for (const member of state.members) {
+      for (const member of (state.chatRecipients ?? state.members).filter(member => member.id !== 'human')) {
         const button = el("button", "gb-menuitem", "@" + member.name);
-        button.dataset.mention = member.name;
+        button.dataset.mention = member.id;
         menu.append(button);
       }
-      if (!state.members.length) menu.append(el("div", "gb-menuitem gb-muted", "No thread members"));
+      if (!state.members.length) menu.append(el("div", "gb-menuitem gb-muted", "No channel members"));
     }
   }
 
@@ -1309,69 +1381,72 @@
     modalEl.hidden = false;
   }
 
-  function renderNewThreadModal() {
-    const modalEl = $("#new-thread-modal");
-    const body = $("#new-thread-body");
+  function renderNewChannelModal() {
+    const modalEl = $("#new-channel-modal");
+    const body = $("#new-channel-body");
     if (!modalEl || !body) return;
-    const modal = state?.newThreadModal;
+    const modal = state?.newChannelModal;
     if (!modal || !modal.open) {
       modalEl.hidden = true;
       detachChildren(body);
       body.replaceChildren();
-      newThreadTitleInput = null;
+      newChannelTitleInput = null;
       return;
     }
     detachChildren(body);
     body.replaceChildren();
 
     const selectedIds = Array.isArray(modal.selectedSessionIds) ? modal.selectedSessionIds : [];
-    const kindLabel = selectedIds.length <= 1
-      ? "1-on-1 Chat"
-      : "Group Chat · " + (selectedIds.length + 1) + " members";
-    body.append(el("span", "new-thread-kind-badge", kindLabel));
-
+    $('#new-channel-title').textContent = modal.kind === 'thread' ? 'New Thread' : 'New Channel';
     const titleField = el("label", "new-session-field");
-    titleField.append(el("span", "", "Thread title (optional)"));
-    newThreadTitleInput = el("input", "gb-select");
-    newThreadTitleInput.type = "text";
-    newThreadTitleInput.placeholder = selectedIds.length <= 1 ? "e.g. dm-codex-mini" : "e.g. release-squad";
-    newThreadTitleInput.value = modal.title || "";
-    titleField.append(newThreadTitleInput);
+    titleField.append(el("span", "", "Title"));
+    newChannelTitleInput = el("input", "gb-select");
+    newChannelTitleInput.type = "text";
+    newChannelTitleInput.placeholder = modal.kind === 'thread' ? 'What is this Thread about?' : 'Channel name';
+    newChannelTitleInput.value = modal.title || "";
+    titleField.append(newChannelTitleInput);
     body.append(titleField);
 
-    body.append(el("div", "new-session-field", "Participants (you + 1 or more agent sessions)"));
-    const list = el("div", "new-thread-participant-list");
+    if (modal.kind === 'thread') {
+      if (modal.error) body.append(el('div', 'gb-attachment-error', modal.error));
+      const createBtn = $('#new-channel-modal [data-action=createNewChannel]');
+      if (createBtn) createBtn.disabled = Boolean(modal.submitting);
+      modalEl.hidden = false;
+      return;
+    }
+    body.append(el("div", "new-session-field", "Sessions"));
+    const list = el("div", "new-channel-participant-list");
 
-    const humanRow = el("div", "gb-button new-thread-participant is-locked");
+    const humanRow = el("div", "gb-button new-channel-participant is-locked");
     humanRow.append(
       memberAvatar({ id: "human", name: "Human", identity: state.identity }, 20),
       el("span", "", "Human (You)"),
-      el("span", "new-thread-participant-meta", "Default member")
+      el("span", "new-channel-participant-meta", "Default member")
     );
     list.append(humanRow);
 
-    const sessions = modal.availableSessions ?? state.availableThreadSessions ?? [];
+    const sessions = modal.availableSessions ?? state.availableChannelSessions ?? [];
     for (const session of sessions) {
       const selected = selectedIds.includes(session.sessionId);
-      const item = el("button", "gb-button new-thread-participant");
+      const item = el("button", "gb-button new-channel-participant");
       item.type = "button";
-      item.dataset.action = "toggleNewThreadSession";
+      item.dataset.action = "toggleNewChannelSession";
       item.dataset.sessionId = session.sessionId;
       item.setAttribute("aria-pressed", String(selected));
       item.append(
         memberAvatar({ id: session.sessionId, name: session.title || session.sessionId, identity: session.identity ?? identity(session.sessionId) }, 20),
         el("span", "", session.title || session.sessionId),
-        el("span", "new-thread-participant-meta", (session.agentType || "agent").toUpperCase() + " @" + (session.machineId || "local"))
+        el("span", "new-channel-participant-meta", (session.agentType || "agent").toUpperCase() + " @" + (session.machineId || "local"))
       );
       list.append(item);
     }
     if (!sessions.length) {
-      list.append(el("div", "gb-muted gb-small", "No sessions running yet — you can still create a thread and bind a session later."));
+      list.append(el("div", "gb-muted gb-small", "No Sessions available"));
     }
     body.append(list);
 
     if (modal.error) body.append(el("div", "gb-attachment-error", modal.error));
-    const createBtn = $("#new-thread-modal [data-action=createNewThread]");
+    const createBtn = $("#new-channel-modal [data-action=createNewChannel]");
     if (createBtn) createBtn.disabled = Boolean(modal.submitting);
     modalEl.hidden = false;
   }
@@ -1385,16 +1460,16 @@
       if (previous) drafts.set(previous.tab + ":" + previous.selection, input.value);
       input.value = drafts.get(next.tab + ":" + next.selection) ?? "";
       isSteering = false;
-      threadBindingDraft = { sessionId: "", nickname: "" };
+      channelBindingDraft = { sessionId: "", nickname: "" };
       pendingPermission = null;
       $("#permission-confirm").hidden = true;
       closeEditor();
     }
     state = next;
     for (const [id, result] of Object.entries(state.submissionResults ?? {})) {
-      const threadPending = pendingThreadIdempotency.get(id);
-      if (threadPending && threadPending.key === result.requestID && result.accepted) {
-        pendingThreadIdempotency.delete(id);
+      const channelPending = pendingChannelIdempotency.get(id);
+      if (channelPending && channelPending.key === result.requestID && result.accepted) {
+        pendingChannelIdempotency.delete(id);
       }
       const pending = pendingSubmissions.get(id);
       if (!pending || pending.requestID !== result.requestID) continue;
@@ -1412,23 +1487,34 @@
           const current = attachmentDrafts.get(id) ?? [];
           attachmentDrafts.set(id, current.filter(file => !pending.files.includes(file)));
         }
-        const key = "sessions:" + id;
+        const key = (pending.tab ?? "sessions") + ":" + id;
         if ((draftRevisions.get(key) ?? 0) === pending.revision) {
-          if (state.tab === "sessions" && state.selection === id) {
+          if (state.tab === (pending.tab ?? "sessions") && state.selection === id) {
             if (input.value === pending.text) input.value = "";
           } else if (drafts.get(key) === pending.text) {
             drafts.set(key, "");
           }
+          if (pending.tab === 'channels') chatTargetDrafts.delete(id);
         }
       }
     }
+    for (const [id, result] of Object.entries(state.superAgentSubmissionResults ?? {})) {
+      const pending = pendingSuperAgentRequests.get(id);
+      if (!pending || pending.key !== result.requestID) continue;
+      if (result.accepted) {
+        if (superAgentObjectiveFor(id).trim() === pending.objective && superAgentBudgetFor(id) === pending.limit) superAgentObjectives.delete(id);
+        pendingSuperAgentRequests.delete(id);
+      } else pendingSuperAgentRequests.set(id, { ...pending, inFlight: false });
+    }
     renderAttachments();
+    renderChatRecipients();
+    renderChatControls();
     root.dataset.theme = state.theme;
-    if (reset || changed("rows") || changed("theme") || changed("sessionArchiveFilter") || changed("threadKindFilter") || changed("capabilities")) renderSidebar();
+    if (reset || changed("rows") || changed("theme") || changed("sessionArchiveFilter") || changed("collapsedChannels") || changed("capabilities")) renderSidebar();
     if (reset || changed("lifecycleConfirmModal")) renderLifecycleConfirmModal();
     if (reset || changed("archivedToast")) renderArchivedToast();
     if (reset || changed("newSessionModal")) renderNewSessionModal();
-    if (reset || changed("newThreadModal") || changed("availableThreadSessions") || changed("identity")) renderNewThreadModal();
+    if (reset || changed("newChannelModal") || changed("availableChannelSessions") || changed("identity")) renderNewChannelModal();
     if (reset || changed("sessionConfiguration") || changed("configurationInFlight")) renderSessionConfiguration();
     if (reset || changed("inventoryIssues")) {
       const issues = $("#session-inventory-issues");
@@ -1443,17 +1529,17 @@
     $(".gb-chat-pill").disabled = !state.selection;
     // The details panel belongs to a selection. Leaving it open with nothing
     // selected would report empty profile/member/configuration states that do
-    // not exist (e.g. "No thread members" with no thread).
+    // not exist (e.g. "No channel members" with no channel).
     if (!state.selection && !app.classList.contains("gb-no-details")) openDetails(false);
-    $("#thread-stream").hidden = state.tab !== "threads" || !state.selection;
+    $("#chat-stream").hidden = state.tab !== "channels" || !state.selection;
     $("#session-stream").hidden = state.tab !== "sessions";
     $("#project-stream").hidden = state.tab !== "machines" || !state.selection;
     $("#dsh-composer-dock").hidden = state.tab !== "sessions"
       || !(state.goal || state.todos?.length);
-    $("#empty-stream").hidden = state.tab === "sessions" || ((state.tab === "threads" || state.tab === "machines") && !!state.selection);
+    $("#empty-stream").hidden = state.tab === "sessions" || ((state.tab === "channels" || state.tab === "machines") && !!state.selection);
     $("#empty-stream .gb-timestamp").textContent = state.tab === "machines" && state.detail
       ? state.detail.workspace : "Choose a conversation";
-    input.disabled = !state.selection || state.tab === "machines" || state.canSend === false;
+    input.disabled = !state.selection || state.tab === "machines" || state.canSend === false || (state.tab === "channels" && state.chatThread?.status === "archived");
     composer.querySelector("[data-action=composer-menu]").disabled = input.disabled;
     const sessionPane = state.tab === "sessions";
     const chat = $(".gb-chat");
@@ -1469,7 +1555,7 @@
     if (jump && !sessionPane) jump.hidden = true;
     if (!sessionPane) window.pharosAPI?.setQueue?.([]);
     if (input.disabled) {
-      input.placeholder = state.selection && state.tab !== "machines" ? "Loading conversation…" : "No conversation selected";
+      input.placeholder = state.tab === "channels" && state.chatThread?.status === "archived" ? "" : state.selection && state.tab !== "machines" ? "Loading conversation…" : "No conversation selected";
     } else if (isSteering) {
       input.placeholder = "Steer " + state.title + "…";
     } else if (sessionPane) {
@@ -1482,7 +1568,9 @@
     const error = $("#conversation-error");
     error.hidden = state.tab === "sessions" || !state.error;
     error.querySelector("span").textContent = state.error ?? "";
-    if (state.tab === "threads" && (reset || changed("messages") || changed("threadKanbanCards") || changed("theme"))) renderThread(reset);
+    if (reset || changed("serverQuestions") || changed("serverQuestionFailures")) window.pharosAPI?.setServerQuestions?.(state.serverQuestions ?? [], state.serverQuestionFailures ?? {});
+    if (reset || changed("theme")) $("#server-question-slot")?.classList.toggle("theme-light", state.theme !== "dark");
+    if (state.tab === "channels" && (reset || changed("messages") || changed("channelKanbanCards") || changed("theme"))) renderChannel(reset);
     if (state.tab === "machines" && (reset || changed("projectSessions") || changed("projectInventoryLoaded") || changed("machineUsage") || changed("machineUsageRefreshing") || changed("machineInventoryStale") || changed("machineStaleProviders") || changed("machineSessionFilter") || changed("machineResumeHint") || changed("selection"))) renderProject();
     if (state.tab === "sessions") {
       const renderer = window.pharosAPI;
@@ -1516,7 +1604,7 @@
       if (becameIdle || approvalCleared) queueMicrotask(() => flushQueue(state.selection));
     }
     applyIdentity();
-    if (!app.classList.contains("gb-no-details") && (reset || changed("detail") || changed("turns") || changed("tools") || changed("messages") || changed("members") || changed("attachments") || changed("capabilities") || changed("sessionGitStatus") || changed("sessionGitResult") || changed("canBindThreadSession") || changed("threadBindingInFlight") || changed("threadBindingCandidates") || changed("threadKanbanCards") || changed("threadSuperAgentInFlight") || changed("threadJoinPrompt"))) renderDetails();
+    if (!app.classList.contains("gb-no-details") && (reset || changed("detail") || changed("turns") || changed("tools") || changed("messages") || changed("members") || changed("attachments") || changed("capabilities") || changed("sessionGitStatus") || changed("sessionGitResult") || changed("canBindChannelSession") || changed("channelBindingInFlight") || changed("channelBindingCandidates") || changed("channelKanbanCards") || changed("chatSuperAgent") || changed("channelSuperAgentInFlight") || changed("channelJoinPrompt"))) renderDetails();
     if (!$(".gb-avatar-editor").hidden && (changed("identity") || changed("theme"))) {
       renderEditor();
       if (changed("identity")) avatarMounts.get($(".gb-profile .gb-avatar"))?.mount.spin();
@@ -1535,15 +1623,21 @@
     }
     const { action, tab, select, detail, mention, shape, color } = button.dataset;
     if (tab) command("selectTab", { tab });
-    if (select) command("selectRow", { id: select, tab: state.tab });
+    if (select) command("selectRow", { id: select, tab: state.tab, ...(button.dataset.conversation ? { conversation: JSON.parse(button.dataset.conversation) } : {}) });
     if (detail) {
       detailTab = detail;
       closeEditor();
       renderDetails();
     }
     if (mention) {
-      const insertion = "@" + mention + " ";
-      input.setRangeText(insertion, input.selectionStart, input.selectionEnd, "end");
+      if (state.tab !== 'channels' || !state.conversation) return;
+      const known = (state.chatRecipients ?? state.members ?? []).find(member => member.id === mention && member.id !== 'human');
+      if (!known) return;
+      const targets = chatTargetDrafts.get(state.selection) ?? [];
+      chatTargetDrafts.set(state.selection, [...new Set([...targets, known.id])]);
+      const draftKey = state.tab + ':' + state.selection;
+      draftRevisions.set(draftKey, (draftRevisions.get(draftKey) ?? 0) + 1);
+      renderChatRecipients();
       input.focus();
       resizeComposer();
       setMenu(false);
@@ -1567,25 +1661,39 @@
       case "setSessionArchiveFilter":
         command("setSessionArchiveFilter", { filter: button.dataset.filter });
         break;
-      case "setThreadKindFilter":
-        command("setThreadKindFilter", { filter: button.dataset.filter });
+      case 'toggleChannel':
+        command('toggleChannel', { conversation: { kind: 'channel', channelId: button.dataset.channelId } });
         break;
-      case "openNewThreadModal":
-        command("openNewThreadModal");
+      case 'openNewThreadModal':
+        command('openNewThreadModal', { id: state.selection });
         break;
-      case "closeNewThreadModal":
-        command("closeNewThreadModal");
+      case 'archiveThread':
+      case 'reopenThread':
+        command(action, { id: state.selection });
         break;
-      case "toggleNewThreadSession":
-        command("toggleNewThreadSession", {
+      case 'removeChatRecipient': {
+        const targets = chatTargetDrafts.get(state.selection) ?? [];
+        chatTargetDrafts.set(state.selection, targets.filter(id => id !== button.dataset.memberId));
+        const key = state.tab + ':' + state.selection;
+        draftRevisions.set(key, (draftRevisions.get(key) ?? 0) + 1);
+        renderChatRecipients(); break;
+      }
+      case "openNewChannelModal":
+        command("openNewChannelModal");
+        break;
+      case "closeNewChannelModal":
+        command("closeNewChannelModal");
+        break;
+      case "toggleNewChannelSession":
+        command("toggleNewChannelSession", {
           sessionId: button.dataset.sessionId,
-          title: newThreadTitleInput?.value ?? ""
+          title: newChannelTitleInput?.value ?? ""
         });
         break;
-      case "createNewThread":
-        command("createNewThread", {
-          title: newThreadTitleInput?.value?.trim() || state.newThreadModal?.title || "",
-          sessionIds: state.newThreadModal?.selectedSessionIds ?? []
+      case "createNewChannel":
+        command("createNewChannel", {
+          title: newChannelTitleInput?.value?.trim() || state.newChannelModal?.title || "",
+          sessionIds: state.newChannelModal?.selectedSessionIds ?? []
         });
         break;
       case "sessionRowMenu": {
@@ -1676,8 +1784,8 @@
         const files = attachmentDrafts.get(state.selection) ?? [];
         files.splice(Number(button.dataset.index), 1); renderAttachments(); resizeComposer(); break;
       }
-      case "bindThreadSession":
-        command("bindThreadSession", { id: state.selection, tab: state.tab, sessionId: threadBindingDraft.sessionId, nickname: threadBindingDraft.nickname });
+      case "bindChannelSession":
+        command("bindChannelSession", { id: state.selection, tab: state.tab, sessionId: channelBindingDraft.sessionId, nickname: channelBindingDraft.nickname });
         break;
       case "steering":
         isSteering = !isSteering;
@@ -1696,12 +1804,17 @@
       case "createSessionPr":
       case "deleteSessionWorktree": command(action, { id: state.selection }); break;
       case "refreshMachineUsage": command("refreshMachineUsage", { id: state.selection }); break;
-      case "dispatchSuperAgent":
-        if (superAgentObjective.trim()) {
-          command("dispatchSuperAgent", { id: state.selection, objective: superAgentObjective.trim(), maxRounds: superAgentMaxRounds });
-          superAgentObjective = "";
-        }
+      case 'dispatchSuperAgent': {
+        const objective = superAgentObjectiveFor().trim();
+        if (!objective || !state.chatSuperAgent?.memberId || state.channelSuperAgentInFlight) break;
+        const limit = superAgentBudgetFor();
+        const previous = pendingSuperAgentRequests.get(state.selection);
+        if (previous?.inFlight) break;
+        const idempotencyKey = previous?.objective === objective && previous.limit === limit ? previous.key : crypto.randomUUID();
+        pendingSuperAgentRequests.set(state.selection, { key: idempotencyKey, objective, limit, inFlight: true });
+        command('dispatchSuperAgent', { id: state.selection, objective, maxAutomaticDeliveries: limit, idempotencyKey });
         break;
+      }
       case "createKanbanCard":
         if (kanbanCardTitle.trim()) {
           command("createKanbanCard", { id: state.selection, title: kanbanCardTitle.trim() });
@@ -1711,8 +1824,8 @@
       case "deleteKanbanCard":
         command("deleteKanbanCard", { id: state.selection, cardId: button.dataset.cardId });
         break;
-      case "copyThreadJoinPrompt":
-        command("copyThreadJoinPrompt", { id: state.selection });
+      case "copyChannelJoinPrompt":
+        command("copyChannelJoinPrompt", { id: state.selection });
         break;
       case "settings": command(action); break;
     }
@@ -1721,7 +1834,7 @@
   root.addEventListener("change", event => {
     if (event.target.dataset.action === "newSessionHost") { command("selectNewSessionHost", { hostId: event.target.value }); return; }
     if (event.target.dataset.action === "newSessionAgent") { command("selectNewSessionAgent", { provider: event.target.value }); return; }
-    if (event.target.dataset.action === "threadBindingSession") { threadBindingDraft.sessionId = event.target.value; refreshThreadBindingButton(); return; }
+    if (event.target.dataset.action === "channelBindingSession") { channelBindingDraft.sessionId = event.target.value; refreshChannelBindingButton(); return; }
     if (event.target.dataset.action === "sessionConfig") {
       const control = event.target;
       const pending = { id: state.selection, configId: control.dataset.configId, value: control.value };
@@ -1738,7 +1851,10 @@
     }
     const control = event.target;
     const action = control.dataset.action;
-    if (action === "superAgentRounds") { superAgentMaxRounds = Number(control.value) || 2; return; }
+    if (action === 'assignThread') { command('assignThread', { id: state.selection, memberId: control.value || null }); return; }
+    if (action === 'channelBindingNickname') { channelBindingDraft.nickname = control.value; refreshChannelBindingButton(); return; }
+    if (action === 'superAgentLimit') { superAgentBudgets.set(state.selection, Number(control.value) || 6); return; }
+    if (action === 'setChatCoordinator') { command('setChannelSuperAgent', { id: state.selection, mode: control.value ? 'builtin' : 'none', ...(control.value ? { memberId: control.value } : {}) }); return; }
     if (action === "kanbanCardStatus") {
       command("updateKanbanCard", { id: state.selection, cardId: control.dataset.cardId, status: control.value });
       return;
@@ -1748,16 +1864,16 @@
     });
   });
   root.addEventListener("input", event => {
-    if (event.target.dataset.action === "threadBindingNickname") { threadBindingDraft.nickname = event.target.value; refreshThreadBindingButton(); }
+    if (event.target.dataset.action === "channelBindingNickname") { channelBindingDraft.nickname = event.target.value; refreshChannelBindingButton(); }
     if (event.target.dataset.action === "gitCommitMessage") {
       gitCommitMessage = event.target.value;
       const commitBtn = $("[data-action=commitSessionGit]");
       if (commitBtn) commitBtn.disabled = !state?.sessionGitStatus?.dirty || !gitCommitMessage.trim();
     }
     if (event.target.dataset.action === "superAgentObjective") {
-      superAgentObjective = event.target.value;
+      superAgentObjectives.set(state.selection, event.target.value);
       const dispatchBtn = $("[data-action=dispatchSuperAgent]");
-      if (dispatchBtn) dispatchBtn.disabled = !!state?.threadSuperAgentInFlight || !superAgentObjective.trim();
+      if (dispatchBtn) dispatchBtn.disabled = !!state?.channelSuperAgentInFlight || !superAgentObjectiveFor().trim() || !state.chatSuperAgent?.memberId;
     }
     if (event.target.dataset.action === "kanbanCardTitle") {
       kanbanCardTitle = event.target.value;
@@ -1794,12 +1910,12 @@
       composer.requestSubmit();
     }
   });
-  const pendingThreadIdempotency = new Map();
-  function threadIdempotencyKeyFor(threadId, text) {
-    const existing = pendingThreadIdempotency.get(threadId);
-    if (existing && existing.text === text) return existing.key;
+  const pendingChannelIdempotency = new Map();
+  function channelIdempotencyKeyFor(channelId, text, targetMemberIds) {
+    const existing = pendingChannelIdempotency.get(channelId);
+    if (existing && existing.text === text && JSON.stringify(existing.targetMemberIds) === JSON.stringify(targetMemberIds)) return existing.key;
     const key = crypto.randomUUID();
-    pendingThreadIdempotency.set(threadId, { text, key });
+    pendingChannelIdempotency.set(channelId, { text, key, targetMemberIds: [...targetMemberIds] });
     return key;
   }
   composer.addEventListener("submit", async event => {
@@ -1810,17 +1926,19 @@
     const files = tab === "sessions" ? [...(attachmentDrafts.get(id) ?? [])] : [];
     if ((!text && !files.length) || input.disabled || !id) return;
     if (files.length && (steering || text.startsWith("/"))) { showAttachmentError("Attachments cannot be used with commands or steering."); return; }
-    const preserve = tab === "sessions";
-    const queueInstead = preserve && state.activity === "working" && !steering;
+    const conversation = tab === 'channels' && state.conversation ? JSON.parse(JSON.stringify(state.conversation)) : null;
+    if (tab === 'channels' && !conversation) return;
+    const targetMemberIds = tab === 'channels' ? [...(chatTargetDrafts.get(id) ?? [])] : [];
+    const preserve = tab === 'sessions' || tab === 'channels';
+    const queueInstead = tab === "sessions" && state.activity === "working" && !steering;
     if (queueInstead && files.length) { showAttachmentError("Queued messages with attachments are not supported yet."); return; }
     if (queueInstead && !Array.isArray(state.sessionQueue)) { showAttachmentError("The session queue is unavailable."); return; }
     if (queueInstead && pendingSubmissions.has(id)) return;
     if (queueInstead && text.startsWith("/")) { showAttachmentError("Commands cannot be queued."); return; }
-    if (!queueInstead && tab === "sessions" && pendingSubmissions.has(id)) return;
-    const requestID = preserve && !queueInstead
-      ? crypto.randomUUID()
-      : (tab === "threads" ? threadIdempotencyKeyFor(id, text) : undefined);
-    if (preserve && !queueInstead) pendingSubmissions.set(id, { requestID, text: input.value, files, revision: draftRevisions.get("sessions:" + id) ?? 0 });
+    if (!queueInstead && pendingSubmissions.has(id)) return;
+    const requestID = tab === 'channels' ? channelIdempotencyKeyFor(id, text, targetMemberIds)
+      : preserve && !queueInstead ? crypto.randomUUID() : undefined;
+    if (preserve && !queueInstead) pendingSubmissions.set(id, { requestID, tab, conversation, text: input.value, files, revision: draftRevisions.get(tab + ":" + id) ?? 0 });
     let encodedFiles = [];
     try {
       if (files.length) encodedFiles = await Promise.all(files.map(file => new Promise((resolve, reject) => {
@@ -1846,7 +1964,7 @@
       command("enqueueSessionPrompt", { id, text, requestID: queueRequestID });
       return;
     }
-    command("send", { id, tab, text, steer: steering, requestID, files: encodedFiles });
+    command("send", { id, tab, text, steer: steering, requestID, files: encodedFiles, ...(conversation ? { conversation, targetMemberIds } : {}) });
     if (!preserve) input.value = "";
     resizeComposer();
   });
@@ -1861,7 +1979,7 @@
     if (event.key !== "Escape") return;
     if (state?.lifecycleConfirmModal) { command("dismissLifecycleModal"); event.preventDefault(); return; }
     if (state?.newSessionModal?.open) { command("closeNewSessionModal"); event.preventDefault(); return; }
-    if (state?.newThreadModal?.open) { command("closeNewThreadModal"); event.preventDefault(); return; }
+    if (state?.newChannelModal?.open) { command("closeNewChannelModal"); event.preventDefault(); return; }
     if (openSessionMenuId) { hideSessionRowMenu(); event.preventDefault(); return; }
     if (pendingPermission) { pendingPermission = null; $("#permission-confirm").hidden = true; input.focus(); event.preventDefault(); return; }
     if (overflowAnchor) {

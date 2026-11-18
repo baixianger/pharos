@@ -1301,3 +1301,8 @@
     corner-shape: round;
   }
 }
+
+/* Server requests are location-scoped and stay visible across workspace tabs. */
+.dsh-server-questions:not([hidden]) { flex: 0 1 auto; max-height: 50vh; padding: 12px 20px; display: grid; gap: 12px; }
+.dsh-server-question { min-width: 0; }
+.dsh-server-question-scope { color: var(--dsh-secondary); font-size: 12px; overflow-wrap: anywhere; }

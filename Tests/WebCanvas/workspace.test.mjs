@@ -108,11 +108,148 @@ const noopRenderers = {
   setTheme() {}, setQueue() {}
 };
 
+test('canonical native chat messages render without a Session attachment field', () => {
+  const h = boot();
+  const conversation = { kind: 'thread', channelId: 'parent', threadId: 'child' };
+  h.update(state({ tab: 'channels', conversation, selection: '["thread","parent","child"]',
+    messages: [{ id: 'native-chat', conversation, senderId: 'human', senderName: 'Human', text: 'Native canonical message', timestamp: '2026-11-17T20:00:00Z', receipt: 'stored', targetMemberIds: [] }] }));
+  const bubble = h.root.querySelector('#chat-stream').children.find(node => node.className === 'gb-message user');
+  assert.ok(bubble);
+  assert.ok(bubble.children.some(node => node.className === 'gb-receipt' && node.textContent === 'Saved'));
+});
+
+test('chat drafts and send completion stay with the captured child after selecting another conversation', async () => {
+  const h = boot();
+  const a = { kind: 'thread', channelId: 'parent', threadId: 'a' };
+  const b = { kind: 'thread', channelId: 'parent', threadId: 'b' };
+  const aKey = '["thread","parent","a"]', bKey = '["thread","parent","b"]';
+  const chat = (conversation, selection, extra = {}) => state({ tab: 'channels', conversation, selection, messages: [], chatThread: { status: 'open', defaultAssigneeMemberId: null }, ...extra });
+  const composer = h.root.querySelector('.gb-composer');
+  const input = composer.querySelector('textarea');
+  h.update(chat(a, aKey));
+  input.value = 'First A draft';
+  input.dispatchEvent({ type: 'input' });
+  composer.dispatchEvent({ type: 'submit', preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  const sent = h.commands.find(command => command.action === 'send');
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.payload.conversation)), a);
+  assert.equal(input.value, 'First A draft', 'keep the draft until the backend accepts it');
+  input.value = 'Newer A draft';
+  input.dispatchEvent({ type: 'input' });
+  h.update(chat(b, bKey));
+  input.value = 'B draft';
+  input.dispatchEvent({ type: 'input' });
+  const submissionResults = { [aKey]: { requestID: sent.payload.requestID, accepted: true, conversation: a, messageId: 'saved-a', receipt: 'stored' } };
+  h.update(chat(b, bKey, { submissionResults }));
+  assert.equal(input.value, 'B draft');
+  h.update(chat(a, aKey, { submissionResults }));
+  assert.equal(input.value, 'Newer A draft', 'late acceptance cannot clear a newer edit');
+  h.update(chat(b, bKey));
+  assert.equal(input.value, 'B draft');
+});
+
+test('explicit recipient selection is a per-conversation draft and accepted text clears only its original draft', async () => {
+  const h = boot();
+  const a = { kind: 'thread', channelId: 'parent', threadId: 'a' };
+  const b = { kind: 'thread', channelId: 'parent', threadId: 'b' };
+  const aKey = '["thread","parent","a"]', bKey = '["thread","parent","b"]';
+  const chat = (conversation, selection, extra = {}) => state({ tab: 'channels', conversation, selection, messages: [], chatRecipients: [{ id: 'agent-b', name: 'Reviewer' }], ...extra });
+  const composer = h.root.querySelector('.gb-composer');
+  const input = composer.querySelector('textarea');
+  h.update(chat(a, aKey));
+  const recipient = { dataset: { mention: 'agent-b' } };
+  h.root.dispatchEvent({ type: 'click', target: { closest: () => recipient } });
+  input.value = 'Explicitly selected recipient';
+  input.dispatchEvent({ type: 'input' });
+  composer.dispatchEvent({ type: 'submit', preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  const sent = h.commands.find(command => command.action === 'send');
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.payload.targetMemberIds)), ['agent-b']);
+  assert.equal(sent.payload.text, 'Explicitly selected recipient');
+  h.update(chat(b, bKey));
+  assert.equal(h.root.querySelector('#chat-targets').hidden, true);
+  input.value = 'B draft'; input.dispatchEvent({ type: 'input' });
+  h.update(chat(b, bKey, { submissionResults: { [aKey]: { requestID: sent.payload.requestID, accepted: true, conversation: a, messageId: 'saved-a' } } }));
+  assert.equal(input.value, 'B draft');
+  h.update(chat(a, aKey));
+  assert.equal(input.value, '');
+  assert.equal(h.root.querySelector('#chat-targets').hidden, true);
+});
+
+test('a child Thread exposes one assignee control and archived state prevents composing', () => {
+  const h = boot();
+  const conversation = { kind: 'thread', channelId: 'parent', threadId: 'child' };
+  const current = state({ tab: 'channels', selection: '["thread","parent","child"]', conversation, chatThread: { status: 'open', defaultAssigneeMemberId: null }, members: [{ id: 'agent', name: 'Builder', sessionId: 'bound-session' }] });
+  h.update(current);
+  const controls = h.root.querySelector('#chat-controls');
+  const select = controls.children.find(child => child.dataset.action === 'assignThread');
+  assert.equal(select.value, '');
+  assert.equal(select.children[0].textContent, 'Unassigned');
+  assert.equal(select.children[1].value, 'agent');
+  h.update({ ...current, chatThread: { status: 'archived', defaultAssigneeMemberId: 'agent' } });
+  const input = h.root.querySelector('.gb-composer').querySelector('textarea');
+  assert.equal(input.disabled, true);
+  assert.equal(controls.children.find(child => child.dataset.action === 'reopenThread').textContent, 'Reopen');
+  assert.doesNotMatch(input.placeholder, /Loading/);
+});
+
+test('an unconfirmed chat send retains its draft and retry identity until the explicit recipients change', async () => {
+  const h = boot();
+  const conversation = { kind: 'thread', channelId: 'parent', threadId: 'child' };
+  const id = '["thread","parent","child"]';
+  const current = state({ tab: 'channels', selection: id, conversation, chatRecipients: [{ id: 'agent', name: 'Builder' }] });
+  const composer = h.root.querySelector('.gb-composer');
+  const input = composer.querySelector('textarea');
+  h.update(current);
+  input.value = 'Inspect before retrying'; input.dispatchEvent({ type: 'input' });
+  const submit = async () => { composer.dispatchEvent({ type: 'submit', preventDefault() {} }); await new Promise(resolve => setImmediate(resolve)); return h.commands.filter(command => command.action === 'send').at(-1); };
+  const first = await submit();
+  h.update({ ...current, submissionResults: { [id]: { requestID: first.payload.requestID, accepted: false, conversation } } });
+  assert.equal(input.value, 'Inspect before retrying');
+  const retry = await submit();
+  assert.equal(retry.payload.requestID, first.payload.requestID);
+  h.update({ ...current, submissionResults: { [id]: { requestID: retry.payload.requestID, accepted: false, conversation } } });
+  const target = { dataset: { mention: 'agent' } };
+  h.root.dispatchEvent({ type: 'click', target: { closest: () => target } });
+  const changed = await submit();
+  assert.notEqual(changed.payload.requestID, first.payload.requestID);
+  assert.deepEqual(JSON.parse(JSON.stringify(changed.payload.targetMemberIds)), ['agent']);
+});
+
+test('SuperAgent objectives retain their scoped retry identity and never move to the next child', () => {
+  const h = boot();
+  const a = { kind: 'thread', channelId: 'parent', threadId: 'a' };
+  const b = { kind: 'thread', channelId: 'parent', threadId: 'b' };
+  const aKey = '["thread","parent","a"]', bKey = '["thread","parent","b"]';
+  const chat = (conversation, selection, extra = {}) => state({ tab: 'channels', conversation, selection, chatSuperAgent: { mode: 'builtin', memberId: 'agent' }, ...extra });
+  const objective = text => h.root.dispatchEvent({ type: 'input', target: { dataset: { action: 'superAgentObjective' }, value: text } });
+  const dispatch = () => { const button = { dataset: { action: 'dispatchSuperAgent' } }; h.root.dispatchEvent({ type: 'click', target: { closest: () => button } }); };
+  h.update(chat(a, aKey)); objective('A objective'); dispatch();
+  const first = h.commands.find(command => command.action === 'dispatchSuperAgent');
+  assert.ok(first.payload.idempotencyKey);
+  assert.equal(first.payload.maxAutomaticDeliveries, 6);
+  assert.equal('maxRounds' in first.payload, false);
+  h.update(chat(a, aKey, { superAgentSubmissionResults: { [aKey]: { requestID: first.payload.idempotencyKey, accepted: false, conversation: a } } }));
+  dispatch();
+  const retried = h.commands.filter(command => command.action === 'dispatchSuperAgent');
+  assert.equal(retried.length, 2);
+  assert.equal(retried[1].payload.idempotencyKey, first.payload.idempotencyKey);
+  h.update(chat(b, bKey)); dispatch();
+  assert.equal(h.commands.filter(command => command.action === 'dispatchSuperAgent').length, 2);
+  h.update(chat(a, aKey)); objective('Newer A objective');
+  h.update(chat(a, aKey, { superAgentSubmissionResults: { [aKey]: { requestID: first.payload.idempotencyKey, accepted: true, conversation: a } } }));
+  dispatch();
+  const newer = h.commands.filter(command => command.action === 'dispatchSuperAgent').at(-1);
+  assert.equal(newer.payload.objective, 'Newer A objective');
+  assert.notEqual(newer.payload.idempotencyKey, first.payload.idempotencyKey);
+});
+
 function boot() {
   const root = element();
   const detached = [];
   const commands = [];
   const windowListeners = new Map();
+  let nextUUID = 0;
   root.id = 'grok-ui-mockup';
   const document = {
     getElementById: id => (id === 'grok-ui-mockup' ? root : element()),
@@ -135,7 +272,7 @@ function boot() {
     addEventListener: (type, listener) => windowListeners.set(type, listener)
   };
   vm.runInNewContext(source, {
-    window, document, crypto: { randomUUID: () => 'test-uuid' },
+    window, document, crypto: { randomUUID: () => `test-uuid-${++nextUUID}` },
     setTimeout, clearTimeout, queueMicrotask, innerWidth: 1200, innerHeight: 800
   });
   // The reference HTML starts with the details panel closed; the avatar editor
@@ -172,13 +309,13 @@ test('uncertain queued items require an explicit reconciliation action', () => {
   assert.equal(harness.commands.find(command => command.action === 'reconcileSessionQueueItem')?.payload.resolution, 'retry');
 });
 
-test('rebuilding thread details detaches old member avatars', () => {
+test('rebuilding channel details detaches old member avatars', () => {
   const harness = boot();
   harness.root.querySelector('.gb-app').classList.remove('gb-no-details');
-  const thread = state({ tab: 'threads', selection: 't', members: [{ id: 'agent', name: 'Agent' }] });
-  harness.update(thread);
+  const channel = state({ tab: 'channels', selection: 't', members: [{ id: 'agent', name: 'Agent' }] });
+  harness.update(channel);
   const before = harness.detached.length;
-  harness.update({ ...thread, members: [{ id: 'agent', name: 'Agent', status: 'working' }] });
+  harness.update({ ...channel, members: [{ id: 'agent', name: 'Agent', status: 'working' }] });
   assert.ok(harness.detached.length > before, 'replaced member avatar driver is stopped');
 });
 
@@ -199,9 +336,9 @@ function state(overrides = {}) {
     configurationInFlight: false,
     attachments: [],
     members: [],
-    threadBindings: [],
-    threadBindingCandidates: [],
-    canBindThreadSession: false,
+    channelBindings: [],
+    channelBindingCandidates: [],
+    canBindChannelSession: false,
     projectHosts: [],
     projectInventoryLoaded: false,
     projectSessions: [],
@@ -268,7 +405,7 @@ test('no selected session never shows the hero', () => {
   const harness = boot();
   assertLayout(harness, state({ selection: null }), { hero: false, label: 'no selection' });
   // A non-Session tab never uses the session hero layout.
-  assertLayout(harness, state({ tab: 'threads' }), { hero: false, label: 'threads tab' });
+  assertLayout(harness, state({ tab: 'channels' }), { hero: false, label: 'channels tab' });
 });
 
 test('sessionHasContent/sessionIsHero are the helpers update() uses', () => {
@@ -299,13 +436,13 @@ test('webui and packaged WebCanvas assets stay byte-identical (asset_sync)', asy
   }
 });
 
-test('Threads stack all member blobs with hover sweep reveal and WeChat 2x2 narrow grid', () => {
+test('Channels stack all member blobs with hover sweep reveal and WeChat 2x2 narrow grid', () => {
   const harness = boot();
   const fourMembers = ['a', 'b', 'c', 'd'].map(id => ({ id, name: id, identity: { shape: 'circle', color: 'purple' } }));
   const sixMembers = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => ({ id, name: id, identity: { shape: 'circle', color: 'green' } }));
 
   harness.update(state({
-    tab: 'threads',
+    tab: 'channels',
     selection: 't1',
     rows: [
       { id: 't1', title: 'Quad', subtitle: '4 members', identity: { shape: 'circle', color: 'blue' }, members: fourMembers },
@@ -320,13 +457,13 @@ test('Threads stack all member blobs with hover sweep reveal and WeChat 2x2 narr
   const quadButton = botList.children[0].children[0];
   const quadGrid = quadButton.children[0];
   assert.equal(quadGrid.children.length, 4);
-  assert.equal(quadGrid.children.some(c => c.className === 'thread-grid-overflow'), false);
+  assert.equal(quadGrid.children.some(c => c.className === 'channel-grid-overflow'), false);
 
   // Family row: narrow grid has 3 member tiles + '…' (total 4), expanded stack has all 6 members.
   const familyRow = botList.children[1];
   const familyGrid = familyRow.children[0].children[0];
   assert.equal(familyGrid.children.length, 4);
-  assert.equal(familyGrid.children[3].className, 'thread-grid-overflow');
+  assert.equal(familyGrid.children[3].className, 'channel-grid-overflow');
   assert.equal(familyGrid.children[3].textContent, '…');
 
   const stack = familyRow.children[1];
@@ -344,10 +481,10 @@ test('Threads stack all member blobs with hover sweep reveal and WeChat 2x2 narr
   assert.equal(stack.children[0].style.getPropertyValue('--member-shift'), '');
 });
 
-test('Navigation tabs render Sessions, Threads, and Machines with no addProject buttons', () => {
+test('Navigation tabs render Sessions, Channels, and Machines with no addProject buttons', () => {
   const harness = boot();
   assert.match(html, /data-tab="sessions"/);
-  assert.match(html, /data-tab="threads"/);
+  assert.match(html, /data-tab="channels"/);
   assert.match(html, /data-tab="machines"/);
   assert.doesNotMatch(html, /data-tab="projects"/);
   assert.doesNotMatch(html, /data-action="addProject"/);
@@ -361,7 +498,7 @@ test('Navigation tabs render Sessions, Threads, and Machines with no addProject 
   }));
   assert.equal(harness.root.querySelector('#project-stream').hidden, false);
   assert.equal(harness.root.querySelector('#session-stream').hidden, true);
-  assert.equal(harness.root.querySelector('#thread-stream').hidden, true);
+  assert.equal(harness.root.querySelector('#chat-stream').hidden, true);
   assert.equal(harness.root.querySelector('#empty-stream').hidden, true);
 });
 
@@ -462,12 +599,12 @@ test('Sessions render 3-way filter, Archived badge, overflow menu (Delete last a
   assert.match(agentSelect.children[1].textContent, /not installed/);
 });
 
-test('Threads sidebar filter controls (All / 1-on-1 / Group) and New Thread modal render participants including Human', () => {
+test('Channel creation renders its title and Sessions without an extra group-kind label', () => {
   const harness = boot();
   harness.update(state({
-    tab: 'threads',
+    tab: 'channels',
     selection: 'group-room',
-    threadKindFilter: 'group',
+    channelKindFilter: 'group',
     rows: [
       {
         id: 'group-room',
@@ -481,7 +618,7 @@ test('Threads sidebar filter controls (All / 1-on-1 / Group) and New Thread moda
         ]
       }
     ],
-    newThreadModal: {
+    newChannelModal: {
       open: true,
       title: 'release-squad',
       selectedSessionIds: ['s1', 's2'],
@@ -493,15 +630,13 @@ test('Threads sidebar filter controls (All / 1-on-1 / Group) and New Thread moda
   }));
 
   assert.equal(harness.root.querySelector('#session-sidebar-controls').hidden, true);
-  assert.equal(harness.root.querySelector('#thread-sidebar-controls').hidden, false);
-  assert.equal(harness.root.querySelector('#thread-kind-filter [data-filter=group]').getAttribute('aria-pressed'), 'true');
-  assert.equal(harness.root.querySelector('#thread-kind-filter [data-filter=all]').getAttribute('aria-pressed'), 'false');
+  assert.equal(harness.root.querySelector('#channel-sidebar-controls').hidden, false);
 
-  const modal = harness.root.querySelector('#new-thread-modal');
+  const modal = harness.root.querySelector('#new-channel-modal');
   assert.equal(modal.hidden, false);
-  const body = harness.root.querySelector('#new-thread-body');
-  assert.equal(body.children[0].textContent, 'Group Chat · 3 members');
-  const participantsList = body.children[3];
+  const body = harness.root.querySelector('#new-channel-body');
+  assert.equal(body.children[0].children[0].textContent, 'Title');
+  const participantsList = body.children[2];
   assert.equal(participantsList.children.length, 3);
   assert.match(participantsList.children[0].children[1].textContent, /Human \(You\)/);
   assert.equal(participantsList.children[1].getAttribute('aria-pressed'), 'true');
@@ -711,7 +846,7 @@ test('Sessions details renders Worktree Git shipping controls and forwards queue
   assert.equal(resultRow.children[0].href, 'https://github.com/o/r/compare/main...feat/wt?expand=1');
 });
 
-test('Threads render Kanban board strip, inline controls, SuperAgent dispatch, Kanban create, and Join Prompt preview', () => {
+test('Channels render Kanban board strip, inline controls, SuperAgent dispatch, Kanban create, and Join Prompt preview', () => {
   const dispatches = [];
   const root = element();
   root.id = 'grok-ui-mockup';
@@ -745,21 +880,21 @@ test('Threads render Kanban board strip, inline controls, SuperAgent dispatch, K
   root.querySelector('.gb-avatar-editor').hidden = true;
 
   window.pharosWorkspace.update(state({
-    tab: 'threads',
+    tab: 'channels',
     selection: 't-squad',
     title: 'Squad Room',
     members: [{ id: 'human', nick: 'Human' }, { id: 'codex@mini', nick: 'codex@mini' }],
     messages: [{ id: 'm1', senderId: 'human', senderName: 'Human', text: 'Coordinate launch', timestamp: '2026-11-15T00:00:00Z', attachments: [], receipt: 'delivered' }],
-    threadKanbanCards: [
-      { cardId: 'c1', threadId: 't-squad', title: 'Approve deploy', status: 'blocked', assigneeMemberId: 'codex@mini', blockerReason: 'Session requires human input' },
-      { cardId: 'c2', threadId: 't-squad', title: 'Run smoke tests', status: 'in_progress', assigneeMemberId: 'codex@mini' }
+    channelKanbanCards: [
+      { cardId: 'c1', channelId: 't-squad', title: 'Approve deploy', status: 'blocked', assigneeMemberId: 'codex@mini', blockerReason: 'Session requires human input' },
+      { cardId: 'c2', channelId: 't-squad', title: 'Run smoke tests', status: 'in_progress', assigneeMemberId: 'codex@mini' }
     ],
-    threadJoinPrompt: 'Join Pharos thread "t-squad" at http://127.0.0.1:18790'
+    channelJoinPrompt: 'Join Pharos channel "t-squad" at http://127.0.0.1:18790'
   }));
 
-  const threadStream = root.querySelector('#thread-stream');
-  const strip = threadStream.children.find(c => c.className === 'gb-kanban-strip');
-  assert.ok(strip, 'Kanban strip rendered in thread stream');
+  const channelStream = root.querySelector('#chat-stream');
+  const strip = channelStream.children.find(c => c.className === 'gb-kanban-strip');
+  assert.ok(strip, 'Kanban strip rendered in channel stream');
   assert.deepEqual(strip.children.map(col => col.dataset.column), ['in_progress', 'blocked']);
   const blockedCol = strip.children.find(col => col.dataset.column === 'blocked');
   const blockedCard = blockedCol.children[1];

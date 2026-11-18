@@ -49,6 +49,27 @@ const cursor = await fixture('cursor-real')
 /** Surface event types require `surfaceOp: 'append'` on the dsh wire. */
 const SURFACE = new Set(['system/message', 'developer/message', 'user/message', 'assistant/message', 'tool/result'])
 
+test('stock DSH prompt requests preserve session, request identity and delivery mode', async () => {
+  const calls = []
+  const api = livePharosApi({ fetch: async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) })
+    return { ok: true, text: async () => '{}' }
+  } })
+  const gateway = createHostGateway({ api, chrome })
+  for (const mode of ['queue', 'steer']) {
+    await gateway.handleUnaryForTest('session/prompt', { request: {
+      sessionId: 'claude-1', requestId: `native-${mode}`, mode,
+      content: [{ type: 'text', text: 'hello' }]
+    } })
+    assert.equal(calls.at(-1).url, `/api/v1/sessions/claude-1/${mode === 'steer' ? 'steer' : 'messages'}`)
+    assert.deepEqual(calls.at(-1).body, { text: 'hello', requestId: `native-${mode}` })
+  }
+  await assert.rejects(gateway.handleUnaryForTest('session/prompt', { request: {
+    sessionId: 'claude-1', mode: 'queue', content: [{ type: 'file', receiptId: 'opaque' }]
+  } }), /content/i)
+  assert.equal(calls.length, 2, 'unsupported content must not be silently dropped')
+});
+
 function followFor(fixtureSet) {
   const session = fixtureSet.sessions[0]
   return followSnapshot({
@@ -58,6 +79,20 @@ function followFor(fixtureSet) {
     config: fixtureSet.config[session.sessionId],
   })
 }
+
+test('a thin adapter reply remains visible when canonical parts contain only the user prompt', () => {
+  for (const withTextPart of [false, true]) {
+    const turn = {
+      ...richTurns[0], assistantText: ['SAVED_REPLY'],
+      parts: [{ type: 'userText', text: 'Saved prompt' }, ...(withTextPart ? [{ type: 'text', text: 'SAVED_REPLY' }] : [])]
+    }
+    const snapshot = followSnapshot({ session: { ...rich.sessions[0], agentType: 'claude' }, turns: [turn], progress: {}, config: {} })
+    const events = snapshot.records.map(record => record.event)
+    assert.equal(events.filter(event => event.type === 'user/message').length, 1)
+    const texts = events.filter(event => event.type === 'assistant/message').flatMap(event => event.data.message.content).filter(part => part.type === 'text').map(part => part.text)
+    assert.deepEqual(texts, ['SAVED_REPLY'], 'use the real fallback text once, without duplicating existing text parts')
+  }
+})
 
 test('captured replay fixtures are real provider data, not synthetic', () => {
   assert.ok(rich.provenance.source.endsWith('wire-rich.json'))

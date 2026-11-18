@@ -10,6 +10,7 @@
   const running = byId("dsh-running");
   const empty = byId("dsh-empty");
   const approvalSlot = byId("live-approval-slot");
+  const serverQuestionSlot = byId("server-question-slot");
   const queueDock = byId("dsh-queue-dock");
   const composerDock = byId("dsh-composer-dock");
   const progress = byId("dsh-progress");
@@ -306,7 +307,7 @@
   // vocabulary; an answer never becomes an ApprovalDecision.
   function dispatchQuestionAnswers(request, choice, answers) {
     window.pharosTransport.dispatch("resolveQuestion", {
-      choice, requestId: request.requestId, sessionId: request.sessionId, answers
+      choice, requestId: request.requestId, sessionId: request.sessionId, scope: request.scope, answers
     });
   }
 
@@ -518,7 +519,7 @@
       card.append(node("div", "dsh-answered-empty", "The Agent disconnected before this question could be answered."));
       const dismiss = node("button", "dsh-question-action", "Dismiss");
       dismiss.type = "button";
-      dismiss.addEventListener("click", () => window.pharosTransport.dispatch("dismissStaleQuestion", { requestId: request.requestId, sessionId: request.sessionId }));
+      dismiss.addEventListener("click", () => window.pharosTransport.dispatch("dismissStaleQuestion", { requestId: request.requestId, sessionId: request.sessionId, scope: request.scope }));
       card.append(dismiss);
       return card;
     }
@@ -541,12 +542,40 @@
       return item.selected.length > 0 || item.custom.trim() !== "";
     }
 
+    // OpenCode's conditions refer to earlier fields and compare native values,
+    // including membership in a multi-select. Hidden fields use their default.
+    function formActivity() {
+      const values = {};
+      return questions.map((question, i) => {
+        const schema = question.valueSchema ?? {};
+        const active = !Array.isArray(schema['x-pharos-when']) || schema['x-pharos-when'].every(condition => {
+          if (!(condition.key in values)) return false;
+          const actual = values[condition.key];
+          const equal = Array.isArray(actual) ? actual.includes(condition.value) : actual === condition.value;
+          return condition.op === 'eq' ? equal : condition.op === 'neq' ? !equal : false;
+        });
+        if (!active) return false;
+        const draft = drafts[i];
+        let raw = draft.selected.map(label => questionOptions(question).find(option => option.label === label || option.id === label)?.id ?? label);
+        if (draft.custom !== '') raw.push(draft.custom);
+        let value = raw.length ? (questionIsMulti(question) ? raw : raw[0]) : undefined;
+        if (schema['x-pharos-hidden'] === true && schema.default !== undefined) value = schema.default;
+        if (value !== undefined && schema.type === 'boolean') value = value === 'true' || value === true;
+        if (value !== undefined && (schema.type === 'integer' || schema.type === 'number')) value = Number(value);
+        if (value !== undefined) values[question.id] = value;
+        return true;
+      });
+    }
+
     // The wire shape is {questionId: [values]}; transport.js converts it to the
     // question family's [{questionId, selected, text?}] answer list.
     function collectAnswers() {
       const out = {};
+      const active = formActivity();
       questions.forEach((question, i) => {
+        if (!active[i] || question.valueSchema?.['x-pharos-hidden'] === true) return;
         const item = drafts[i];
+        if (!question.required && !isFilled(item) && item.skipped === false && question.valueSchema?.default === undefined) return;
         const text = item.skipped ? "" : (question.valueSchema ? item.custom : item.custom.trim());
         if (item.skipped) out[question.id] = [];
         else if (text) out[question.id] = questionIsMulti(question) ? [...item.selected, text] : [text];
@@ -577,11 +606,29 @@
     function skipAll(submitter) {
       // Skipping every question is not a denial: it is a dismissed question
       // batch, which maps onto the provider's skip/cancel vocabulary.
-      if (drafts.every(draft => draft.skipped)) submitAll(submitter, "skipped");
+      const active = formActivity();
+      if (drafts.every((draft, i) => !active[i] || questions[i].valueSchema?.['x-pharos-hidden'] === true || draft.skipped)) submitAll(submitter, "skipped");
       else submitAll(submitter, "allowed_once");
     }
 
+    function advance(submitter) {
+      const active = formActivity();
+      const next = questions.findIndex((question, i) => i > index && active[i] && question.valueSchema?.['x-pharos-hidden'] !== true);
+      if (next < 0) submitAll(submitter, drafts.every(draft => draft.skipped) ? 'skipped' : 'allowed_once');
+      else { index = next; render(); }
+    }
+
     function render() {
+      const active = formActivity();
+      const visible = questions.map((question, i) => active[i] && question.valueSchema?.['x-pharos-hidden'] !== true ? i : -1).filter(i => i >= 0);
+      if (!visible.length) {
+        card.replaceChildren(node('div', 'dsh-question-title', request.title || 'Input requested'));
+        const submit = node('button', 'dsh-button primary', 'Continue');
+        submit.type = 'button'; submit.addEventListener('click', () => submitAll(submit)); card.append(submit);
+        return;
+      }
+      if (!visible.includes(index)) index = visible[0];
+      const page = visible.indexOf(index);
       const question = questions[index] ?? { id: "q", prompt: request.title || request.intent || "Question", options: [] };
       const draft = drafts[index] ?? { id: question.id, selected: [], custom: "", skipped: false };
       const options = questionOptions(question);
@@ -590,12 +637,12 @@
       // Only providers that truly expose a secret question may get a masked
       // input; otherwise degrade to plain free text.
       const secretAllowed = !capabilities || capabilities.questions?.secret !== false;
-      const last = index >= questions.length - 1;
+      const last = page >= visible.length - 1;
       card.replaceChildren();
 
       const header = node("div", "dsh-question-header");
       const heading = node("div", "dsh-question-heading");
-      const eyebrow = node("div", "dsh-question-eyebrow", questionHeading(request, index, questions.length));
+      const eyebrow = node("div", "dsh-question-eyebrow", questionHeading(request, page, visible.length));
       const title = node("h2", "dsh-question-title", questionPrompt(question));
       if (question.header) title.title = String(question.header);
       if (question.detail) {
@@ -606,10 +653,16 @@
         heading.append(eyebrow, title);
       }
       header.append(heading);
-      if (questions.length > 1) header.append(node("div", "dsh-question-pager", (index + 1) + " / " + questions.length));
+      if (visible.length > 1) header.append(node("div", "dsh-question-pager", (page + 1) + " / " + visible.length));
       card.append(header);
 
       const body = node("div", "dsh-question-body");
+      if (question.valueSchema?.['x-pharos-external'] === true) {
+        const open = node('button', 'dsh-button', 'Open external step');
+        open.type = 'button';
+        open.addEventListener('click', () => window.pharosTransport.dispatch('openQuestionExternal', { sessionId:request.sessionId, requestId:request.requestId, fieldId:question.id, scope:request.scope }));
+        body.append(open);
+      }
       if (hasOptions) {
         const list = node("div", "dsh-question-options");
         list.setAttribute("role", questionIsMulti(question) ? "group" : "radiogroup");
@@ -651,8 +704,7 @@
               draft.selected = [labelText];
               draft.skipped = false;
             }
-            if (last) submitAll(btn);
-            else { index += 1; render(); }
+            advance(btn);
           });
           row.append(btn);
           list.append(row);
@@ -690,8 +742,7 @@
             event.preventDefault();
             draft.custom = field.value;
             if (!questionIsMulti(question) && field.value.trim()) draft.selected = [];
-            if (last) submitAll(field);
-            else { index += 1; render(); }
+            advance(field);
           });
         } else {
           draft.custom = "";
@@ -705,10 +756,10 @@
 
       const footer = node("div", "dsh-question-footer");
       const nav = node("div", "dsh-question-nav");
-      if (index > 0) {
+      if (page > 0) {
         const back = node("button", "dsh-button", "Back");
         back.type = "button";
-        back.addEventListener("click", () => { index -= 1; render(); });
+        back.addEventListener("click", () => { index = visible[page - 1]; render(); });
         nav.append(back);
       }
       const skip = node("button", "dsh-button dsh-question-skip", "Skip");
@@ -717,8 +768,9 @@
         draft.selected = [];
         draft.custom = "";
         draft.skipped = true;
-        if (last) skipAll(skip);
-        else { index += 1; render(); }
+        const nextVisible = formActivity().some((active, i) => i > index && active && questions[i].valueSchema?.['x-pharos-hidden'] !== true);
+        if (!nextVisible) skipAll(skip);
+        else advance(skip);
       });
       nav.append(skip);
       const next = node("button", "dsh-button primary", last ? "Submit" : "Next");
@@ -732,8 +784,7 @@
           }
           return;
         }
-        if (last) submitAll(next, drafts.every(draft => draft.skipped) ? "skipped" : "allowed_once");
-        else { index += 1; render(); }
+        advance(next);
       });
       const actions = node("div", "dsh-question-actions");
       actions.append(next);
@@ -822,6 +873,25 @@
   let currentQuestion = null;
   let currentAnsweredQuestions = [];
   let currentCapabilities = null;
+  const serverCards = new Map();
+  function setServerQuestions(questions, failures = {}) {
+    if (!serverQuestionSlot) return;
+    const active = Array.isArray(questions) ? questions.filter(q => q?.requestId && q.scope?.kind === 'server') : [];
+    const keep = new Set(active.map(q => q.requestId));
+    for (const id of serverCards.keys()) if (!keep.has(id)) serverCards.delete(id);
+    const cards = active.map(question => {
+      const signature = JSON.stringify({scope: question.scope, questions: question.questions, title: question.title, answerable: question.answerable !== false, failure: failures[question.requestId] ?? 0});
+      const cached = serverCards.get(question.requestId);
+      if (cached?.signature === signature) return cached.element;
+      const wrapper = node('section', 'dsh-server-question');
+      wrapper.append(node('div', 'dsh-server-question-scope', `${question.scope.providerInstance} · ${question.scope.directory}`));
+      wrapper.append(renderQuestionCard(question, null));
+      serverCards.set(question.requestId, { signature, element: wrapper });
+      return wrapper;
+    });
+    serverQuestionSlot.replaceChildren(...cards);
+    serverQuestionSlot.hidden = cards.length === 0;
+  }
 
   // Both interaction families render into the same inline slot, each card
   // anchored independently: a permission approval and a question can be pending
@@ -1089,7 +1159,7 @@
   publishSeatHeight();
 
   window.pharosAPI = {
-    setTurns, setLiveText, setReasoning, setApproval, setTools, setProgress, setQueue,
+    setTurns, setLiveText, setReasoning, setApproval, setServerQuestions, setTools, setProgress, setQueue,
     approvalPresentation,
     setTheme(isDark) {
       stream.classList.toggle("theme-light", !isDark);
