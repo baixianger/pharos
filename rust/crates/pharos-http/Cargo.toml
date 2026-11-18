@@ -18,6 +18,7 @@ pharos-store-schema = { workspace = true }
 # the in-memory fakes for tests / explicit offline demos).
 pharos-chat = { workspace = true }
 pharos-session = { workspace = true }
+pharos-mesh = { path = "../pharos-mesh" }
 pharos-goals = { workspace = true }
 pharos-codex-adapter = { path = "../adapter-codex" }
 pharos-adapter-dsh = { workspace = true }

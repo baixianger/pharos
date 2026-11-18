@@ -213,12 +213,23 @@ impl RealSessionService {
         events: EventBus,
         agent_type: impl Into<String>,
     ) -> Self {
+        Self::with_live_adapter_on_host(machine_id(), adapter, goals, events, agent_type)
+    }
+
+    /// Bind newly managed Sessions to the existing owning mesh device.
+    pub fn with_live_adapter_on_host(
+        owner_device_id: impl Into<String>,
+        adapter: Box<dyn SessionAdapter>,
+        goals: GoalsStore,
+        events: EventBus,
+        agent_type: impl Into<String>,
+    ) -> Self {
         let agent_type = agent_type.into();
         let sink: Arc<dyn EventSink> = Arc::new(EventBusSink {
             bus: events.clone(),
         });
         let service =
-            AdapterSessionService::new(adapter, goals, sink, machine_id(), agent_type.clone());
+            AdapterSessionService::new(adapter, goals, sink, owner_device_id, agent_type.clone());
         let lifecycle = Arc::clone(service.lifecycle_store());
         let supported_agents = vec![agent_type.clone()];
         Self {
@@ -801,6 +812,25 @@ impl RealSessionService {
 
 #[async_trait]
 impl SessionService for RealSessionService {
+    async fn list_sessions_for_machine(
+        &self,
+        owner: &pharos_api::HostDescriptor,
+        filter: ArchivedFilter,
+    ) -> Result<Vec<SessionSummary>, PharosApiError> {
+        if !owner.is_this_host {
+            // The local adapter cannot supply an unconnected peer's inventory.
+            return Ok(Vec::new());
+        }
+        let mut sessions = self.list_sessions_filtered(filter).await?;
+        // This implementation only reads the local adapter/store. Historical
+        // metadata may contain a hostname or a process-local alias; neither
+        // overrides the persisted mesh owner established at startup.
+        for session in &mut sessions {
+            session.machine_id.clone_from(&owner.host_id);
+        }
+        Ok(sessions)
+    }
+
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError> {
         let Some(service) = self.live.clone() else {
             return Ok(Vec::new());

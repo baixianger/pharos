@@ -175,6 +175,90 @@ fn app_with_remote(remote: FakeRemoteHost) -> Router {
     app_with(vec![Arc::new(remote)])
 }
 
+fn machine_app(remotes: Vec<Arc<dyn RemoteSessionSource>>, root: &std::path::Path) -> Router {
+    let events = EventBus::new(32);
+    let local: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
+    let hosts = Arc::new(pharos_http::hosts::HostRegistry::with_local_host());
+    hosts.set_discovery_root(root);
+    let mut owner = hosts.get_host("local").unwrap();
+    owner.hostname = Some("fake-host".into());
+    hosts.upsert_host(owner.clone());
+    for remote in &remotes {
+        let mut peer = owner.clone();
+        peer.host_id = remote.host_device_id().into();
+        peer.is_this_host = false;
+        peer.hostname = None;
+        hosts.upsert_host(peer);
+    }
+    api_router(
+        AppState::new(
+            Arc::new(SqliteChatStore::open_in_memory().unwrap()),
+            Arc::new(RemoteSessionMergedService::new(local, remotes)),
+            events,
+        )
+        .with_hosts(hosts),
+    )
+}
+
+#[tokio::test]
+async fn owner_scoped_machine_reads_never_contact_an_unrelated_offline_peer() {
+    let root = tempfile::tempdir().unwrap();
+    let app = machine_app(
+        vec![
+            Arc::new(FakeRemoteHost::new("good")),
+            Arc::new(FakeRemoteHost::new("offline").with_list_error(
+                PharosApiError::BackendUnreachable {
+                    backend: "offline".into(),
+                    reason: "offline fixture".into(),
+                },
+            )),
+        ],
+        root.path(),
+    );
+    for owner in ["local", "good"] {
+        let (status, body) = get(&app, &format!("/api/v1/machines/{owner}/sessions")).await;
+        assert_eq!(status, StatusCode::OK, "{owner}: {body}");
+        let rows = body["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["machineId"], owner);
+    }
+    let (status, body) = get(&app, "/api/v1/machines/offline/sessions").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["error"]["backend"], "offline");
+    let (status, _) = get(&app, "/api/v1/sessions").await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "all-host inventory still reports its failed peer"
+    );
+}
+
+#[tokio::test]
+async fn owner_scoped_machine_read_assigns_the_selected_source_as_owner() {
+    let root = tempfile::tempdir().unwrap();
+    let mut remote = FakeRemoteHost::new("good");
+    remote.sessions.get_mut(REMOTE_SESSION).unwrap().machine_id = "local".into();
+    let app = machine_app(vec![Arc::new(remote)], root.path());
+    let (status, body) = get(&app, "/api/v1/machines/good/sessions").await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = body["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["machineId"], "good");
+    assert_eq!(rows[0]["sessionId"], "peer:good:remote-sess-1");
+}
+
+#[tokio::test]
+async fn owner_scoped_machine_read_rejects_another_peers_session_namespace() {
+    let root = tempfile::tempdir().unwrap();
+    let mut remote = FakeRemoteHost::new("good");
+    remote.sessions.get_mut(REMOTE_SESSION).unwrap().session_id = "peer:other:secret".into();
+    let app = machine_app(vec![Arc::new(remote)], root.path());
+    let (status, body) = get(&app, "/api/v1/machines/good/sessions").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["error"]["backend"], "good");
+    assert!(body.get("sessions").is_none());
+}
+
 async fn body_json(response: axum::response::Response) -> Value {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&bytes).unwrap()

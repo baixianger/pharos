@@ -1,0 +1,139 @@
+//! Real backend startup uses the paired device identity, including after restart.
+use axum::{Router, body::Body, http::Request};
+use http_body_util::BodyExt;
+use pharos_http::{RealOptions, api_router, build_real_app_state};
+use pharos_mesh::{MeshPeerRecord, init_node, load_identity, save_peer};
+use serde_json::Value;
+use tower::ServiceExt;
+
+async fn get(app: &Router, path: &str) -> Value {
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn real_backend_keeps_device_identity_on_restart_and_local_is_only_an_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
+    state
+        .hosts
+        .set_discovery_root(dir.path().join("empty-home"));
+    let local = state.hosts.get_host("local").unwrap();
+    assert_ne!(
+        local.host_id, "local",
+        "local is not a globally unique device ID"
+    );
+    assert_eq!(
+        load_identity(&dir.path().join("mesh")).unwrap().device_id,
+        local.host_id
+    );
+    let app = api_router(state);
+    let alias = get(&app, "/api/v1/hosts/local").await;
+    let canonical = get(&app, &format!("/api/v1/hosts/{}", local.host_id)).await;
+    assert_eq!(alias, canonical);
+    let sessions = get(&app, "/api/v1/machines/local/sessions").await;
+    assert_eq!(sessions["machineId"], local.host_id);
+    assert!(sessions["sessions"].as_array().unwrap().is_empty());
+    drop(app);
+    let reopened = build_real_app_state(RealOptions::new(dir.path())).unwrap();
+    assert_eq!(
+        reopened.hosts.get_host("local").unwrap().host_id,
+        local.host_id
+    );
+    assert_eq!(reopened.hosts.list_hosts().len(), 1);
+    let other = tempfile::tempdir().unwrap();
+    let distinct = build_real_app_state(RealOptions::new(other.path())).unwrap();
+    assert_ne!(
+        distinct.hosts.get_host("local").unwrap().host_id,
+        local.host_id
+    );
+}
+
+#[tokio::test]
+async fn real_backend_reuses_pairing_and_registers_peers_as_unreachable_until_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    let mesh_dir = dir.path().join("mesh");
+    let (mut owner, _) = init_node(&mesh_dir, "Paired Mac").unwrap();
+    owner.trust_group_id = "already-paired-group".into();
+    owner.membership_epoch = 4;
+    std::fs::write(
+        mesh_dir.join("node-identity.json"),
+        serde_json::to_vec(&owner).unwrap(),
+    )
+    .unwrap();
+    save_peer(
+        &mesh_dir,
+        &MeshPeerRecord {
+            device_id: "trusted-peer".into(),
+            endpoint_id: "endpoint".into(),
+            display_name: "Other Mac".into(),
+            roles: vec!["host".into()],
+            endpoint_addr_json: None,
+        },
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
+        let local = state.hosts.get_host("local").unwrap();
+        assert_eq!(local.host_id, owner.device_id);
+        assert_eq!(local.display_name, "Paired Mac");
+        let peer = state.hosts.get_host("trusted-peer").unwrap();
+        assert!(!peer.reachable);
+        assert!(!peer.is_this_host);
+        assert!(peer.last_seen_at.is_none());
+        assert_eq!(state.hosts.list_hosts().len(), 2);
+        let saved = load_identity(&mesh_dir).unwrap();
+        assert_eq!(saved.trust_group_id, "already-paired-group");
+        assert_eq!(saved.membership_epoch, 4);
+    }
+}
+
+#[tokio::test]
+async fn enrolling_an_existing_local_inventory_preserves_session_ids_and_delete_tombstones() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("home/.codex/sessions");
+    std::fs::create_dir_all(&source).unwrap();
+    for id in ["keep", "deleted"] {
+        std::fs::write(
+            source.join(format!("{id}.jsonl")),
+            format!(r#"{{"session_id":"{id}","title":"Fixture"}}"#),
+        )
+        .unwrap();
+    }
+    let store = std::sync::Arc::new(
+        pharos_session::LifecycleStore::open_under_data_dir(dir.path()).unwrap(),
+    );
+    let old =
+        pharos_http::hosts::HostRegistry::with_local_host().with_lifecycle_store(store.clone());
+    old.set_discovery_root(dir.path().join("home"));
+    assert_eq!(old.discover_local_sessions("local").records.len(), 2);
+    store
+        .mark_deleted(
+            "discovered:codex:local:deleted",
+            "local",
+            "codex",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    drop(old);
+    drop(store);
+    let state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
+    state.hosts.set_discovery_root(dir.path().join("home"));
+    let id = state.hosts.get_host("local").unwrap().host_id;
+    let sessions = get(&api_router(state), "/api/v1/machines/local/sessions").await;
+    let rows = sessions["sessions"].as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "identity enrollment must not resurrect deleted Sessions"
+    );
+    assert_eq!(rows[0]["sessionId"], "discovered:codex:local:keep");
+    assert_eq!(rows[0]["machineId"], id);
+}

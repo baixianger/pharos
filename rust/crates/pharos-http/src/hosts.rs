@@ -39,7 +39,7 @@ use crate::state::AppState;
 pub const AGENT_CACHE_TTL: Duration = Duration::from_secs(60);
 /// Hard cap for one single-level directory listing response (P9).
 pub const MAX_FS_ENTRIES: usize = 1_000;
-/// Stable id reserved for the machine running `pharos-web`.
+/// Process-local routing alias; production descriptors use the mesh device ID.
 pub const LOCAL_HOST_ID: &str = "local";
 
 #[derive(Debug, Clone)]
@@ -51,6 +51,7 @@ struct CachedPresence {
 /// Thread-safe registry of known hosts, cached agent presence snapshots,
 /// incremental session discovery, and per-machine usage computation.
 pub struct HostRegistry {
+    local_host_id: String,
     hosts: RwLock<HashMap<String, HostDescriptor>>,
     cache: RwLock<HashMap<String, CachedPresence>>,
     overrides: RwLock<HashMap<String, Vec<AgentPresence>>>,
@@ -94,6 +95,7 @@ impl HostRegistry {
             },
         );
         Self {
+            local_host_id: LOCAL_HOST_ID.into(),
             hosts: RwLock::new(hosts),
             cache: RwLock::new(HashMap::new()),
             overrides: RwLock::new(HashMap::new()),
@@ -104,6 +106,52 @@ impl HostRegistry {
                 LifecycleStore::open_in_memory().expect("in-memory lifecycle store"),
             ),
         }
+    }
+
+    /// Open the existing mesh owner and paired-peer inventory. Registration
+    /// alone never proves peer reachability; transport must establish that.
+    pub fn open(mesh_dir: &Path) -> Result<Self, ApiError> {
+        let name = detect_hostname().unwrap_or_else(|| "This Mac".into());
+        let identity = pharos_mesh::load_or_init_node(mesh_dir, &name)
+            .map_err(|error| ApiError::backend_error(format!("open machine identity: {error}")))?;
+        let peers = pharos_mesh::load_peers(mesh_dir)
+            .map_err(|error| ApiError::backend_error(format!("open machine peers: {error}")))?;
+        let mut registry = Self::with_local_host();
+        let mut local = registry.get_host(LOCAL_HOST_ID)?;
+        local.host_id = identity.device_id.clone();
+        local.display_name = identity.display_name;
+        local.roles = identity.roles;
+        let mut hosts = HashMap::new();
+        hosts.insert(local.host_id.clone(), local);
+        for peer in peers {
+            if peer.device_id.trim().is_empty()
+                || peer.device_id == LOCAL_HOST_ID
+                || hosts.contains_key(&peer.device_id)
+                || peer.endpoint_id.trim().is_empty()
+            {
+                return Err(ApiError::backend_error(
+                    "invalid or duplicate paired machine",
+                ));
+            }
+            hosts.insert(
+                peer.device_id.clone(),
+                HostDescriptor {
+                    host_id: peer.device_id,
+                    display_name: peer.display_name,
+                    hostname: None,
+                    platform: None,
+                    arch: None,
+                    roles: peer.roles,
+                    reachable: false,
+                    last_seen_at: None,
+                    is_this_host: false,
+                    agents: Vec::new(),
+                },
+            );
+        }
+        registry.local_host_id = identity.device_id;
+        registry.hosts = RwLock::new(hosts);
+        Ok(registry)
     }
 
     /// Share the durable `LifecycleStore` so `discovered_sessions` and delete
@@ -122,6 +170,7 @@ impl HostRegistry {
 
     /// Override computed per-machine platform usage (deterministic tests).
     pub fn set_usage_override(&self, host_id: &str, providers: Vec<MachineProviderUsage>) {
+        let host_id = self.canonical_host_id(host_id);
         if let Ok(mut guard) = self.usage_overrides.write() {
             guard.insert(host_id.to_owned(), providers);
         }
@@ -136,13 +185,21 @@ impl HostRegistry {
     }
 
     /// Scan local vendor session stores incrementally for `machine_id`.
-    pub fn discover_local_sessions(&self, machine_id: &str) -> DiscoveryScanResult {
+    pub fn discover_local_sessions(&self, _machine_id: &str) -> DiscoveryScanResult {
         let custom_root = self.discovery_root_path();
-        scan_local_sessions(machine_id, custom_root.as_deref(), &self.lifecycle)
+        // This database's local discovery namespace is stable across enrollment.
+        // Public owner IDs are assigned when merging; rewriting opaque Session
+        // IDs here would disconnect archive/delete tombstones and bindings.
+        scan_local_sessions(LOCAL_HOST_ID, custom_root.as_deref(), &self.lifecycle)
     }
 
     /// List already-cached discovered sessions for `machine_id` (tombstone-filtered).
     pub fn list_cached_discovered(&self, machine_id: &str) -> Vec<DiscoveredSessionRecord> {
+        let machine_id = if machine_id == self.local_host_id {
+            LOCAL_HOST_ID
+        } else {
+            machine_id
+        };
         self.lifecycle
             .list_discovered_sessions(Some(machine_id))
             .unwrap_or_default()
@@ -157,6 +214,7 @@ impl HostRegistry {
 
     /// Override probed agent presence for a host (deterministic tests).
     pub fn set_agent_override(&self, host_id: &str, agents: Vec<AgentPresence>) {
+        let host_id = self.canonical_host_id(host_id);
         if let Ok(mut guard) = self.overrides.write() {
             guard.insert(host_id.to_owned(), agents);
         }
@@ -182,12 +240,21 @@ impl HostRegistry {
 
     /// Look up one registered host descriptor by id.
     pub fn get_host(&self, host_id: &str) -> Result<HostDescriptor, ApiError> {
+        let host_id = self.canonical_host_id(host_id);
         self.hosts
             .read()
             .map_err(|_| ApiError::backend_error("host registry lock poisoned"))?
             .get(host_id)
             .cloned()
             .ok_or_else(|| ApiError::host_not_found(host_id))
+    }
+
+    fn canonical_host_id<'a>(&'a self, host_id: &'a str) -> &'a str {
+        if host_id == LOCAL_HOST_ID {
+            &self.local_host_id
+        } else {
+            host_id
+        }
     }
 
     /// Inspect or probe agent presence on `host_id` (60s TTL unless `refresh`).
@@ -197,6 +264,7 @@ impl HostRegistry {
         refresh: bool,
     ) -> Result<Vec<AgentPresence>, ApiError> {
         let descriptor = self.get_host(host_id)?;
+        let host_id = descriptor.host_id.as_str();
         if !descriptor.reachable {
             return Err(ApiError::host_unreachable(
                 host_id,
@@ -364,6 +432,13 @@ async fn resolve_machine_descriptor(
     state: &AppState,
     host_id: &str,
 ) -> Result<(HostDescriptor, Vec<pharos_api::SessionSummary>), ApiError> {
+    if let Ok(owner) = state.hosts.get_host(host_id) {
+        let sessions = state
+            .sessions
+            .list_sessions_for_machine(&owner, ArchivedFilter::HideArchived)
+            .await?;
+        return Ok((owner, sessions));
+    }
     let all_sessions = state
         .sessions
         .list_sessions_filtered(ArchivedFilter::HideArchived)
@@ -394,9 +469,8 @@ async fn resolve_machine_descriptor(
     let machine_sessions: Vec<pharos_api::SessionSummary> = all_sessions
         .into_iter()
         .filter(|s| {
-            s.machine_id == host_id
+            s.machine_id == descriptor.host_id
                 || (descriptor.is_this_host
-                    && host_id == LOCAL_HOST_ID
                     && (s.machine_id == "local"
                         || descriptor.hostname.as_deref() == Some(s.machine_id.as_str())))
         })
@@ -465,6 +539,7 @@ pub async fn list_machine_sessions(
     AxumPath(host_id): AxumPath<String>,
 ) -> ApiResult<Json<MachineSessionsResponse>> {
     let (descriptor, live_sessions) = resolve_machine_descriptor(&state, &host_id).await?;
+    let host_id = descriptor.host_id.clone();
     let (response, _) =
         build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
     Ok(Json(response))
@@ -481,6 +556,7 @@ pub async fn get_machine_usage(
         Some("1") | Some("true") | Some("yes")
     );
     let (descriptor, live_sessions) = resolve_machine_descriptor(&state, &host_id).await?;
+    let host_id = descriptor.host_id.clone();
     let (machine_sessions, tokens_by_agent) =
         build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
 

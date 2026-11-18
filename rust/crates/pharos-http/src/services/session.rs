@@ -2,11 +2,12 @@
 
 use async_trait::async_trait;
 use pharos_api::{
-    AdapterKind, CanonicalTurn, HostInventorySnapshot, NewSessionTarget, PharosApiError,
-    ProjectSummary, ProviderHitlCapabilities, ResolveApprovalRequest, SendSessionMessageRequest,
-    SessionActivityItem, SessionActivityStatus, SessionLifecycleCapabilities,
-    SessionLifecycleRequest, SessionLifecycleResponse as WireSessionLifecycleResponse,
-    SessionProgress, SessionSummary, SteerSessionRequest,
+    AdapterKind, CanonicalTurn, HostDescriptor, HostInventorySnapshot, NewSessionTarget,
+    PharosApiError, ProjectSummary, ProviderHitlCapabilities, ResolveApprovalRequest,
+    SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus,
+    SessionLifecycleCapabilities, SessionLifecycleRequest,
+    SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
+    SteerSessionRequest,
 };
 use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
 use pharos_session::ArchivedFilter;
@@ -463,6 +464,26 @@ impl CreateSessionRequest {
 #[async_trait]
 pub trait SessionService: Send + Sync {
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError>;
+
+    /// Read one registered owner. Fan-out implementations must override this
+    /// method so an unrelated peer is neither contacted nor allowed to fail it.
+    async fn list_sessions_for_machine(
+        &self,
+        owner: &HostDescriptor,
+        filter: ArchivedFilter,
+    ) -> Result<Vec<SessionSummary>, PharosApiError> {
+        let mut sessions = self.list_sessions_filtered(filter).await?;
+        sessions.retain(|s| {
+            s.machine_id == owner.host_id
+                || (owner.is_this_host
+                    && (s.machine_id == "local"
+                        || owner.hostname.as_deref() == Some(s.machine_id.as_str())))
+        });
+        for session in &mut sessions {
+            session.machine_id.clone_from(&owner.host_id);
+        }
+        Ok(sessions)
+    }
 
     async fn get_session(&self, session_id: &str) -> Result<SessionSummary, PharosApiError>;
 

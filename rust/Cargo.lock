@@ -3031,6 +3031,7 @@ dependencies = [
  "pharos-codex-adapter",
  "pharos-goals",
  "pharos-hitl",
+ "pharos-mesh",
  "pharos-protocol",
  "pharos-session",
  "pharos-store-schema",

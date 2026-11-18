@@ -15,7 +15,8 @@ pub use pharos_replica::{
     ReplicaSyncPushRequest, SyncedMessage,
 };
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -56,11 +57,90 @@ pub struct MeshPeerRecord {
 }
 
 /// Initialize a new trust group + device identity under `data_dir`.
+/// Existing or partially written identity material is never overwritten.
 pub fn init_node(
     data_dir: &std::path::Path,
     display_name: &str,
 ) -> Result<(MeshNodeIdentity, ed25519_dalek::SigningKey), MeshError> {
+    let _lock = lock_identity(data_dir)?;
+    init_node_locked(data_dir, display_name)
+}
+
+/// Open the existing mesh identity, or initialize a genuinely new node.
+/// A restart cannot rename the owner or silently repair corrupt/partial trust
+/// material by minting a different identity. The same lock serializes creators
+/// across threads and backend processes.
+pub fn load_or_init_node(
+    data_dir: &Path,
+    display_name: &str,
+) -> Result<MeshNodeIdentity, MeshError> {
+    let _lock = lock_identity(data_dir)?;
+    if !data_dir.join("node-identity.json").try_exists()?
+        && !data_dir.join("signing.key").try_exists()?
+    {
+        if data_dir.join("peers.json").try_exists()? {
+            return Err(MeshError::Replica(
+                "paired node is missing its identity".into(),
+            ));
+        }
+        return init_node_locked(data_dir, display_name).map(|(identity, _)| identity);
+    }
+    let identity = load_identity(data_dir)?;
+    let signing = load_signing_key(data_dir)?;
+    let expected = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        signing.verifying_key().as_bytes(),
+    );
+    if identity.device_id.trim().is_empty()
+        || identity.device_id == "local"
+        || identity.trust_group_id.trim().is_empty()
+        || identity.membership_epoch == 0
+        || identity.signing_public_key_b64 != expected
+    {
+        return Err(MeshError::Replica(
+            "invalid or mismatched node identity".into(),
+        ));
+    }
+    Ok(identity)
+}
+
+fn lock_identity(data_dir: &Path) -> Result<std::fs::File, MeshError> {
     std::fs::create_dir_all(data_dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join("identity.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn write_new_identity_file(path: &Path, bytes: &[u8]) -> Result<(), MeshError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn init_node_locked(
+    data_dir: &Path,
+    display_name: &str,
+) -> Result<(MeshNodeIdentity, ed25519_dalek::SigningKey), MeshError> {
+    if data_dir.join("node-identity.json").try_exists()?
+        || data_dir.join("signing.key").try_exists()?
+        || data_dir.join("peers.json").try_exists()?
+    {
+        return Err(MeshError::Replica(
+            "node identity already exists or is incomplete".into(),
+        ));
+    }
     let signing = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
     let device_id = uuid::Uuid::new_v4().to_string();
     let trust_group_id = uuid::Uuid::new_v4().to_string();
@@ -75,19 +155,11 @@ pub fn init_node(
         ),
         roles: vec!["controller".into(), "host".into(), "replica".into()],
     };
-    std::fs::write(
-        data_dir.join("node-identity.json"),
-        serde_json::to_vec_pretty(&identity)?,
+    write_new_identity_file(&data_dir.join("signing.key"), &signing.to_bytes())?;
+    write_new_identity_file(
+        &data_dir.join("node-identity.json"),
+        &serde_json::to_vec_pretty(&identity)?,
     )?;
-    std::fs::write(data_dir.join("signing.key"), signing.to_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(
-            data_dir.join("signing.key"),
-            std::fs::Permissions::from_mode(0o600),
-        );
-    }
     let store = pharos_replica::ReplicaStore::open(data_dir)
         .map_err(|e| MeshError::Replica(e.to_string()))?;
     store

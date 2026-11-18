@@ -18,9 +18,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use pharos_api::{
-    CanonicalTurn, HostInventorySnapshot, PharosApiError, ProjectSummary, ResolveApprovalRequest,
-    SendSessionMessageRequest, SessionLifecycleRequest, SessionLifecycleResponse, SessionProgress,
-    SessionSummary, SteerSessionRequest,
+    CanonicalTurn, HostDescriptor, HostInventorySnapshot, PharosApiError, ProjectSummary,
+    ResolveApprovalRequest, SendSessionMessageRequest, SessionLifecycleRequest,
+    SessionLifecycleResponse, SessionProgress, SessionSummary, SteerSessionRequest,
 };
 use pharos_session::{
     ArchivedFilter,
@@ -108,6 +108,44 @@ impl RemoteSessionMergedService {
 
 #[async_trait]
 impl SessionService for RemoteSessionMergedService {
+    async fn list_sessions_for_machine(
+        &self,
+        owner: &HostDescriptor,
+        filter: ArchivedFilter,
+    ) -> Result<Vec<SessionSummary>, PharosApiError> {
+        if owner.is_this_host {
+            return self.local.list_sessions_for_machine(owner, filter).await;
+        }
+        let source = self
+            .remotes
+            .iter()
+            .find(|source| source.host_device_id() == owner.host_id)
+            .ok_or_else(|| PharosApiError::BackendUnreachable {
+                backend: owner.host_id.clone(),
+                reason: "owner transport is not connected".into(),
+            })?;
+        let mut sessions = source.list_sessions().await?;
+        match filter {
+            ArchivedFilter::HideArchived => sessions.retain(|s| !s.archived),
+            ArchivedFilter::IncludeArchived => {}
+            ArchivedFilter::ArchivedOnly => sessions.retain(|s| s.archived),
+        }
+        for session in &mut sessions {
+            if is_remote_session_id(&session.session_id)
+                && !split_remote_session_id(&session.session_id)
+                    .is_some_and(|(host, _)| host == owner.host_id)
+            {
+                return Err(PharosApiError::BackendUnreachable {
+                    backend: owner.host_id.clone(),
+                    reason: "owner returned an invalid Session namespace".into(),
+                });
+            }
+            session.machine_id.clone_from(&owner.host_id);
+            session.session_id = prefix_remote_session_id(&owner.host_id, &session.session_id);
+        }
+        Ok(sessions)
+    }
+
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError> {
         let mut sessions = self.local.list_sessions().await?;
         for remote in &self.remotes {

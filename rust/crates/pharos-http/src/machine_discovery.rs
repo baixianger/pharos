@@ -413,7 +413,10 @@ pub fn merge_machine_sessions(
         if matched_keys.contains(&key) {
             continue;
         }
-        let session_id = format!("discovered:{}:{}:{}", rec.agent, machine_id, rec.native_id);
+        let session_id = format!(
+            "discovered:{}:{}:{}",
+            rec.agent, rec.machine_id, rec.native_id
+        );
         let resume_command = resume_command_for(&rec.agent, &rec.native_id);
         merged.push(SessionSummary {
             session_id,

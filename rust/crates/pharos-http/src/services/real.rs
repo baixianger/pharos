@@ -225,6 +225,12 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     std::fs::create_dir_all(&mesh_dir).map_err(|error| {
         RealServiceError::DataDir(format!("create {}: {error}", mesh_dir.display()))
     })?;
+    let hosts = crate::hosts::HostRegistry::open(&mesh_dir)
+        .map_err(|error| RealServiceError::DataDir(format!("{error:?}")))?;
+    let local_device_id = hosts
+        .get_host(crate::hosts::LOCAL_HOST_ID)
+        .map_err(|error| RealServiceError::DataDir(format!("{error:?}")))?
+        .host_id;
 
     let events = EventBus::new(256);
 
@@ -262,7 +268,13 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
                 .unwrap_or_else(|| data_dir.join("codex-home"));
             let adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(&home)
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(Box::new(adapter), goals, events.clone(), "codex")
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "codex",
+            )
         }
         SessionAdapterChoice::Dsh => {
             // Isolated managed `dsh web` Host. Vendor absence is a hard startup
@@ -278,13 +290,20 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             let adapter =
                 pharos_adapter_dsh::DshSessionAdapter::connect_isolated(&home, &workspace)
                     .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(Box::new(adapter), goals, events.clone(), "dsh")
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "dsh",
+            )
         }
         SessionAdapterChoice::CursorAcp => {
             // Bidirectional `agent acp`; vendor absence is a hard startup error.
             let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect()
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
                 Box::new(adapter),
                 goals,
                 events.clone(),
@@ -293,14 +312,21 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         }
         SessionAdapterChoice::Acp => {
             let adapter = connect_generic_acp().map_err(RealServiceError::Adapter)?;
-            RealSessionService::with_live_adapter(Box::new(adapter), goals, events.clone(), "acp")
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "acp",
+            )
         }
         SessionAdapterChoice::Cursor => {
             // argv-only `agent --print`: capabilities are all false, so the UI
             // never shows a HITL card this transport cannot answer.
             let adapter = pharos_adapter_cursor::CursorSessionAdapter::connect()
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
                 Box::new(adapter),
                 goals,
                 events.clone(),
@@ -312,7 +338,8 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             // session (the mini currently has no Claude CLI installed).
             let adapter = crate::services::ClaudeCliAdapter::connect()
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
                 Box::new(adapter),
                 goals,
                 events.clone(),
@@ -323,12 +350,19 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             // agy mirrors the S5a trait: forward it through the local shim.
             let adapter = pharos_adapter_agy::AgySessionAdapter::connect()
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(Box::new(adapter), goals, events.clone(), "agy")
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
+                Box::new(adapter),
+                goals,
+                events.clone(),
+                "agy",
+            )
         }
         SessionAdapterChoice::OpenCode => {
             let adapter = super::opencode_http_adapter::OpenCodeHttpAdapter::connect(&data_dir)
                 .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
                 Box::new(adapter),
                 goals,
                 events.clone(),
@@ -344,7 +378,8 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
                 pharos_protocol::AdapterKind::OpenCode,
             )
             .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter(
+            RealSessionService::with_live_adapter_on_host(
+                &local_device_id,
                 Box::new(adapter),
                 goals,
                 events.clone(),
@@ -424,7 +459,8 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
                 )
                 .with_lifecycle_store(lifecycle.clone());
                 let supported = router.registered_providers();
-                RealSessionService::with_live_adapter(
+                RealSessionService::with_live_adapter_on_host(
+                    &local_device_id,
                     Box::new(router),
                     goals,
                     events.clone(),
@@ -453,8 +489,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     let attachments: Arc<dyn AttachmentService> =
         Arc::new(FileAttachmentService::open_in(&data_dir)?);
 
-    let hosts =
-        Arc::new(crate::hosts::HostRegistry::with_local_host().with_lifecycle_store(lifecycle));
+    let hosts = Arc::new(hosts.with_lifecycle_store(lifecycle));
     Ok(AppState::with_surfaces(
         threads,
         sessions,
