@@ -4,12 +4,14 @@
 //! `ReplicaHandle` is the stable interface other streams should depend on.
 
 mod handle;
+mod host_machine;
 mod host_session;
 mod rpc;
 mod runtime_client;
 mod store;
 
 pub use handle::{ReplicaHandle, ReplicaHandleConfig};
+pub use host_machine::{HostMachineFuture, HostMachineHandler, HostMachineService};
 pub use host_session::{
     ActionReplayCache, HostSessionAudit, HostSessionFault, HostSessionHandler, ReplayCheck,
 };

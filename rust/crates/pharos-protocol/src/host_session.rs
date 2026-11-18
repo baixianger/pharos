@@ -614,7 +614,7 @@ impl HostSessionErrorBody {
     }
 }
 
-fn validate_identifier(field: &str, value: &str) -> Result<(), HostSessionErrorBody> {
+pub(crate) fn validate_identifier(field: &str, value: &str) -> Result<(), HostSessionErrorBody> {
     if value.is_empty() {
         return Err(HostSessionErrorBody::invalid(format!(
             "{field} is required"

@@ -191,6 +191,7 @@ fn host_config(
         membership_epoch: identity.membership_epoch,
         runtime_socket: None,
         relay_disabled: true,
+        host_machine_handler: None,
         host_session_handler: Some(Arc::new(SessionServiceHostHandler::new(service))),
         allowed_peer_endpoint_ids: None,
     }

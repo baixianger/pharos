@@ -96,6 +96,30 @@ impl ReplicaRpcHeader {
         Ok(serde_json::to_vec(self)?)
     }
 
+    /// Reject unrelated, stale or reflected envelopes before consuming either
+    /// a successful observation or a structured remote error.
+    pub fn validate_response_for(&self, request: &Self) -> Result<(), ReplicaRpcError> {
+        if self.version != 1
+            || self.version != request.version
+            || self.request_id != request.request_id
+            || self.operation != request.operation
+            || self.trust_group_id != request.trust_group_id
+            || self.membership_epoch != request.membership_epoch
+            || !matches!(
+                self.disposition,
+                ReplicaRpcDisposition::Response | ReplicaRpcDisposition::Error
+            )
+            || (self.disposition == ReplicaRpcDisposition::Response && self.error_code.is_some())
+            || (self.disposition == ReplicaRpcDisposition::Error
+                && self.error_code.as_deref().is_none_or(|s| s.is_empty()))
+        {
+            return Err(ReplicaRpcError::Invalid(
+                "peer response envelope does not match request".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, ReplicaRpcError> {
         Ok(serde_json::from_slice(bytes)?)
     }

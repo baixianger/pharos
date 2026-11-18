@@ -10,9 +10,9 @@ pub use pairing::{
 };
 pub use pharos_iroh::{EndpointAddr, EndpointId, PHAROS_MESH_ALPN, PeerDial};
 pub use pharos_replica::{
-    HostRuntimeCallRequest, HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault,
-    HostSessionHandler, ReplicaHandle, ReplicaHandleConfig, ReplicaSyncPullRequest,
-    ReplicaSyncPushRequest, SyncedMessage,
+    HostMachineFuture, HostMachineHandler, HostMachineService, HostRuntimeCallRequest,
+    HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault, HostSessionHandler, ReplicaHandle,
+    ReplicaHandleConfig, ReplicaSyncPullRequest, ReplicaSyncPushRequest, SyncedMessage,
 };
 
 use std::io::Write;
@@ -253,6 +253,18 @@ pub async fn open_handle_with_host_sessions(
     relay_disabled: bool,
     handler: Option<Arc<dyn HostSessionHandler>>,
 ) -> Result<Arc<ReplicaHandle>, MeshError> {
+    open_handle_with_services(data_dir, runtime_socket, relay_disabled, handler, None).await
+}
+
+/// Use the same paired identity/transport for Sessions and read-only machine
+/// observations. Machine reads require an actual paired endpoint allowlist.
+pub async fn open_handle_with_services(
+    data_dir: PathBuf,
+    runtime_socket: Option<PathBuf>,
+    relay_disabled: bool,
+    session_handler: Option<Arc<dyn HostSessionHandler>>,
+    machine_handler: Option<Arc<dyn HostMachineHandler>>,
+) -> Result<Arc<ReplicaHandle>, MeshError> {
     let identity = load_identity(&data_dir)?;
     let allowed_peer_endpoint_ids = paired_peer_endpoint_ids(&data_dir)?;
     ReplicaHandle::open(ReplicaHandleConfig {
@@ -262,7 +274,8 @@ pub async fn open_handle_with_host_sessions(
         membership_epoch: identity.membership_epoch,
         runtime_socket,
         relay_disabled,
-        host_session_handler: handler,
+        host_session_handler: session_handler,
+        host_machine_handler: machine_handler,
         allowed_peer_endpoint_ids,
     })
     .await

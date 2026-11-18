@@ -50,6 +50,22 @@ pub struct PeerDial {
     pub addr: Option<EndpointAddr>,
 }
 
+impl PeerDial {
+    /// Resolve optional routing hints for this exact authenticated endpoint.
+    pub fn validated_addr(&self) -> Result<EndpointAddr, MeshIrohError> {
+        let addr = self
+            .addr
+            .clone()
+            .unwrap_or_else(|| EndpointAddr::new(self.endpoint_id));
+        if addr.id != self.endpoint_id {
+            return Err(MeshIrohError::InvalidEndpointId(
+                "routing hint does not match selected peer".into(),
+            ));
+        }
+        Ok(addr)
+    }
+}
+
 /// Long-lived Iroh endpoint + router for Pharos mesh ALPN.
 pub struct MeshIrohEndpoint {
     endpoint: Endpoint,
@@ -188,10 +204,7 @@ impl MeshIrohEndpoint {
         request: MeshTransportExchange,
         timeout: Duration,
     ) -> Result<MeshTransportExchange, MeshIrohError> {
-        let addr = peer
-            .addr
-            .clone()
-            .unwrap_or_else(|| EndpointAddr::new(peer.endpoint_id));
+        let addr = peer.validated_addr()?;
         let connect = self.endpoint.connect(addr, PHAROS_MESH_ALPN);
         let conn = tokio::time::timeout(timeout, connect)
             .await

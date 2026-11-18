@@ -192,6 +192,7 @@ fn host_config(
         membership_epoch: identity.membership_epoch,
         runtime_socket: None,
         relay_disabled: true,
+        host_machine_handler: None,
         host_session_handler: Some(handler as Arc<dyn HostSessionHandler>),
         allowed_peer_endpoint_ids: allowed_peers,
     }

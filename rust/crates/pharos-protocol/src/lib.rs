@@ -11,6 +11,9 @@ pub mod chat;
 /// `host.session.action.v1`). Additive: payloads carry their own version.
 pub mod host_session;
 
+/// Read-only observations from one authenticated owning machine.
+pub mod host_machine;
+
 /// Machine inventory, agent presence, directory browse, and new-session intent contracts.
 pub mod session_intent;
 
@@ -139,6 +142,8 @@ pub enum ReplicaRpcOperation {
     HostSessionQuery,
     #[serde(rename = "host.session.action.v1")]
     HostSessionAction,
+    #[serde(rename = "host.machine.query.v1")]
+    HostMachineQuery,
 }
 
 impl ReplicaRpcOperation {
@@ -150,6 +155,7 @@ impl ReplicaRpcOperation {
             Self::ReplicaSyncPush => "replica.sync.push.v1",
             Self::HostSessionQuery => "host.session.query.v1",
             Self::HostSessionAction => "host.session.action.v1",
+            Self::HostMachineQuery => "host.machine.query.v1",
         }
     }
 }

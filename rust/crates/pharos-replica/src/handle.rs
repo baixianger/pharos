@@ -8,6 +8,7 @@ use pharos_iroh::{
     EndpointAddr, EndpointId, MeshIrohEndpoint, MeshIrohError, MeshTransportExchange, PeerDial,
 };
 use pharos_protocol::ReplicaRpcOperation;
+use pharos_protocol::host_machine::{HostMachineQueryRequest, HostMachineQueryResponse};
 use pharos_protocol::host_session::{
     ACTION_CAPABILITY, HostSessionActionRequest, HostSessionActionResponse, HostSessionErrorBody,
     HostSessionErrorCode, HostSessionQueryRequest, HostSessionQueryResponse, QUERY_CAPABILITY,
@@ -16,6 +17,7 @@ use serde::Serialize;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
+use crate::host_machine::{HostMachineHandler, HostMachineService};
 use crate::host_session::{
     ActionReplayCache, HostSessionAudit, HostSessionFault, HostSessionHandler, ReplayCheck,
     SharedActionReplayCache,
@@ -45,6 +47,8 @@ pub struct ReplicaHandleConfig {
     /// When `None` the host answers those operations with an explicit
     /// `unsupported-operation` error.
     pub host_session_handler: Option<Arc<dyn HostSessionHandler>>,
+    /// Optional async, read-only owning-machine observation hook.
+    pub host_machine_handler: Option<Arc<dyn HostMachineHandler>>,
     /// When `Some`, host session RPCs are only served to these peer endpoint
     /// IDs (the paired-peer allowlist). `None` keeps the legacy
     /// trust-group/epoch-only authorization.
@@ -61,6 +65,7 @@ impl std::fmt::Debug for ReplicaHandleConfig {
             .field("runtime_socket", &self.runtime_socket)
             .field("relay_disabled", &self.relay_disabled)
             .field("host_session_handler", &self.host_session_handler.is_some())
+            .field("host_machine_handler", &self.host_machine_handler.is_some())
             .field("allowed_peer_endpoint_ids", &self.allowed_peer_endpoint_ids)
             .finish()
     }
@@ -73,6 +78,7 @@ pub struct ReplicaHandle {
     config: ReplicaHandleConfig,
     runtime: Option<RuntimeClient>,
     host_sessions: Option<Arc<dyn HostSessionHandler>>,
+    host_machines: HostMachineService,
     replay: SharedActionReplayCache,
 }
 
@@ -91,12 +97,20 @@ impl ReplicaHandle {
             .as_ref()
             .map(|p| RuntimeClient::new(p.clone()));
         let host_sessions = config.host_session_handler.clone();
+        let host_machines = HostMachineService::new(
+            config.device_id.clone(),
+            config.trust_group_id.clone(),
+            config.membership_epoch,
+            config.allowed_peer_endpoint_ids.clone().unwrap_or_default(),
+            config.host_machine_handler.clone(),
+        );
         let handle = Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
             endpoint,
             config,
             runtime,
             host_sessions,
+            host_machines,
             replay: std::sync::Mutex::new(ActionReplayCache::new(ACTION_REPLAY_CAPACITY)),
         });
         let serve = Arc::clone(&handle);
@@ -150,12 +164,47 @@ impl ReplicaHandle {
             hello.capabilities.push(QUERY_CAPABILITY.to_string());
             hello.capabilities.push(ACTION_CAPABILITY.to_string());
         }
+        if self.host_machines.is_supported() {
+            hello
+                .capabilities
+                .push(pharos_protocol::host_machine::QUERY_CAPABILITY.into());
+        }
         hello
     }
 
     /// Whether this host serves cross-host session queries/actions.
     pub fn supports_host_sessions(&self) -> bool {
         self.host_sessions.is_some()
+    }
+
+    /// Query exactly one paired owner. The authenticated PeerDial endpoint and
+    /// request/response envelopes are bound by the transport and exchange.
+    pub async fn peer_host_machine_query(
+        &self,
+        peer: PeerDial,
+        request: HostMachineQueryRequest,
+        timeout: Duration,
+    ) -> Result<HostMachineQueryResponse, ReplicaRpcError> {
+        request
+            .validate()
+            .map_err(|body| ReplicaRpcError::HostSession {
+                code: body.code,
+                message: body.message,
+            })?;
+        let header = ReplicaRpcHeader::request(
+            ReplicaRpcOperation::HostMachineQuery,
+            &self.config.trust_group_id,
+            self.config.membership_epoch,
+        );
+        let (_, body) = self.exchange(peer, header, Some(&request), timeout).await?;
+        let response: HostMachineQueryResponse = decode_body(body)?;
+        response
+            .validate_for(&request)
+            .map_err(|body| ReplicaRpcError::HostSession {
+                code: body.code,
+                message: body.message,
+            })?;
+        Ok(response)
     }
 
     /// Peer: host.session.query.v1
@@ -335,6 +384,7 @@ impl ReplicaHandle {
             .await
             .map_err(map_exchange_error)?;
         let response_header = ReplicaRpcHeader::decode(&response.header)?;
+        response_header.validate_response_for(&header)?;
         if response_header.disposition == pharos_protocol::ReplicaRpcDisposition::Error {
             let raw_code = response_header
                 .error_code
@@ -344,7 +394,9 @@ impl ReplicaHandle {
             // explicit codes (unauthorized / unknown-session / adapter-unavailable).
             if matches!(
                 response_header.operation,
-                ReplicaRpcOperation::HostSessionQuery | ReplicaRpcOperation::HostSessionAction
+                ReplicaRpcOperation::HostSessionQuery
+                    | ReplicaRpcOperation::HostSessionAction
+                    | ReplicaRpcOperation::HostMachineQuery
             ) && let Some(body) = response.body.as_deref()
                 && let Ok(error_body) = serde_json::from_slice::<HostSessionErrorBody>(body)
             {
@@ -413,6 +465,32 @@ impl ReplicaHandle {
             ));
         }
         match header.operation {
+            ReplicaRpcOperation::HostMachineQuery => {
+                let query: HostMachineQueryRequest =
+                    match decode_required_body(request.body.as_deref()) {
+                        Ok(query) => query,
+                        Err(_) => {
+                            return Ok(error_exchange_with_body(
+                                &header,
+                                HostSessionErrorBody::invalid("invalid machine query body"),
+                            ));
+                        }
+                    };
+                match self
+                    .host_machines
+                    .query(&remote.to_string(), &header, query)
+                    .await
+                {
+                    Ok(response) => {
+                        self.audit_host_session(&header, remote, None, "ok");
+                        ok_exchange(&header, Some(response))
+                    }
+                    Err(fault) => {
+                        self.audit_host_session(&header, remote, None, fault.code().as_str());
+                        Ok(error_exchange_with_body(&header, fault.body()))
+                    }
+                }
+            }
             ReplicaRpcOperation::HostRuntimeHello => {
                 let hello = self.local_hello();
                 ok_exchange(&header, Some(hello))
@@ -658,7 +736,9 @@ fn reject_or_error(
 ) -> MeshTransportExchange {
     if matches!(
         request.operation,
-        ReplicaRpcOperation::HostSessionQuery | ReplicaRpcOperation::HostSessionAction
+        ReplicaRpcOperation::HostSessionQuery
+            | ReplicaRpcOperation::HostSessionAction
+            | ReplicaRpcOperation::HostMachineQuery
     ) {
         error_exchange_with_body(request, body)
     } else {
