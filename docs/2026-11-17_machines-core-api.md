@@ -1,0 +1,87 @@
+---
+summary: Machines core/API keeps owning-host observations separate, reports source/freshness explicitly and merges read-only Session discovery by native identity; remote transport and authenticated account quota remain unimplemented acceptance gaps.
+---
+
+# Machines core and HTTP contract
+
+This pass implements backend/protocol behavior only. Web, Swift, Widget and CLI source changes are excluded. Existing Sessions and Threads work is preserved. The later real local Cursor Thread context/reply/restart proof is recorded separately in [handoff-channels-threads.md](handoff-channels-threads.md); it does not close Machines remote-owner transport or cross-host acceptance.
+
+## Current Goal amendment — 2026-11-18
+
+Core and API only; Web/Swift/Widget/CLI UI remain deferred. The user approved direct reuse of suitable Magpie implementations in the remaining Machines feature instead of architecture-only imitation. Inspect and pin upstream source, callable contracts, license and tests; count actual upstream behavior/tests as evidence while independently verifying Pharos integration and owner/freshness semantics. Current research revision: `88b65d7584a542222dd6314298a467375c6823af`. Source inspection is not an upstream test pass or a Pharos integration result. Existing host trust and identity remain Pharos's authority; do not invent a parallel pairing system. [Active work and acceptance checklist](handoff-machines.md#active-goal--machines-coreapi-only-2026-11-18).
+
+## Routes and ownership
+
+| Route | Behavior |
+| --- | --- |
+| `GET /api/v1/hosts` | Persisted mesh device identity plus registered peers from `mesh/peers.json`; peers start unreachable until transport verifies them. |
+| `GET /api/v1/hosts/{hostId}` | One descriptor; unknown ID returns 404. |
+| `GET /api/v1/hosts/{hostId}/agents` | Cached installation/auth-presence probes; `refresh=1` requests a new probe. Presence checks stat known paths or check environment-variable existence, without reading secret values. |
+| `GET /api/v1/machines/{hostId}/sessions` | Merge this Host's managed Sessions and discovered Sessions; owner availability and discovery failures are explicit. |
+| `GET /api/v1/machines/{hostId}/usage` | Provider observations and hardware data for that Host; `refresh=1`, `true` or `yes` explicitly resamples local hardware. |
+
+Existing Bearer authentication protects these routes in `pharos-web`; Thread member capabilities do not grant machine administration access. Unknown machine IDs return 404 unless existing Session metadata identifies that Host, in which case the synthetic descriptor is **unreachable**, not evidence of a live remote connection. Session backend failures propagate instead of becoming a successful empty list.
+
+Only a reachable local descriptor may read local telemetry files or sample local hardware. Remote descriptors cannot borrow the local discovery root, `.pharos/usage.json`, cached hardware or local account observations. A registered descriptor alone is not a remote transport: current remote responses retain known owner-specific Sessions with stale/unavailable metadata and omit hardware. Persisted registration and the local identity are now connected as described below; authenticated remote observation transport and real cross-machine acceptance remain open. `local` is a routing alias, not a globally unique device identifier.
+
+### Persisted identity and selected-owner reads — 2026-11-18
+
+Source commit `bd12e70d9e79334f0e250282776199aad3b7f245`. Full Rust verification:878passed,0failed/ignored,15known environment-dependent filters across80harnesses. Strict workspace Clippy, formatting and backend build pass; inspected evidence is `internal/evidence/2026-11-18_machines-core-api/identity-owner-verification.json`. These exclusions do not establish mesh runtime acceptance.
+
+Real backend startup now opens the existing mesh identity and paired-peer records. A fresh data directory creates one mesh identity, serialized across concurrent starts. Startup validates its signing-key match; corrupt, partial or mismatched material fails instead of rotating ownership. Explicit mesh initialization also refuses to overwrite existing identity material. Existing trust-group and membership epoch are retained.
+
+The HTTP `local` alias resolves to the canonical device ID. Host descriptors and Machines responses return that ID; newly managed Sessions are created with it. A display-name change does not change ownership. Discovery Session IDs remain opaque and stable in the local database namespace, preserving existing bindings and archive/delete tombstones; `machineId` identifies their canonical owner independently. This is a storage namespace, not a second device identity.
+
+Registered-owner Machines reads dispatch to the selected Session source before any all-host aggregation. An unrelated peer failure therefore cannot fail the selected owner. Remote source ownership is assigned from the selected source, and a foreign/malformed remote Session namespace is rejected. The general all-host Session inventory still reports peer failures. This routing change does **not** connect the production remote observation transport or establish remote freshness; those acceptance items remain open. Unknown metadata-only owners retain the historical fallback.
+
+Controlled evidence: `internal/evidence/2026-11-18_machines-core-api/identity-red.log`, `identity-green.log`, `http-identity-red.log`, `owner-scope-red.log` and `owner-scope-green.log`. These include real local SQLite/router state reconstruction and simulated remote sources; they are not a two-machine runtime result.
+
+Actual protected HTTP/process evidence: `internal/evidence/2026-11-18_machines-core-api/local-http-restart/result.json`. Anonymous access was rejected, alias and canonical responses agreed, and an owned backend process restart retained the stored owner ID. A second owned local process/data directory had a distinct ID. All three owned processes exited and the task-only API credential was removed. This ran on one physical Mac and made no UI or vendor requests.
+
+## Observation metadata
+
+`MachineSessionsResponse`, `MachineUsageSnapshot`, `MachineProviderUsage` and `MachineSystemMetrics` add an optional `observation`:
+
+```json
+{
+  "status": "partial",
+  "source": "local_os_commands",
+  "sampledAt": "2026-11-17T12:30:33Z",
+  "reason": "one_or_more_metrics_or_quota_sources_unavailable"
+}
+```
+
+`status` is `available`, `partial`, `stale` or `unavailable`. Missing metadata means **unknown**, including older payloads; consumers must not infer fresh data from an omitted field. Sources are set by the backend, not copied from telemetry claims. Aggregate usage combines independently sampled sections, so its observation has no single `sampledAt`. `updatedAt` remains response assembly time. Hardware and provider sections retain their actual source sample times.
+
+Hardware samples older than 60 seconds are marked stale on read, without creating a new sample or background timer. Invalid, missing or more-than-five-seconds-future timestamps make externally supplied numeric metrics unavailable; reading a file never stamps it as a new sample. Percentages outside 0–100 and used capacities exceeding total capacity are omitted. Old valid cached values remain available with stale metadata until explicit refresh. A missing metric is unknown/unavailable, not zero.
+
+Local `.pharos/usage.json` is an explicit discovery-root telemetry fixture/import seam, not a provider quota collector. Provider records require its top-level `sampledAt` to retain quota/token values. Hardware uses `systemMetrics.sampledAt`; malformed/unreadable metric telemetry is unavailable. Invalid quota percentages are omitted. No production code reads account quota from credentials or copies a different Host's local fixture.
+
+## Discovery and usage semantics
+
+Discovery visits known provider stores at fixed depth, reads bounded head/tail slices, and uses the existing lifecycle SQLite cache. It does not recursively scan the whole home directory or modify vendor data. Root symlinks are not followed; unreadable roots, entries, parse failures and cache failures mark the corresponding provider stale. If a provider becomes unreadable, its last known records are retained, filtered by existing deletion tombstones; a successful absence does not resurrect a missing file. One provider's error does not mark another provider's discovered Sessions stale.
+
+An unreadable or invalid file cannot create a new resumable Session by filename alone: a recognized identity must be present in parsed JSON. Multiple files describing `(machine, normalized provider, native ID)` coalesce into one logical record. Metadata selection is deterministic by file mtime/size/path; token observations use the largest observed value for that logical Session rather than adding duplicate files. The logical SQLite cache is updated to match that result, not directory traversal order. Existing managed Sessions retain their IDs and runtime state when matching discovered metadata is merged.
+
+Session counts and token observations cover only discovered local data. They are **not** authenticated account usage, balance, remaining quota or a billing total; head/tail sampling and vendor formats can omit activity. Default results therefore contain no invented quota windows, account labels or subscription plans. The compatibility `loggedIn`/`connected` presence fields indicate local auth/config presence, not a successful authenticated quota request. Refer to `observation` and the actual quota data source.
+
+No periodic machine sampler or network quota poller was added. Each sessions request checks permitted local stores on demand. Passive hardware requests reuse their cached sample; explicit refresh replaces it. Duplicate native IDs can still require rereading secondary files because the inherited lifecycle cache is logical-Session keyed, not a complete per-file index. AGY's SQLite catalog is read on demand; full per-file/provider incremental indexing remains a limitation.
+
+## Current source matrix and acceptance limits
+
+| Data | Implemented source | Current acceptance |
+| --- | --- | --- |
+| Codex / Claude discovered Sessions | Known local JSONL stores and existing cache | Actual local discovery exercised; malformed files and duplicate identities covered. Partial token observations only. |
+| AGY discovered Sessions | Known JSON/JSONL stores plus read-only `conversation_summaries.db` | Fixture coverage exists; current actual scan reports a stale AGY source, so completeness is unverified. |
+| DSH / Cursor / OpenCode discovered Sessions | Existing known JSON/JSONL paths | No supported local rows observed in this audit; modern vendor database layouts and actual resume capability still need adapter-specific validation. |
+| Account quota / remaining balance | No authenticated provider collector wired | Unavailable; no quota windows fabricated. A trusted import fixture is not live account acceptance. |
+| CPU | Existing normalized sum of process `%CPU` averages | Current execution surface returns no value. This source is not an instantaneous system CPU duty-cycle measurement. |
+| GPU | macOS IOAccelerator utilization counters | Actual local values observed; unsupported/unreadable counters remain absent. |
+| Memory | macOS `hw.memsize` and `vm_stat` | Current execution surface yields no usable sample; unavailable. |
+| Disk | `df -k /`, bytes and used fraction | Actual local sample observed. macOS shared-volume capacity semantics apply; not per-project storage usage. |
+| Remote Host | Descriptor and cached Session metadata only | No real owning-host machine transport or remote metric/quota acceptance yet. |
+| Widget / UI | Excluded | No visual or installed Widget acceptance claimed. |
+
+The broader Machines feature is not complete. Persisted identity/registration and selected-owner dispatch are now connected, with controlled and actual local-process evidence above. Remaining work includes authenticated owning-host observation transport, real cross-machine identity/restart/disconnect/reconnect acceptance, provider account quota adapters, current-format discovery coverage and hardware acceptance.
+
+Research: [OpenTelemetry Host conventions](https://opentelemetry.io/docs/specs/semconv/resource/host/) distinguish persistent unique host identity from descriptive host names; this supports the next transport's identity requirement, but does not make the current `local` alias globally unique. [Magpie's current README](https://github.com/yetone/magpie/blob/main/README.md#usage-and-cost) separately describes Sessions, usage and quota features; no Magpie gateway, credentials or account adapters were imported. Research is design context, not runtime evidence.
