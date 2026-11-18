@@ -109,6 +109,18 @@ impl RemoteMachineSource for Source {
             value["data"]["inventoryStale"] = json!(true);
             value["data"]["staleProviders"] = json!(["cursor-acp"]);
         }
+        if (11..=13).contains(&mode) && value["data"]["type"] == "usage" {
+            let mut observation = json!({"status":"unavailable","source":"magpie_account_quota","reason":"native_sign_in_unavailable"});
+            if mode == 12 {
+                observation["sampledAt"] = json!("2999-01-01T00:00:00Z");
+            }
+            if mode == 13 {
+                observation["sampledAt"] = json!("invalid-time");
+            }
+            value["data"]["snapshot"]["providers"][0]["observation"] = observation;
+            value["data"]["snapshot"]["providers"][0]["balance"] = json!("must be cleared");
+            value["data"]["snapshot"]["providers"][0]["tokensUsed"] = json!(99);
+        }
         Ok(serde_json::from_value(value).unwrap())
     }
 }
@@ -411,4 +423,33 @@ async fn a_corrupt_cached_observation_is_an_error_not_a_fresh_empty_inventory() 
     b.mode.store(1, Ordering::SeqCst);
     let (status, _) = get(&app, "/api/v1/machines/owner-b/sessions").await;
     assert_eq!(status, 500);
+}
+
+#[tokio::test]
+async fn unavailable_native_source_reason_survives_transport_without_hiding_invalid_times_or_values()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Arc::new(Source::new("owner-b", "endpoint-b", 1));
+    let (app, hosts) = fixture(
+        &dir.path().join("cache.sqlite3"),
+        dir.path(),
+        vec![source.clone()],
+    );
+    for (mode, reason) in [
+        (11, "native_sign_in_unavailable"),
+        (12, "sample_time_in_future"),
+        (13, "sample_time_missing_or_invalid"),
+    ] {
+        source.mode.store(mode, Ordering::SeqCst);
+        let (code, value) = get(&app, "/api/v1/machines/owner-b/usage").await;
+        assert_eq!(code, 200);
+        assert!(hosts.get_host("owner-b").unwrap().reachable);
+        let provider = &value["providers"][0];
+        assert_eq!(provider["observation"]["status"], "unavailable");
+        assert_eq!(provider["observation"]["reason"], reason);
+        assert_eq!(provider["windows"], json!([]));
+        assert!(provider.get("balance").is_none());
+        assert!(provider.get("tokensUsed").is_none());
+        assert!(provider.get("loggedIn").is_none());
+    }
 }

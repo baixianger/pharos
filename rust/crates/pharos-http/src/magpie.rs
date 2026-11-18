@@ -44,6 +44,8 @@ struct NativeQuota {
     profile: PathBuf,
     cursor: Option<PathBuf>,
     node: PathBuf,
+    work: std::sync::Arc<std::sync::Mutex<()>>,
+    snapshot: std::sync::Arc<std::sync::RwLock<Vec<MachineProviderUsage>>>,
 }
 
 impl std::fmt::Debug for MagpieQuotaClient {
@@ -193,6 +195,8 @@ impl MagpieQuotaClient {
                 profile,
                 cursor,
                 node,
+                work: std::sync::Arc::new(std::sync::Mutex::new(())),
+                snapshot: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
             }),
             last_good: tokio::sync::Mutex::new(Vec::new()),
         })
@@ -203,7 +207,7 @@ impl MagpieQuotaClient {
     pub async fn read(&self, refresh: bool) -> Vec<MachineProviderUsage> {
         let mut cached = self.last_good.lock().await;
         if let QuotaTransport::Native(native) = &self.transport {
-            let rows = read_native(native.clone(), refresh, &cached).await;
+            let rows = read_native(native.clone(), refresh).await;
             *cached = rows.clone();
             return rows;
         }
@@ -347,56 +351,92 @@ fn parse_native(
     Ok(report)
 }
 
-async fn read_native(
-    native: NativeQuota,
-    refresh: bool,
-    cached: &[MachineProviderUsage],
-) -> Vec<MachineProviderUsage> {
-    let input = serde_json::to_vec(&serde_json::json!({"payloadVersion":1,"refresh":refresh}))
-        .expect("fixed request");
-    let library = native.clone();
-    let library_input = input.clone();
-    let go = tokio::task::spawn_blocking(move || {
-        let mut command = Command::new(library.executable);
-        command
-            .arg("--quota-profile")
-            .arg(library.profile.join("native"));
-        crate::magpie_sessions::read_helper(command, &library_input, Duration::from_secs(25))
-            .map_err(|_| "native_quota_helper_unavailable")
-            .and_then(|bytes| {
-                parse_native(
-                    &bytes,
-                    crate::magpie_sessions::MAGPIE_REVISION,
-                    &["claude", "codex"],
-                )
-            })
-    });
-    let cursor = tokio::task::spawn_blocking(move || {
-        let script = native.cursor.ok_or("native_cursor_reader_not_installed")?;
-        let mut command = Command::new(native.node);
-        command
-            .arg(script)
-            .arg("--profile")
-            .arg(native.profile.join("cursor"));
-        crate::magpie_sessions::read_helper(command, &input, Duration::from_secs(35))
-            .map_err(|_| "native_cursor_reader_unavailable")
-            .and_then(|bytes| parse_native(&bytes, CURSOR_REVISION, &["cursor"]))
-    });
-    let (go, cursor) = tokio::join!(go, cursor);
-    let mut rows = Vec::new();
-    append_native(
-        &mut rows,
-        go.unwrap_or(Err("native_quota_helper_unavailable")),
-        &["claude", "codex"],
-        cached,
-    );
-    append_native(
-        &mut rows,
-        cursor.unwrap_or(Err("native_cursor_reader_unavailable")),
-        &["cursor"],
-        cached,
-    );
-    rows
+async fn read_native(native: NativeQuota, refresh: bool) -> Vec<MachineProviderUsage> {
+    // The work owns this lock, not the cancellable async caller. A timed-out
+    // caller cannot start another writer over a still-running native helper.
+    tokio::task::spawn_blocking(move || {
+        let Ok(_work) = native.work.try_lock() else {
+            let cached = native
+                .snapshot
+                .read()
+                .map(|rows| rows.clone())
+                .unwrap_or_default();
+            let mut rows = Vec::new();
+            append_native(
+                &mut rows,
+                Err("native_quota_reader_busy"),
+                &["claude", "codex", "cursor"],
+                &cached,
+            );
+            return rows;
+        };
+        let cached = native
+            .snapshot
+            .read()
+            .map(|rows| rows.clone())
+            .unwrap_or_default();
+        let input = serde_json::to_vec(&serde_json::json!({"payloadVersion":1,"refresh":refresh}))
+            .expect("fixed request");
+        let rows = std::thread::scope(|scope| {
+            let go = scope.spawn(|| {
+                let mut command = Command::new(&native.executable);
+                command
+                    .arg("--quota-profile")
+                    .arg(native.profile.join("native"));
+                crate::magpie_sessions::read_helper(command, &input, Duration::from_secs(25))
+                    .map_err(|_| "native_quota_helper_unavailable")
+                    .and_then(|bytes| {
+                        parse_native(
+                            &bytes,
+                            crate::magpie_sessions::MAGPIE_REVISION,
+                            &["claude", "codex"],
+                        )
+                    })
+            });
+            let cursor = scope.spawn(|| {
+                let script = native
+                    .cursor
+                    .as_ref()
+                    .ok_or("native_cursor_reader_not_installed")?;
+                let mut command = Command::new(&native.node);
+                command
+                    .arg(script)
+                    .arg("--profile")
+                    .arg(native.profile.join("cursor"));
+                crate::magpie_sessions::read_helper(command, &input, Duration::from_secs(35))
+                    .map_err(|_| "native_cursor_reader_unavailable")
+                    .and_then(|bytes| parse_native(&bytes, CURSOR_REVISION, &["cursor"]))
+            });
+            let mut rows = Vec::new();
+            append_native(
+                &mut rows,
+                go.join().unwrap_or(Err("native_quota_helper_unavailable")),
+                &["claude", "codex"],
+                &cached,
+            );
+            append_native(
+                &mut rows,
+                cursor
+                    .join()
+                    .unwrap_or(Err("native_cursor_reader_unavailable")),
+                &["cursor"],
+                &cached,
+            );
+            rows
+        });
+        if let Ok(mut snapshot) = native.snapshot.write() {
+            *snapshot = rows.clone();
+        }
+        rows
+    })
+    .await
+    .unwrap_or_else(|_| {
+        vec![
+            native_unavailable("claude", "native_quota_helper_unavailable"),
+            native_unavailable("codex", "native_quota_helper_unavailable"),
+            native_unavailable("cursor", "native_cursor_reader_unavailable"),
+        ]
+    })
 }
 
 fn append_native(
@@ -894,6 +934,65 @@ print(json.dumps({{'payloadVersion':1,'upstreamRevision':'{}','object':'list','d
         assert_eq!(
             std::fs::read_to_string(profile.join("native/requests")).unwrap(),
             "False\nTrue\nFalse\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_native_read_keeps_source_ownership_until_helpers_finish() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("cancel-fixture.py");
+        let payload = serde_json::to_string(&report()).unwrap();
+        std::fs::write(&executable, format!(r#"#!/usr/bin/env python3
+import sys,json,pathlib,time
+r=json.load(sys.stdin);p=pathlib.Path(sys.argv[2]);p.mkdir(parents=True,exist_ok=True)
+with (p/'requests').open('a') as f:f.write(str(r['refresh'])+'\n')
+if r['refresh']:
+ (p/'started').write_text('started')
+ time.sleep(0.8)
+ value=json.loads({payload:?})
+ (p/'cache').write_text(json.dumps(value))
+else:
+ value=json.loads((p/'cache').read_text()) if (p/'cache').exists() else {{'payloadVersion':1,'upstreamRevision':'{revision}','object':'list','data':[],'failures':{{}}}}
+print(json.dumps(value))
+"#,revision=crate::magpie_sessions::MAGPIE_REVISION)).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let profile = root.path().join("profile");
+        let client = std::sync::Arc::new(
+            MagpieQuotaClient::native(executable, profile.clone(), None, PathBuf::from("node"))
+                .unwrap(),
+        );
+        let active = client.clone();
+        let request = tokio::spawn(async move { active.read(true).await });
+        let started = std::time::Instant::now();
+        while !profile.join("native/started").exists() {
+            assert!(started.elapsed() < Duration::from_secs(3));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        let pending = client.read(false).await;
+        assert!(
+            pending
+                .iter()
+                .all(|row| row.observation.as_ref().unwrap().reason.as_deref()
+                    == Some("native_quota_reader_busy"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(profile.join("native/requests")).unwrap(),
+            "True\n"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let completed = client.read(false).await;
+        assert!(
+            completed
+                .iter()
+                .any(|row| row.provider.as_deref() == Some("codex") && !row.windows.is_empty())
+        );
+        assert_eq!(
+            std::fs::read_to_string(profile.join("native/requests")).unwrap(),
+            "True\nFalse\n"
         );
     }
 }

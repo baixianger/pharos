@@ -404,6 +404,21 @@ fn unavailable(
 }
 
 fn preserve_status(observation: &mut MachineObservation, original: Option<&MachineObservation>) {
+    // A source that could not read an account has no sample time by design.
+    // Keep its explicit failure reason after clearing all values. Supplied
+    // malformed/future timestamps still use the caller's validation reason.
+    if let Some(original) = original
+        && original.status == "unavailable"
+        && original.sampled_at.is_none()
+        && observation.status == "unavailable"
+        && original
+            .reason
+            .as_deref()
+            .is_some_and(|reason| !reason.trim().is_empty())
+    {
+        observation.reason.clone_from(&original.reason);
+        return;
+    }
     if observation.status != "unavailable"
         && let Some(original) = original
         && (original.status == "stale"
