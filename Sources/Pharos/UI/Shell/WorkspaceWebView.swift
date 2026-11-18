@@ -62,6 +62,11 @@ struct WorkspaceWebState: Encodable, Equatable {
         let subtitle: String
         let identity: Avatar
         var members: [RosterAvatar] = []
+        var conversation: ClientConversationRef? = nil
+        var depth = 0
+        var unreadCount = 0
+        var childCount = 0
+        var status = "open"
     }
 
     struct RosterAvatar: Encodable, Equatable {
@@ -101,6 +106,30 @@ struct WorkspaceWebState: Encodable, Equatable {
     struct SubmissionResult: Encodable, Equatable {
         let requestID: String
         let accepted: Bool
+        var conversation: ClientConversationRef? = nil
+        var messageId: String? = nil
+        var receipt: DeliveryReceiptState? = nil
+    }
+
+    struct Member: Encodable, Equatable {
+        let id: String
+        let name: String
+        let agent: String
+        let machine: String
+        let model: String
+        let mode: String
+        let status: String
+        let avatarSeed: String
+        let displayName: String?
+        let avatarShape: String?
+        let avatarColor: String?
+        let sessionId: String?
+        init(_ value: ClientMemberDetail) {
+            id = value.memberId; name = value.displayName ?? value.name; agent = value.agent
+            machine = value.machine; model = value.model; mode = value.mode; status = value.status
+            avatarSeed = value.avatarSeed; displayName = value.displayName
+            avatarShape = value.avatarShape; avatarColor = value.avatarColor; sessionId = value.sessionId
+        }
     }
 
     struct Details: Encodable, Equatable {
@@ -128,6 +157,9 @@ struct WorkspaceWebState: Encodable, Equatable {
     let reasoningText: String
     let tools: [SessionConversationViewModel.LiveTool]
     let approval: CanonicalApprovalRequest?
+    var question: JSONValue? = nil
+    var serverQuestions: [JSONValue] = []
+    var serverQuestionFailures: [String: Int] = [:]
     var goal: CanonicalSessionGoal?
     var todos: [CanonicalSessionTodo] = []
     var sessionConfiguration: [SessionConfigControl] = []
@@ -140,11 +172,23 @@ struct WorkspaceWebState: Encodable, Equatable {
     var sessionQueue: [ClientSessionQueueItem]? = nil
     var projectSessions: [ProjectSession] = []
     var projectInventoryLoaded = false
-    var canBindThreadSession = false
-    var threadBindingInFlight = false
-    var threadBindingCandidates: [ProjectSession] = []
-    let messages: [ClientThreadMessage]
-    let members: [ClientMemberDetail]
+    var conversation: ClientConversationRef? = nil
+    var chatThread: ClientThreadSummary? = nil
+    var chatRecipients: [Member] = []
+    var chatSuperAgent: ClientChatSuperAgent? = nil
+    var channelBindings: [ClientChatBinding] = []
+    var channelKanbanCards: [ClientChannelKanbanCard] = []
+    var channelJoinPrompt: String? = nil
+    var canBindChannelSession = false
+    var channelBindingInFlight = false
+    var channelSuperAgentInFlight = false
+    var channelBindingCandidates: [ProjectSession] = []
+    var availableChannelSessions: [ProjectSession] = []
+    var collapsedChannels: [String] = []
+    var newChannelModal: ChannelWorkspaceViewModel.NewChannelModal? = nil
+    var superAgentSubmissionResults: [String: ChatSubmissionResult] = [:]
+    let messages: [ClientChatMessage]
+    let members: [Member]
     let error: String?
     var machineUsage: ClientMachineUsageSnapshot? = nil
     var machineUsageRefreshing = false
@@ -152,6 +196,7 @@ struct WorkspaceWebState: Encodable, Equatable {
     var machineStaleProviders: [String] = []
     var machineSessionFilter = "all"
     var machineResumeHint: String? = nil
+    var newSessionModal: SessionCreationViewModel.Modal? = nil
 }
 
 struct WorkspaceWebView: NSViewRepresentable {
@@ -159,6 +204,13 @@ struct WorkspaceWebView: NSViewRepresentable {
 
     var state: WorkspaceWebState
     var onAction: (String, [String: Any]) -> Void
+    var serverURL: URL? = nil
+
+    var contentURL: URL? { serverURL ?? Self.pageURL }
+
+    static func serverPageURL(for client: PharosClientService) -> URL? {
+        (client as? HttpPharosClientService)?.configuration.baseURL.appendingPathComponent("workspace.html")
+    }
 
     static var pageURL: URL? {
         // Packaged app: the packaging script copies `Sources/Pharos/Resources/`
@@ -180,8 +232,12 @@ struct WorkspaceWebView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         context.coordinator.webView = webView
-        if let url = Self.pageURL {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        if let url = contentURL {
+            if url.isFileURL {
+                webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            } else {
+                webView.load(URLRequest(url: url))
+            }
         } else {
             webView.loadHTMLString("<p>Pharos workspace resources could not be loaded.</p>", baseURL: nil)
         }
@@ -210,7 +266,7 @@ struct WorkspaceWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                      initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
-            guard frame.isMainFrame, frame.request.url == WorkspaceWebView.pageURL else { completionHandler(nil); return }
+            guard frame.isMainFrame, frame.request.url == view.contentURL else { completionHandler(nil); return }
             let panel = NSOpenPanel()
             panel.canChooseFiles = true
             panel.canChooseDirectories = false
@@ -249,12 +305,12 @@ struct WorkspaceWebView: NSViewRepresentable {
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             let url = action.request.url
             decisionHandler(action.targetFrame?.isMainFrame == true
-                            && (url == WorkspaceWebView.pageURL || url?.absoluteString == "about:blank")
+                            && (url == view.contentURL || url?.absoluteString == "about:blank")
                             ? .allow : .cancel)
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard isReady, message.frameInfo.isMainFrame, message.frameInfo.request.url == WorkspaceWebView.pageURL,
+            guard isReady, message.frameInfo.isMainFrame, message.frameInfo.request.url == view.contentURL,
                   message.name == WorkspaceWebView.channel,
                   let body = message.body as? [String: Any],
                   let action = body["action"] as? String,

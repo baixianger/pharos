@@ -156,9 +156,9 @@ final class SessionStreamingAndSteeringTests: XCTestCase {
 
     func testHistoryIsolationInvariant() async {
         // Seed thread message into mock service
-        let threadMsg = ClientThreadMessage(
+        let threadMsg = ClientChatMessage(
             id: "th_msg_1",
-            threadId: "th_roster_99",
+            conversation: .channel(channelId: "th_roster_99"),
             senderId: "agent_codex",
             senderName: "Codex",
             text: "Hello from thread roster"
@@ -176,7 +176,7 @@ final class SessionStreamingAndSteeringTests: XCTestCase {
                 )
             ],
             sessionHistories: ["ses_iso_1": []],
-            threadMessages: ["th_roster_99": [threadMsg]]
+            chatMessages: [.channel(channelId: "th_roster_99"): [threadMsg]]
         )
         let vm = SessionConversationViewModel(sessionId: "ses_iso_1", clientService: mockService)
 

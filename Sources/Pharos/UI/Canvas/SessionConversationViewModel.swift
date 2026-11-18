@@ -17,6 +17,7 @@ public final class SessionConversationViewModel {
 
     public var turns: [CanonicalTurn] = []
     public var activeApproval: CanonicalApprovalRequest?
+    public var activeQuestion: JSONValue?
     var goal: CanonicalSessionGoal?
     var todos: [CanonicalSessionTodo] = []
     public var activeError: PharosClientError? { didSet { errorRevision += 1 } }
@@ -48,6 +49,7 @@ public final class SessionConversationViewModel {
     private var goalRevision = 0
     private var todoRevision = 0
     private var approvalRevision = 0
+    private var questionRevision = 0
 
     public init(sessionId: String, clientService: PharosClientService) {
         self.sessionId = sessionId
@@ -67,6 +69,7 @@ public final class SessionConversationViewModel {
         isLoadingHistory = true
         defer { if generation == historyGeneration { isLoadingHistory = false } }
         startListeningToEvents()
+        Task { await refreshQuestion() }
         let initialErrorRevision = errorRevision
         let initialTurnRevision = turnRevision
         let initialGoalRevision = goalRevision
@@ -252,11 +255,25 @@ public final class SessionConversationViewModel {
             approvalRevision += 1
             if activeApproval?.approvalId == approvalId { self.activeApproval = nil }
 
+        case .questionsChanged:
+            Task { await refreshQuestion() }
+
         case .backendError(let error):
             self.activeError = error
 
         default:
             break
+        }
+    }
+
+    public func refreshQuestion() async {
+        questionRevision += 1
+        let revision = questionRevision
+        do {
+            let question = try await clientService.fetchSessionQuestion(sessionId: sessionId)
+            if questionRevision == revision { activeQuestion = question }
+        } catch {
+            if questionRevision == revision { activeError = (error as? PharosClientError) ?? .operationFailed(error.localizedDescription) }
         }
     }
 

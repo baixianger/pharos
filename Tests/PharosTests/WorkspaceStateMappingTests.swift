@@ -260,27 +260,23 @@ final class WorkspaceStateMappingTests: XCTestCase {
     }
 }
 
-/// A backend without `GET /threads/{id}/members` (older Rust daemon) must keep
-/// the roster working through the per-member settings fallback.
+/// A failed scoped roster must surface failure; global settings cannot establish membership.
 @MainActor
-final class ThreadRosterFallbackTests: XCTestCase {
-    private struct ThreadMembersUnavailableService: PharosClientService {
+final class ChatRosterFailureTests: XCTestCase {
+    private struct ScopedRosterUnavailableService: PharosClientService {
         let base: MockPharosClientService
 
         func fetchSessions() async throws -> [ClientSessionSummary] { try await base.fetchSessions() }
-        func fetchThreads() async throws -> [ClientThreadSummary] { try await base.fetchThreads() }
+        func fetchChannel(channelId: String) async throws -> ClientChannelSummary { try await base.fetchChannel(channelId: channelId) }
         func fetchProjects() async throws -> [ClientProjectSummary] { try await base.fetchProjects() }
         func fetchSessionHistory(sessionId: String) async throws -> [CanonicalTurn] {
             try await base.fetchSessionHistory(sessionId: sessionId)
         }
-        func fetchThreadMessages(threadId: String) async throws -> [ClientThreadMessage] {
-            try await base.fetchThreadMessages(threadId: threadId)
-        }
         func fetchMemberDetail(name: String) async throws -> ClientMemberDetail {
             try await base.fetchMemberDetail(name: name)
         }
-        func fetchThreadMembers(threadId: String) async throws -> [ClientMemberDetail] {
-            throw PharosClientError.operationFailed("Thread members are unavailable")
+        func fetchChatMembers(conversation: ClientConversationRef) async throws -> [ClientMemberDetail] {
+            throw PharosClientError.operationFailed("Scoped roster is unavailable")
         }
         func sendSessionMessage(sessionId: String, text: String) async throws -> CanonicalTurn {
             try await base.sendSessionMessage(sessionId: sessionId, text: text)
@@ -290,9 +286,6 @@ final class ThreadRosterFallbackTests: XCTestCase {
         }
         func resolveSessionApproval(sessionId: String, approvalId: String, decision: ApprovalDecision) async throws {
             try await base.resolveSessionApproval(sessionId: sessionId, approvalId: approvalId, decision: decision)
-        }
-        func sendThreadMessage(threadId: String, text: String, idempotencyKey: String?) async throws -> ClientThreadMessage {
-            try await base.sendThreadMessage(threadId: threadId, text: text, idempotencyKey: idempotencyKey)
         }
         func setMemberMode(name: String, mode: String) async throws {
             try await base.setMemberMode(name: name, mode: mode)
@@ -308,22 +301,22 @@ final class ThreadRosterFallbackTests: XCTestCase {
         nonisolated func events() -> AsyncStream<PharosClientEvent> { base.events() }
     }
 
-    func testRosterFallsBackWhenTheThreadMembersRouteIsUnavailable() async {
-        let thread = ClientThreadSummary(threadId: "room_fallback", title: "Fallback", memberIds: ["bot"])
+    func testFailedScopedRosterDoesNotBorrowGlobalMemberSettings() async {
+        let thread = ClientChannelSummary(channelId: "room_fallback", title: "Fallback", memberIds: ["bot"])
         let member = ClientMemberDetail(
             name: "bot", agent: "codex", machine: "mini", model: "", mode: "",
             status: "idle", avatarSeed: "bot_seed"
         )
-        let service = ThreadMembersUnavailableService(
-            base: MockPharosClientService(threads: [thread], members: ["bot": member])
+        let service = ScopedRosterUnavailableService(
+            base: MockPharosClientService(channels: [thread], members: ["bot": member])
         )
-        let viewModel = ThreadConversationViewModel(threadId: "room_fallback", clientService: service)
+        let viewModel = ChatConversationViewModel(conversation: .channel(channelId: "room_fallback"), clientService: service)
 
-        await viewModel.loadThreadData()
+        await viewModel.loadChatData()
+        viewModel.deactivate()
 
-        XCTAssertEqual(viewModel.rosterMembers.map(\.name), ["bot"], "fallback roster keeps the member")
-        XCTAssertEqual(viewModel.rosterMembers.first?.agent, "codex")
-        XCTAssertEqual(viewModel.rosterMembers.first?.machine, "mini")
-        XCTAssertNil(viewModel.activeError, "the missing route degrades gracefully, it is not a user-facing failure")
+        XCTAssertTrue(viewModel.rosterMembers.isEmpty)
+        XCTAssertNotNil(viewModel.activeError, "global settings are not scoped roster authority")
+
     }
 }

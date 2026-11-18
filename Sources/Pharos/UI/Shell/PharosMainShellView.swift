@@ -10,7 +10,6 @@ public struct PharosMainShellView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var selectedTab: NavigationTab = .sessions
     @State private var selectedSessionId: String?
-    @State private var selectedThreadId: String?
     @State private var selectedMachineId: String?
 
     @State private var sessions: [ClientSessionSummary] = []
@@ -23,9 +22,8 @@ public struct PharosMainShellView: View {
     @State private var machineSessionFilter = "all"
     @State private var machineResumeHint: String?
     @State private var inventoryIssues: [ClientSessionInventoryIssue] = []
-    @State private var threads: [ClientThreadSummary] = []
+    @State private var chatWorkspace: ChannelWorkspaceViewModel
     @State private var session: SessionConversationViewModel?
-    @State private var thread: ThreadConversationViewModel?
     @State private var rosterMembers: [String: ClientMemberDetail] = [:]
     @AppStorage("pharos.workspaceAvatarOverrides", store: PharosPrefs.shared) private var avatarOverrides = Data()
     /// Persisted human identity (`GET /api/v1/members/human`): the row-identity
@@ -37,19 +35,24 @@ public struct PharosMainShellView: View {
     /// action errors so a recovery poll cannot erase an action failure.
     @State private var backgroundError: String?
     @State private var submissionResults: [String: WorkspaceWebState.SubmissionResult] = [:]
+    @State private var serverQuestions: [JSONValue] = []
+    @State private var serverQuestionFailures: [String: Int] = [:]
+    @State private var serverQuestionsRevision = 0
     @State private var sessionQueue: [ClientSessionQueueItem]?
     @State private var sessionQueueOwner: String?
-    @State private var canBindThreadSession = false
-    @State private var threadBindingInFlight = false
+    @StateObject private var sessionCreation: SessionCreationViewModel
 
     public let clientService: PharosClientService
 
     public init(clientService: PharosClientService = HttpPharosClientService()) {
         self.clientService = clientService
+        _chatWorkspace = State(initialValue: ChannelWorkspaceViewModel(clientService: clientService))
+        _sessionCreation = StateObject(wrappedValue: SessionCreationViewModel(clientService: clientService))
     }
 
     public var body: some View {
-        WorkspaceWebView(state: webState, onAction: handleAction)
+        WorkspaceWebView(state: webState, onAction: handleAction,
+                         serverURL: WorkspaceWebView.serverPageURL(for: clientService))
             .ignoresSafeArea(.container, edges: .top)
             .frame(minWidth: PharosDesignTokens.Layout.minWindowWidth,
                    minHeight: PharosDesignTokens.Layout.minWindowHeight)
@@ -62,7 +65,6 @@ public struct PharosMainShellView: View {
                     if let fetchedHosts = try? await clientService.fetchHosts() {
                         hosts = fetchedHosts
                     }
-                    canBindThreadSession = await clientService.supportsThreadSessionBinding()
                     inventoryIssues = await clientService.fetchSessionInventoryIssues()
                     if selectedSessionId == nil { selectedSessionId = sessions.first?.id }
                     if selectedMachineId == nil || !(selectedMachineId.map(machineIDs.contains) ?? false) {
@@ -74,14 +76,21 @@ public struct PharosMainShellView: View {
             .task {
                 while !Task.isCancelled {
                     do {
-                        threads = try await clientService.fetchThreads()
+                        try await chatWorkspace.refreshNavigation()
                         backgroundError = nil
                     } catch { backgroundError = await backgroundErrorText(error) }
-                    if selectedThreadId == nil { selectedThreadId = threads.first?.id }
                     try? await Task.sleep(for: .seconds(5))
                 }
             }
             .task { await loadHumanIdentity() }
+            .task {
+                let stream = clientService.events()
+                await refreshServerQuestions()
+                for await event in stream {
+                    guard !Task.isCancelled else { break }
+                    if case .questionsChanged = event { await refreshServerQuestions() }
+                }
+            }
             .task(id: selectedSessionId) { await loadSession() }
             .task(id: selectedSessionId) {
                 guard let id = selectedSessionId else { sessionQueue = nil; sessionQueueOwner = nil; return }
@@ -97,7 +106,10 @@ public struct PharosMainShellView: View {
                     actionError = describe(error)
                 }
             }
-            .task(id: selectedThreadId) { await loadThread() }
+            .task(id: tabID + (chatWorkspace.selectedConversation?.selectionKey ?? "")) {
+                guard selectedTab == .channels else { chatWorkspace.deactivate(); return }
+                await chatWorkspace.activateSelected()
+            }
             .task(id: selectedMachineId) {
                 guard selectedTab == .machines else { return }
                 guard let selectedMachineId else {
@@ -113,6 +125,21 @@ public struct PharosMainShellView: View {
                 }
             }
             .task(id: rosterMemberIDs) { await loadRosterMembers() }
+    }
+
+    private func refreshServerQuestions() async {
+        serverQuestionsRevision += 1
+        let revision = serverQuestionsRevision
+        do {
+            let questions = try await clientService.fetchServerQuestions()
+            if revision == serverQuestionsRevision {
+                serverQuestions = questions
+                let ids = Set(questions.compactMap { $0.objectValue?["requestId"]?.stringValue })
+                serverQuestionFailures = serverQuestionFailures.filter { ids.contains($0.key) }
+            }
+        } catch {
+            if revision == serverQuestionsRevision { actionError = describe(error) }
+        }
     }
 
     private var tabID: String { selectedTab.rawValue.lowercased() }
@@ -136,7 +163,7 @@ public struct PharosMainShellView: View {
     private var selection: String? {
         switch selectedTab {
         case .sessions: selectedSessionId
-        case .threads: selectedThreadId
+        case .channels: chatWorkspace.selectedConversation?.selectionKey
         case .machines: selectedMachineId
         }
     }
@@ -164,29 +191,23 @@ public struct PharosMainShellView: View {
                 let subtitle = session.connectionRoute.map { "\($0.uppercased()) · \(status)" } ?? status
                 return row(id: session.id, title: session.title, subtitle: subtitle, seed: session.avatarSeed)
             }
-        case .threads:
-            return threads.map { thread in
-                let members = ThreadConversationViewModel.allParticipantIDs(in: thread).map { id in
-                    if id == "human" {
-                        let humanAvatar = fallbackIdentity
-                            ?? rosterIdentity(for: rosterMembers[id], seed: "human")
-                        return WorkspaceWebState.RosterAvatar(
-                            id: id,
-                            name: rosterMembers[id]?.displayName ?? "Human",
-                            identity: humanAvatar
-                        )
-                    }
+        case .channels:
+            return chatWorkspace.visibleConversations.map { scope in
+                let channel = chatWorkspace.channels.first { $0.channelId == scope.channelId }
+                let child = chatWorkspace.children[scope.channelId]?.first { $0.conversation == scope }
+                var result = row(id: scope.selectionKey, title: child?.title ?? channel?.title ?? "Channel", subtitle: "", seed: scope.selectionKey)
+                result.conversation = scope
+                result.depth = scope.threadId == nil ? 0 : 1
+                result.unreadCount = child?.unreadCount ?? channel?.unreadCount ?? 0
+                result.childCount = scope.threadId == nil ? (chatWorkspace.children[scope.channelId]?.count ?? 0) : 0
+                result.status = child?.status.rawValue ?? "open"
+                let ids = ["human"] + (child?.participantIds ?? channel?.memberIds ?? []).filter { $0 != "human" }
+                result.members = Array(NSOrderedSet(array: ids)).compactMap { raw in
+                    guard let id = raw as? String else { return nil }
                     let member = rosterMembers[id]
-                    let memberSeed = member?.sessionId ?? member?.avatarSeed ?? id
                     return WorkspaceWebState.RosterAvatar(id: id, name: member?.displayName ?? member?.name ?? id,
-                                                          identity: rosterIdentity(for: member, seed: memberSeed))
+                        identity: id == "human" ? (fallbackIdentity ?? .init(seed: "human")) : rosterIdentity(for: member, seed: member?.sessionId ?? id))
                 }
-                let agentCount = members.filter { $0.id != "human" }.count
-                let kindLabel = agentCount <= 1 ? "1-on-1" : "Group"
-                var result = row(id: thread.id, title: thread.title,
-                                 subtitle: "\(kindLabel) · \(members.count) \(members.count == 1 ? "member" : "members")",
-                                 seed: thread.id)
-                result.members = members
                 return result
             }
         case .machines:
@@ -222,8 +243,8 @@ public struct PharosMainShellView: View {
     private var activeSession: ClientSessionSummary? { sessions.first { $0.id == selectedSessionId } }
 
     private var rosterMemberIDs: [String] {
-        guard selectedTab == .threads else { return [] }
-        return Set(threads.flatMap { ThreadConversationViewModel.visibleAgentIDs(in: $0) }).sorted()
+        guard selectedTab == .channels else { return [] }
+        return Set(chatWorkspace.channels.flatMap(\.memberIds).filter { $0 != "human" }).sorted()
     }
 
     private func loadRosterMembers() async {
@@ -263,7 +284,12 @@ public struct PharosMainShellView: View {
         let rows = rows
         let row = rows.first { $0.id == selection }
         let sessionViewModel = selectedTab == .sessions && session?.sessionId == selection ? session : nil
-        let activeThread = selectedTab == .threads && thread?.threadId == selection ? thread : nil
+        let activeChat = selectedTab == .channels ? chatWorkspace.selectedModel : nil
+        let chatScope = selectedTab == .channels ? chatWorkspace.selectedConversation : nil
+        let parentMembers = chatScope.flatMap { chatWorkspace.models[.channel(channelId: $0.channelId)] }?.rosterMembers
+            ?? (chatScope.flatMap { scope in chatWorkspace.channels.first { $0.channelId == scope.channelId } }?.memberIds.compactMap { rosterMembers[$0] } ?? [])
+        var combinedSubmissions = submissionResults
+        for (key, result) in chatWorkspace.submissionResults { combinedSubmissions[key] = .init(requestID: result.requestID, accepted: result.accepted, conversation: result.conversation, messageId: result.messageId, receipt: result.receipt) }
         let machineSessions = selectedTab == .machines ? activeMachineSessions : []
         let configuration = sessionViewModel?.configuration
         let activity = switch (sessionViewModel?.activeApproval != nil, sessionViewModel?.isTurnInProgress == true) {
@@ -276,11 +302,11 @@ public struct PharosMainShellView: View {
             tab: tabID, selection: selection, title: row?.title ?? selectedTab.rawValue,
             theme: colorScheme == .dark ? "dark" : "light", rows: rows,
             identity: row?.identity ?? humanIdentity ?? .init(shape: "sphere", color: "black"), activity: activity,
-            canSend: selectedTab == .sessions ? (sessionViewModel != nil && sessionViewModel?.isLoadingHistory == false) : (selectedTab == .threads && activeThread != nil),
+            canSend: selectedTab == .sessions ? (sessionViewModel != nil && sessionViewModel?.isLoadingHistory == false) : (selectedTab == .channels && activeChat?.canSend == true),
             detail: details,
             turns: sessionViewModel?.turns ?? [], streamingText: sessionViewModel?.liveStreamingText ?? "",
             reasoningText: sessionViewModel?.liveReasoningText ?? "", tools: sessionViewModel?.liveTools ?? [],
-            approval: sessionViewModel?.activeApproval, goal: sessionViewModel?.goal, todos: sessionViewModel?.todos ?? [],
+            approval: sessionViewModel?.activeApproval, question: sessionViewModel?.activeQuestion, serverQuestions: serverQuestions, serverQuestionFailures: serverQuestionFailures, goal: sessionViewModel?.goal, todos: sessionViewModel?.todos ?? [],
             // A notice is only honest when a Session is actually selected; an
             // empty workspace publishes no configuration controls at all.
             sessionConfiguration: selectedTab == .sessions && sessionViewModel != nil
@@ -291,19 +317,30 @@ public struct PharosMainShellView: View {
             capabilities: WorkspaceWebState.capabilities(from: configuration),
             supportsTextAttachments: configuration?.capabilities.attachments == true,
             configurationInFlight: sessionViewModel?.configurationInFlight ?? false,
-            inventoryIssues: inventoryIssues, commandResult: sessionViewModel?.commandResult, submissionResults: submissionResults,
+            inventoryIssues: inventoryIssues, commandResult: sessionViewModel?.commandResult, submissionResults: combinedSubmissions,
             sessionQueue: selectedTab == .sessions && sessionQueueOwner == selection ? sessionQueue : nil,
             projectSessions: machineSessions.map(WorkspaceWebState.ProjectSession.init),
             projectInventoryLoaded: selectedTab != .machines || machineSessionsSnapshot?.machineId == selection || !sessions.isEmpty,
-            canBindThreadSession: selectedTab == .threads && canBindThreadSession,
-            threadBindingInFlight: threadBindingInFlight,
-            // Every Session is a valid PUT target for a Thread binding.
-            threadBindingCandidates: sessions.map(WorkspaceWebState.ProjectSession.init),
-            messages: activeThread?.messages ?? [],
-            members: activeThread?.rosterMembers ?? [],
+            conversation: chatScope,
+            chatThread: activeChat?.threadSummary,
+            chatRecipients: (chatScope?.threadId == nil ? (activeChat?.rosterMembers ?? []) : parentMembers).map(WorkspaceWebState.Member.init),
+            chatSuperAgent: activeChat?.superAgent,
+            channelBindings: activeChat?.bindings ?? [],
+            channelKanbanCards: chatScope.flatMap { chatWorkspace.kanbanCards[$0.channelId] } ?? [],
+            channelJoinPrompt: chatScope.flatMap { chatWorkspace.joinPrompts[$0] },
+            canBindChannelSession: selectedTab == .channels && activeChat != nil,
+            channelBindingInFlight: chatScope.map { chatWorkspace.bindingInFlight.contains($0) } ?? false,
+            channelSuperAgentInFlight: chatScope.map { chatWorkspace.superAgentInFlight.contains($0) } ?? false,
+            channelBindingCandidates: sessions.filter { candidate in !(activeChat?.bindings.contains { $0.sessionId == candidate.sessionId } ?? false) }.map(WorkspaceWebState.ProjectSession.init),
+            availableChannelSessions: sessions.map(WorkspaceWebState.ProjectSession.init),
+            collapsedChannels: chatWorkspace.collapsedChannels.sorted(),
+            newChannelModal: chatWorkspace.newChannelModal,
+            superAgentSubmissionResults: chatWorkspace.superAgentSubmissionResults,
+            messages: activeChat?.messages ?? [],
+            members: (activeChat?.rosterMembers ?? []).map(WorkspaceWebState.Member.init),
             // A background navigation error must not hide a failed prompt or
             // command in the conversation the user is actively working in.
-            error: (sessionViewModel?.activeError ?? activeThread?.activeError).map(describe)
+            error: (sessionViewModel?.activeError ?? activeChat?.activeError ?? (selectedTab == .channels ? chatWorkspace.activeError : nil)).map(describe)
                 ?? actionError ?? backgroundError,
             machineUsage: matchesSelectedMachine && machineUsage?.machineId == selection ? machineUsage : nil,
             machineUsageRefreshing: selectedTab == .machines && refreshingMachineId == selection,
@@ -314,7 +351,8 @@ public struct PharosMainShellView: View {
                 ? (machineSessionsSnapshot?.staleProviders ?? [])
                 : [],
             machineSessionFilter: machineSessionFilter,
-            machineResumeHint: selectedTab == .machines ? machineResumeHint : nil
+            machineResumeHint: selectedTab == .machines ? machineResumeHint : nil,
+            newSessionModal: sessionCreation.modal
         )
     }
 
@@ -351,13 +389,6 @@ public struct PharosMainShellView: View {
         await viewModel.loadHistory()
     }
 
-    private func loadThread() async {
-        guard let selectedThreadId else { thread = nil; return }
-        let viewModel = ThreadConversationViewModel(threadId: selectedThreadId, clientService: clientService)
-        thread = viewModel
-        await viewModel.loadThreadData()
-    }
-
     private func loadHumanIdentity() async {
         guard !Task.isCancelled,
               let member = try? await clientService.fetchMemberDetail(name: "human"),
@@ -368,7 +399,30 @@ public struct PharosMainShellView: View {
     }
 
     private func handleAction(_ action: String, _ payload: [String: Any]) {
+        let chatActions: Set<String> = ["openNewChannelModal", "closeNewChannelModal", "toggleNewChannelSession", "createNewChannel", "openNewThreadModal", "toggleChannel", "assignThread", "archiveThread", "reopenThread", "bindChannelSession", "unbindChannelSession", "dispatchSuperAgent", "setChannelSuperAgent", "copyChannelJoinPrompt", "reconcileChannelDelivery", "createKanbanCard", "updateKanbanCard", "deleteKanbanCard", "bindChannelGitHubRepo", "unbindChannelGitHubRepo"]
+        if chatActions.contains(action) || (action == "send" && (payload["conversation"] != nil || payload["tab"] as? String == "channels")) {
+            let availableSessions = sessions
+            Task {
+                if let text = await chatWorkspace.handle(action, payload: payload, sessions: availableSessions) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                if action == "createNewChannel", chatWorkspace.newChannelModal == nil { selectedTab = .channels }
+            }
+            return
+        }
         switch action {
+        case "openNewSessionModal", "closeNewSessionModal", "selectNewSessionHost", "selectNewSessionAgent",
+             "setNewSessionTargetKind", "browseNewSessionDir", "mkdirNewSessionDir", "loadNewSessionWorktrees", "createNewSession":
+            Task {
+                if let created = await sessionCreation.handle(action, payload: payload) {
+                    sessions.removeAll { $0.id == created.id }
+                    sessions.insert(created, at: 0)
+                    selectedSessionId = created.id
+                    selectedTab = .sessions
+                    actionError = nil
+                }
+            }
         case "settings": openSettings()
         case "selectTab":
             if let tab = NavigationTab.enabledCases.first(where: { $0.rawValue.lowercased() == payload["tab"] as? String }) {
@@ -381,7 +435,8 @@ public struct PharosMainShellView: View {
                   rows.contains(where: { $0.id == id }) else { return }
             switch selectedTab {
             case .sessions: selectedSessionId = id
-            case .threads: selectedThreadId = id
+            case .channels:
+                Task { await chatWorkspace.handle("selectRow", payload: payload, sessions: sessions) }
             case .machines:
                 selectedMachineId = id
                 machineResumeHint = nil
@@ -394,6 +449,49 @@ public struct PharosMainShellView: View {
                   let rawChoice = payload["choice"] as? String, let choice = ApprovalChoice(rawValue: rawChoice) else { return }
             let answers = payload["answers"] as? [String: [String]]
             Task { await session.resolveApproval(decision: .init(choice: choice, answers: answers)) }
+        case "resolveQuestion", "dismissStaleQuestion", "openQuestionExternal":
+            if let scope = payload["scope"] as? [String: Any], scope["kind"] as? String == "server" {
+                guard let requestId = payload["requestId"] as? String,
+                      serverQuestions.contains(where: { $0.objectValue?["requestId"]?.stringValue == requestId }) else { return }
+                Task {
+                    do {
+                        if action == "resolveQuestion" {
+                            try await clientService.resolveServerQuestion(requestId: requestId, choice: payload["choice"] as? String ?? "allowed_once", answers: payload["answers"] as? [String: [String]] ?? [:])
+                        } else if action == "dismissStaleQuestion" {
+                            try await clientService.dismissServerQuestion(requestId: requestId)
+                        } else if let fieldId = payload["fieldId"] as? String {
+                            let raw = try await clientService.fetchServerQuestionExternalURL(requestId: requestId, fieldId: fieldId)
+                            guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { throw PharosClientError.operationFailed("Invalid external link") }
+                            Links.open(raw)
+                        }
+                        await refreshServerQuestions()
+                    } catch {
+                        serverQuestionFailures[requestId, default: 0] += 1
+                        actionError = describe(error)
+                    }
+                }
+                return
+            }
+            guard selectedTab == .sessions, let session, session.sessionId == selection,
+                  session.sessionId == payload["sessionId"] as? String,
+                  let requestId = payload["requestId"] as? String,
+                  session.activeQuestion?.objectValue?["requestId"]?.stringValue == requestId else { return }
+            Task {
+                do {
+                    if action == "resolveQuestion" {
+                        try await clientService.resolveSessionQuestion(sessionId: session.sessionId, requestId: requestId,
+                            choice: payload["choice"] as? String ?? "allowed_once", answers: payload["answers"] as? [String:[String]] ?? [:])
+                        await session.refreshQuestion()
+                    } else if action == "dismissStaleQuestion" {
+                        try await clientService.dismissSessionQuestion(sessionId: session.sessionId, requestId: requestId)
+                        await session.refreshQuestion()
+                    } else if let fieldId = payload["fieldId"] as? String {
+                        let raw = try await clientService.fetchQuestionExternalURL(sessionId: session.sessionId, requestId: requestId, fieldId: fieldId)
+                        guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { throw PharosClientError.operationFailed("Invalid external link") }
+                        Links.open(raw)
+                    }
+                } catch { actionError = describe(error) }
+            }
         case "setMachineSessionFilter":
             guard selectedTab == .machines, let filter = payload["filter"] as? String else { return }
             machineSessionFilter = ["all", "live", "discovered"].contains(filter) ? filter : "all"
@@ -431,28 +529,12 @@ public struct PharosMainShellView: View {
                 let rowCmd = activeMachineSessions.first(where: { $0.id == id })?.resumeCommand
                 machineResumeHint = payloadCmd ?? rowCmd ?? "Session \(id) is historical on this machine."
             }
-        case "bindThreadSession":
-            guard selectedTab == .threads, canBindThreadSession, !threadBindingInFlight,
-                  let threadID = selectedThreadId, payload["id"] as? String == threadID,
-                  let sessionID = payload["sessionId"] as? String,
-                  sessions.contains(where: { $0.id == sessionID }),
-                  let nickname = payload["nickname"] as? String else { return }
-            threadBindingInFlight = true
-            Task {
-                defer { threadBindingInFlight = false }
-                do {
-                    try await clientService.bindThreadSession(threadId: threadID, sessionId: sessionID, nickname: nickname)
-                    threads = try await clientService.fetchThreads()
-                    if selectedThreadId == threadID { await thread?.loadThreadData() }
-                    actionError = nil
-                } catch { actionError = describe(error) }
-            }
         case "dismissError":
             guard payload["tab"] as? String == tabID else { return }
             actionError = nil
             backgroundError = nil
             if selectedTab == .sessions { session?.dismissError() }
-            if selectedTab == .threads { thread?.dismissError() }
+            if selectedTab == .channels { chatWorkspace.selectedModel?.dismissError(); chatWorkspace.activeError = nil }
         case "enqueueSessionPrompt", "updateSessionQueueItem", "deleteSessionQueueItem", "drainSessionQueue", "reconcileSessionQueueItem":
             guard selectedTab == .sessions, let id = payload["id"] as? String, id == selection else { return }
             handleConversationAction(action, id: id, payload: payload)
@@ -518,8 +600,6 @@ public struct PharosMainShellView: View {
                     let accepted = await session.sendPrompt(text: text, isSteer: payload["steer"] as? Bool == true, files: files, requestId: requestID ?? UUID().uuidString)
                     if let requestID { submissionResults[id] = .init(requestID: requestID, accepted: accepted) }
                 }
-            } else if selectedTab == .threads, let thread, thread.threadId == id {
-                Task { await thread.sendMessage(text: text) }
             }
         case "sessionConfig", "model", "mode":
             guard selectedTab == .sessions, let session, session.sessionId == id,
