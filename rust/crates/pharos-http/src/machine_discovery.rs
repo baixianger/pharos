@@ -1072,30 +1072,6 @@ fn rfc3339_now() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
 }
 
-pub fn parse_ps_cpu_percent(output: &str, logical_cores: usize) -> Option<f64> {
-    let cores = logical_cores.max(1) as f64;
-    let mut sum = 0.0_f64;
-    let mut found = false;
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('%') {
-            continue;
-        }
-        if let Ok(value) = trimmed.parse::<f64>()
-            && value.is_finite()
-            && value >= 0.0
-        {
-            sum += value;
-            found = true;
-        }
-    }
-    if !found {
-        return None;
-    }
-    let normalized = (sum / cores).clamp(0.0, 100.0);
-    Some((normalized * 10.0).round() / 10.0)
-}
-
 pub fn parse_ioreg_gpu_utilization(output: &str) -> Option<f64> {
     for key in ["Device Utilization %", "Renderer Utilization %"] {
         for line in output.lines() {
@@ -1103,16 +1079,16 @@ pub fn parse_ioreg_gpu_utilization(output: &str) -> Option<f64> {
                 let tail = &line[pos + key.len()..];
                 if let Some(sep_idx) = tail.find(['=', ':']) {
                     let after_sep = tail[sep_idx + 1..].trim_start();
-                    let digits: String = after_sep
-                        .chars()
-                        .skip_while(|c| !c.is_ascii_digit() && *c != '.')
-                        .take_while(|c| c.is_ascii_digit() || *c == '.')
-                        .collect();
-                    if let Ok(val) = digits.parse::<f64>()
+                    let value = after_sep
+                        .trim_start_matches('"')
+                        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | '"'))
+                        .next()
+                        .unwrap_or("");
+                    if let Ok(val) = value.parse::<f64>()
                         && val.is_finite()
+                        && (0.0..=100.0).contains(&val)
                     {
-                        let clamped = val.clamp(0.0, 100.0);
-                        return Some((clamped * 10.0).round() / 10.0);
+                        return Some((val * 10.0).round() / 10.0);
                     }
                 }
             }
@@ -1125,7 +1101,7 @@ pub fn parse_macos_vm_stat(vm_stat_out: &str, total_bytes: u64) -> Option<(u64, 
     if total_bytes == 0 {
         return None;
     }
-    let mut page_size: u64 = 16_384;
+    let mut page_size: Option<u64> = None;
     let mut active_pages: Option<u64> = None;
     let mut wired_pages: Option<u64> = None;
     let mut compressor_pages: Option<u64> = None;
@@ -1138,7 +1114,7 @@ pub fn parse_macos_vm_stat(vm_stat_out: &str, total_bytes: u64) -> Option<(u64, 
                 && let Ok(parsed) = num.parse::<u64>()
                 && parsed > 0
             {
-                page_size = parsed;
+                page_size = Some(parsed);
             }
         }
         let parse_pages = |prefix: &str| -> Option<u64> {
@@ -1159,15 +1135,13 @@ pub fn parse_macos_vm_stat(vm_stat_out: &str, total_bytes: u64) -> Option<(u64, 
         }
     }
 
-    if active_pages.is_none() && wired_pages.is_none() && compressor_pages.is_none() {
+    let used_pages = active_pages?
+        .checked_add(wired_pages?)?
+        .checked_add(compressor_pages?)?;
+    let used_bytes = used_pages.checked_mul(page_size?)?;
+    if used_bytes > total_bytes {
         return None;
     }
-
-    let used_pages = active_pages
-        .unwrap_or(0)
-        .saturating_add(wired_pages.unwrap_or(0))
-        .saturating_add(compressor_pages.unwrap_or(0));
-    let used_bytes = used_pages.saturating_mul(page_size).min(total_bytes);
     let pct =
         (((used_bytes as f64 / total_bytes as f64) * 1000.0).round() / 10.0).clamp(0.0, 100.0);
     Some((used_bytes, total_bytes, pct))
@@ -1194,12 +1168,12 @@ pub fn parse_df_k_root(output: &str) -> Option<(u64, u64, f64)> {
     } else {
         (cols[1].parse::<u64>().ok()?, cols[3].parse::<u64>().ok()?)
     };
-    if total_kb == 0 {
+    if total_kb == 0 || avail_kb > total_kb {
         return None;
     }
-    let total_bytes = total_kb.saturating_mul(1024);
-    let avail_bytes = avail_kb.saturating_mul(1024);
-    let used_bytes = total_bytes.saturating_sub(avail_bytes);
+    let total_bytes = total_kb.checked_mul(1024)?;
+    let avail_bytes = avail_kb.checked_mul(1024)?;
+    let used_bytes = total_bytes - avail_bytes;
     let pct =
         (((used_bytes as f64 / total_bytes as f64) * 1000.0).round() / 10.0).clamp(0.0, 100.0);
     Some((used_bytes, total_bytes, pct))
@@ -1251,6 +1225,15 @@ pub(crate) fn annotate_system_metrics(metrics: &mut MachineSystemMetrics, source
         if percent.is_some_and(|value| !value.is_finite() || !(0.0..=100.0).contains(&value)) {
             *percent = None;
         }
+    }
+    if metrics
+        .cpu_sample_window_ms
+        .is_some_and(|ms| !(1..=60_000).contains(&ms))
+    {
+        metrics.cpu_percent = None;
+    }
+    if metrics.cpu_percent.is_none() {
+        metrics.cpu_sample_window_ms = None;
     }
     if metrics.memory_total_bytes == Some(0)
         || matches!((metrics.memory_used_bytes,metrics.memory_total_bytes),(Some(used),Some(total)) if used>total)
@@ -1308,11 +1291,7 @@ pub fn sample_local_system_metrics(custom_root: Option<&Path>) -> MachineSystemM
         }
     }
 
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    let cpu_percent = run_cmd_stdout("ps", &["-A", "-o", "%cpu"])
-        .and_then(|out| parse_ps_cpu_percent(&out, cores));
+    let cpu = crate::machine_cpu::sample();
 
     let gpu_percent = if cfg!(target_os = "macos") {
         run_cmd_stdout(
@@ -1344,7 +1323,8 @@ pub fn sample_local_system_metrics(custom_root: Option<&Path>) -> MachineSystemM
 
     let mut metrics = MachineSystemMetrics {
         observation: None,
-        cpu_percent,
+        cpu_percent: cpu.as_ref().map(|sample| sample.percent),
+        cpu_sample_window_ms: cpu.as_ref().map(|sample| sample.window_ms),
         gpu_percent,
         memory_used_bytes,
         memory_total_bytes,
@@ -1354,7 +1334,14 @@ pub fn sample_local_system_metrics(custom_root: Option<&Path>) -> MachineSystemM
         disk_percent,
         sampled_at: Some(rfc3339_now()),
     };
-    annotate_system_metrics(&mut metrics, "local_os_commands");
+    annotate_system_metrics(
+        &mut metrics,
+        if cfg!(target_os = "macos") {
+            "local_macos_cpu_ticks_and_os_commands"
+        } else {
+            "local_os_commands"
+        },
+    );
     metrics
 }
 
@@ -1469,11 +1456,18 @@ mod tests {
     }
 
     #[test]
-    fn parse_ps_cpu_percent_normalizes_by_logical_cores() {
-        let sample = "%CPU\n 12.5\n 27.5\n  0.0\n";
-        assert_eq!(parse_ps_cpu_percent(sample, 4), Some(10.0));
-        assert_eq!(parse_ps_cpu_percent(sample, 1), Some(40.0));
-        assert_eq!(parse_ps_cpu_percent("%CPU\n", 4), None);
+    fn invalid_cpu_sample_window_is_not_a_valid_cpu_observation() {
+        let mut metrics: MachineSystemMetrics = serde_json::from_value(serde_json::json!({
+            "cpuPercent":42.0,
+            "cpuSampleWindowMs":0,
+            "sampledAt":rfc3339_now()
+        }))
+        .unwrap();
+        annotate_system_metrics(&mut metrics, "local_telemetry_file");
+        assert!(
+            metrics.cpu_percent.is_none(),
+            "zero-duration CPU samples cannot describe utilization"
+        );
     }
 
     #[test]
@@ -1487,6 +1481,28 @@ mod tests {
         "#;
         assert_eq!(parse_ioreg_gpu_utilization(fallback), Some(42.0));
         assert_eq!(parse_ioreg_gpu_utilization("no gpu metrics here"), None);
+    }
+
+    #[test]
+    fn incomplete_or_inconsistent_native_hardware_values_are_unknown() {
+        let header = "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n";
+        let counters =
+            "Pages active: 10.\nPages wired down: 20.\nPages occupied by compressor: 5.\n";
+        assert!(
+            parse_macos_vm_stat(counters, 1_000_000).is_none(),
+            "page size is required, not assumed"
+        );
+        assert!(
+            parse_macos_vm_stat(&(header.to_owned() + "Pages active: 10.\n"), 1_000_000).is_none(),
+            "missing counters are unknown, not zero"
+        );
+        assert!(
+            parse_macos_vm_stat(&(header.to_owned() + counters), 4096).is_none(),
+            "inconsistent bytes must not be clamped to total"
+        );
+        assert!(parse_ioreg_gpu_utilization("\"Device Utilization %\"=140").is_none());
+        assert!(parse_ioreg_gpu_utilization("\"Device Utilization %\"=-5").is_none());
+        assert!(parse_df_k_root("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 100 20 150 10% /\n").is_none());
     }
 
     #[test]

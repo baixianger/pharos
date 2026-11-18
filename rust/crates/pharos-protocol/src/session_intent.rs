@@ -215,6 +215,10 @@ pub struct MachineSystemMetrics {
     pub observation: Option<MachineObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_percent: Option<f64>,
+    /// Actual elapsed window for an interval CPU measurement; absent means
+    /// the source has not supplied its measurement semantics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_sample_window_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

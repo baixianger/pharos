@@ -76,7 +76,7 @@ impl RemoteMachineSource for Source {
                 "observation":{"status":"available","source":"owning-host-usage"},
                 "providers":[{"id":"remote-account","name":"Remote account","installed":true,"status":"connected",
                     "loggedIn":true,"observation":observation,"windows":[{"label":"Requests","usedAmount":3.0,"limitAmount":10.0,"unit":"requests"}]}],
-                "systemMetrics":{"cpuPercent":12.0,"sampledAt":SAMPLE,"observation":observation}
+                "systemMetrics":{"cpuPercent":12.0,"cpuSampleWindowMs":250,"sampledAt":SAMPLE,"observation":observation}
             }}),
         };
         let mut value = json!({"payloadVersion":1,"hostDeviceId":owner,"data":data});
@@ -198,6 +198,7 @@ async fn disconnect_restart_and_reconnect_retain_only_that_owners_old_samples() 
     assert_eq!(old["reachable"], false);
     assert_eq!(old["providers"][0]["status"], "unreachable");
     assert_eq!(old["systemMetrics"]["cpuPercent"], 12.0);
+    assert_eq!(old["systemMetrics"]["cpuSampleWindowMs"], 250);
     assert_eq!(old["updatedAt"], SAMPLE);
     assert_eq!(old["systemMetrics"]["sampledAt"], SAMPLE);
     assert_eq!(old["systemMetrics"]["observation"]["status"], "stale");

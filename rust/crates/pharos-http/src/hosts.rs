@@ -1308,6 +1308,7 @@ branch refs/heads/feat/p9
                 MachineSystemMetrics {
                     observation: None,
                     cpu_percent: Some(12.5),
+                    cpu_sample_window_ms: Some(250),
                     gpu_percent: None,
                     memory_used_bytes: Some(4 * 1024 * 1024 * 1024),
                     memory_total_bytes: Some(16 * 1024 * 1024 * 1024),

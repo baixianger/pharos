@@ -15,6 +15,7 @@ pub mod error;
 pub mod git_ops;
 pub mod github_routes;
 pub mod hosts;
+mod machine_cpu;
 pub mod machine_discovery;
 pub mod machine_mesh;
 pub mod machine_remote;
