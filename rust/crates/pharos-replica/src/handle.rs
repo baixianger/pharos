@@ -395,7 +395,7 @@ impl ReplicaHandle {
                 timeout,
             )
             .await
-            .map_err(map_exchange_error)?;
+            .map_err(|error| map_exchange_error(error, header.operation))?;
         let response_header = ReplicaRpcHeader::decode(&response.header)?;
         response_header.validate_response_for(&header)?;
         if response_header.disposition == pharos_protocol::ReplicaRpcDisposition::Error {
@@ -770,13 +770,21 @@ fn error_exchange_with_body(
     }
 }
 
-fn map_exchange_error(error: MeshIrohError) -> ReplicaRpcError {
+fn map_exchange_error(error: MeshIrohError, operation: ReplicaRpcOperation) -> ReplicaRpcError {
     match error {
         MeshIrohError::Timeout => {
             ReplicaRpcError::Unreachable("timed out waiting for peer response".into())
         }
         MeshIrohError::Iroh(message) => ReplicaRpcError::Unreachable(message),
         MeshIrohError::Io(error) => ReplicaRpcError::Unreachable(error.to_string()),
+        // A read interrupted inside PHM1 framing can reuse authorized stale
+        // observations. Do not reclassify uncertain mutation acknowledgements
+        // or infer that an interrupted action was never applied.
+        MeshIrohError::Frame(pharos_iroh::FrameError::Io(error))
+            if operation == ReplicaRpcOperation::HostMachineQuery =>
+        {
+            ReplicaRpcError::Unreachable(error.to_string())
+        }
         other => ReplicaRpcError::Runtime(other.to_string()),
     }
 }
@@ -820,5 +828,57 @@ pub(crate) fn message_row(message: &SyncedMessage) -> MessageRow {
         reply_to_message_id: message.reply_to_message_id.clone(),
         target_member_ids_json: message.target_member_ids_json.clone(),
         attachments_json: message.attachments_json.clone(),
+    }
+}
+
+#[cfg(test)]
+mod transport_failure_tests {
+    use super::*;
+    use pharos_iroh::{MeshStreamFrame, MeshStreamFrameKind, encode_frame, read_frame};
+
+    #[tokio::test]
+    async fn interrupted_response_is_unreachable_but_a_corrupt_frame_is_invalid() {
+        let frame = MeshStreamFrame {
+            kind: MeshStreamFrameKind::Response,
+            header: b"header".to_vec(),
+            body: Some(b"payload".to_vec()),
+        };
+        let mut truncated = encode_frame(&frame).unwrap();
+        truncated.truncate(truncated.len() - 2);
+        let interrupted = read_frame(&mut truncated.as_slice()).await.unwrap_err();
+        assert!(
+            matches!(
+                map_exchange_error(
+                    MeshIrohError::Frame(interrupted),
+                    ReplicaRpcOperation::HostMachineQuery
+                ),
+                ReplicaRpcError::Unreachable(_)
+            ),
+            "disconnect while reading must retain authorized stale observations"
+        );
+        let uncertain_action = read_frame(&mut truncated.as_slice()).await.unwrap_err();
+        assert!(
+            matches!(
+                map_exchange_error(
+                    MeshIrohError::Frame(uncertain_action),
+                    ReplicaRpcOperation::HostSessionAction
+                ),
+                ReplicaRpcError::Runtime(_)
+            ),
+            "an interrupted mutation acknowledgement must remain uncertain"
+        );
+        let mut corrupt = encode_frame(&frame).unwrap();
+        corrupt[0] = 0;
+        let invalid = read_frame(&mut corrupt.as_slice()).await.unwrap_err();
+        assert!(
+            !matches!(
+                map_exchange_error(
+                    MeshIrohError::Frame(invalid),
+                    ReplicaRpcOperation::HostMachineQuery
+                ),
+                ReplicaRpcError::Unreachable(_)
+            ),
+            "invalid peer framing must not be treated as a disconnect"
+        );
     }
 }

@@ -234,23 +234,24 @@ impl MachineObservationHub {
         let result = tokio::time::timeout_at(deadline, owner.source.query(request.clone()))
             .await
             .unwrap_or(Err(RemoteMachineFault::Unreachable))
-            .and_then(|response| {
+            .and_then(|mut response| {
                 response
                     .validate_for(&request)
                     .map_err(|_| RemoteMachineFault::Invalid)?;
-                Ok(response)
+                sanitize(&mut response);
+                let body =
+                    serde_json::to_string(&response).map_err(|_| RemoteMachineFault::Invalid)?;
+                if body.len() > 16 * 1024 * 1024 {
+                    return Err(RemoteMachineFault::Invalid);
+                }
+                Ok((response, body))
             });
         let kind = match request.query {
             HostMachineQuery::Sessions {} => "sessions",
             HostMachineQuery::Usage { .. } => "usage",
         };
         match result {
-            Ok(mut response) => {
-                sanitize(&mut response);
-                let body = serde_json::to_string(&response).map_err(|_| invalid_response())?;
-                if body.len() > 16 * 1024 * 1024 {
-                    return Err(invalid_response());
-                }
+            Ok((mut response, body)) => {
                 let now = now();
                 {
                     let mut conn = self.store.lock().map_err(|_| store_error())?;
@@ -551,6 +552,7 @@ fn mark_stale(response: &mut HostMachineQueryResponse, reason: &str, reachable: 
             stale(&mut snapshot.observation, reason);
             for provider in &mut snapshot.providers {
                 stale(&mut provider.observation, reason);
+                provider.status = if reachable { "stale" } else { "unreachable" }.into();
             }
             if let Some(metrics) = &mut snapshot.system_metrics {
                 stale(&mut metrics.observation, reason);

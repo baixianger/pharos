@@ -83,6 +83,9 @@ impl RemoteMachineSource for Source {
         if mode == 3 {
             value["hostDeviceId"] = json!("forged-owner");
         }
+        if mode == 7 && value["data"]["type"] == "usage" {
+            value["data"]["snapshot"]["displayName"] = json!("x".repeat(17 * 1024 * 1024));
+        }
         if mode == 5 && value["data"]["type"] == "usage" {
             value["data"]["snapshot"]["providers"][0]["error"] =
                 json!("DO_NOT_REFLECT_PROVIDER_DETAIL");
@@ -193,6 +196,7 @@ async fn disconnect_restart_and_reconnect_retain_only_that_owners_old_samples() 
     b.mode.store(1, Ordering::SeqCst);
     let (_, old) = get(&app, "/api/v1/machines/owner-b/usage").await;
     assert_eq!(old["reachable"], false);
+    assert_eq!(old["providers"][0]["status"], "unreachable");
     assert_eq!(old["systemMetrics"]["cpuPercent"], 12.0);
     assert_eq!(old["updatedAt"], SAMPLE);
     assert_eq!(old["systemMetrics"]["sampledAt"], SAMPLE);
@@ -236,7 +240,7 @@ async fn cache_authority_does_not_survive_a_changed_endpoint_or_membership_epoch
 
 #[tokio::test]
 async fn refused_or_forged_responses_clear_both_inventory_and_usage_caches() {
-    for mode in [2, 3] {
+    for mode in [2, 3, 7] {
         let dir = tempfile::tempdir().unwrap();
         let b = Arc::new(Source::new("owner-b", "endpoint-b", 1));
         let c = Arc::new(Source::new("owner-c", "endpoint-c", 1));
@@ -303,6 +307,7 @@ async fn an_owner_backend_error_retains_old_data_without_claiming_disconnect() {
     let (status, usage) = get(&app, "/api/v1/machines/owner-b/usage").await;
     assert_eq!(status, 200);
     assert_eq!(usage["reachable"], true);
+    assert_eq!(usage["providers"][0]["status"], "stale");
     assert_eq!(usage["systemMetrics"]["sampledAt"], SAMPLE);
     assert_eq!(
         usage["systemMetrics"]["observation"]["reason"],

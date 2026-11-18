@@ -228,15 +228,7 @@ impl MeshIrohEndpoint {
         let response_frame = tokio::time::timeout(timeout, read_frame(&mut recv))
             .await
             .map_err(|_| MeshIrohError::Timeout)??;
-        if response_frame.kind != MeshStreamFrameKind::Response {
-            return Err(MeshIrohError::Iroh(
-                "peer returned non-response frame".into(),
-            ));
-        }
-        Ok(MeshTransportExchange {
-            header: response_frame.header,
-            body: response_frame.body,
-        })
+        response_exchange(response_frame)
     }
 
     /// Shut the accept router down and close the endpoint.
@@ -260,6 +252,16 @@ impl MeshIrohEndpoint {
     pub async fn shutdown(self) -> Result<(), MeshIrohError> {
         self.close().await
     }
+}
+
+fn response_exchange(frame: MeshStreamFrame) -> Result<MeshTransportExchange, MeshIrohError> {
+    if frame.kind != MeshStreamFrameKind::Response {
+        return Err(FrameError::InvalidKind.into());
+    }
+    Ok(MeshTransportExchange {
+        header: frame.header,
+        body: frame.body,
+    })
 }
 
 /// Exactly one process may bind a persisted transport identity. A lock file
@@ -317,6 +319,31 @@ fn load_or_create_secret(data_dir: Option<&Path>) -> Result<SecretKey, MeshIrohE
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn response_direction_errors_are_protocol_errors_not_network_failures() {
+        let frame = MeshStreamFrame {
+            kind: MeshStreamFrameKind::Request,
+            header: b"header".to_vec(),
+            body: None,
+        };
+        assert!(matches!(
+            response_exchange(frame),
+            Err(MeshIrohError::Frame(FrameError::InvalidKind))
+        ));
+        let frame = MeshStreamFrame {
+            kind: MeshStreamFrameKind::Response,
+            header: b"header".to_vec(),
+            body: Some(b"body".to_vec()),
+        };
+        assert_eq!(
+            response_exchange(frame).unwrap(),
+            MeshTransportExchange {
+                header: b"header".to_vec(),
+                body: Some(b"body".to_vec())
+            }
+        );
+    }
 
     #[test]
     fn persisted_endpoint_lease_excludes_duplicates_and_releases_without_deletion() {
