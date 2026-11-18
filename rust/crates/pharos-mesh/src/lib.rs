@@ -12,7 +12,8 @@ pub use pharos_iroh::{EndpointAddr, EndpointId, PHAROS_MESH_ALPN, PeerDial};
 pub use pharos_replica::{
     HostMachineFuture, HostMachineHandler, HostMachineService, HostRuntimeCallRequest,
     HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault, HostSessionHandler, ReplicaHandle,
-    ReplicaHandleConfig, ReplicaSyncPullRequest, ReplicaSyncPushRequest, SyncedMessage,
+    ReplicaHandleConfig, ReplicaRpcError, ReplicaSyncPullRequest, ReplicaSyncPushRequest,
+    SyncedMessage,
 };
 
 use std::io::Write;

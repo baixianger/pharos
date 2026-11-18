@@ -72,6 +72,7 @@ pub struct MeshIrohEndpoint {
     router: Router,
     secret_key: SecretKey,
     handler: Arc<Mutex<Option<MeshRequestHandler>>>,
+    lease: std::sync::Mutex<Option<std::fs::File>>,
 }
 
 #[derive(Clone)]
@@ -143,6 +144,7 @@ impl MeshIrohEndpoint {
         data_dir: Option<&Path>,
         relay_disabled: bool,
     ) -> Result<Self, MeshIrohError> {
+        let lease = acquire_endpoint_lease(data_dir)?;
         let secret_key = load_or_create_secret(data_dir)?;
         let mut builder = Endpoint::builder(presets::N0);
         builder = builder.secret_key(secret_key.clone());
@@ -167,6 +169,7 @@ impl MeshIrohEndpoint {
             router,
             secret_key,
             handler,
+            lease: std::sync::Mutex::new(lease),
         })
     }
 
@@ -245,12 +248,41 @@ impl MeshIrohEndpoint {
             .await
             .map_err(|e| MeshIrohError::Iroh(e.to_string()))?;
         self.endpoint.close().await;
+        drop(
+            self.lease
+                .lock()
+                .map_err(|_| MeshIrohError::Iroh("endpoint lease lock poisoned".into()))?
+                .take(),
+        );
         Ok(())
     }
 
     pub async fn shutdown(self) -> Result<(), MeshIrohError> {
         self.close().await
     }
+}
+
+/// Exactly one process may bind a persisted transport identity. A lock file
+/// remains on disk, but the OS releases its lease on close/process exit.
+fn acquire_endpoint_lease(data_dir: Option<&Path>) -> Result<Option<std::fs::File>, MeshIrohError> {
+    let Some(dir) = data_dir else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join("iroh-endpoint.lock"))?;
+    file.try_lock().map_err(|_| {
+        MeshIrohError::Iroh(
+            "persisted mesh endpoint is already owned or its lease is unavailable".into(),
+        )
+    })?;
+    Ok(Some(file))
 }
 
 fn load_or_create_secret(data_dir: Option<&Path>) -> Result<SecretKey, MeshIrohError> {
@@ -285,6 +317,17 @@ fn load_or_create_secret(data_dir: Option<&Path>) -> Result<SecretKey, MeshIrohE
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn persisted_endpoint_lease_excludes_duplicates_and_releases_without_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = acquire_endpoint_lease(Some(dir.path())).unwrap();
+        assert!(acquire_endpoint_lease(Some(dir.path())).is_err());
+        assert!(acquire_endpoint_lease(None).unwrap().is_none());
+        drop(lease);
+        assert!(dir.path().join("iroh-endpoint.lock").is_file());
+        assert!(acquire_endpoint_lease(Some(dir.path())).is_ok());
+    }
 
     #[tokio::test]
     async fn loopback_exchange_over_iroh() {

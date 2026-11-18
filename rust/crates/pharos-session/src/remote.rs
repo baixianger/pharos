@@ -145,6 +145,9 @@ pub fn session_summary_to_wire(summary: &SessionSummary) -> HostSessionSummary {
         connection_route: summary.connection_route.clone(),
         archived: summary.archived,
         archived_at: summary.archived_at.clone(),
+        provenance: summary.provenance.clone(),
+        native_id: summary.native_id.clone(),
+        resume_command: summary.resume_command.clone(),
     }
 }
 
@@ -170,9 +173,9 @@ pub fn session_summary_from_wire(
         connection_route: Some("mesh".to_string()),
         archived: summary.archived,
         archived_at: summary.archived_at,
-        provenance: None,
-        native_id: None,
-        resume_command: None,
+        provenance: summary.provenance,
+        native_id: summary.native_id,
+        resume_command: summary.resume_command,
     }
 }
 
@@ -643,6 +646,9 @@ mod tests {
 
     fn wire_summary() -> HostSessionSummary {
         HostSessionSummary {
+            provenance: None,
+            native_id: None,
+            resume_command: None,
             session_id: "s1".into(),
             machine_id: "host-b".into(),
             agent_type: "codex".into(),

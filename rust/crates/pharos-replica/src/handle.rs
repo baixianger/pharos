@@ -113,12 +113,20 @@ impl ReplicaHandle {
             host_machines,
             replay: std::sync::Mutex::new(ActionReplayCache::new(ACTION_REPLAY_CAPACITY)),
         });
-        let serve = Arc::clone(&handle);
+        let serve = Arc::downgrade(&handle);
         handle
             .endpoint
             .set_handler(move |req, remote| {
-                let serve = Arc::clone(&serve);
-                async move { serve.handle_incoming(req, remote).await }
+                let serve = serve.upgrade();
+                async move {
+                    match serve {
+                        Some(serve) => serve.handle_incoming(req, remote).await,
+                        None => MeshTransportExchange {
+                            header: Vec::new(),
+                            body: None,
+                        },
+                    }
+                }
             })
             .await;
         info!(
@@ -160,6 +168,11 @@ impl ReplicaHandle {
     /// Local host.runtime.hello payload (also served to peers).
     pub fn local_hello(&self) -> HostRuntimeHello {
         let mut hello = HostRuntimeHello::local(&self.config.device_id);
+        if self.runtime.is_none() {
+            hello
+                .capabilities
+                .retain(|c| c != pharos_protocol::runtime_methods::DELIVERY_SUBMIT_MEMBER);
+        }
         if self.host_sessions.is_some() {
             hello.capabilities.push(QUERY_CAPABILITY.to_string());
             hello.capabilities.push(ACTION_CAPABILITY.to_string());

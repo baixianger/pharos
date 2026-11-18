@@ -16,6 +16,8 @@ pub mod git_ops;
 pub mod github_routes;
 pub mod hosts;
 pub mod machine_discovery;
+pub mod machine_mesh;
+pub mod machine_remote;
 pub mod magpie;
 pub mod questions;
 pub mod router;

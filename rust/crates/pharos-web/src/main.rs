@@ -118,6 +118,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         pharos_web::real_app_state(&data_dir, session_adapter)?
     };
 
+    let machine_mesh = if args.fake {
+        None
+    } else {
+        pharos_http::machine_mesh::start_machine_mesh(&state, &data_dir.join("mesh"))
+            .await
+            .map_err(|error| {
+                pharos_agent_session::http_worker::shutdown_owned_servers();
+                format!("{error:?}")
+            })?
+    };
+
     tracing::info!(
         addr = %args.addr,
         webui = %webui_dir.display(),
@@ -128,6 +139,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
 
     let result = pharos_web::serve_with_token(args.addr, webui_dir, state, token).await;
+    let mesh_result = match machine_mesh {
+        Some(handle) => handle.shutdown().await,
+        None => Ok(()),
+    };
     pharos_agent_session::http_worker::shutdown_owned_servers();
-    result
+    result?;
+    mesh_result?;
+    Ok(())
 }

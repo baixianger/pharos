@@ -60,6 +60,7 @@ pub struct HostRegistry {
     discovery_root: RwLock<Option<PathBuf>>,
     lifecycle: Arc<LifecycleStore>,
     magpie: Option<Arc<crate::magpie::MagpieQuotaClient>>,
+    remote_observations: RwLock<Option<Arc<crate::machine_remote::MachineObservationHub>>>,
 }
 
 impl std::fmt::Debug for HostRegistry {
@@ -107,6 +108,7 @@ impl HostRegistry {
                 LifecycleStore::open_in_memory().expect("in-memory lifecycle store"),
             ),
             magpie: None,
+            remote_observations: RwLock::new(None),
         }
     }
 
@@ -162,6 +164,40 @@ impl HostRegistry {
     pub fn with_magpie(mut self, client: crate::magpie::MagpieQuotaClient) -> Self {
         self.magpie = Some(Arc::new(client));
         self
+    }
+
+    /// Install one process-owned remote reader after the mesh endpoint starts.
+    /// Pairing changes take effect on backend restart, alongside the allowlist.
+    pub fn set_remote_observations(
+        &self,
+        hub: Arc<crate::machine_remote::MachineObservationHub>,
+    ) -> ApiResult<()> {
+        let mut current = self
+            .remote_observations
+            .write()
+            .map_err(|_| ApiError::backend_error("machine reader lock poisoned"))?;
+        if current.is_some() {
+            return Err(ApiError::invalid_request(
+                "machine reader already installed",
+            ));
+        }
+        *current = Some(hub);
+        Ok(())
+    }
+
+    fn remote_observations(&self) -> Option<Arc<crate::machine_remote::MachineObservationHub>> {
+        self.remote_observations.read().ok()?.clone()
+    }
+
+    fn observed_host(&self, mut host: HostDescriptor) -> HostDescriptor {
+        if !host.is_this_host
+            && let Some(hub) = self.remote_observations()
+        {
+            let contact = hub.contact(&host.host_id);
+            host.reachable = contact.as_ref().is_some_and(|c| c.0);
+            host.last_seen_at = contact.and_then(|c| c.1);
+        }
+        host
     }
 
     /// Share the durable `LifecycleStore` so `discovered_sessions` and delete
@@ -245,18 +281,23 @@ impl HostRegistry {
                 .cmp(&a.is_this_host)
                 .then_with(|| a.host_id.cmp(&b.host_id))
         });
+        for host in &mut list {
+            *host = self.observed_host(host.clone());
+        }
         list
     }
 
     /// Look up one registered host descriptor by id.
     pub fn get_host(&self, host_id: &str) -> Result<HostDescriptor, ApiError> {
         let host_id = self.canonical_host_id(host_id);
-        self.hosts
+        let host = self
+            .hosts
             .read()
             .map_err(|_| ApiError::backend_error("host registry lock poisoned"))?
             .get(host_id)
             .cloned()
-            .ok_or_else(|| ApiError::host_not_found(host_id))
+            .ok_or_else(|| ApiError::host_not_found(host_id))?;
+        Ok(self.observed_host(host))
     }
 
     fn canonical_host_id<'a>(&'a self, host_id: &'a str) -> &'a str {
@@ -438,8 +479,24 @@ pub async fn list_host_worktrees(
     Ok(Json(json!({ "worktrees": worktrees })))
 }
 
+/// The two services used by machine reads, separate from chat/UI state. The
+/// mesh callee keeps only a weak registry reference to avoid an ownership cycle.
+pub(crate) struct MachineReadState {
+    pub hosts: Arc<HostRegistry>,
+    pub sessions: Arc<dyn crate::services::SessionService>,
+}
+
+impl From<&AppState> for MachineReadState {
+    fn from(state: &AppState) -> Self {
+        Self {
+            hosts: state.hosts.clone(),
+            sessions: state.sessions.clone(),
+        }
+    }
+}
+
 async fn resolve_machine_descriptor(
-    state: &AppState,
+    state: &MachineReadState,
     host_id: &str,
 ) -> Result<(HostDescriptor, Vec<pharos_api::SessionSummary>), ApiError> {
     if let Ok(owner) = state.hosts.get_host(host_id) {
@@ -490,7 +547,7 @@ async fn resolve_machine_descriptor(
 }
 
 async fn build_machine_sessions_internal(
-    state: &AppState,
+    state: &MachineReadState,
     host_id: &str,
     descriptor: &HostDescriptor,
     live_sessions: Vec<pharos_api::SessionSummary>,
@@ -548,11 +605,26 @@ pub async fn list_machine_sessions(
     State(state): State<AppState>,
     AxumPath(host_id): AxumPath<String>,
 ) -> ApiResult<Json<MachineSessionsResponse>> {
-    let (descriptor, live_sessions) = resolve_machine_descriptor(&state, &host_id).await?;
+    read_machine_sessions(MachineReadState::from(&state), &host_id)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn read_machine_sessions(
+    state: MachineReadState,
+    host_id: &str,
+) -> ApiResult<MachineSessionsResponse> {
+    if let Ok(owner) = state.hosts.get_host(host_id)
+        && !owner.is_this_host
+        && let Some(hub) = state.hosts.remote_observations()
+    {
+        return hub.sessions(&owner).await;
+    }
+    let (descriptor, live_sessions) = resolve_machine_descriptor(&state, host_id).await?;
     let host_id = descriptor.host_id.clone();
     let (response, _) =
         build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
-    Ok(Json(response))
+    Ok(response)
 }
 
 /// `GET /api/v1/machines/{hostId}/usage` — per-machine platform usage snapshot (P11).
@@ -565,7 +637,23 @@ pub async fn get_machine_usage(
         query.refresh.as_deref(),
         Some("1") | Some("true") | Some("yes")
     );
-    let (descriptor, live_sessions) = resolve_machine_descriptor(&state, &host_id).await?;
+    read_machine_usage(MachineReadState::from(&state), &host_id, refresh)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn read_machine_usage(
+    state: MachineReadState,
+    host_id: &str,
+    refresh: bool,
+) -> ApiResult<MachineUsageSnapshot> {
+    if let Ok(owner) = state.hosts.get_host(host_id)
+        && !owner.is_this_host
+        && let Some(hub) = state.hosts.remote_observations()
+    {
+        return hub.usage(&owner, refresh).await;
+    }
+    let (descriptor, live_sessions) = resolve_machine_descriptor(&state, host_id).await?;
     let host_id = descriptor.host_id.clone();
     let (machine_sessions, tokens_by_agent) =
         build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
@@ -669,7 +757,7 @@ pub async fn get_machine_usage(
         }
         snapshot.providers.extend(accounts);
     }
-    Ok(Json(snapshot))
+    Ok(snapshot)
 }
 
 fn rfc3339_now() -> String {

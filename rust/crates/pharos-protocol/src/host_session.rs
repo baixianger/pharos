@@ -237,6 +237,12 @@ pub struct HostSessionSummary {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_command: Option<String>,
 }
 
 /// Wire mirror of `pharos_api::SessionActivityStatus`.
@@ -726,6 +732,9 @@ mod tests {
     #[test]
     fn session_summary_and_activity_status_serde_match_api_names() {
         let summary = HostSessionSummary {
+            provenance: None,
+            native_id: None,
+            resume_command: None,
             session_id: "s1".into(),
             machine_id: "host-b".into(),
             agent_type: "codex".into(),

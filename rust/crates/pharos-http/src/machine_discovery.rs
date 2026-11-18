@@ -680,7 +680,7 @@ pub fn build_machine_usage(
     }
 }
 
-fn valid_imported_quota_window(window: &pharos_api::MachineUsageWindow) -> bool {
+pub(crate) fn valid_imported_quota_window(window: &pharos_api::MachineUsageWindow) -> bool {
     let has_unit = window.unit.as_ref().is_some_and(|s| !s.trim().is_empty());
     if window
         .used_percent
@@ -1241,7 +1241,7 @@ pub(crate) fn sample_observation(
     }
 }
 
-fn annotate_system_metrics(metrics: &mut MachineSystemMetrics, source: &str) {
+pub(crate) fn annotate_system_metrics(metrics: &mut MachineSystemMetrics, source: &str) {
     for percent in [
         &mut metrics.cpu_percent,
         &mut metrics.gpu_percent,

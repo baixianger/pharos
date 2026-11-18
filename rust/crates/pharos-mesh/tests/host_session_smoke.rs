@@ -134,6 +134,9 @@ impl HostSessionHandler for RecordingHostSessions {
 
 fn summary(session_id: &str) -> HostSessionSummary {
     HostSessionSummary {
+        provenance: None,
+        native_id: None,
+        resume_command: None,
         session_id: session_id.into(),
         machine_id: "host-b".into(),
         agent_type: "codex".into(),
