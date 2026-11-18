@@ -14,6 +14,7 @@ _Avoid_: Group or Room as another parallel product entity; Thread when referring
 
 **Thread**:
 A conversation about a particular subject within exactly one Channel, with its own stable ID and message stream. A Thread can involve work in several Projects and does not require a formal task to exist. It may explicitly assign a responsible Agent for ordinary human messages.
+Its history is available on demand through recent/ranged messages, complete snapshot reading and AI overview. History is not proactively injected into the Agent's Session; an overview is derived data and never replaces original messages.
 _Avoid_: Topic as a second product name for the same subject conversation; Thread when referring to an entire Channel.
 
 **Project**:

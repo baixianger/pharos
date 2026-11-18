@@ -336,6 +336,12 @@ Explicit child read authority is additive schema-v3 state in `chat_child_read_ca
 
 Authenticated owner or a live parent member token (its own identity only, excluding attempt-bound wake tokens) may request it. Reads require the exact parent/child, active parent membership and an unexpired/unrevoked grant. Channel leave/revoke and exact-child revoke durably invalidate grants; later rejoin or restart cannot restore them. CLI `thread read-capability --channel C --thread T --as MEMBER --token-out /absolute/path/token` saves into a new mode-0600 file and strips the token from output; ordinary `thread read` consumes it without `--as`.
 
+### Explicit Thread context (2026-11-18)
+
+Delivery includes the current directed message, never an automatically appended Thread history. Agents explicitly choose `thread recent`, `thread read-all` or `thread summary`; [CLI/API contracts](CLIENT-API.md#on-demand-thread-context-backendcli-2026-11-18) define exact-child authorization and pagination. A context page captures a high-water message identity inside a read transaction. Following its snapshot and offset excludes later appends; it does not acknowledge messages or advance consumption/read cursors.
+
+An AI overview is derived data returned only to the requesting CLI caller. It references the exact original snapshot, source first/last IDs and count. It neither replaces messages nor publishes into any Channel/Thread. Rolling compression bounds each model request, but summaries can omit information; the original full stream stays available. Model selection and credentials are explicit caller configuration, independent of the bound Agent's Session. Whether to fetch the entire stream is Agent skill guidance, not an implemented server/CLI policy.
+
 ### 4.3 Thread Chat Window Visual Styling (Grok Bot Reference)
 
 The visual design and interaction ergonomics of the Thread chat window are informed by the Grok Bot 0.78.5 UI reverse-engineering research (`~/brainstorm/collections/design/grok-bot/2026-11-05_ui-design.md`):

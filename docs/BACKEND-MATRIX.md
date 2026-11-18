@@ -18,6 +18,7 @@ This matrix preserves the 2026-11-05 research and planned capabilities. Its hist
 | 共享 core / HTTP / CLI | `pharos-chat` 与 schema v3；父 Channel、真实子 Thread、显式 targets、同 Session FIFO、epoch/capability 校验与 unknown 不重放。Task9 全 workspace 测试855通过、0失败、15个明确环境过滤，严格 workspace/all-target Clippy 和 server/CLI 构建通过；见 handoff 的源代码和证据检查点。 |
 | 真实本机 CLI/HTTP 与重启 | `task9-current-chat-owned/`：独立检查 SQLite、事件、幂等回复、已保存 read cursor、跨范围/撤销拒绝；主流/两个子流消息数 1/2/1。两个后端进程由父进程 Child handle 等待并记录退出。Sessions metadata 是模拟输入，不代表模型执行。 |
 | 子 Thread 只读授权 | 显式申请的单子级授权独立于写凭据；不要求参与，也不新增参与、绑定、游标或唤醒。`task9-child-read-openapi-owned/` 实际 CLI/三个后端进程验证读取与撤销跨重启，独立 SQLite 检查通过；父进程观察到全部退出。 |
+| 按需 Thread 上下文 | Task10 CLI recent/start/offset、完整快照读取和滚动 AI 概要已实现；不主动注入历史。`task10-context-owned/` 的真实 CLI/HTTP/SQLite 与模拟模型证明225条全文、追加排除、226条/90段概要请求和无写入副作用。独立配置的真实 OpenCode 模型对虚构讨论返回 HTTP402，未形成真实概要验收；不能据此断言 key 无效或具体余额原因。 |
 | 整体 workspace / mesh | 四个进程身份测试受系统 `ps` 权限限制；三个测试已观察到 iroh netmon monitor 不可用。相同依赖的其他 mesh 测试不重复探测，逐项记为未验证，不能称为完整 workspace 或跨机验收通过。 |
 | Provider 凭据与真实执行 | Cursor CLI `status --format json` 已确认认证；OpenCode 既有 registry 本地副本完整。凭据前提不等于模型调用成功，也不解除托管进程身份检查的系统限制。新契约下真实模型、原 native ID 恢复和跨机凭据传输分别验收。 |
 | Web / Swift UI | 今晚按用户要求暂停实现与验收，保留既有 WIP 与历史证据。完整 SwiftPM/XCTest/Shell/渲染不视为通过，也不阻塞今晚独立 backend/core 工作。 |

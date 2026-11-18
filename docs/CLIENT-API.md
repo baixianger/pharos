@@ -39,6 +39,25 @@ In accordance with RFC-006 and Invariant 1:
 
 The canonical boundary uses `ClientConversationRef`, `ClientChannelSummary`, true `ClientThreadSummary` and `ClientChatMessage`. Backend fetch/send/reply operations take typed destinations; child creation/listing takes the parent Channel ID. HTTP requests and events retain the captured scope. See [the canonical lightweight wire model](MESSAGE-MODEL.md#42-channelthread-message-dto-contract-020) and Rust DTOs above. Swift-specific declarations below remain **historical 0.1 examples** where they use the old group API; update those examples in the deferred client pass. They are not evidence of native/UI acceptance.
 
+### On-demand Thread context (backend/CLI, 2026-11-18)
+
+Thread history is never automatically injected into an Agent prompt. The Agent can explicitly call:
+
+```sh
+pharos thread recent --channel C --thread T --limit 20 --offset 0
+pharos thread recent --channel C --thread T --start MESSAGE_ID --offset 0 --limit 20
+pharos thread read-all --channel C --thread T
+pharos thread summary --channel C --thread T --summary-url https://MODEL_HOST/v1/chat/completions --summary-model MODEL_ID
+```
+
+Pass the usual `--base-url` and either `--token-file` with exact-child read authority or `--owner-token-file`. Context commands require both IDs and do not use `--as`. `offset` is zero-based: without `start`, it skips backward from the newest message; with an inclusive exact message-ID `start`, it skips forward. Each returned window is chronological. `read-all` reads every page at one captured snapshot, including histories longer than200 messages, without a usage-policy warning or refusal. Agent guidance belongs to its skill and is outside this implementation.
+
+`GET /api/v1/channels/{c}/threads/{t}/context` accepts `limit`1–200 (default20), `offset`, `start`, `oldest` and `snapshot`. `start` implies oldest-first traversal. `snapshot` is an exact same-child high-water message ID; reuse the first response's `snapshotMessageId` and `nextOffset` for stable pagination. The response includes `conversation`, `messages`, `snapshotMessageId`, `total`, `offset`, `oldest`, `hasMore` and `nextOffset`. Later appends are excluded. Empty histories return an empty page with a null snapshot. Unknown or foreign anchors fail. Owner or exact-child read credentials are accepted; parent tokens do not become child read credentials. Reads create no participation, binding, cursor, acknowledgement or wake.
+
+The summary command calls an explicitly configured compatible Chat Completions model directly, independently of Agent Sessions. Configure endpoint/model with `PHAROS_SUMMARY_URL`/`PHAROS_SUMMARY_MODEL` or the flags above. Registry-injected `PHAROS_SUMMARY_API_KEY` supplies the optional bearer credential; `--summary-key-env VARIABLE_NAME` or `PHAROS_SUMMARY_KEY_ENV` selects another injected variable. Never put a secret value in arguments. Endpoints require HTTPS, except loopback HTTP, and reject embedded credentials, query/fragment and redirects.
+
+Summary defaults: `--summary-chunk-chars 12000`, `--summary-output-chars 2000`, `--summary-max-tokens 1024`. The CLI folds bounded Unicode history fragments and the preceding bounded overview into successive requests. It reports source first/last IDs, snapshot ID, source message count, model, model-call count and bounds; original messages remain intact. It stores no summary and starts no Session. Errors, empty/truncated/oversized completions and echoed provider credentials produce an error without automatic application retries or raw provider-body output. This bounds model requests, while the CLI still collects the complete source in memory. Generation quality and model compatibility require separate provider acceptance; owned mock-model tests establish the request/provenance contract only.
+
 ---
 
 ## 3. Data Models & Schemas
