@@ -39,6 +39,10 @@ In accordance with RFC-006 and Invariant 1:
 
 The canonical boundary uses `ClientConversationRef`, `ClientChannelSummary`, true `ClientThreadSummary` and `ClientChatMessage`. Backend fetch/send/reply operations take typed destinations; child creation/listing takes the parent Channel ID. HTTP requests and events retain the captured scope. See [the canonical lightweight wire model](MESSAGE-MODEL.md#42-channelthread-message-dto-contract-020) and Rust DTOs above. Swift-specific declarations below remain **historical 0.1 examples** where they use the old group API; update those examples in the deferred client pass. They are not evidence of native/UI acceptance.
 
+### Native interaction IDs
+
+Application `approvalId` and question `requestId` are opaque strings returned by the backend. Native interaction IDs are namespaced per service instance, Session and ACP connection so a provider restarting its JSON-RPC counter at zero cannot collide with an old durable record. Replacing an ACP connection withdraws its pending interactions; replies from a retired or unknown connection are rejected before any native write. Buffered old frames and failed replies cannot restore retired interactions. Return the application ID unchanged when answering; never reconstruct it from a provider RPC number. `NativeRef.nativeId` retains the original typed provider ID for the actual native reply channel. Existing resolved/pending records are retained; a new runtime interaction cannot inherit an earlier allow-once decision. No wire-field or UI model change is required.
+
 ### On-demand Thread context (backend/CLI, 2026-11-18)
 
 Thread history is never automatically injected into an Agent prompt. The Agent can explicitly call:
