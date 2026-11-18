@@ -39,6 +39,9 @@ pub struct DiscoveredSessionRecord {
     pub mtime: i64,
     pub parse_offset: u64,
     pub tokens_used: u64,
+    /// None is authoritative when resume_command_known is true (e.g. editor history).
+    pub resume_command: Option<String>,
+    pub resume_command_known: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,6 +254,26 @@ impl LifecycleStore {
             tables::DISCOVERED_SESSIONS
         ))
         .map_err(|error| SessionError::new(format!("discovered_sessions ddl: {error}")))?;
+        // Additive metadata belongs to this lifecycle DB. Existing rows keep
+        // legacy resume derivation; explicit unsupported native capabilities
+        // survive restarts. The transaction also handles partially upgraded DBs.
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| SessionError::new(format!("discovery metadata migration: {e}")))?;
+        let columns: Vec<String> = tx
+            .prepare("PRAGMA table_info(discovered_sessions)")
+            .and_then(|mut stmt| stmt.query_map([], |row| row.get(1))?.collect())
+            .map_err(|e| SessionError::new(format!("discovery metadata columns: {e}")))?;
+        if !columns.iter().any(|name| name == "resume_command") {
+            tx.execute_batch("ALTER TABLE discovered_sessions ADD COLUMN resume_command TEXT")
+                .map_err(|e| SessionError::new(format!("discovery resume migration: {e}")))?;
+        }
+        if !columns.iter().any(|name| name == "resume_command_known") {
+            tx.execute_batch("ALTER TABLE discovered_sessions ADD COLUMN resume_command_known INTEGER NOT NULL DEFAULT 0 CHECK(resume_command_known IN (0,1))")
+                .map_err(|e| SessionError::new(format!("discovery capability migration: {e}")))?;
+        }
+        tx.commit()
+            .map_err(|e| SessionError::new(format!("discovery metadata commit: {e}")))?;
         conn.execute_batch(&format!(
             "CREATE TABLE IF NOT EXISTS {} (
                     session_id     TEXT PRIMARY KEY NOT NULL,
@@ -545,8 +568,8 @@ impl LifecycleStore {
             &format!(
                 "INSERT INTO {} (
                     agent, machine_id, native_id, cwd, title, model, updated_at,
-                    source_path, size, mtime, parse_offset, tokens_used
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    source_path, size, mtime, parse_offset, tokens_used, resume_command, resume_command_known
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                 ON CONFLICT(agent, machine_id, native_id) DO UPDATE SET
                     cwd = excluded.cwd,
                     title = excluded.title,
@@ -556,7 +579,9 @@ impl LifecycleStore {
                     size = excluded.size,
                     mtime = excluded.mtime,
                     parse_offset = excluded.parse_offset,
-                    tokens_used = excluded.tokens_used",
+                    tokens_used = excluded.tokens_used,
+                    resume_command = excluded.resume_command,
+                    resume_command_known = excluded.resume_command_known",
                 tables::DISCOVERED_SESSIONS
             ),
             params![
@@ -572,6 +597,8 @@ impl LifecycleStore {
                 record.mtime,
                 record.parse_offset as i64,
                 record.tokens_used as i64,
+                record.resume_command,
+                record.resume_command_known,
             ],
         )
         .map_err(|error| {
@@ -593,7 +620,7 @@ impl LifecycleStore {
         conn.query_row(
             &format!(
                 "SELECT agent, machine_id, native_id, cwd, title, model, updated_at, \
-                 source_path, size, mtime, parse_offset, tokens_used \
+                 source_path, size, mtime, parse_offset, tokens_used, resume_command, resume_command_known \
                  FROM {} WHERE agent = ?1 AND machine_id = ?2 AND native_id = ?3",
                 tables::DISCOVERED_SESSIONS
             ),
@@ -614,7 +641,7 @@ impl LifecycleStore {
             .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
         let base_select = format!(
             "SELECT d.agent, d.machine_id, d.native_id, d.cwd, d.title, d.model, d.updated_at, \
-             d.source_path, d.size, d.mtime, d.parse_offset, d.tokens_used \
+             d.source_path, d.size, d.mtime, d.parse_offset, d.tokens_used, d.resume_command, d.resume_command_known \
              FROM {} d \
              WHERE NOT EXISTS ( \
                  SELECT 1 FROM {} l WHERE l.deleted = 1 AND ( \
@@ -1588,6 +1615,8 @@ fn row_to_discovered_record(
         mtime: row.get(9)?,
         parse_offset: row.get::<_, i64>(10)?.max(0) as u64,
         tokens_used: row.get::<_, i64>(11)?.max(0) as u64,
+        resume_command: row.get(12)?,
+        resume_command_known: row.get(13)?,
     })
 }
 
@@ -1751,6 +1780,8 @@ pub fn read_agy_conversation_summaries(
             mtime,
             parse_offset: steps,
             tokens_used: 0,
+            resume_command: None,
+            resume_command_known: false,
         });
     }
     Ok(records)
@@ -1759,6 +1790,48 @@ pub fn read_agy_conversation_summaries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_discovery_metadata_upgrade_preserves_identity_and_unsupported_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE discovered_sessions (agent TEXT NOT NULL,machine_id TEXT NOT NULL,native_id TEXT NOT NULL,cwd TEXT NOT NULL DEFAULT '',title TEXT NOT NULL,model TEXT,updated_at TEXT NOT NULL,source_path TEXT NOT NULL,size INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,parse_offset INTEGER NOT NULL DEFAULT 0,tokens_used INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(agent,machine_id,native_id)); INSERT INTO discovered_sessions(agent,machine_id,native_id,title,updated_at,source_path) VALUES ('cursor-acp','local','native','Preserved','2026-11-18T12:00:00Z','/native.db');").unwrap();
+        drop(db);
+        let store = LifecycleStore::open_path(&path).unwrap();
+        let mut row = store
+            .get_discovered_session("cursor-acp", "local", "native")
+            .unwrap()
+            .unwrap();
+        assert!(!row.resume_command_known);
+        assert!(row.resume_command.is_none());
+        row.resume_command_known = true;
+        store.upsert_discovered_session(&row).unwrap();
+        drop(store);
+        let reopened = LifecycleStore::open_path(&path).unwrap();
+        assert_eq!(
+            reopened
+                .get_discovered_session("cursor-acp", "local", "native")
+                .unwrap(),
+            Some(row)
+        );
+        reopened
+            .mark_deleted(
+                "discovered:cursor-acp:local:native",
+                "local",
+                "cursor-acp",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            reopened
+                .list_discovered_sessions(Some("local"))
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn legacy_kanban_migrates_to_channel_without_losing_card() {

@@ -60,6 +60,8 @@ pub struct HostRegistry {
     discovery_root: RwLock<Option<PathBuf>>,
     lifecycle: Arc<LifecycleStore>,
     magpie: Option<Arc<crate::magpie::MagpieQuotaClient>>,
+    magpie_sessions: Option<Arc<crate::magpie_sessions::MagpieSessionReader>>,
+    native_discovery_expected: bool,
     remote_observations: RwLock<Option<Arc<crate::machine_remote::MachineObservationHub>>>,
 }
 
@@ -108,6 +110,8 @@ impl HostRegistry {
                 LifecycleStore::open_in_memory().expect("in-memory lifecycle store"),
             ),
             magpie: None,
+            magpie_sessions: None,
+            native_discovery_expected: false,
             remote_observations: RwLock::new(None),
         }
     }
@@ -156,6 +160,15 @@ impl HostRegistry {
         registry.local_host_id = identity.device_id;
         registry.hosts = RwLock::new(hosts);
         registry.magpie = crate::magpie::MagpieQuotaClient::from_env()?.map(Arc::new);
+        registry.magpie_sessions = crate::magpie_sessions::MagpieSessionReader::from_env(
+            mesh_dir
+                .parent()
+                .unwrap_or(mesh_dir)
+                .join("magpie-session-reader"),
+        )
+        .map_err(ApiError::invalid_request)?
+        .map(Arc::new);
+        registry.native_discovery_expected = true;
         Ok(registry)
     }
 
@@ -163,6 +176,15 @@ impl HostRegistry {
     /// Magpie settings. Remote requests cannot use this reader.
     pub fn with_magpie(mut self, client: crate::magpie::MagpieQuotaClient) -> Self {
         self.magpie = Some(Arc::new(client));
+        self
+    }
+
+    pub fn with_magpie_sessions(
+        mut self,
+        reader: crate::magpie_sessions::MagpieSessionReader,
+    ) -> Self {
+        self.magpie_sessions = Some(Arc::new(reader));
+        self.native_discovery_expected = true;
         self
     }
 
@@ -236,7 +258,28 @@ impl HostRegistry {
         // This database's local discovery namespace is stable across enrollment.
         // Public owner IDs are assigned when merging; rewriting opaque Session
         // IDs here would disconnect archive/delete tombstones and bindings.
-        scan_local_sessions(LOCAL_HOST_ID, custom_root.as_deref(), &self.lifecycle)
+        if custom_root.is_none()
+            && let Some(reader) = &self.magpie_sessions
+        {
+            return reader.scan(&self.lifecycle);
+        }
+        let mut scan = scan_local_sessions(LOCAL_HOST_ID, custom_root.as_deref(), &self.lifecycle);
+        if custom_root.is_none() && self.native_discovery_expected {
+            scan.stale_providers.extend(
+                crate::magpie_sessions::PROVIDERS
+                    .iter()
+                    .map(|s| s.to_string()),
+            );
+            scan.stale_providers.sort();
+            scan.stale_providers.dedup();
+            scan.observation = Some(pharos_api::MachineObservation {
+                status: "partial".into(),
+                source: "legacy_bounded_session_scan".into(),
+                sampled_at: Some(rfc3339_now()),
+                reason: Some("magpie_session_reader_not_installed".into()),
+            });
+        }
+        scan
     }
 
     /// List already-cached discovered sessions for `machine_id` (tombstone-filtered).

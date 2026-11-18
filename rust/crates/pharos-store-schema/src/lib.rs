@@ -202,6 +202,8 @@ CREATE TABLE IF NOT EXISTS discovered_sessions (
     mtime        INTEGER NOT NULL DEFAULT 0,
     parse_offset INTEGER NOT NULL DEFAULT 0,
     tokens_used  INTEGER NOT NULL DEFAULT 0,
+    resume_command TEXT,
+    resume_command_known INTEGER NOT NULL DEFAULT 0 CHECK(resume_command_known IN (0,1)),
     PRIMARY KEY (agent, machine_id, native_id)
 );
 

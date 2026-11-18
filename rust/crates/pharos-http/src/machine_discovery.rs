@@ -94,6 +94,7 @@ pub struct DiscoveryScanResult {
     pub stale_providers: Vec<String>,
     pub cache_hits: usize,
     pub parsed_files: usize,
+    pub observation: Option<MachineObservation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -324,7 +325,7 @@ pub fn scan_local_sessions(
     result
 }
 
-fn coalesce_discovered_records(
+pub(crate) fn coalesce_discovered_records(
     records: Vec<DiscoveredSessionRecord>,
 ) -> Vec<DiscoveredSessionRecord> {
     let mut unique: HashMap<(String, String, String), DiscoveredSessionRecord> = HashMap::new();
@@ -351,6 +352,14 @@ fn coalesce_discovered_records(
         }
     }
     unique.into_values().collect()
+}
+
+fn discovered_resume_command(record: &DiscoveredSessionRecord) -> Option<String> {
+    if record.resume_command_known {
+        record.resume_command.clone()
+    } else {
+        resume_command_for(&record.agent, &record.native_id)
+    }
 }
 
 /// Union-merge live sessions and discovered sessions for `machine_id`, computing
@@ -391,7 +400,7 @@ pub fn merge_machine_sessions(
                 live.native_id = Some(rec.native_id.clone());
             }
             if live.resume_command.is_none() {
-                live.resume_command = resume_command_for(&rec.agent, &rec.native_id);
+                live.resume_command = discovered_resume_command(rec);
             }
             if live.workspace_path.is_empty() && !rec.cwd.is_empty() {
                 live.workspace_path = rec.cwd.clone();
@@ -417,7 +426,7 @@ pub fn merge_machine_sessions(
             "discovered:{}:{}:{}",
             rec.agent, rec.machine_id, rec.native_id
         );
-        let resume_command = resume_command_for(&rec.agent, &rec.native_id);
+        let resume_command = discovered_resume_command(&rec);
         merged.push(SessionSummary {
             session_id,
             machine_id: machine_id.to_string(),
@@ -455,15 +464,34 @@ pub fn merge_machine_sessions(
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
 
+    // The upstream limit alone does not bound the union with retained cache
+    // and live Sessions. Produce a valid, explicitly partial machine payload
+    // at the shared wire limit instead of making the entire peer read fail.
+    let limited = merged.len() > pharos_protocol::host_session::MAX_LISTED_SESSIONS;
+    merged.truncate(pharos_protocol::host_session::MAX_LISTED_SESSIONS);
+    let mut observation = discovery.observation.unwrap_or_else(|| MachineObservation {
+        status: if any_stale { "partial" } else { "available" }.into(),
+        source: "local_bounded_session_scan".into(),
+        sampled_at: Some(rfc3339_now()),
+        reason: any_stale.then(|| "one_or_more_provider_stores_unreadable".into()),
+    });
+    if limited {
+        for session in &mut merged {
+            session.inventory_stale = Some(true);
+        }
+        // A size limit must never turn an actual reader failure into success.
+        if observation.status != "unavailable" {
+            if observation.status == "available" {
+                observation.status = "partial".into();
+            }
+            observation.reason = Some("machine_session_limit_reached".into());
+        }
+    }
+
     MachineSessionsResponse {
-        observation: Some(MachineObservation {
-            status: if any_stale { "partial" } else { "available" }.into(),
-            source: "local_bounded_session_scan".into(),
-            sampled_at: Some(rfc3339_now()),
-            reason: any_stale.then(|| "one_or_more_provider_stores_unreadable".into()),
-        }),
+        observation: Some(observation),
         machine_id: machine_id.to_string(),
-        inventory_stale: any_stale,
+        inventory_stale: any_stale || limited,
         stale_providers: discovery.stale_providers,
         sessions: merged,
     }
@@ -886,6 +914,8 @@ fn parse_session_file(
         mtime,
         parse_offset: size,
         tokens_used,
+        resume_command: None,
+        resume_command_known: false,
     })
 }
 

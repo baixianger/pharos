@@ -20,6 +20,7 @@ pub mod machine_discovery;
 pub mod machine_mesh;
 pub mod machine_remote;
 pub mod magpie;
+pub mod magpie_sessions;
 pub mod questions;
 pub mod router;
 pub mod services;
