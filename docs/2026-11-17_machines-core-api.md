@@ -54,6 +54,52 @@ Account rows carry `provider`, `quotaKind`, account/plan labels when supplied, o
 
 Evidence distinguishes three scopes. Nine selected upstream tests at revision `88b65d7584a542222dd6314298a467375c6823af` passed. `magpie-interop/` runs a Pharos-owned overlay against the actual pinned gateway and an authenticated synthetic vendor: passive reads triggered no vendor request; one explicit read supplied a dated balance; owned temporary configuration was removed. `magpie-live-cached/` compares the actual installed/running Magpie **0.1.4473** with the actual Pharos client: three real cached account observations matched identity, plan, values/windows and source times. Names/users/plans are omitted from retained evidence. Its exact installed source tag is `5cf1d3846ae4458160fe0ef7ae162e369b5e2574`; its loopback and retained-report contracts were checked before reading. All three samples were correctly reported stale. This is live cached interoperability, **not** proof that Pharos made a new authenticated vendor request or completed two-machine acceptance.
 
+### Authenticated machine observation protocol — 2026-11-18
+
+Source commit `089ed13c76cd9fc7c7dec7ea574a03f887255709`. Final verification: 900 Rust tests passed, 0 failed/ignored, with 15 known environment filters across 87 harnesses; strict workspace Clippy, workspace fmt and backend build pass. Source hashes and scoped acceptance are inspected in `internal/evidence/2026-11-18_machines-core-api/machine-transport-verification.json`. The 1241 frozen UI/client files and 77 unrelated inherited WIP paths are unchanged.
+
+The core transport now exposes the additive `host.machine.query.v1` operation
+and `host-machine-query-v1` capability. Its versioned request selects exactly
+one canonical owner and either Sessions or usage, with an explicit usage
+refresh flag. Unknown commands/fields are rejected. It carries no arbitrary
+runtime command, Session action or message delivery. The usage payload reuses
+the canonical quota/hardware DTO; response receipt never replaces source time.
+
+`HostMachineService` checks the authenticated transport endpoint against the
+persisted paired-peer allowlist, group, membership epoch, request envelope and
+exact owning device before invoking its asynchronous application hook. An
+absent/empty peer list rejects access for this new surface; legacy Session
+authorization compatibility does not grant machine observation access.
+Response owner, data kind and nested Session ownership must match the request.
+`open_handle_with_services` composes this hook with existing Session handlers
+on one ReplicaHandle; existing callers retain their previous helper.
+
+Two supporting guards bind the application request to actual transport:
+`PeerDial` rejects a stored address whose endpoint ID differs from the selected
+peer before dialing, and ReplicaHandle correlates response IDs, operations,
+groups, epochs, versions and disposition before consuming success or error.
+Existing synchronous Session handlers are unchanged; the separate async hook
+can await the local Magpie gateway without nesting a runtime.
+
+Reproduce the socket-independent contract and authorization checks from the
+repository root:
+
+```bash
+cargo test --manifest-path rust/Cargo.toml \
+  -p pharos-protocol --test host_machine_contract \
+  -p pharos-replica --test host_machine_authority \
+  -p pharos-iroh --test peer_identity
+```
+
+**Acceptance boundary:** local protocol/authorization/negative-routing checks
+pass. HTTP application hook/source composition, remote observation caching and
+reachability, and actual two-host exchange/restart/disconnect/reconnect remain
+open. The existing loopback fixture also failed at netmon creation in one
+reviewed host-permission run; its terminal failure is retained in
+`internal/evidence/2026-11-18_machines-core-api/mesh-host-permissions-loopback.log`.
+No unchanged network probe is retried or bypassed. This is not a worker
+scheduler or UI implementation.
+
 ## Observation metadata
 
 `MachineSessionsResponse`, `MachineUsageSnapshot`, `MachineProviderUsage` and `MachineSystemMetrics` add an optional `observation`:
@@ -95,7 +141,7 @@ No periodic machine sampler or network quota poller was added. Each sessions req
 | GPU | macOS IOAccelerator utilization counters | Actual local values observed; unsupported/unreadable counters remain absent. |
 | Memory | macOS `hw.memsize` and `vm_stat` | Current execution surface yields no usable sample; unavailable. |
 | Disk | `df -k /`, bytes and used fraction | Actual local sample observed. macOS shared-volume capacity semantics apply; not per-project storage usage. |
-| Remote Host | Descriptor and cached Session metadata only | No real owning-host machine transport or remote metric/quota acceptance yet. |
+| Remote Host | Persisted registration plus authenticated machine observation protocol/hook; HTTP source/handler composition pending | Local wire/paired-authorization/routing checks pass; no actual remote metric/quota or two-host acceptance yet. |
 | Widget / UI | Excluded | No visual or installed Widget acceptance claimed. |
 
 The broader Machines feature is not complete. Persisted identity/registration, selected-owner dispatch and direct Magpie cached quota reuse are connected with evidence above. Remaining work includes authenticated owning-host observation transport, real cross-machine identity/restart/disconnect/reconnect acceptance, fresh authenticated quota acceptance where supported, current-format discovery coverage and hardware acceptance.
