@@ -719,3 +719,127 @@ async fn child_read_capability_openapi_matches_the_created_grant_and_authority()
     assert_eq!(properties["permission"]["const"], "read");
     assert_eq!(properties["expiresInSeconds"]["const"], 3600);
 }
+
+#[tokio::test]
+async fn context_windows_use_read_authority_and_a_stable_exact_child_snapshot() {
+    use pharos_chat::{ChatService, ConversationRef, SendChatMessageRequest, SenderIdentity};
+    let (_root, state, app) = setup();
+    let store = state.chat_store.as_ref().unwrap();
+    let c = store
+        .create_channel("context", &[], &["reader".into()], "context-c")
+        .unwrap();
+    let t = store
+        .create_thread(&c.channel_id, "child", None, &[], "context-t")
+        .unwrap();
+    let scope = ConversationRef::thread(&c.channel_id, &t.thread_id);
+    let sender = SenderIdentity {
+        member_id: "human".into(),
+        nick: "Human".into(),
+    };
+    for text in ["one", "two", "three"] {
+        store
+            .send_message(
+                &scope,
+                &sender,
+                SendChatMessageRequest {
+                    text: text.into(),
+                    target_member_ids: vec![],
+                    reply_to_message_id: None,
+                    idempotency_key: None,
+                },
+            )
+            .unwrap();
+    }
+    let token = store
+        .issue_child_read_capability(&scope, "reader", None)
+        .unwrap();
+    let base = format!(
+        "/api/v1/channels/{}/threads/{}/context",
+        c.channel_id, t.thread_id
+    );
+    let (status, page) = call(
+        &app,
+        Method::GET,
+        &format!("{base}?oldest=true&limit=2"),
+        Value::Null,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["messages"][0]["text"], "one");
+    assert_eq!(page["nextOffset"], 2);
+    store
+        .send_message(
+            &scope,
+            &sender,
+            SendChatMessageRequest {
+                text: "late".into(),
+                target_member_ids: vec![],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+        )
+        .unwrap();
+    let (status, next) = call(
+        &app,
+        Method::GET,
+        &format!(
+            "{base}?oldest=true&limit=2&offset=2&snapshot={}",
+            page["snapshotMessageId"].as_str().unwrap()
+        ),
+        Value::Null,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next["total"], 3);
+    assert_eq!(next["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(next["messages"][0]["text"], "three");
+    assert_eq!(next["hasMore"], false);
+    let parent_token = store
+        .issue_chat_member_token(&ConversationRef::channel(&c.channel_id), "reader")
+        .unwrap();
+    assert_eq!(
+        call(&app, Method::GET, &base, Value::Null, Some(&parent_token))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let other = store
+        .create_channel("other", &[], &[], "context-other")
+        .unwrap();
+    let wrong = format!(
+        "/api/v1/channels/{}/threads/{}/context",
+        other.channel_id, t.thread_id
+    );
+    assert_eq!(
+        call(&app, Method::GET, &wrong, Value::Null, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(store.chat_bindings(&scope).unwrap().is_empty());
+    assert!(store.chat_deliveries(&scope, None).unwrap().is_empty());
+    store.revoke_chat_member_tokens(&scope, "reader").unwrap();
+    assert_eq!(
+        call(&app, Method::GET, &base, Value::Null, Some(&token))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, spec) = call(&app, Method::GET, "/openapi.json", Value::Null, None).await;
+    let operation =
+        &spec["paths"]["/api/v1/channels/{channelId}/threads/{threadId}/context"]["get"];
+    assert_eq!(
+        operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ThreadContextPage"
+    );
+    for name in ["start", "offset", "limit", "oldest", "snapshot"] {
+        assert!(
+            operation["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == name)
+        );
+    }
+}

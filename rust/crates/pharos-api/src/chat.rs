@@ -142,3 +142,28 @@ pub fn format_chat_timestamp(seconds: f64) -> Result<String, String> {
 pub struct ChildReadCapabilityRequest {
     pub member_id: String,
 }
+
+/// Explicit context window. Start anchors inclusively; snapshot is a high-water message ID.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadContextQuery {
+    pub start: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub oldest: bool,
+    pub snapshot: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadContextPage {
+    pub conversation: ConversationRef,
+    pub messages: Vec<ChatMessage>,
+    pub snapshot_message_id: Option<String>,
+    pub total: u64,
+    pub offset: u64,
+    pub oldest: bool,
+    pub has_more: bool,
+    pub next_offset: Option<u64>,
+}

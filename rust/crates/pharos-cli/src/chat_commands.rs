@@ -10,7 +10,11 @@ use std::{
     time::Duration,
 };
 use url::Url;
-const HELP: &str = "channel create|list|get|read|send|reply|join|leave --channel ID; thread create|list --channel ID; thread get|read|read-capability|send|reply|join|leave|assign|archive|reopen --channel ID --thread ID. Use --owner-token-file PATH or --token-file PATH; secrets never belong in arguments.";
+#[path = "thread_context_cli.rs"]
+mod context;
+#[path = "thread_summary_cli.rs"]
+mod summary;
+const HELP: &str = "channel create|list|get|read|send|reply|join|leave --channel ID; thread create|list --channel ID; thread recent|read-all|summary|get|read|read-capability|send|reply|join|leave|assign|archive|reopen --channel ID --thread ID. Use --owner-token-file PATH or --token-file PATH; secrets never belong in arguments. Context: thread recent [--limit N --offset N --start MESSAGE_ID], thread read-all, thread summary [--summary-url URL --summary-model MODEL --summary-key-env ENV_NAME].";
 struct Options {
     values: HashMap<String, Vec<String>>,
     clear_assignee: bool,
@@ -34,6 +38,14 @@ impl Options {
             "--session",
             "--assignee",
             "--since",
+            "--start",
+            "--offset",
+            "--summary-url",
+            "--summary-model",
+            "--summary-key-env",
+            "--summary-chunk-chars",
+            "--summary-output-chars",
+            "--summary-max-tokens",
             "--limit",
             "--base-url",
             "--data-dir",
@@ -172,6 +184,41 @@ fn prepare(child: bool, operation: &str, options: &Options) -> Result<Request, S
                 request.query.push(("limit".into(), limit.into()));
             }
         }
+        "recent" | "read-all" | "summary" if child => {
+            request.suffix.push("context".into());
+            if options.get("--as").is_some() || options.get("--since").is_some() {
+                return Err("context tools read the Thread history; use --start for an inclusive message anchor".into());
+            }
+            if operation == "recent" {
+                for key in ["--limit", "--offset"] {
+                    if let Some(value) = options.get(key) {
+                        let n = value
+                            .parse::<u64>()
+                            .map_err(|_| format!("{key} must be a nonnegative integer"))?;
+                        if (key == "--limit" && !(1..=200).contains(&n)) || n > i64::MAX as u64 {
+                            return Err(format!("invalid {key}"));
+                        }
+                        request
+                            .query
+                            .push((key.trim_start_matches('-').into(), value.into()));
+                    }
+                }
+                if let Some(start) = options.get("--start") {
+                    request.query.push(("start".into(), start.into()));
+                }
+            } else {
+                if ["--start", "--offset", "--limit"]
+                    .iter()
+                    .any(|key| options.get(key).is_some())
+                {
+                    return Err("read-all and summary consume the full captured Thread; use recent for a selected range".into());
+                }
+                request.query = vec![
+                    ("oldest".into(), "true".into()),
+                    ("limit".into(), "200".into()),
+                ];
+            }
+        }
         "send" | "reply" => {
             request.method = "POST";
             request.suffix.push(
@@ -250,6 +297,21 @@ fn prepare(child: bool, operation: &str, options: &Options) -> Result<Request, S
             request.body = json!({"defaultAssigneeMemberId":options.get("--assignee")});
         }
         _ => return Err(format!("unknown chat operation {operation}; {HELP}")),
+    }
+    if ["--start", "--offset"]
+        .iter()
+        .any(|key| options.get(key).is_some())
+        && !(child && operation == "recent")
+    {
+        return Err("--start and --offset require thread recent".into());
+    }
+    if options
+        .values
+        .keys()
+        .any(|key| key.starts_with("--summary-"))
+        && !(child && operation == "summary")
+    {
+        return Err("summary model options require thread summary".into());
     }
     if options.get("--token-file").is_some() && options.get("--owner-token-file").is_some() {
         return Err("choose a member capability file or an Owner token file".into());
@@ -375,6 +437,9 @@ fn execute(child: bool, mut args: Vec<String>) -> Result<Value, (u8, String)> {
     }
     let options = Options::parse(&args).map_err(|e| (2, e))?;
     let mut request = prepare(child, &operation, &options).map_err(|e| (2, e))?;
+    if child && matches!(operation.as_str(), "recent" | "read-all" | "summary") {
+        return context::execute(&options, &request, &operation);
+    }
     // Only after complete destination validation may we inspect user-selected files.
     if matches!(operation.as_str(), "send" | "reply") {
         let text = if let Some(text) = options.get("--text") {

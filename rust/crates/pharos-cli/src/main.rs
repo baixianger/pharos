@@ -42,6 +42,6 @@ fn usage(detail: &str) -> ExitCode {
 
 fn print_usage() {
     eprintln!(
-        "pharos channel create|list|get|read|send|reply|join|leave --channel ID\npharos thread create|list --channel ID\npharos thread get|read|send|reply|join|leave --channel ID --thread ID\nUse private --owner-token-file / --token-file; join saves --token-out without printing it.\nLegacy grokbot serve is retired; Grokbot uses the same scoped chat reply commands."
+        "pharos channel create|list|get|read|send|reply|join|leave --channel ID\npharos thread create|list --channel ID\npharos thread recent|read-all|summary|get|read|send|reply|join|leave --channel ID --thread ID\nUse private --owner-token-file / --token-file; join saves --token-out without printing it.\nLegacy grokbot serve is retired; Grokbot uses the same scoped chat reply commands."
     );
 }

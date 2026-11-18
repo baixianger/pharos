@@ -46,6 +46,10 @@ pub fn routes() -> Router<AppState> {
             get(messages).post(send_message),
         )
         .route(
+            "/api/v1/channels/{channelId}/threads/{threadId}/context",
+            get(thread_context),
+        )
+        .route(
             "/api/v1/channels/{channelId}/threads/{threadId}/read-capabilities",
             post(read_capability),
         )
@@ -267,5 +271,20 @@ async fn read_capability(
         Json(
             json!({"conversation":scope,"memberId":body.member_id,"memberToken":token,"permission":"read","expiresInSeconds":3600}),
         ),
+    ))
+}
+
+async fn thread_context(
+    State(state): State<AppState>,
+    Path(path): Path<HashMap<String, String>>,
+    headers: HeaderMap,
+    Query(query): Query<pharos_api::chat::ThreadContextQuery>,
+) -> ApiResult<Json<pharos_api::chat::ThreadContextPage>> {
+    let scope = conversation(&path)?;
+    chat::require_read(&state, &headers, &scope)?;
+    Ok(Json(
+        chat::store(&state)?
+            .thread_context(&scope, query)
+            .map_err(chat::map_chat_error)?,
     ))
 }

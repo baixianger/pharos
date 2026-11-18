@@ -4,6 +4,7 @@
 mod authorization;
 mod chat_service;
 mod chat_store;
+mod context;
 mod operations;
 mod projects;
 mod scoped_delivery;

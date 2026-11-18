@@ -108,6 +108,7 @@ fn parse_member_capability_route(path: &str) -> Option<MemberCapabilityRoute> {
     let rest = if child { &parts[3..] } else { &parts[1..] };
     match rest {
         [] => Some(MemberCapabilityRoute::ScopeRead),
+        ["context"] if child => Some(MemberCapabilityRoute::ScopeRead),
         ["read-capabilities"] if child => Some(MemberCapabilityRoute::ReadGrant),
         ["threads"] if !child => Some(MemberCapabilityRoute::ScopeRead),
         ["members"] => Some(MemberCapabilityRoute::ScopeRead),

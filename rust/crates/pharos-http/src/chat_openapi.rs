@@ -66,6 +66,12 @@ pub(crate) fn install(doc: &mut Value) {
         "post",
         "ChildReadCapability",
     );
+    operation(
+        paths,
+        "/api/v1/channels/{channelId}/threads/{threadId}/context",
+        "get",
+        "ThreadContextPage",
+    );
     for (path, method, response) in [
         ("/api/v1/channels", "get", "ChannelList"),
         ("/api/v1/channels", "post", "ChannelSummary"),
@@ -139,6 +145,40 @@ pub(crate) fn install(doc: &mut Value) {
             if let Some(schema) = request {
                 op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{schema}")}}}});
             }
+            if method == "get" && path.ends_with("/context") {
+                let params = op["parameters"].as_array_mut().unwrap();
+                for (name, schema, description) in [
+                    (
+                        "start",
+                        json!({"type":"string"}),
+                        "Inclusive exact message-ID anchor; selects chronological forward paging.",
+                    ),
+                    (
+                        "snapshot",
+                        json!({"type":"string"}),
+                        "Exact snapshotMessageId returned by page one; excludes later arrivals.",
+                    ),
+                    (
+                        "offset",
+                        json!({"type":"integer","minimum":0,"default":0}),
+                        "Zero-based messages skipped from latest, or forward from start/oldest.",
+                    ),
+                    (
+                        "limit",
+                        json!({"type":"integer","minimum":1,"maximum":200,"default":20}),
+                        "Maximum messages per page.",
+                    ),
+                    (
+                        "oldest",
+                        json!({"type":"boolean","default":false}),
+                        "Read forward from the oldest message; used to traverse the full snapshot.",
+                    ),
+                ] {
+                    params.push(
+                        json!({"name":name,"in":"query","schema":schema,"description":description}),
+                    );
+                }
+            }
             if method == "get" && path.ends_with("/messages") {
                 let params = op["parameters"].as_array_mut().unwrap();
                 params.push(json!({"name":"since","in":"query","schema":{"type":"string"},"description":"Exact message ID in this conversation. Pages return the earliest messages after this cursor, without gaps."}));
@@ -152,6 +192,7 @@ pub(crate) fn install(doc: &mut Value) {
     let mut canonical = serde_json::Map::new();
     canonical.insert("ChildReadCapabilityRequest".into(), json!({"type":"object","additionalProperties":false,"required":["memberId"],"properties":{"memberId":{"type":"string"}}}));
     canonical.insert("ChildReadCapability".into(), json!({"type":"object","required":["conversation","memberId","memberToken","permission","expiresInSeconds"],"properties":{"conversation":{"$ref":"#/components/schemas/ConversationRef"},"memberId":{"type":"string"},"memberToken":{"type":"string","description":"Returned once; save privately and never log."},"permission":{"const":"read"},"expiresInSeconds":{"const":3600}}}));
+    canonical.insert("ThreadContextPage".into(),json!({"type":"object","required":["conversation","messages","snapshotMessageId","total","offset","oldest","hasMore","nextOffset"],"properties":{"conversation":{"$ref":"#/components/schemas/ConversationRef"},"messages":{"type":"array","items":{"$ref":"#/components/schemas/ChatMessage"}},"snapshotMessageId":{"type":["string","null"]},"total":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},"oldest":{"type":"boolean"},"hasMore":{"type":"boolean"},"nextOffset":{"type":["integer","null"],"minimum":0}}}));
     canonical.insert("ConversationRef".into(),json!({"oneOf":[{"type":"object","additionalProperties":false,"required":["kind","channelId"],"properties":{"kind":{"const":"channel"},"channelId":{"type":"string"}}},{"type":"object","additionalProperties":false,"required":["kind","channelId","threadId"],"properties":{"kind":{"const":"thread"},"channelId":{"type":"string"},"threadId":{"type":"string"}}}]}));
     canonical.insert("ChatReceiptState".into(),json!({"type":"string","enum":["stored","pending","delivered","deliveryUncertain","consumed","deliveryRejected","deliveryMixed","unverifiedFallback"]}));
     for (name, fields, required) in [
@@ -246,7 +287,12 @@ fn operation(paths: &mut serde_json::Map<String, Value>, path: &str, method: &st
     if read_grant {
         responses[status]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/ChildReadCapability"}}});
     }
-    let description = if read_grant {
+    if response == "ThreadContextPage" {
+        responses[status]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/ThreadContextPage"}}});
+    }
+    let description = if response == "ThreadContextPage" {
+        "Read an exact child's captured context window, using owner authentication or an exact child execution/read capability. No participation, binding, acknowledgement or wake is created. Default recent windows and explicit forward windows return chronological messages. Reuse snapshotMessageId on later pages to exclude new arrivals; all anchors must belong to this exact child."
+    } else if read_grant {
         "Owner authentication or an active parent member capability may acquire an exact-child read grant for one hour. A member caller may grant only to its own identity; attempt-bound wake credentials cannot issue grants. The grant reads child metadata, members and history, never enrolls participation, binds a Session, acknowledges messages, sends replies or wakes an Agent. A parent credential is not accepted directly on ordinary child routes. Channel leave/revoke and exact-child revoke invalidate read grants durably across rejoin and restart. Save the returned token privately; only its hash persists."
     } else {
         "Destination determines the transcript; targetMemberIds determines Agent recipients. Owner main-stream messages without targets are transcript-only. Human child messages without targets use the explicit eligible child assignee. Textual @mentions grant no delivery authority. Member capabilities are exact-scope; parent capability grants no child authority."

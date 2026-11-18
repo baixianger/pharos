@@ -813,3 +813,361 @@ async fn executable_cli_saves_a_read_grant_privately_and_reads_without_joining()
     );
     assert_eq!(store.list_messages(&child, None, None).unwrap().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_context_tools_read_offsets_start_and_more_than_two_hundred_messages() {
+    let f = serve().await;
+    let store = f.state.chat_store.as_ref().unwrap();
+    let c = store
+        .create_channel("context tools", &[], &["reader".into()], "context-tools")
+        .unwrap();
+    let t = store
+        .create_thread(&c.channel_id, "subject", None, &[], "subject")
+        .unwrap();
+    let scope = ConversationRef::thread(&c.channel_id, &t.thread_id);
+    let ids = (0..225)
+        .map(|n| {
+            store
+                .send_message(
+                    &scope,
+                    &SenderIdentity {
+                        member_id: "human".into(),
+                        nick: "Human".into(),
+                    },
+                    SendChatMessageRequest {
+                        text: format!("context-{n}"),
+                        target_member_ids: vec![],
+                        reply_to_message_id: None,
+                        idempotency_key: None,
+                    },
+                )
+                .unwrap()
+                .id
+        })
+        .collect::<Vec<_>>();
+    let file = f.root.path().join("read.token");
+    private_file(
+        &file,
+        &store
+            .issue_child_read_capability(&scope, "reader", None)
+            .unwrap(),
+    );
+    let invoke = |operation: &str, extra: &[&str]| {
+        let mut a = args(&[
+            "thread",
+            operation,
+            "--channel",
+            &c.channel_id,
+            "--thread",
+            &t.thread_id,
+            "--token-file",
+            file.to_str().unwrap(),
+            "--base-url",
+            &f.url,
+        ]);
+        a.extend(args(extra));
+        a
+    };
+    let out = run(
+        invoke("recent", &["--limit", "3", "--offset", "2"]),
+        f.root.path().into(),
+    )
+    .await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let recent: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(recent["messages"][0]["text"], "context-220");
+    assert_eq!(recent["messages"][2]["text"], "context-222");
+    let out = run(
+        invoke(
+            "recent",
+            &["--start", &ids[7], "--offset", "2", "--limit", "2"],
+        ),
+        f.root.path().into(),
+    )
+    .await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let anchored: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(anchored["messages"][0]["text"], "context-9");
+    let out = run(invoke("read-all", &[]), f.root.path().into()).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let all: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let messages = all["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 225);
+    assert_eq!(messages[0]["id"], ids[0]);
+    assert_eq!(messages[224]["id"], ids[224]);
+    assert_eq!(all["total"], 225);
+    assert_eq!(all["snapshotMessageId"], ids[224]);
+    assert!(
+        !store
+            .chat_members(&scope)
+            .unwrap()
+            .iter()
+            .any(|m| m["memberId"] == "reader")
+    );
+    assert!(store.chat_bindings(&scope).unwrap().is_empty());
+    assert!(store.chat_deliveries(&scope, None).unwrap().is_empty());
+}
+
+struct ModelFixture {
+    url: String,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    server: tokio::task::JoinHandle<()>,
+}
+impl Drop for ModelFixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+async fn summary_model(mode: &str) -> ModelFixture {
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let saved = calls.clone();
+    let mode = mode.to_owned();
+    let router=axum::Router::new().route("/completion",axum::routing::post(move |headers:axum::http::HeaderMap,axum::Json(body):axum::Json<Value>| {
+        let calls=saved.clone(); let mode=mode.clone();async move {
+            assert!(!headers.contains_key("x-pharos-member-token"));
+            let mut calls=calls.lock().unwrap();calls.push(body);let count=calls.len();
+            if mode=="credential-echo" {
+                assert_eq!(headers.get("authorization").unwrap(),"Bearer non-secret-summary-fixture");
+                return (axum::http::StatusCode::OK,axum::Json(json!({"choices":[{"finish_reason":"stop","message":{"content":"non-secret-summary-fixture"}}]})));
+            }
+            if mode=="error" {return (axum::http::StatusCode::UNAUTHORIZED,axum::Json(json!({"error":"DO_NOT_ECHO_PROVIDER_BODY"})));}
+            (axum::http::StatusCode::OK,axum::Json(json!({"model":"owned-summary-model","choices":[{"finish_reason":if mode=="truncated"{"length"}else{"stop"},"message":{"content":format!("summary-{count}")}}]})))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/completion", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    ModelFixture { url, calls, server }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_summary_rolls_bounded_unicode_chunks_and_reports_exact_snapshot() {
+    let f = serve().await;
+    let model = summary_model("ok").await;
+    let store = f.state.chat_store.as_ref().unwrap();
+    let c = store
+        .create_channel("summary", &[], &["reader".into()], "summary-c")
+        .unwrap();
+    let t = store
+        .create_thread(&c.channel_id, "summary child", None, &[], "summary-t")
+        .unwrap();
+    let scope = ConversationRef::thread(&c.channel_id, &t.thread_id);
+    let text = format!("HEAD_MARKER {} TAIL_MARKER", "汉字🙂".repeat(450));
+    let m = store
+        .send_message(
+            &scope,
+            &SenderIdentity {
+                member_id: "human".into(),
+                nick: "Human".into(),
+            },
+            SendChatMessageRequest {
+                text,
+                target_member_ids: vec![],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+        )
+        .unwrap();
+    let file = f.root.path().join("summary-read.token");
+    private_file(
+        &file,
+        &store
+            .issue_child_read_capability(&scope, "reader", None)
+            .unwrap(),
+    );
+    let out = run(
+        args(&[
+            "thread",
+            "summary",
+            "--channel",
+            &c.channel_id,
+            "--thread",
+            &t.thread_id,
+            "--token-file",
+            file.to_str().unwrap(),
+            "--base-url",
+            &f.url,
+            "--summary-url",
+            &model.url,
+            "--summary-model",
+            "owned-summary-model",
+            "--summary-chunk-chars",
+            "256",
+            "--summary-output-chars",
+            "256",
+        ]),
+        f.root.path().into(),
+    )
+    .await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let calls = model.calls.lock().unwrap();
+    assert!(calls.len() > 3);
+    let mut all = String::new();
+    for (n, body) in calls.iter().enumerate() {
+        assert_eq!(body["model"], "owned-summary-model");
+        assert!(body.get("tools").is_none());
+        let input: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let fragment = input["historyFragment"].as_str().unwrap();
+        assert!(fragment.chars().count() <= 256);
+        all.push_str(fragment);
+        assert_eq!(
+            input["previousSummary"],
+            if n == 0 {
+                String::new()
+            } else {
+                format!("summary-{n}")
+            }
+        );
+    }
+    assert!(all.contains("HEAD_MARKER") && all.contains("TAIL_MARKER") && all.contains('🙂'));
+    assert_eq!(result["summary"], format!("summary-{}", calls.len()));
+    assert_eq!(result["modelCalls"], calls.len());
+    assert_eq!(result["sourceFirstMessageId"], m.id);
+    assert_eq!(result["sourceLastMessageId"], m.id);
+    assert_eq!(result["snapshotMessageId"], m.id);
+    assert_eq!(result["messageCount"], 1);
+    assert!(result.get("messages").is_none());
+    assert_eq!(store.list_messages(&scope, None, None).unwrap().len(), 1);
+    assert!(store.chat_bindings(&scope).unwrap().is_empty());
+    assert!(store.chat_deliveries(&scope, None).unwrap().is_empty());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn summary_provider_failure_and_truncation_are_errors_without_retries_or_body_leaks() {
+    let f = serve().await;
+    let store = f.state.chat_store.as_ref().unwrap();
+    let c = store
+        .create_channel("errors", &[], &[], "errors-c")
+        .unwrap();
+    let t = store
+        .create_thread(&c.channel_id, "errors", None, &[], "errors-t")
+        .unwrap();
+    let scope = ConversationRef::thread(&c.channel_id, &t.thread_id);
+    store
+        .send_message(
+            &scope,
+            &SenderIdentity {
+                member_id: "human".into(),
+                nick: "Human".into(),
+            },
+            SendChatMessageRequest {
+                text: "a short source".into(),
+                target_member_ids: vec![],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+        )
+        .unwrap();
+    let owner = f.root.path().join("summary-owner.token");
+    private_file(&owner, OWNER);
+    for mode in ["error", "truncated"] {
+        let model = summary_model(mode).await;
+        let out = run(
+            args(&[
+                "thread",
+                "summary",
+                "--channel",
+                &c.channel_id,
+                "--thread",
+                &t.thread_id,
+                "--owner-token-file",
+                owner.to_str().unwrap(),
+                "--base-url",
+                &f.url,
+                "--summary-url",
+                &model.url,
+                "--summary-model",
+                "owned-summary-model",
+            ]),
+            f.root.path().into(),
+        )
+        .await;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("DO_NOT_ECHO_PROVIDER_BODY"));
+        assert_eq!(model.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn summary_never_prints_a_provider_credential_echo() {
+    let f = serve().await;
+    let model = summary_model("credential-echo").await;
+    let store = f.state.chat_store.as_ref().unwrap();
+    let c = store
+        .create_channel("credential echo", &[], &[], "echo-c")
+        .unwrap();
+    let t = store
+        .create_thread(&c.channel_id, "echo", None, &[], "echo-t")
+        .unwrap();
+    let scope = ConversationRef::thread(&c.channel_id, &t.thread_id);
+    store
+        .send_message(
+            &scope,
+            &SenderIdentity {
+                member_id: "human".into(),
+                nick: "Human".into(),
+            },
+            SendChatMessageRequest {
+                text: "synthetic harmless history".into(),
+                target_member_ids: vec![],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+        )
+        .unwrap();
+    let owner = f.root.path().join("echo-owner.token");
+    private_file(&owner, OWNER);
+    let arguments = args(&[
+        "thread",
+        "summary",
+        "--channel",
+        &c.channel_id,
+        "--thread",
+        &t.thread_id,
+        "--owner-token-file",
+        owner.to_str().unwrap(),
+        "--base-url",
+        &f.url,
+        "--summary-url",
+        &model.url,
+        "--summary-model",
+        "owned-summary-model",
+        "--summary-key-env",
+        "SUMMARY_FIXTURE_KEY",
+    ]);
+    let home = f.root.path().to_owned();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_pharos"))
+            .env_clear()
+            .env("HOME", home)
+            .env("SUMMARY_FIXTURE_KEY", "non-secret-summary-fixture")
+            .args(arguments)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("non-secret-summary-fixture"));
+    assert_eq!(model.calls.lock().unwrap().len(), 1);
+}

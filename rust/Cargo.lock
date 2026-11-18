@@ -2930,6 +2930,7 @@ name = "pharos-cli"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "libc",
  "pharos-api",
  "pharos-chat",

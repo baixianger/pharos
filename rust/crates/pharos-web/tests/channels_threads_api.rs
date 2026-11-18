@@ -362,7 +362,7 @@ async fn parent_can_acquire_an_exact_read_grant_but_cannot_use_it_to_execute() {
     assert_eq!(response.status(), StatusCode::CREATED);
     let grant: Value = response.json().await.unwrap();
     let token = grant["memberToken"].as_str().unwrap();
-    for suffix in ["", "/messages", "/members"] {
+    for suffix in ["", "/messages", "/members", "/context"] {
         let response = c
             .get(format!("{base}{suffix}"))
             .header("x-pharos-member-token", token)
