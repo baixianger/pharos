@@ -1,5 +1,5 @@
 ---
-summary: Machines core/API persists the mesh owner, isolates owner reads and directly reuses Magpie quota observations; remote transport, expanded discovery and physical two-machine acceptance remain open.
+summary: Machines core/API connects authenticated owner reads and scoped durable observations with Magpie quota reuse; physical two-machine acceptance, expanded discovery and remaining hardware/account freshness checks stay open.
 ---
 
 # Machines core and HTTP contract
@@ -100,6 +100,35 @@ reviewed host-permission run; its terminal failure is retained in
 No unchanged network probe is retried or bypassed. This is not a worker
 scheduler or UI implementation.
 
+### HTTP owner composition and derived cache — 2026-11-18
+
+Source commit `542e9e4ce5fc451e9535b327d6aab20410dee891`. Final locked Rust verification: **914 passed, 0 failed/ignored, 15 known environment filters across 90 harnesses**. Strict workspace Clippy, workspace fmt and backend build pass. `internal/evidence/2026-11-18_machines-core-api/owner-http-verification.json` records 18 source hashes, the frozen backend binary hash and unchanged 1241 UI/client files plus 77 unrelated inherited paths.
+
+Registered remote Machines requests choose the owning transport before generic Session aggregation. They never fall through to local discovery, telemetry, hardware or Magpie. `MachineOwnerHandler` reuses that owner's real Session/discovery/usage services asynchronously. Controlled tests exercise the owning real AppState, paired authorization boundary, caller router and SQLite; they are not socket or physical-host acceptance.
+
+The real backend starts the machine-observation endpoint when its existing profile has paired peers. An unpaired profile binds no mesh listener and opens no remote cache. Startup freezes the same identity/peer records for authorization and caller bindings, validates stored endpoint/address consistency and rejects a pairing change during async bind. An OS file lease permits one process per persisted transport identity. It never stops or replaces an existing daemon. Registry and endpoint callbacks use weak ownership to avoid retaining stopped application state.
+
+**Deployment boundary:** this listener advertises machine reads; it does not advertise unsupported Session actions or runtime delivery. An existing daemon that already owns the profile's endpoint causes explicit startup failure. Run one endpoint owner or compose the required hooks into that owner before a live migration. No LaunchAgent, installed app, default data directory or running user daemon was changed here.
+
+`<data-dir>/mesh/machine-observations.sqlite3` stores derived responses under owner + endpoint + trust group + membership epoch. Separate contact records preserve actual contact time. Backend restart begins unreachable even with a cached response; a new authenticated reply establishes liveness, which expires after 60 seconds without polling. Source sample times and the owner's response assembly time are preserved. Disconnect can return only that binding's old data with stale/unavailable metadata; a missing cache returns explicit unavailable data rather than invented zero-count provider rows.
+
+An authorization refusal returns `403 ownerAccessDenied`; a foreign/malformed response returns `502 invalidOwnerObservation`. Both clear that binding's inventory and usage caches. Other owners remain independent. A valid owner-side data error can return cached data while retaining reachable status and an `owner_data_unavailable` reason. Requests to one owner serialize within a shared 12-second deadline, including queue wait; exhausted queue wait returns `503 ownerBusy` without inventing a contact result. There are no automatic retries or background collectors.
+
+Caller reads validate timestamps and numeric fields again as samples age. Unknown/future/undated quota or hardware data is unavailable, and raw provider errors are normalized. Passive usage preserves the owner's cache semantics; explicit refresh is forwarded only to that owner. Owning-host Magpie integration retains its original `readAt`/`asOf`, typed units and unknown authentication/count fields. Optional wire `provenance`, `nativeId` and `resumeCommand` now preserve discovered Session metadata; older payloads still deserialize with those fields absent.
+
+Reproduce application checks from the repository root:
+
+```bash
+cargo test --locked --manifest-path rust/Cargo.toml -p pharos-http \
+  --test remote_machine_observations --test machine_owner_composition \
+  --test machines_core_api --test magpie_quota
+cargo test --locked --manifest-path rust/Cargo.toml -p pharos-session --test remote_metadata
+cargo test --locked --manifest-path rust/Cargo.toml -p pharos-iroh \
+  transport::tests::persisted_endpoint_lease_excludes_duplicates_and_releases_without_deletion -- --exact
+```
+
+The local Iroh netmon gate remains failed. Read-only SSH preflight now confirms two actual candidate Macs are reachable; this is **not** Machines runtime acceptance. Next use frozen verified binaries and independent owned profiles on those hosts to prove actual exchange, restart, disconnect/reconnect, identities and owner observations. Preserve their existing worktrees and credential/host-key configuration. Current-format discovery, supported account freshness and hardware semantics remain in the active Goal. [Iroh's N0 preset](https://docs.rs/iroh/1.4.1/iroh/endpoint/presets/struct.N0.html) configures DNS/Pkarr lookup and default relays; that documented capability does not prove reconnection in this deployment.
+
 ## Observation metadata
 
 `MachineSessionsResponse`, `MachineUsageSnapshot`, `MachineProviderUsage` and `MachineSystemMetrics` add an optional `observation`:
@@ -141,9 +170,9 @@ No periodic machine sampler or network quota poller was added. Each sessions req
 | GPU | macOS IOAccelerator utilization counters | Actual local values observed; unsupported/unreadable counters remain absent. |
 | Memory | macOS `hw.memsize` and `vm_stat` | Current execution surface yields no usable sample; unavailable. |
 | Disk | `df -k /`, bytes and used fraction | Actual local sample observed. macOS shared-volume capacity semantics apply; not per-project storage usage. |
-| Remote Host | Persisted registration plus authenticated machine observation protocol/hook; HTTP source/handler composition pending | Local wire/paired-authorization/routing checks pass; no actual remote metric/quota or two-host acceptance yet. |
+| Remote Host | Persisted registration, paired machine RPC, real owning HTTP hook/caller and scoped durable observation cache | Controlled real-service/router/SQLite and negative authorization checks pass; actual two-host runtime/metric/quota acceptance remains open. |
 | Widget / UI | Excluded | No visual or installed Widget acceptance claimed. |
 
-The broader Machines feature is not complete. Persisted identity/registration, selected-owner dispatch and direct Magpie cached quota reuse are connected with evidence above. Remaining work includes authenticated owning-host observation transport, real cross-machine identity/restart/disconnect/reconnect acceptance, fresh authenticated quota acceptance where supported, current-format discovery coverage and hardware acceptance.
+The broader Machines feature is not complete. Persisted identity/registration, selected-owner dispatch and direct Magpie cached quota reuse are connected with evidence above. Owning-host HTTP transport/cache composition is verified with controlled transports. Remaining work includes actual cross-machine identity/exchange/restart/disconnect/reconnect acceptance, fresh authenticated quota acceptance where supported, current-format discovery coverage and hardware acceptance.
 
 Research: [OpenTelemetry Host conventions](https://opentelemetry.io/docs/specs/semconv/resource/host/) distinguish persistent unique host identity from descriptive host names; this supports the next transport's identity requirement, but does not make the current `local` alias globally unique. Magpie reuse is evidenced above against the actual gateway/client. The installed [gateway quota implementation](https://github.com/yetone/magpie/blob/5cf1d3846ae4458160fe0ef7ae162e369b5e2574/internal/gateway/gateway.go) and [quota data contract](https://github.com/yetone/magpie/blob/5cf1d3846ae4458160fe0ef7ae162e369b5e2574/internal/provider/quotas.go) support its loopback/retained-report semantics; source inspection and runtime/test evidence are recorded separately.
