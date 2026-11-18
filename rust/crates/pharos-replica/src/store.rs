@@ -1,9 +1,9 @@
-//! SQLite replica store applying `pharos-store-schema` PHASE0_DDL.
+//! SQLite replica store using the shared atomic schema-v3 migration.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use pharos_store_schema::{MIGRATIONS, SCHEMA_VERSION, paths, tables};
+use pharos_protocol::chat::ConversationRef;
+use pharos_store_schema::{paths, tables};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
@@ -34,7 +34,7 @@ pub struct DeviceIdentityRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageRow {
     pub id: String,
-    pub room_id: String,
+    pub conversation: ConversationRef,
     pub author_member_id: Option<String>,
     pub author_nick: String,
     pub text: String,
@@ -50,6 +50,154 @@ pub struct ReplicaStore {
 }
 
 impl ReplicaStore {
+    /// Build the same durable batch served by the peer RPC, without networking.
+    pub fn sync_pull(
+        &self,
+        request: &crate::ReplicaSyncPullRequest,
+    ) -> Result<crate::ReplicaSyncPullResponse, ReplicaStoreError> {
+        // Metadata, page and anchors must describe one consistent snapshot.
+        let tx = self.conn.unchecked_transaction()?;
+        let rows = self.messages_since(
+            request.conversation.as_ref(),
+            request.cursor.as_ref(),
+            request.limit,
+        )?;
+        let next_cursor = rows
+            .last()
+            .map(|m| crate::ReplicaMessageCursor {
+                ts: m.ts,
+                message_id: m.id.clone(),
+            })
+            .or_else(|| request.cursor.clone());
+        let messages = rows
+            .into_iter()
+            .map(crate::handle::synced_message)
+            .collect();
+        let (mut channels, mut threads) = self.conversation_snapshots()?;
+        if let Some(scope) = &request.conversation {
+            channels.retain(|c| c.channel_id == scope.channel_id());
+            threads.retain(|t| {
+                t.channel_id == scope.channel_id()
+                    && scope.thread_id().is_none_or(|id| t.thread_id == id)
+            });
+        }
+        let mut root_messages = Vec::new();
+        let mut included = std::collections::BTreeSet::new();
+        for thread in &threads {
+            if let Some(root) = &thread.root_message_id {
+                if !included.insert((thread.channel_id.clone(), root.clone())) {
+                    continue;
+                }
+                let row = self.conn.query_row(
+                    "SELECT id,channel_id,author_member_id,author_nick,text,ts,reply_to_message_id,target_member_ids_json,attachments_json,thread_id FROM chat_messages WHERE channel_id=?1 AND id=?2 AND thread_id IS NULL",
+                    params![thread.channel_id, root], map_message)?;
+                root_messages.push(crate::handle::synced_message(row));
+            }
+        }
+        tx.commit()?;
+        Ok(crate::ReplicaSyncPullResponse {
+            channels,
+            threads,
+            messages,
+            root_messages,
+            next_cursor,
+        })
+    }
+
+    pub fn apply_sync_pull(
+        &self,
+        batch: &crate::ReplicaSyncPullResponse,
+    ) -> Result<(), ReplicaStoreError> {
+        let messages: Vec<_> = batch
+            .messages
+            .iter()
+            .map(crate::handle::message_row)
+            .collect();
+        let roots: Vec<_> = batch
+            .root_messages
+            .iter()
+            .map(crate::handle::message_row)
+            .collect();
+        self.apply_sync(&batch.channels, &batch.threads, &roots, &messages)
+    }
+
+    pub fn upsert_channel(&self, channel: &crate::SyncedChannel) -> Result<(), ReplicaStoreError> {
+        self.conn.execute("INSERT INTO channels (id,title,created_at,deleted) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET title=excluded.title,deleted=MAX(channels.deleted,excluded.deleted)",params![channel.channel_id,channel.title,channel.created_at,channel.deleted])?;
+        Ok(())
+    }
+    pub fn upsert_thread(&self, thread: &crate::SyncedThread) -> Result<(), ReplicaStoreError> {
+        let parent: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT channel_id FROM chat_threads WHERE id=?1",
+                [&thread.thread_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if parent.as_ref().is_some_and(|p| p != &thread.channel_id) {
+            return Err(ReplicaStoreError::Schema(
+                "immutable thread parent mismatch".into(),
+            ));
+        }
+        self.conn.execute("INSERT INTO chat_threads (id,channel_id,title,root_message_id,status,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET title=excluded.title,status=excluded.status,updated_at=excluded.updated_at WHERE excluded.updated_at>=chat_threads.updated_at",params![thread.thread_id,thread.channel_id,thread.title,thread.root_message_id,thread.status,thread.created_at,thread.updated_at])?;
+        Ok(())
+    }
+    pub fn conversation_snapshots(
+        &self,
+    ) -> Result<(Vec<crate::SyncedChannel>, Vec<crate::SyncedThread>), ReplicaStoreError> {
+        let channels = self
+            .conn
+            .prepare("SELECT id,title,created_at,deleted FROM channels ORDER BY id")?
+            .query_map([], |r| {
+                Ok(crate::SyncedChannel {
+                    channel_id: r.get(0)?,
+                    title: r.get(1)?,
+                    created_at: r.get(2)?,
+                    deleted: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let threads=self.conn.prepare("SELECT channel_id,id,title,root_message_id,status,created_at,updated_at FROM chat_threads ORDER BY channel_id,id")?.query_map([],|r|Ok(crate::SyncedThread {channel_id:r.get(0)?,thread_id:r.get(1)?,title:r.get(2)?,root_message_id:r.get(3)?,status:r.get(4)?,created_at:r.get(5)?,updated_at:r.get(6)?}))?.collect::<rusqlite::Result<_>>()?;
+        Ok((channels, threads))
+    }
+    pub fn apply_sync(
+        &self,
+        channels: &[crate::SyncedChannel],
+        threads: &[crate::SyncedThread],
+        root_messages: &[MessageRow],
+        messages: &[MessageRow],
+    ) -> Result<(), ReplicaStoreError> {
+        if root_messages
+            .iter()
+            .any(|m| m.conversation.thread_id().is_some())
+        {
+            return Err(ReplicaStoreError::Schema(
+                "replica root dependencies must belong to a parent main stream".into(),
+            ));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for channel in channels {
+            self.upsert_channel(channel)?;
+        }
+        for message in root_messages
+            .iter()
+            .chain(messages.iter())
+            .filter(|m| m.conversation.thread_id().is_none())
+        {
+            self.upsert_message(message)?;
+        }
+        for thread in threads {
+            self.upsert_thread(thread)?;
+        }
+        for message in messages
+            .iter()
+            .filter(|m| m.conversation.thread_id().is_some())
+        {
+            self.upsert_message(message)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     /// Open `{data_dir}/mesh/replica.sqlite3`, creating dirs and applying migrations.
     pub fn open(data_dir: &Path) -> Result<Self, ReplicaStoreError> {
         let mesh_dir = data_dir.join(paths::MESH_DIR);
@@ -67,44 +215,7 @@ impl ReplicaStore {
     }
 
     fn migrate(&mut self) -> Result<(), ReplicaStoreError> {
-        self.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (
-                version INTEGER PRIMARY KEY NOT NULL,
-                name TEXT NOT NULL,
-                applied_at TEXT NOT NULL
-            );",
-        )?;
-        let current: i64 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        for migration in MIGRATIONS {
-            if (migration.version as i64) <= current {
-                continue;
-            }
-            let tx = self.conn.unchecked_transaction()?;
-            tx.execute_batch(migration.sql)?;
-            let applied_at = rfc3339_now();
-            tx.execute(
-                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
-                params![migration.version as i64, migration.name, applied_at],
-            )?;
-            tx.commit()?;
-        }
-        let applied: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |r| r.get(0),
-        )?;
-        if applied != SCHEMA_VERSION as i64 {
-            return Err(ReplicaStoreError::Schema(format!(
-                "expected schema {SCHEMA_VERSION}, got {applied}"
-            )));
-        }
+        pharos_store_schema::migrate_chat_v3(&mut self.conn)?;
         Ok(())
     }
 
@@ -183,23 +294,39 @@ impl ReplicaStore {
     }
 
     pub fn upsert_message(&self, msg: &MessageRow) -> Result<(), ReplicaStoreError> {
+        let existing: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT channel_id,thread_id FROM chat_messages WHERE id=?1",
+                [&msg.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((channel, thread)) = existing
+            && (channel != msg.conversation.channel_id()
+                || thread.as_deref() != msg.conversation.thread_id())
+        {
+            return Err(ReplicaStoreError::Schema(
+                "immutable message conversation mismatch".into(),
+            ));
+        }
         self.conn.execute(
             &format!(
                 "INSERT INTO {}(
-                    id, room_id, author_member_id, author_nick, text, ts,
-                    reply_to_message_id, target_member_ids_json, attachments_json
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+                    id, channel_id, author_member_id, author_nick, text, ts,
+                    reply_to_message_id, target_member_ids_json, attachments_json,thread_id
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
                  ON CONFLICT(id) DO UPDATE SET
                     text=excluded.text,
                     ts=excluded.ts,
                     reply_to_message_id=excluded.reply_to_message_id,
                     target_member_ids_json=excluded.target_member_ids_json,
                     attachments_json=excluded.attachments_json",
-                tables::MESSAGES
+                "chat_messages"
             ),
             params![
                 msg.id,
-                msg.room_id,
+                msg.conversation.channel_id(),
                 msg.author_member_id,
                 msg.author_nick,
                 msg.text,
@@ -207,6 +334,7 @@ impl ReplicaStore {
                 msg.reply_to_message_id,
                 msg.target_member_ids_json,
                 msg.attachments_json,
+                msg.conversation.thread_id(),
             ],
         )?;
         Ok(())
@@ -214,43 +342,52 @@ impl ReplicaStore {
 
     pub fn messages_since(
         &self,
-        room_id: Option<&str>,
-        since_ts: f64,
+        conversation: Option<&ConversationRef>,
+        cursor: Option<&crate::ReplicaMessageCursor>,
         limit: i64,
     ) -> Result<Vec<MessageRow>, ReplicaStoreError> {
-        let mut rows = Vec::new();
-        if let Some(room) = room_id {
-            let mut stmt = self.conn.prepare(&format!(
-                "SELECT id, room_id, author_member_id, author_nick, text, ts,
-                        reply_to_message_id, target_member_ids_json, attachments_json
-                 FROM {} WHERE room_id = ?1 AND ts > ?2 ORDER BY ts ASC LIMIT ?3",
-                tables::MESSAGES
-            ))?;
-            let mapped = stmt.query_map(params![room, since_ts, limit], map_message)?;
-            for row in mapped {
-                rows.push(row?);
-            }
-        } else {
-            let mut stmt = self.conn.prepare(&format!(
-                "SELECT id, room_id, author_member_id, author_nick, text, ts,
-                        reply_to_message_id, target_member_ids_json, attachments_json
-                 FROM {} WHERE ts > ?1 ORDER BY ts ASC LIMIT ?2",
-                tables::MESSAGES
-            ))?;
-            let mapped = stmt.query_map(params![since_ts, limit], map_message)?;
-            for row in mapped {
-                rows.push(row?);
-            }
+        if !(1..=4096).contains(&limit) || cursor.is_some_and(|c| !c.ts.is_finite()) {
+            return Err(ReplicaStoreError::Schema(
+                "replica page requires limit 1..=4096 and a finite cursor".into(),
+            ));
         }
+        let timestamp = cursor.map_or(f64::NEG_INFINITY, |c| c.ts);
+        let identity = cursor.map_or("", |c| c.message_id.as_str());
+        let select = "SELECT id,channel_id,author_member_id,author_nick,text,ts,reply_to_message_id,target_member_ids_json,attachments_json,thread_id FROM chat_messages WHERE (ts>?1 OR (ts=?1 AND id>?2))";
+        let sql = format!(
+            "{select}{} ORDER BY ts,id LIMIT ?3",
+            if conversation.is_some() {
+                " AND channel_id=?4 AND thread_id IS ?5"
+            } else {
+                ""
+            }
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = if let Some(scope) = conversation {
+            statement
+                .query_map(
+                    params![
+                        timestamp,
+                        identity,
+                        limit,
+                        scope.channel_id(),
+                        scope.thread_id()
+                    ],
+                    map_message,
+                )?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            statement
+                .query_map(params![timestamp, identity, limit], map_message)?
+                .collect::<rusqlite::Result<_>>()?
+        };
         Ok(rows)
     }
 
     pub fn message_count(&self) -> Result<i64, ReplicaStoreError> {
-        let count = self.conn.query_row(
-            &format!("SELECT COUNT(*) FROM {}", tables::MESSAGES),
-            [],
-            |r| r.get(0),
-        )?;
+        let count = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM chat_messages", [], |r| r.get(0))?;
         Ok(count)
     }
 }
@@ -258,7 +395,10 @@ impl ReplicaStore {
 fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     Ok(MessageRow {
         id: r.get(0)?,
-        room_id: r.get(1)?,
+        conversation: match r.get::<_, Option<String>>(9)? {
+            Some(thread) => ConversationRef::thread(r.get::<_, String>(1)?, thread),
+            None => ConversationRef::channel(r.get::<_, String>(1)?),
+        },
         author_member_id: r.get(2)?,
         author_nick: r.get(3)?,
         text: r.get(4)?,
@@ -269,19 +409,215 @@ fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     })
 }
 
-fn rfc3339_now() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    // Sufficient for migrations bookkeeping; not a signing clock.
-    format!("{secs}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn replica_message(id: &str, scope: ConversationRef, ts: f64) -> MessageRow {
+        MessageRow {
+            id: id.into(),
+            conversation: scope,
+            author_member_id: Some("human".into()),
+            author_nick: "Human".into(),
+            text: id.into(),
+            ts,
+            reply_to_message_id: None,
+            target_member_ids_json: "[]".into(),
+            attachments_json: "[]".into(),
+        }
+    }
+
+    fn rooted_source(root: &Path) -> ReplicaStore {
+        let source = ReplicaStore::open(root).unwrap();
+        source
+            .upsert_channel(&crate::SyncedChannel {
+                channel_id: "A".into(),
+                title: "A".into(),
+                created_at: 1.0,
+                deleted: false,
+            })
+            .unwrap();
+        source
+            .upsert_message(&replica_message(
+                "first",
+                ConversationRef::channel("A"),
+                1.0,
+            ))
+            .unwrap();
+        source
+            .upsert_message(&replica_message("root", ConversationRef::channel("A"), 2.0))
+            .unwrap();
+        source
+            .upsert_thread(&crate::SyncedThread {
+                channel_id: "A".into(),
+                thread_id: "child".into(),
+                title: "Child".into(),
+                root_message_id: Some("root".into()),
+                status: "open".into(),
+                created_at: 3.0,
+                updated_at: 3.0,
+            })
+            .unwrap();
+        source
+            .upsert_message(&replica_message(
+                "child-message",
+                ConversationRef::thread("A", "child"),
+                4.0,
+            ))
+            .unwrap();
+        source
+    }
+
+    #[test]
+    fn paginated_replica_batch_carries_omitted_root_dependencies() {
+        let a = tempdir().unwrap();
+        let b = tempdir().unwrap();
+        let source = rooted_source(a.path());
+        let destination = ReplicaStore::open(b.path()).unwrap();
+        let page = source
+            .sync_pull(&crate::ReplicaSyncPullRequest {
+                conversation: None,
+                cursor: None,
+                limit: 1,
+            })
+            .unwrap();
+        destination
+            .apply_sync_pull(&page)
+            .expect("a valid first page must be dependency-complete");
+        assert_eq!(destination.message_count().unwrap(), 2);
+        assert_eq!(
+            destination.conversation_snapshots().unwrap().1[0]
+                .root_message_id
+                .as_deref(),
+            Some("root")
+        );
+        assert_eq!(
+            destination
+                .messages_since(Some(&ConversationRef::channel("A")), None, 20)
+                .unwrap()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "root"]
+        );
+        destination.apply_sync_pull(&page).unwrap();
+        assert_eq!(destination.message_count().unwrap(), 2);
+        assert_eq!(
+            page.next_cursor.as_ref().unwrap().message_id,
+            "first",
+            "dependency timestamps must not advance the page cursor"
+        );
+        let second = source
+            .sync_pull(&crate::ReplicaSyncPullRequest {
+                conversation: None,
+                cursor: page.next_cursor,
+                limit: 1,
+            })
+            .unwrap();
+        assert_eq!(second.messages[0].id, "root");
+        destination.apply_sync_pull(&second).unwrap();
+        let third = source
+            .sync_pull(&crate::ReplicaSyncPullRequest {
+                conversation: None,
+                cursor: second.next_cursor,
+                limit: 1,
+            })
+            .unwrap();
+        assert_eq!(third.messages[0].id, "child-message");
+        destination.apply_sync_pull(&third).unwrap();
+        assert_eq!(destination.message_count().unwrap(), 3);
+        assert!(
+            !destination
+                .conn
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn child_only_replica_batch_keeps_its_root_in_the_main_stream() {
+        let a = tempdir().unwrap();
+        let b = tempdir().unwrap();
+        let source = rooted_source(a.path());
+        let destination = ReplicaStore::open(b.path()).unwrap();
+        let child = ConversationRef::thread("A", "child");
+        let page = source
+            .sync_pull(&crate::ReplicaSyncPullRequest {
+                conversation: Some(child.clone()),
+                cursor: None,
+                limit: 1,
+            })
+            .unwrap();
+        assert!(page.messages.iter().all(|m| m.conversation == child));
+        assert_eq!(page.root_messages.len(), 1);
+        assert_eq!(
+            page.root_messages[0].conversation,
+            ConversationRef::channel("A")
+        );
+        assert_eq!(page.root_messages[0].id, "root");
+        destination
+            .apply_sync_pull(&page)
+            .expect("scoped child page must carry its exact parent root");
+        assert_eq!(
+            destination
+                .messages_since(Some(&child), None, 20)
+                .unwrap()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["child-message"]
+        );
+        assert_eq!(
+            destination
+                .messages_since(Some(&ConversationRef::channel("A")), None, 20)
+                .unwrap()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["root"]
+        );
+        assert_eq!(destination.message_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn equal_timestamp_replica_pages_never_skip_or_repeat_an_identity() {
+        let a = tempdir().unwrap();
+        let source = rooted_source(a.path());
+        for id in ["tie-a", "tie-b", "tie-c"] {
+            source
+                .upsert_message(&replica_message(id, ConversationRef::channel("A"), 8.0))
+                .unwrap();
+        }
+        for scope in [None, Some(ConversationRef::channel("A"))] {
+            let mut cursor = Some(crate::ReplicaMessageCursor {
+                ts: 7.0,
+                message_id: String::new(),
+            });
+            let mut ids = Vec::new();
+            loop {
+                let page = source
+                    .sync_pull(&crate::ReplicaSyncPullRequest {
+                        conversation: scope.clone(),
+                        cursor,
+                        limit: 1,
+                    })
+                    .unwrap();
+                let Some(row) = page.messages.first() else {
+                    break;
+                };
+                cursor = page.next_cursor;
+                ids.push(row.id.clone());
+                assert!(
+                    ids.len() <= 3,
+                    "pagination must terminate without repetition"
+                );
+            }
+            assert_eq!(ids, vec!["tie-a", "tie-b", "tie-c"]);
+        }
+    }
 
     #[test]
     fn opens_and_migrates_phase0() {
@@ -302,9 +638,17 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = ReplicaStore::open(dir.path()).unwrap();
         store
+            .upsert_channel(&crate::SyncedChannel {
+                channel_id: "r1".into(),
+                title: "Channel".into(),
+                created_at: 1.0,
+                deleted: false,
+            })
+            .unwrap();
+        store
             .upsert_message(&MessageRow {
                 id: "m1".into(),
-                room_id: "r1".into(),
+                conversation: ConversationRef::channel("r1"),
                 author_member_id: Some("a".into()),
                 author_nick: "alice".into(),
                 text: "hi".into(),
@@ -314,7 +658,9 @@ mod tests {
                 attachments_json: "[]".into(),
             })
             .unwrap();
-        let got = store.messages_since(Some("r1"), 0.0, 10).unwrap();
+        let got = store
+            .messages_since(Some(&ConversationRef::channel("r1")), None, 10)
+            .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].text, "hi");
     }

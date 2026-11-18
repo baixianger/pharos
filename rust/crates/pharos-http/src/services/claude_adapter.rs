@@ -9,8 +9,8 @@
 //!   response:<PermissionResult|ElicitResult>}}` — our reply;
 //! - `control_cancel_request` withdraws a pending prompt.
 //!
-//! The CLI is **not installed** on the current mini, so a missing binary is an
-//! explicit startup error (`connect()`), never a fabricated session. Question
+//! A missing binary is an explicit startup error (`connect()`), never a
+//! fabricated session. Each logical session owns its own CLI process. Question
 //! replies are keyed by question text with comma-joined multi-select (handled by
 //! `pharos-hitl::provider_questions::outbound_claude`); secrets are not a Claude
 //! question feature and are never invented.
@@ -55,6 +55,7 @@ fn claude_permission_mode(mode: Option<&str>) -> &'static str {
 struct Shared {
     /// `control_request` frames awaiting a human answer.
     native_requests: VecDeque<Value>,
+    withdrawn: Vec<Value>,
     /// Completed result events (oldest first).
     results: VecDeque<Value>,
     /// Assistant text accumulated for the current prompt.
@@ -99,6 +100,8 @@ impl ClaudeProcess {
             .arg("stream-json")
             .arg("--output-format")
             .arg("stream-json")
+            .arg("--permission-prompt-tool")
+            .arg("stdio")
             .arg("--permission-mode")
             .arg(permission_mode);
         if let Some(resume) = resume_session_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -110,7 +113,9 @@ impl ClaudeProcess {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            // Raw CLI diagnostics may contain private provider data. They are
+            // not protocol messages, and an unread pipe can block the CLI.
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|error| {
                 AdapterError::new(format!(
@@ -128,6 +133,7 @@ impl ClaudeProcess {
             .ok_or_else(|| AdapterError::new("claude stdout unavailable"))?;
         let shared = Arc::new(Mutex::new(Shared {
             native_requests: VecDeque::new(),
+            withdrawn: Vec::new(),
             results: VecDeque::new(),
             assistant_text: String::new(),
             native_session_id: resume_session_id
@@ -346,6 +352,9 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
             state
                 .native_requests
                 .retain(|item| item.get("request_id") != request_id.as_ref());
+            if let Some(request_id) = request_id {
+                state.withdrawn.push(request_id);
+            }
             cv.notify_all();
         }
         "assistant" => {
@@ -381,14 +390,14 @@ fn push(queue: &mut VecDeque<Value>, value: Value) {
 /// Thin Claude Code session driver.
 pub struct ClaudeCliAdapter {
     executable: PathBuf,
-    process: Option<ClaudeProcess>,
-    current_cwd: Option<PathBuf>,
-    current_permission_mode: String,
-    current_resume_id: Option<String>,
+    processes: HashMap<String, ClaudeProcess>,
     sessions: HashMap<String, String>,
     native_sessions: HashMap<String, String>,
     active: HashMap<String, String>,
     history: HashMap<String, Vec<TurnOutcome>>,
+    /// Host correlations are unique across processes, including when native
+    /// request IDs collide. The original wire ID never determines the route.
+    pending: HashMap<String, (String, Value)>,
 }
 
 impl ClaudeCliAdapter {
@@ -398,25 +407,26 @@ impl ClaudeCliAdapter {
     }
 
     pub fn connect_executable(executable: &Path) -> Result<Self, AdapterError> {
-        let permission_mode = "default".to_string();
-        let process = ClaudeProcess::spawn(executable, None, &permission_mode, None)?;
+        if !executable.is_file() {
+            return Err(AdapterError::new(
+                "claude CLI is not installed or not available",
+            ));
+        }
         Ok(Self {
             executable: executable.to_path_buf(),
-            process: Some(process),
-            current_cwd: None,
-            current_permission_mode: permission_mode,
-            current_resume_id: None,
+            processes: HashMap::new(),
             sessions: HashMap::new(),
             native_sessions: HashMap::new(),
             active: HashMap::new(),
             history: HashMap::new(),
+            pending: HashMap::new(),
         })
     }
 
-    fn process(&mut self) -> Result<&mut ClaudeProcess, AdapterError> {
-        self.process
-            .as_mut()
-            .ok_or_else(|| AdapterError::new("claude process is closed"))
+    fn process(&mut self, session_id: &str) -> Result<&mut ClaudeProcess, AdapterError> {
+        self.processes
+            .get_mut(session_id)
+            .ok_or_else(|| AdapterError::new(format!("unknown claude session: {session_id}")))
     }
 
     pub fn executable(&self) -> &Path {
@@ -431,7 +441,7 @@ impl ClaudeCliAdapter {
     }
 
     fn sync_native_id(&mut self, session_id: &str) {
-        if let Some(process) = &self.process
+        if let Some(process) = self.processes.get(session_id)
             && let Ok(state) = process.shared.lock()
             && let Some(id) = state.native_session_id.as_ref()
         {
@@ -464,30 +474,17 @@ impl ClaudeCliAdapter {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
-        let needs_respawn = self.process.is_none()
-            || (dir_path.is_some() && self.current_cwd.as_ref() != dir_path.as_ref())
-            || self.current_permission_mode != requested_mode
-            || self.current_resume_id != resume_opt;
-
-        if needs_respawn {
-            if let Some(mut old) = self.process.take() {
-                old.close();
-            }
-            let target_cwd = dir_path.clone().or_else(|| self.current_cwd.clone());
-            self.process = Some(ClaudeProcess::spawn(
-                &self.executable,
-                target_cwd.as_deref(),
-                &requested_mode,
-                resume_opt.as_deref(),
-            )?);
-            self.current_cwd = target_cwd;
-            self.current_permission_mode = requested_mode;
-            self.current_resume_id = resume_opt.clone();
-        }
+        let process = ClaudeProcess::spawn(
+            &self.executable,
+            dir_path.as_deref(),
+            &requested_mode,
+            resume_opt.as_deref(),
+        )?;
 
         // The CLI keeps one conversation per process; keep a stable Pharos-side
         // logical key while updating `native_sessions` when Claude emits a real id.
         let vendor = local_id("claude");
+        self.processes.insert(vendor.clone(), process);
         self.sessions.insert(vendor.clone(), vendor.clone());
         if let Some(ref resume_id) = resume_opt {
             self.native_sessions
@@ -502,6 +499,19 @@ impl ClaudeCliAdapter {
 }
 
 impl SessionAdapter for ClaudeCliAdapter {
+    fn is_disconnected(&mut self, session_id: &str) -> bool {
+        self.processes.get_mut(session_id).is_none_or(|process| {
+            process
+                .child
+                .try_wait()
+                .map_or(true, |status| status.is_some())
+                || process
+                    .shared
+                    .lock()
+                    .map_or(true, |state| state.reader_done)
+        })
+    }
+
     fn kind(&self) -> AdapterKind {
         AdapterKind::Claude
     }
@@ -540,7 +550,7 @@ impl SessionAdapter for ClaudeCliAdapter {
 
     fn native_session_id(&self, session_id: &str) -> Option<String> {
         if self.sessions.contains_key(session_id)
-            && let Some(process) = &self.process
+            && let Some(process) = self.processes.get(session_id)
             && let Ok(state) = process.shared.lock()
             && let Some(id) = state.native_session_id.as_ref()
         {
@@ -553,11 +563,27 @@ impl SessionAdapter for ClaudeCliAdapter {
         &mut self,
         session_id: &str,
         prompt: &str,
-        _mode: PromptMode,
+        mode: PromptMode,
     ) -> Result<StartedTurn, AdapterError> {
         let vendor = self.vendor(session_id)?;
+        if mode == PromptMode::Steer {
+            return Err(
+                AdapterError::new("Claude does not support verified in-flight Steer")
+                    .with_code("unsupportedOperation"),
+            );
+        }
+        if self.is_disconnected(session_id) {
+            // Nothing has been written for this new prompt. Let the shared
+            // session service reopen the native session; old turns stay unknown.
+            return Err(AdapterError::new("Claude CLI is unavailable").with_pre_send(true));
+        }
+        if self.active.contains_key(session_id) {
+            return Err(AdapterError::new(
+                "claude session already has an active turn",
+            ));
+        }
         let turn_id = local_id("claude-turn");
-        self.process()?.send_user_message(prompt)?;
+        self.process(session_id)?.send_user_message(prompt)?;
         self.active.insert(session_id.to_owned(), turn_id.clone());
         let _ = vendor;
         Ok(StartedTurn {
@@ -575,7 +601,7 @@ impl SessionAdapter for ClaudeCliAdapter {
                 turn_status: None,
             });
         };
-        self.process()?.interrupt()?;
+        self.process(session_id)?.interrupt()?;
         Ok(InterruptOutcome {
             session_id: session_id.to_owned(),
             turn_id: Some(turn_id),
@@ -595,7 +621,7 @@ impl SessionAdapter for ClaudeCliAdapter {
                 "no active turn {turn_id} for session {session_id}"
             )));
         }
-        let result = self.process()?.wait_result(timeout)?;
+        let result = self.process(session_id)?.wait_result(timeout)?;
         let assistant_text = result
             .get("__assistantText")
             .and_then(Value::as_str)
@@ -655,15 +681,45 @@ impl SessionAdapter for ClaudeCliAdapter {
     }
 
     fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
-        let session_id = self.sessions.keys().next().cloned().unwrap_or_default();
-        let Some(process) = self.process.as_mut() else {
-            return Vec::new();
-        };
-        process
-            .take_native_requests()
-            .into_iter()
-            .filter_map(|message| native_frame(&message, &session_id))
-            .collect()
+        let mut frames = Vec::new();
+        for (session_id, process) in &mut self.processes {
+            for message in process.take_native_requests() {
+                if message.get("type").and_then(Value::as_str) == Some("control_response") {
+                    let _ = process.write_json(&message);
+                } else if let Some(mut frame) = native_frame(&message, session_id) {
+                    let correlation = local_id("claude-request");
+                    self.pending
+                        .insert(correlation.clone(), (session_id.clone(), frame.native_id));
+                    frame.native_id = Value::String(correlation);
+                    frames.push(frame);
+                }
+            }
+        }
+        frames
+    }
+
+    fn take_withdrawn_native(&mut self) -> Vec<String> {
+        let mut withdrawn = Vec::new();
+        for (session_id, process) in &mut self.processes {
+            let Ok(mut state) = process.shared.lock() else {
+                continue;
+            };
+            let cancelled = std::mem::take(&mut state.withdrawn);
+            let disconnected = state.reader_done
+                || process
+                    .child
+                    .try_wait()
+                    .map_or(true, |status| status.is_some());
+            self.pending.retain(|correlation, (owner, native_id)| {
+                if owner == session_id && (disconnected || cancelled.contains(native_id)) {
+                    withdrawn.push(correlation.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        withdrawn
     }
 
     fn respond_native_question(
@@ -671,6 +727,28 @@ impl SessionAdapter for ClaudeCliAdapter {
         request: &NativeQuestionRequest,
         reply: Value,
     ) -> Result<(), AdapterError> {
+        // Check cancellation/exit observations before accepting a late answer.
+        // Keep their host correlations for the normal withdrawal poll below.
+        let correlation = request
+            .native_id
+            .as_str()
+            .ok_or_else(|| AdapterError::new("invalid Claude question correlation"))?;
+        let (session_id, native_id) = self
+            .pending
+            .get(correlation)
+            .filter(|(session_id, _)| session_id == &request.session_id)
+            .cloned()
+            .ok_or_else(|| AdapterError::new("Claude question is no longer pending"))?;
+        if self.is_disconnected(&session_id)
+            || self.processes.get(&session_id).is_some_and(|process| {
+                process
+                    .shared
+                    .lock()
+                    .map_or(true, |state| state.withdrawn.contains(&native_id))
+            })
+        {
+            return Err(AdapterError::new("Claude question is no longer available"));
+        }
         let mut response = match reply.get("result") {
             Some(result) => result.clone(),
             None => reply,
@@ -684,17 +762,20 @@ impl SessionAdapter for ClaudeCliAdapter {
         {
             object.insert("updatedInput".into(), input.clone());
         }
-        self.process()?.respond(&request.native_id, response)
+        self.process(&session_id)?.respond(&native_id, response)?;
+        self.pending.remove(correlation);
+        Ok(())
     }
 
     fn close(&mut self) {
-        if let Some(mut process) = self.process.take() {
+        for (_, mut process) in self.processes.drain() {
             process.close();
         }
         self.sessions.clear();
         self.native_sessions.clear();
         self.active.clear();
         self.history.clear();
+        self.pending.clear();
     }
 }
 
@@ -732,7 +813,7 @@ pub fn native_frame(message: &Value, session_id: &str) -> Option<NativeQuestionR
     })
 }
 
-fn resolve_claude_executable() -> Result<PathBuf, String> {
+pub(crate) fn resolve_claude_executable() -> Result<PathBuf, String> {
     if let Some(raw) = std::env::var_os("PHAROS_CLAUDE_BIN") {
         let path = PathBuf::from(raw);
         if path.is_file() {
@@ -743,11 +824,18 @@ fn resolve_claude_executable() -> Result<PathBuf, String> {
             path.display()
         ));
     }
-    for candidate in [
-        "claude",
-        "/opt/homebrew/bin/claude",
-        "/usr/local/bin/claude",
-    ] {
+    if let Some(found) = which("claude") {
+        return Ok(found);
+    }
+    // The official user installer uses ~/.local/bin, which Finder-launched
+    // applications generally do not inherit through PATH.
+    if let Some(home) = std::env::var_os("HOME") {
+        let path = PathBuf::from(home).join(".local/bin/claude");
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    for candidate in ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"] {
         let path = PathBuf::from(candidate);
         if path.is_absolute() {
             if path.is_file() {
@@ -778,6 +866,234 @@ fn which(binary: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_user_installation_when_finder_path_omits_local_bin() {
+        const PROBE: &str = "PHAROS_TEST_CLAUDE_HOME";
+        if let Some(home) = std::env::var_os(PROBE) {
+            assert_eq!(
+                resolve_claude_executable().unwrap(),
+                PathBuf::from(home).join(".local/bin/claude")
+            );
+            let agents = crate::hosts::HostRegistry::with_local_host()
+                .host_agents("local", true)
+                .unwrap();
+            assert!(
+                agents
+                    .iter()
+                    .any(|agent| agent.provider == "claude" && agent.installed),
+                "the session picker must discover the same Claude executable as the adapter"
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(".local/bin");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("claude"), b"test fixture").unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "services::claude_adapter::tests::finds_user_installation_when_finder_path_omits_local_bin", "--nocapture"])
+            .env("HOME", root.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env(PROBE, root.path())
+            .env_remove("PHAROS_CLAUDE_BIN")
+            .output().unwrap();
+        assert!(
+            output.status.success(),
+            "resolver probe failed: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
+    fn diagnostic_output_does_not_block_turn_completion() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("claude-stderr.py");
+        std::fs::write(
+            &shim,
+            r#"#!/usr/bin/env python3
+import json, sys
+sys.stderr.write('diagnostic\n' * 100000)
+sys.stderr.flush()
+for line in sys.stdin:
+    print(json.dumps({'type':'result','subtype':'success','result':'DONE'}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut adapter = ClaudeCliAdapter::connect_executable(&shim).unwrap();
+        let session = adapter
+            .start_session(StartSessionRequest {
+                workspace_path: root.path().display().to_string(),
+                mode: None,
+                model: None,
+            })
+            .unwrap();
+        let turn = adapter
+            .send_prompt(&session.session_id, "hello", PromptMode::Queue)
+            .unwrap();
+        let result = adapter
+            .wait_turn(&session.session_id, &turn.turn_id, Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(result.assistant_text, "DONE");
+    }
+
+    #[test]
+    fn concurrent_sessions_keep_processes_native_ids_and_questions_separate() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("claude-protocol.py");
+        std::fs::write(&shim, r#"#!/usr/bin/env python3
+import json, os, sys
+native = 'native-' + str(os.getpid())
+label = None
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame.get('type') == 'user':
+        label = frame['message']['content'][0]['text']
+        print(json.dumps({'type':'system','subtype':'init','session_id':native}), flush=True)
+        print(json.dumps({'type':'control_request','request_id':'same-native-request','request':{'subtype':'can_use_tool','tool_name':'AskUserQuestion','input':{'label':label}}}), flush=True)
+    elif frame.get('type') == 'control_response':
+        answer = frame['response']['response']['answer']
+        print(json.dumps({'type':'result','subtype':'success','session_id':native,'result':label + ':' + answer}), flush=True)
+"#).unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut adapter = ClaudeCliAdapter::connect_executable(&shim).unwrap();
+        let mut sessions = Vec::new();
+        let mut turns = Vec::new();
+        for label in ["A", "B"] {
+            let session = adapter
+                .start_session(StartSessionRequest {
+                    workspace_path: root.path().display().to_string(),
+                    mode: None,
+                    model: None,
+                })
+                .unwrap();
+            let turn = adapter
+                .send_prompt(&session.session_id, label, PromptMode::Queue)
+                .unwrap();
+            sessions.push(session);
+            turns.push(turn);
+        }
+        let mut questions = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while questions.len() < 2 && Instant::now() < deadline {
+            questions.extend(adapter.take_native_questions());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(questions.len(), 2);
+        assert_ne!(
+            questions[0].native_id, questions[1].native_id,
+            "colliding provider IDs need distinct host correlations"
+        );
+        for (index, label) in ["A", "B"].into_iter().enumerate() {
+            let question = questions
+                .iter()
+                .find(|q| q.payload["input"]["label"] == label)
+                .unwrap();
+            assert_eq!(
+                question.session_id, sessions[index].session_id,
+                "each question must retain its originating session"
+            );
+        }
+        assert_ne!(
+            adapter.native_session_id(&sessions[0].session_id),
+            adapter.native_session_id(&sessions[1].session_id)
+        );
+        for index in [1, 0] {
+            let question = questions
+                .iter()
+                .find(|q| q.session_id == sessions[index].session_id)
+                .unwrap();
+            adapter
+                .respond_native_question(
+                    question,
+                    json!({"result":{"answer":format!("answer-{index}")}}),
+                )
+                .unwrap();
+            let outcome = adapter
+                .wait_turn(
+                    &sessions[index].session_id,
+                    &turns[index].turn_id,
+                    Duration::from_secs(5),
+                )
+                .unwrap();
+            assert_eq!(
+                outcome.assistant_text,
+                format!("{}:answer-{index}", ["A", "B"][index])
+            );
+        }
+        let mut unknown = questions[0].clone();
+        unknown.session_id = "unknown-session".into();
+        assert!(
+            adapter
+                .respond_native_question(&unknown, json!({"result":{}}))
+                .is_err()
+        );
+
+        for session in &sessions {
+            adapter
+                .send_prompt(&session.session_id, "again", PromptMode::Queue)
+                .unwrap();
+        }
+        let mut pending = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pending.len() < 2 && Instant::now() < deadline {
+            pending.extend(adapter.take_native_questions());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(pending.len(), 2);
+        let cancelled = pending
+            .iter()
+            .find(|q| q.session_id == sessions[0].session_id)
+            .unwrap();
+        let remaining = pending
+            .iter()
+            .find(|q| q.session_id == sessions[1].session_id)
+            .unwrap();
+        let process = adapter.processes.get(&sessions[0].session_id).unwrap();
+        handle_incoming(
+            &process.shared,
+            &process.cv,
+            json!({"type":"control_cancel_request","request_id":"same-native-request"}),
+        );
+        assert_eq!(
+            adapter.take_withdrawn_native(),
+            vec![cancelled.native_id.as_str().unwrap()]
+        );
+        assert!(
+            adapter
+                .respond_native_question(cancelled, json!({"result":{"answer":"stale"}}))
+                .is_err()
+        );
+        adapter
+            .respond_native_question(remaining, json!({"result":{"answer":"still-live"}}))
+            .unwrap();
+        adapter
+            .processes
+            .get_mut(&sessions[0].session_id)
+            .unwrap()
+            .child
+            .kill()
+            .unwrap();
+        adapter
+            .processes
+            .get_mut(&sessions[0].session_id)
+            .unwrap()
+            .child
+            .wait()
+            .unwrap();
+        assert!(adapter.is_disconnected(&sessions[0].session_id));
+        assert!(!adapter.is_disconnected(&sessions[1].session_id));
+        let error = adapter
+            .send_prompt(&sessions[0].session_id, "after exit", PromptMode::Queue)
+            .unwrap_err();
+        assert!(
+            error.is_pre_send(),
+            "a known exited CLI must permit same-session recovery before sending: {error}"
+        );
+    }
 
     #[test]
     fn control_requests_are_surfaced_and_other_events_are_not() {
@@ -848,18 +1164,20 @@ mod tests {
             })
             .unwrap();
         assert!(started.session_id.starts_with("claude-"));
-        // Give child shell a brief moment to write pwd.
-        for _ in 0..20 {
-            if pwd_log.exists()
-                && !std::fs::read_to_string(&pwd_log)
-                    .unwrap_or_default()
-                    .is_empty()
+        // Wait for the observed child output, including under parallel-suite load.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let observed = loop {
+            if let Ok(observed) = std::fs::read_to_string(&pwd_log)
+                && !observed.trim().is_empty()
             {
-                break;
+                break observed;
             }
+            assert!(
+                Instant::now() < deadline,
+                "child did not report its working directory"
+            );
             std::thread::sleep(Duration::from_millis(25));
-        }
-        let observed = std::fs::read_to_string(&pwd_log).unwrap();
+        };
         let expected = std::fs::canonicalize(&workspace).unwrap();
         let actual = std::fs::canonicalize(observed.trim()).unwrap();
         assert_eq!(actual, expected);
@@ -912,6 +1230,29 @@ mod tests {
         );
         let argv_dump = std::fs::read_to_string(&argv_log).unwrap();
         assert!(argv_dump.contains("--permission-mode bypassPermissions"));
+        assert!(
+            argv_dump.contains("--permission-prompt-tool stdio"),
+            "human decisions must use the host's control channel"
+        );
+
+        let turn = adapter
+            .send_prompt(&started.session_id, "next", PromptMode::Queue)
+            .unwrap();
+        assert!(
+            adapter
+                .send_prompt(&started.session_id, "duplicate", PromptMode::Queue)
+                .is_err(),
+            "a second prompt must not replace an in-flight turn"
+        );
+        assert!(
+            adapter
+                .send_prompt(&started.session_id, "steer", PromptMode::Steer)
+                .is_err(),
+            "Claude Steer has not been verified and must be rejected"
+        );
+        adapter
+            .wait_turn(&started.session_id, &turn.turn_id, Duration::from_secs(5))
+            .unwrap();
 
         let resumed = adapter
             .resume_session(

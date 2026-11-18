@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -84,67 +84,60 @@ fn constant_time_eq(expected: &[u8], candidate: &[u8]) -> bool {
 #[derive(Clone)]
 struct BearerAuthState {
     token: AuthToken,
-    thread_store: Option<Arc<pharos_thread::SqliteThreadStore>>,
+    chat_store: Option<Arc<pharos_chat::SqliteChatStore>>,
 }
 
-enum MemberCapabilityTarget<'a> {
-    Reply {
-        thread_id: &'a str,
-    },
-    MemberMessagesOrAck {
-        thread_id: &'a str,
-        member_id: &'a str,
-    },
+enum MemberCapabilityRoute {
+    ScopeRead,
+    Messages,
+    Reply,
+    SelfMember(&'static str),
 }
-
-fn parse_member_capability_route(path: &str) -> Option<MemberCapabilityTarget<'_>> {
-    let rest = path.strip_prefix("/api/v1/threads/")?;
-    if let Some(thread_id) = rest.strip_suffix("/reply")
-        && !thread_id.is_empty()
-        && !thread_id.contains('/')
-    {
-        return Some(MemberCapabilityTarget::Reply { thread_id });
-    }
-    let (thread_id, member_rest) = rest.split_once("/members/")?;
-    if thread_id.is_empty() || thread_id.contains('/') {
+struct MemberCapabilityTarget {
+    conversation: pharos_chat::ConversationRef,
+    member_id: Option<String>,
+}
+fn parse_member_capability_route(path: &str) -> Option<MemberCapabilityRoute> {
+    let parts: Vec<_> = path.strip_prefix("/api/v1/channels/")?.split('/').collect();
+    if parts.first().is_none_or(|id| id.is_empty()) {
         return None;
     }
-    let member_id = member_rest
-        .strip_suffix("/messages")
-        .or_else(|| member_rest.strip_suffix("/ack"))?;
-    if member_id.is_empty() || member_id.contains('/') {
-        return None;
+    let child = parts.get(1) == Some(&"threads") && parts.len() >= 3;
+    let rest = if child { &parts[3..] } else { &parts[1..] };
+    match rest {
+        [] => Some(MemberCapabilityRoute::ScopeRead),
+        ["threads"] if !child => Some(MemberCapabilityRoute::ScopeRead),
+        ["members"] => Some(MemberCapabilityRoute::ScopeRead),
+        ["messages"] => Some(MemberCapabilityRoute::Messages),
+        ["reply"] => Some(MemberCapabilityRoute::Reply),
+        ["members", member, action] if !member.is_empty() => match *action {
+            "messages" => Some(MemberCapabilityRoute::SelfMember("messages")),
+            "ack" => Some(MemberCapabilityRoute::SelfMember("ack")),
+            "wake" => Some(MemberCapabilityRoute::SelfMember("wake")),
+            "hooks" => Some(MemberCapabilityRoute::SelfMember("hooks")),
+            "leave" => Some(MemberCapabilityRoute::SelfMember("leave")),
+            _ => None,
+        },
+        _ => None,
     }
-    Some(MemberCapabilityTarget::MemberMessagesOrAck {
-        thread_id,
-        member_id,
-    })
 }
-
 fn valid_member_token_for_route(
-    store: Option<&pharos_thread::SqliteThreadStore>,
-    target: MemberCapabilityTarget<'_>,
+    store: Option<&pharos_chat::SqliteChatStore>,
+    target: MemberCapabilityTarget,
     raw_token: &str,
 ) -> bool {
-    let Some(store) = store else {
-        return false;
-    };
-    match target {
-        MemberCapabilityTarget::Reply { thread_id } => store
-            .verify_any_active_member_token(thread_id, raw_token)
-            .unwrap_or(false),
-        MemberCapabilityTarget::MemberMessagesOrAck {
-            thread_id,
-            member_id,
-        } => {
-            if member_id == "human" {
-                return false;
-            }
-            store
-                .verify_member_token(thread_id, member_id, raw_token)
-                .unwrap_or(false)
-        }
-    }
+    store
+        .and_then(|s| {
+            s.authenticate_chat_token(&target.conversation, raw_token)
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|cap| {
+            target
+                .member_id
+                .as_ref()
+                .is_none_or(|member| member == &cap.member_id)
+        })
 }
 
 /// Axum middleware: require a valid bearer token on API routes.
@@ -160,17 +153,63 @@ async fn require_bearer_with_state(
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    if UNAUTHENTICATED_PATHS.contains(&path) {
+    if UNAUTHENTICATED_PATHS.contains(&path)
+        || path == "/api/v1/threads"
+        || path.starts_with("/api/v1/threads/")
+    {
         return next.run(request).await;
     }
-    if let Some(target) = parse_member_capability_route(path)
+    let route = parse_member_capability_route(path);
+    let (mut parts, body) = request.into_parts();
+    // Use the same strict, exactly-once path decoding as the actual handlers.
+    // Raw URI segments would reject spaces/Unicode/encoded '@'; hand-decoding
+    // again could authorize a different literal-percent identity.
+    let method = &parts.method;
+    let allowed = match &route {
+        Some(MemberCapabilityRoute::ScopeRead) => method == axum::http::Method::GET,
+        Some(MemberCapabilityRoute::Messages) => {
+            method == axum::http::Method::GET || method == axum::http::Method::POST
+        }
+        Some(MemberCapabilityRoute::Reply) => method == axum::http::Method::POST,
+        Some(MemberCapabilityRoute::SelfMember(action)) => match *action {
+            "messages" => method == axum::http::Method::GET,
+            "hooks" => method == axum::http::Method::GET || method == axum::http::Method::POST,
+            _ => method == axum::http::Method::POST,
+        },
+        None => false,
+    };
+    let target = if allowed {
+        Path::<HashMap<String, String>>::from_request_parts(&mut parts, &())
+            .await
+            .ok()
+            .and_then(|Path(ids)| {
+                let channel = ids.get("channelId")?;
+                let conversation = match ids.get("threadId") {
+                    Some(thread) => pharos_chat::ConversationRef::thread(channel, thread),
+                    None => pharos_chat::ConversationRef::channel(channel),
+                };
+                let member_id = if matches!(route, Some(MemberCapabilityRoute::SelfMember(_))) {
+                    Some(ids.get("memberId")?.clone())
+                } else {
+                    None
+                };
+                Some(MemberCapabilityTarget {
+                    conversation,
+                    member_id,
+                })
+            })
+    } else {
+        None
+    };
+    let request = axum::extract::Request::from_parts(parts, body);
+    if let Some(target) = target
         && let Some(raw_token) = request
             .headers()
             .get("x-pharos-member-token")
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        && valid_member_token_for_route(auth.thread_store.as_deref(), target, raw_token)
+        && valid_member_token_for_route(auth.chat_store.as_deref(), target, raw_token)
     {
         return next.run(request).await;
     }
@@ -190,7 +229,7 @@ pub async fn require_bearer(
 ) -> Response {
     let auth = BearerAuthState {
         token,
-        thread_store: None,
+        chat_store: None,
     };
     require_bearer_with_state(State(auth), request, next).await
 }
@@ -204,16 +243,13 @@ pub fn with_bearer_auth(router: Router, token: AuthToken) -> Router {
 }
 
 /// Apply bearer auth while cryptographically verifying `X-Pharos-Member-Token`
-/// against `thread_store` on member-capability routes.
+/// against `chat_store` on member-capability routes.
 pub fn with_bearer_auth_and_store(
     router: Router,
     token: AuthToken,
-    thread_store: Option<Arc<pharos_thread::SqliteThreadStore>>,
+    chat_store: Option<Arc<pharos_chat::SqliteChatStore>>,
 ) -> Router {
-    let state = BearerAuthState {
-        token,
-        thread_store,
-    };
+    let state = BearerAuthState { token, chat_store };
     router.layer(middleware::from_fn_with_state(
         state,
         require_bearer_with_state,
@@ -264,10 +300,35 @@ mod tests {
         AuthToken::new("s3cret-token").expect("valid token")
     }
 
+    fn scoped_store(
+        ids: &[&str],
+        members: &[&str],
+    ) -> (tempfile::TempDir, Arc<pharos_chat::SqliteChatStore>) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("auth.sqlite3");
+        let store = Arc::new(pharos_chat::SqliteChatStore::open(&path).unwrap());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for channel in ids {
+            conn.execute(
+                "INSERT INTO channels VALUES(?1,?2,0,0)",
+                rusqlite::params![channel, format!("unrelated display title {channel}")],
+            )
+            .unwrap();
+            for member in members {
+                conn.execute(
+                    "INSERT INTO channel_memberships VALUES(?1,?2,?3,?3,'agent',0)",
+                    rusqlite::params![format!("{channel}:{member}"), channel, member],
+                )
+                .unwrap();
+            }
+        }
+        (root, store)
+    }
+
     fn app() -> Router {
         with_bearer_auth(
             Router::new()
-                .route("/api/v1/threads", get(|| async { "threads-ok" }))
+                .route("/api/v1/channels", get(|| async { "threads-ok" }))
                 .route("/health", get(|| async { "healthy" })),
             token(),
         )
@@ -299,13 +360,13 @@ mod tests {
 
     #[tokio::test]
     async fn missing_authorization_is_401() {
-        unauthorized_body(app(), get_request("/api/v1/threads")).await;
+        unauthorized_body(app(), get_request("/api/v1/channels")).await;
     }
 
     #[tokio::test]
     async fn wrong_token_is_401() {
         let request = Request::builder()
-            .uri("/api/v1/threads")
+            .uri("/api/v1/channels")
             .header(header::AUTHORIZATION, "Bearer not-the-token")
             .body(axum::body::Body::empty())
             .unwrap();
@@ -314,13 +375,13 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_query_token_is_401() {
-        unauthorized_body(app(), get_request("/api/v1/threads?token=nope")).await;
+        unauthorized_body(app(), get_request("/api/v1/channels?token=nope")).await;
     }
 
     #[tokio::test]
     async fn correct_bearer_header_is_200() {
         let request = Request::builder()
-            .uri("/api/v1/threads")
+            .uri("/api/v1/channels")
             .header(header::AUTHORIZATION, "Bearer s3cret-token")
             .body(axum::body::Body::empty())
             .unwrap();
@@ -330,30 +391,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn member_capabilities_use_the_same_decoded_identity_as_handlers() {
+        use axum::extract::Path;
+        let groups = [
+            "review & 讨论",
+            "percent%20room",
+            "percent room",
+            "odd/members/other",
+        ];
+        let (_root, store) = scoped_store(&groups, &["human", "agent@mini"]);
+        let credentials: Vec<_> = groups
+            .iter()
+            .map(|id| {
+                store
+                    .issue_chat_member_token(
+                        &pharos_api::ConversationRef::channel(*id),
+                        "agent@mini",
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let app = with_bearer_auth_and_store(
+            Router::new()
+                .route(
+                    "/api/v1/channels/{channelId}/members/{memberId}/messages",
+                    get(
+                        |Path((thread, member)): Path<(String, String)>| async move {
+                            format!("{thread}:{member}")
+                        },
+                    ),
+                )
+                .route(
+                    "/api/v1/channels/{channelId}/reply",
+                    axum::routing::post(|Path(thread): Path<String>| async move { thread }),
+                )
+                .route(
+                    "/api/v1/channels/{channelId}/members/{memberId}/token",
+                    axum::routing::post(|| async { "admin-only" }),
+                ),
+            token(),
+            Some(store.clone()),
+        );
+        for (group, credential) in groups.into_iter().zip(&credentials) {
+            let mut url = reqwest::Url::parse("http://localhost").unwrap();
+            url.path_segments_mut().unwrap().extend([
+                "api",
+                "v1",
+                "channels",
+                group,
+                "members",
+                "agent@mini",
+                "messages",
+            ]);
+            let path = url.path().replace('@', "%40");
+            let req = Request::builder()
+                .uri(&path)
+                .header("x-pharos-member-token", credential)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let (status, body) = call(app.clone(), req).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "encoded member route must authenticate"
+            );
+            assert_eq!(body, format!("{group}:agent@mini"));
+            let reply = path.split("/members/").next().unwrap().to_string() + "/reply";
+            let req = Request::builder()
+                .method("POST")
+                .uri(reply)
+                .header("x-pharos-member-token", credential)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(
+                call(app.clone(), req).await,
+                (StatusCode::OK, group.to_string())
+            );
+        }
+        // Decoding exactly once must distinguish a literal "%20" group from
+        // the different group whose name actually contains a space.
+        for path in [
+            "/api/v1/channels/percent%20room/members/agent%40mini/messages",
+            "/api/v1/channels/percent%2520room/members/other/messages",
+            "/api/v1/channels/percent%2520room/members/agent%40mini/token",
+            "/api/v1/channels/%FF/members/agent%40mini/messages",
+        ] {
+            let req = Request::builder()
+                .method(if path.ends_with("/token") {
+                    "POST"
+                } else {
+                    "GET"
+                })
+                .uri(path)
+                .header("x-pharos-member-token", &credentials[1])
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(call(app.clone(), req).await.0, StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
     async fn member_token_bypasses_bearer_only_on_verified_member_capability_routes() {
-        let store = Arc::new(pharos_thread::SqliteThreadStore::open_in_memory().unwrap());
-        store.join("t1", "human", "Human", Some("human")).unwrap();
-        store.join("t1", "m1", "M1", Some("codex")).unwrap();
-        store.join("t1", "m2", "M2", Some("codex")).unwrap();
-        let valid_m1_token = store.issue_member_token("t1", "m1", 3600.0, true).unwrap();
+        let (_root, store) = scoped_store(&["t1"], &["human", "m1", "m2"]);
+        let valid_m1_token = store
+            .issue_chat_member_token(&pharos_api::ConversationRef::channel("t1"), "m1")
+            .unwrap();
 
         let app = with_bearer_auth_and_store(
             Router::new()
                 .route(
-                    "/api/v1/threads/{id}/reply",
+                    "/api/v1/channels/{channelId}/reply",
                     axum::routing::post(|| async { "reply-handler" }),
                 )
                 .route(
-                    "/api/v1/threads/{id}/members/{member_id}/messages",
+                    "/api/v1/channels/{channelId}/members/{memberId}/messages",
                     axum::routing::get(|| async { "messages-handler" }),
                 )
                 .route(
-                    "/api/v1/threads/{id}/members/{member_id}/ack",
+                    "/api/v1/channels/{channelId}/members/{memberId}/ack",
                     axum::routing::post(|| async { "ack-handler" }),
                 )
                 .route(
-                    "/api/v1/threads/{id}/members/{member_id}/token",
+                    "/api/v1/channels/{channelId}/members/{memberId}/token",
                     axum::routing::post(|| async { "mint-handler" }),
+                )
+                .route(
+                    "/api/v1/channels/{channelId}/members/{memberId}/hooks",
+                    axum::routing::post(|| async { "hook-handler" })
+                        .get(|| async { "hook-cursor-handler" }),
+                )
+                .route(
+                    "/api/v1/channels/{channelId}/members/{memberId}/wake",
+                    axum::routing::post(|| async { "wake-handler" }),
+                )
+                .route(
+                    "/api/v1/channels/{channelId}/members/{memberId}/leave",
+                    axum::routing::post(|| async { "leave-handler" }),
                 ),
             token(),
             Some(store),
@@ -361,7 +534,7 @@ mod tests {
         // Valid member token is allowed into /reply, /members/m1/messages, /members/m1/ack.
         let reply_req = Request::builder()
             .method("POST")
-            .uri("/api/v1/threads/t1/reply")
+            .uri("/api/v1/channels/t1/reply")
             .header("x-pharos-member-token", &valid_m1_token)
             .body(axum::body::Body::empty())
             .unwrap();
@@ -371,7 +544,7 @@ mod tests {
 
         let read_req = Request::builder()
             .method("GET")
-            .uri("/api/v1/threads/t1/members/m1/messages")
+            .uri("/api/v1/channels/t1/members/m1/messages")
             .header("x-pharos-member-token", &valid_m1_token)
             .body(axum::body::Body::empty())
             .unwrap();
@@ -379,10 +552,36 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, "messages-handler");
 
+        for suffix in ["hooks", "wake", "leave"] {
+            let req = Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/t1/members/m1/{suffix}"))
+                .header("x-pharos-member-token", &valid_m1_token)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(call(app.clone(), req).await.0, StatusCode::OK);
+            let req = Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/t1/members/m2/{suffix}"))
+                .header("x-pharos-member-token", &valid_m1_token)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            unauthorized_body(app.clone(), req).await;
+        }
+        for (member, expected) in [("m1", StatusCode::OK), ("m2", StatusCode::UNAUTHORIZED)] {
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/channels/t1/members/{member}/hooks"))
+                .header("x-pharos-member-token", &valid_m1_token)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(call(app.clone(), req).await.0, expected);
+        }
+
         // Arbitrary/forged non-empty member header is 401 (never bypasses Bearer!).
         let forged_req = Request::builder()
             .method("POST")
-            .uri("/api/v1/threads/t1/reply")
+            .uri("/api/v1/channels/t1/reply")
             .header("x-pharos-member-token", "forged-non-empty")
             .body(axum::body::Body::empty())
             .unwrap();
@@ -391,7 +590,7 @@ mod tests {
         // Cross-member access on /members/m2/messages is 401.
         let cross_req = Request::builder()
             .method("GET")
-            .uri("/api/v1/threads/t1/members/m2/messages")
+            .uri("/api/v1/channels/t1/members/m2/messages")
             .header("x-pharos-member-token", &valid_m1_token)
             .body(axum::body::Body::empty())
             .unwrap();
@@ -400,7 +599,7 @@ mod tests {
         // `human` cannot be accessed with a member token (401).
         let human_req = Request::builder()
             .method("GET")
-            .uri("/api/v1/threads/t1/members/human/messages")
+            .uri("/api/v1/channels/t1/members/human/messages")
             .header("x-pharos-member-token", &valid_m1_token)
             .body(axum::body::Body::empty())
             .unwrap();
@@ -409,7 +608,7 @@ mod tests {
         // Member token must NOT bypass Bearer auth on admin token-minting routes.
         let mint_req = Request::builder()
             .method("POST")
-            .uri("/api/v1/threads/t1/members/m1/token")
+            .uri("/api/v1/channels/t1/members/m1/token")
             .header("x-pharos-member-token", &valid_m1_token)
             .body(axum::body::Body::empty())
             .unwrap();
@@ -419,7 +618,7 @@ mod tests {
     #[tokio::test]
     async fn bearer_scheme_is_case_insensitive() {
         let request = Request::builder()
-            .uri("/api/v1/threads")
+            .uri("/api/v1/channels")
             .header(header::AUTHORIZATION, "bEaReR s3cret-token")
             .body(axum::body::Body::empty())
             .unwrap();
@@ -429,7 +628,7 @@ mod tests {
 
     #[tokio::test]
     async fn correct_query_token_is_200() {
-        let (status, body) = call(app(), get_request("/api/v1/threads?token=s3cret-token")).await;
+        let (status, body) = call(app(), get_request("/api/v1/channels?token=s3cret-token")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, "threads-ok");
     }

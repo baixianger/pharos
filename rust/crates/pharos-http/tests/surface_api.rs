@@ -21,9 +21,8 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt;
 use pharos_api::{SurfaceArtifactBlob, SurfaceEvent, SurfaceSectionEvent};
 use pharos_http::services::{
-    FakeSessionService, FakeThreadService, InMemoryApprovalService, InMemoryAttachmentService,
-    InMemoryMemberSettingsService, InMemoryQuestionService, InMemoryThreadBindingService,
-    decode_base64,
+    FakeSessionService, InMemoryApprovalService, InMemoryAttachmentService,
+    InMemoryMemberSettingsService, InMemoryQuestionService, SqliteChatStore, decode_base64,
 };
 use pharos_http::{AppState, EventBus, api_router};
 use pharos_protocol::session_surface::{
@@ -111,7 +110,7 @@ fn fixture() -> Fixture {
 
 fn app_state(hub: Arc<SurfaceHub>) -> AppState {
     let events = EventBus::new(64);
-    let threads = Arc::new(FakeThreadService::new(events.clone()));
+    let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
     let sessions = Arc::new(FakeSessionService::new(events.clone()));
     AppState::with_surfaces(
         threads,
@@ -119,7 +118,6 @@ fn app_state(hub: Arc<SurfaceHub>) -> AppState {
         events,
         Arc::new(InMemoryApprovalService::new()),
         Arc::new(InMemoryQuestionService::new()),
-        Arc::new(InMemoryThreadBindingService::new()),
         Arc::new(InMemoryMemberSettingsService::new()),
         Arc::new(InMemoryAttachmentService::new()),
         hub,
@@ -444,13 +442,13 @@ async fn snapshot_shape_etag_304_and_section_filter() {
     let (status, body) = get_json(app, &format!("{uri}?sections=bogus")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "invalidRequest");
-    assert_eq!(body["contractsVersion"], "0.1.0");
+    assert_eq!(body["contractsVersion"], pharos_api::CONTRACTS_VERSION);
 
     // Unknown session -> 404 surfaceNotFound, never a fabricated empty surface.
     let (status, body) = get_json(app, "/api/v1/sessions/ghost/surface").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"]["code"], "surfaceNotFound");
-    assert_eq!(body["contractsVersion"], "0.1.0");
+    assert_eq!(body["contractsVersion"], pharos_api::CONTRACTS_VERSION);
 }
 
 // ---------------------------------------------------------------------------
@@ -495,7 +493,7 @@ async fn section_payloads_and_capability_honesty() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"]["code"], "sectionUnsupported");
-    assert_eq!(body["contractsVersion"], "0.1.0");
+    assert_eq!(body["contractsVersion"], pharos_api::CONTRACTS_VERSION);
 
     // Cursor ACP `git` is structurally unsupported -> hidden.
     let (status, body) = get_json(

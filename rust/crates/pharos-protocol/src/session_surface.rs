@@ -1449,8 +1449,8 @@ mod tests {
 
     #[test]
     fn contract_version_is_additive_one() {
-        // REPORT §5.1: additive resource keeps the frozen 0.1.0 phase tag.
-        assert_eq!(crate::CONTRACTS_VERSION, "0.1.0");
+        // Chat contracts changed; the independent Session surface remains v1.
+        assert_eq!(crate::CONTRACTS_VERSION, "0.2.0");
         assert_eq!(SESSION_SURFACE_CONTRACT_VERSION, 1);
     }
 

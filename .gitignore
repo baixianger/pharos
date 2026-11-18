@@ -50,3 +50,4 @@ npm-debug.log*
 
 # Local engineering evidence and temporary probes
 /internal/
+/.credentials.local/

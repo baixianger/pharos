@@ -57,23 +57,8 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // A tmux-owned worker must outlive this web server. Keep its private
-    // control protocol off the Tokio runtime and never log its payloads.
-    let mut raw_args = std::env::args_os();
-    let _executable = raw_args.next();
-    if raw_args.next().as_deref() == Some(std::ffi::OsStr::new("--internal-http-worker")) {
-        let path = raw_args
-            .next()
-            .ok_or("missing managed HTTP worker config")?;
-        if raw_args.next().is_some() {
-            return Err("unexpected managed HTTP worker arguments".into());
-        }
-        return std::thread::spawn(move || {
-            pharos_agent_session::http_worker::run_worker(&PathBuf::from(path))
-        })
-        .join()
-        .map_err(|_| "managed HTTP worker panicked")?
-        .map_err(|_| "managed HTTP worker failed".into());
+    if pharos_agent_session::http_worker::run_guarded_child_if_requested()? {
+        return Ok(());
     }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
@@ -119,7 +104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         tracing::warn!(
             data_dir = %data_dir.display(),
-            "pharos-web --fake: using in-memory FakeThreadService + FakeSessionService; \
+            "pharos-web --fake: using in-memory SqliteChatStore + FakeSessionService; \
              Thread/Session data will NOT persist (pending approvals still persist)"
         );
         pharos_web::warn_fake_services();
@@ -142,5 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         "pharos-web listening"
     );
 
-    pharos_web::serve_with_token(args.addr, webui_dir, state, token).await
+    let result = pharos_web::serve_with_token(args.addr, webui_dir, state, token).await;
+    pharos_agent_session::http_worker::shutdown_owned_servers();
+    result
 }

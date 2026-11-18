@@ -66,7 +66,9 @@ impl QuestionProvider {
     /// Map a Pharos adapter label (manifest `agentType`) to the provider whose
     /// native question protocol that adapter speaks.
     pub fn from_adapter_label(label: &str) -> Option<Self> {
-        if label.trim().to_ascii_lowercase().starts_with("acp:") {
+        if label.trim().to_ascii_lowercase().starts_with("acp:")
+            || label.trim().to_ascii_lowercase().starts_with("opencode:")
+        {
             return Some(Self::Acp);
         }
         match label.trim().to_ascii_lowercase().as_str() {
@@ -775,6 +777,7 @@ fn wrap(
         request: QuestionRequest {
             request_id,
             session_id: session_id.to_owned(),
+            scope: None,
             native,
             intent: QuestionIntent::parse(intent),
             title: params
@@ -922,14 +925,15 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                 .get("enum")
                 .or_else(|| options_schema.get("oneOf"))
                 .or_else(|| options_schema.get("anyOf"))
+                .or_else(|| options_schema.get("x-pharos-options"))
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
                 .enumerate()
             {
-                let (option_id, label) = match &option {
-                    Value::String(label) => (label.clone(), label.clone()),
+                let (option_id, label, description) = match &option {
+                    Value::String(label) => (label.clone(), label.clone(), None),
                     Value::Object(map) => {
                         let label = map
                             .get("const")
@@ -947,7 +951,13 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                             .and_then(Value::as_str)
                             .unwrap_or(&label)
                             .to_owned();
-                        (label, title)
+                        (
+                            label,
+                            title,
+                            map.get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                        )
                     }
                     _ => continue,
                 };
@@ -955,11 +965,17 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                 details.push(QuestionOptionDetail {
                     id: option_id,
                     label,
-                    description: None,
+                    description,
                 });
             }
             if prop.get("type").and_then(Value::as_str) == Some("boolean") {
-                for (id, label) in [("true", "Yes"), ("false", "No")] {
+                let choices: &[(&str, &str)] =
+                    if prop.get("x-pharos-external").and_then(Value::as_bool) == Some(true) {
+                        &[("true", "I completed this step")]
+                    } else {
+                        &[("true", "Yes"), ("false", "No")]
+                    };
+                for &(id, label) in choices {
                     labels.push(label.into());
                     details.push(QuestionOptionDetail {
                         id: id.into(),
@@ -990,7 +1006,9 @@ fn questions_from_json_schema(schema: &Value, fallback_message: &str) -> Vec<Que
                 is_multi_select: multi,
                 allows_free_text: Some(
                     prop.get("type").and_then(Value::as_str) != Some("boolean")
-                        && details_len_is_zero(options_schema),
+                        && (prop.get("x-pharos-allow-custom").and_then(Value::as_bool)
+                            == Some(true)
+                            || details_len_is_zero(options_schema)),
                 ),
                 is_secret: None,
             }
@@ -1028,6 +1046,14 @@ fn map_acp_elicitation(message: &Value, session_id: &str) -> Option<MappedQuesti
             .and_then(|properties| properties.get(&question.id))
             .cloned();
     }
+    mapped.request.questions.sort_by_key(|question| {
+        question
+            .value_schema
+            .as_ref()
+            .and_then(|schema| schema.get("x-pharos-order"))
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::MAX)
+    });
     Some(mapped)
 }
 
@@ -1047,6 +1073,18 @@ fn outbound_acp_elicitation(
         };
         if let Ok(Some(value)) = crate::question_store::question_answer_value(question, answer) {
             content.insert(question.id.clone(), value);
+        }
+    }
+    if let Ok(active) = crate::question_store::question_activity(questions, answers) {
+        for question in questions {
+            if active.get(&question.id) != Some(&false)
+                && !content.contains_key(&question.id)
+                && let Some(schema) = &question.value_schema
+                && schema.get("x-pharos-hidden").and_then(Value::as_bool) == Some(true)
+                && let Some(default) = schema.get("default")
+            {
+                content.insert(question.id.clone(), default.clone());
+            }
         }
     }
     with_id(native_id, json!({"action": "accept", "content": content}))
@@ -1473,6 +1511,100 @@ mod tests {
     }
 
     #[test]
+    fn custom_form_options_accept_and_preserve_free_text() {
+        let input = json!({"id":4,"method":"elicitation/create","params":{"mode":"form","requestedSchema":{"type":"object","required":["one","many"],"properties":{
+            "one":{"type":"string","x-pharos-allow-custom":true,"x-pharos-options":[{"const":"red","title":"Red"}]},
+            "many":{"type":"array","x-pharos-allow-custom":true,"items":{"type":"string","x-pharos-options":[{"const":"a","title":"A"}]}}
+        }}}});
+        let mapped = map_inbound(QuestionProvider::Acp, &input, "s").unwrap();
+        let answers = vec![
+            q_answer("one", &[], Some("violet")),
+            q_answer("many", &["A"], Some("other")),
+        ];
+        crate::question_store::validate_question_response(
+            &mapped.request.questions,
+            QuestionAnswerDisposition::Answered,
+            &answers,
+        )
+        .unwrap();
+        let result = map_outbound(
+            QuestionProvider::Acp,
+            &mapped.request.native,
+            &mapped.request.questions,
+            &answers,
+            QuestionAnswerDisposition::Answered,
+        );
+        assert_eq!(
+            result["result"]["content"],
+            json!({"one":"violet","many":["a","other"]})
+        );
+    }
+
+    #[test]
+    fn conditional_and_hidden_fields_follow_provider_rules() {
+        let input = json!({"id":5,"method":"elicitation/create","params":{"mode":"form","requestedSchema":{"type":"object","required":["confirm","reason","hidden"],"properties":{
+            "reason":{"type":"string","x-pharos-order":2,"x-pharos-when":[{"key":"confirm","op":"eq","value":false}]},
+            "hidden":{"type":"string","x-pharos-order":1,"x-pharos-hidden":true,"default":"seed"},
+            "confirm":{"type":"boolean","x-pharos-order":0}
+        }}}});
+        let mapped = map_inbound(QuestionProvider::Acp, &input, "s").unwrap();
+        let questions = &mapped.request.questions;
+        assert_eq!(
+            questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            ["confirm", "hidden", "reason"]
+        );
+        let yes = vec![q_answer("confirm", &["Yes"], None)];
+        crate::question_store::validate_question_response(
+            questions,
+            QuestionAnswerDisposition::Answered,
+            &yes,
+        )
+        .unwrap();
+        let result = map_outbound(
+            QuestionProvider::Acp,
+            &mapped.request.native,
+            questions,
+            &yes,
+            QuestionAnswerDisposition::Answered,
+        );
+        assert_eq!(
+            result["result"]["content"],
+            json!({"confirm":true,"hidden":"seed"})
+        );
+        let no = vec![q_answer("confirm", &["No"], None)];
+        assert!(
+            crate::question_store::validate_question_response(
+                questions,
+                QuestionAnswerDisposition::Answered,
+                &no
+            )
+            .is_err()
+        );
+        let invalid = vec![
+            q_answer("confirm", &["Yes"], None),
+            q_answer("reason", &[], Some("unexpected")),
+        ];
+        assert!(
+            crate::question_store::validate_question_response(
+                questions,
+                QuestionAnswerDisposition::Answered,
+                &invalid
+            )
+            .is_err()
+        );
+        let valid = vec![
+            q_answer("confirm", &["No"], None),
+            q_answer("reason", &[], Some("needed")),
+        ];
+        crate::question_store::validate_question_response(
+            questions,
+            QuestionAnswerDisposition::Answered,
+            &valid,
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn acp_form_maps_options_and_returns_native_values() {
         let input = json!({"id": 4, "method":"elicitation/create", "params":{
             "mode":"form", "sessionId":"s", "message":"Choose",
@@ -1578,6 +1710,7 @@ mod tests {
         let request = QuestionRequest {
             request_id: "q1".into(),
             session_id: "s1".into(),
+            scope: None,
             native: NativeRef::new(Provider::Codex, Transport::JsonRpcStdio, "x"),
             intent: QuestionIntent::Generic,
             title: None,

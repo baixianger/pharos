@@ -73,13 +73,27 @@ export class PharosRuntimeClient {
   launchAck({ launchID, state, detail, sessionID }) {
     return this.call('launch.ack', { launchID, state, detail, sessionID })
   }
-  // Additive Rust agent-runtime RPC: post exactly one idempotent Thread reply
-  // correlated to the original delivery message. `messageId` is the original
-  // Mesh message anchor; omitting it makes the call *not* replay-safe (the
-  // runtime resolves the newest unreplied directed message server-side).
-  threadReply({ room, asMember, text, messageId } = {}) {
-    const params = { room, asMember, text }
-    if (messageId !== undefined && messageId !== null) params.messageId = messageId
-    return this.call('thread.reply', params)
+  // Explicit caller-selected publication. Never infer scope, author, original
+  // message, or authority from a native Session's final text.
+  chatReply(input = {}) {
+    const invalid = () => { throw new TypeError('explicit chat reply requires exact scope, Agent capability and retry identity') }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) invalid()
+    const allowed = ['conversation', 'asMember', 'text', 'memberToken', 'messageId', 'idempotencyKey', 'targetMemberIds']
+    if (Object.keys(input).some(key => !allowed.includes(key))) invalid()
+    const { conversation, asMember, text, memberToken, messageId, idempotencyKey, targetMemberIds } = input
+    const nonempty = value => typeof value === 'string' && value.trim().length > 0
+    if (!conversation || typeof conversation !== 'object' || Array.isArray(conversation)) invalid()
+    const keys = conversation.kind === 'channel' ? ['kind', 'channelId']
+      : conversation.kind === 'thread' ? ['kind', 'channelId', 'threadId'] : []
+    if (!keys.length || Object.keys(conversation).length !== keys.length || keys.some(key => !nonempty(conversation[key]))) invalid()
+    if (!nonempty(asMember) || asMember === 'human' || !nonempty(text) || !nonempty(memberToken) || /[\x00-\x1f\x7f]/.test(memberToken)) invalid()
+    if (!nonempty(messageId) && !nonempty(idempotencyKey)) invalid()
+    if (messageId !== undefined && !nonempty(messageId) || idempotencyKey !== undefined && !nonempty(idempotencyKey)) invalid()
+    if (targetMemberIds !== undefined && (!Array.isArray(targetMemberIds) || !targetMemberIds.every(nonempty))) invalid()
+    const params = { conversation: { ...conversation }, asMember, text, memberToken }
+    if (messageId !== undefined) params.messageId = messageId
+    if (idempotencyKey !== undefined) params.idempotencyKey = idempotencyKey
+    if (targetMemberIds !== undefined) params.targetMemberIds = [...targetMemberIds]
+    return this.call('chat.reply', params)
   }
 }

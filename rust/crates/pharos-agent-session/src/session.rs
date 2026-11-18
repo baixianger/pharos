@@ -147,6 +147,23 @@ pub trait SessionAdapter: Send {
             .with_code("unsupportedOperation"))
     }
 
+    /// Select a named instance of a specific provider.
+    fn start_session_for_provider_instance(
+        &mut self,
+        provider: AdapterKind,
+        instance: &str,
+        request: StartSessionRequest,
+    ) -> Result<StartedSession, AdapterError> {
+        if provider == AdapterKind::Acp {
+            self.start_session_for_instance(instance, request)
+        } else {
+            Err(
+                AdapterError::new("named instances are not supported for this provider")
+                    .with_code("unsupportedOperation"),
+            )
+        }
+    }
+
     fn send_prompt(
         &mut self,
         session_id: &str,

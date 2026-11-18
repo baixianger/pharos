@@ -1,0 +1,234 @@
+//! Canonical collaboration contract. Scope is always explicit on the wire.
+use serde_json::{Value, json};
+pub(crate) fn install(doc: &mut Value) {
+    let paths = doc["paths"].as_object_mut().expect("OpenAPI paths");
+    paths.retain(|path, _| path != "/api/v1/threads" && !path.starts_with("/api/v1/threads/"));
+    let retired = json!({"description":"Retired group Thread endpoint. Upgrade to Channels; child Threads require both parent and child IDs.","responses":{"410":{"description":"legacyThreadsRouteRetired"}}});
+    for path in ["/api/v1/threads", "/api/v1/threads/{legacy}"] {
+        let mut methods = serde_json::Map::new();
+        for method in ["get", "post", "put", "patch", "delete"] {
+            methods.insert(method.into(), retired.clone());
+        }
+        paths.insert(path.into(), json!(methods));
+    }
+    let common = [
+        ("", "get", "ConversationSummary"),
+        ("/messages", "get", "ChatMessageList"),
+        ("/messages", "post", "ChatMessage"),
+        ("/reply", "post", "ChatMessage"),
+        ("/members", "get", "ChatMembers"),
+        ("/bindings", "get", "ChatBindings"),
+        ("/bindings/{memberId}", "get", "ChatBinding"),
+        ("/bindings/{memberId}", "put", "ChatBinding"),
+        ("/bindings/{memberId}", "delete", "MutationResult"),
+        ("/members/{memberId}/messages", "get", "ChatMessageList"),
+        ("/members/{memberId}/ack", "post", "ReadReceipt"),
+        ("/members/{memberId}/join", "post", "MemberEnrollment"),
+        ("/members/{memberId}/leave", "post", "MutationResult"),
+        ("/members/{memberId}/wake", "post", "MutationResult"),
+        ("/members/{memberId}/hooks", "get", "SessionHookCursor"),
+        ("/members/{memberId}/hooks", "post", "SessionHookReceipt"),
+        ("/members/{memberId}/token", "post", "MemberCapability"),
+        ("/members/{memberId}/revoke", "post", "MutationResult"),
+        ("/deliveries", "get", "ChatDeliveries"),
+        ("/messages/{messageId}/admission", "get", "ChatAdmission"),
+        (
+            "/deliveries/{messageId}/{memberId}/reconcile",
+            "post",
+            "MutationResult",
+        ),
+        ("/superagent", "get", "ChatSuperAgentConfig"),
+        ("/superagent", "put", "ChatSuperAgentConfig"),
+        ("/superagent/dispatch", "post", "ChatDispatch"),
+        ("/join-prompt", "get", "JoinPrompt"),
+    ];
+    for prefix in [
+        "/api/v1/channels/{channelId}",
+        "/api/v1/channels/{channelId}/threads/{threadId}",
+    ] {
+        for (suffix, method, response) in common {
+            operation(paths, &format!("{prefix}{suffix}"), method, response);
+        }
+        operation(
+            paths,
+            prefix,
+            "patch",
+            if prefix.contains("{threadId}") {
+                "ThreadSummary"
+            } else {
+                "ChannelSummary"
+            },
+        );
+    }
+    for (path, method, response) in [
+        ("/api/v1/channels", "get", "ChannelList"),
+        ("/api/v1/channels", "post", "ChannelSummary"),
+        ("/api/v1/channels/{channelId}/threads", "get", "ThreadList"),
+        (
+            "/api/v1/channels/{channelId}/threads",
+            "post",
+            "ThreadSummary",
+        ),
+        (
+            "/api/v1/channels/{channelId}/kanban",
+            "get",
+            "ChannelKanban",
+        ),
+        (
+            "/api/v1/channels/{channelId}/kanban",
+            "post",
+            "ChannelKanbanCard",
+        ),
+        (
+            "/api/v1/channels/{channelId}/kanban/{cardId}",
+            "patch",
+            "ChannelKanbanCard",
+        ),
+        (
+            "/api/v1/channels/{channelId}/kanban/{cardId}",
+            "delete",
+            "ChannelKanban",
+        ),
+        (
+            "/api/v1/channels/{channelId}/github-repos",
+            "get",
+            "ChannelGitHubRepoList",
+        ),
+        (
+            "/api/v1/channels/{channelId}/github-repos",
+            "post",
+            "ChannelGitHubRepo",
+        ),
+        (
+            "/api/v1/channels/{channelId}/github-repos/{host}/{repoId}",
+            "delete",
+            "MutationResult",
+        ),
+    ] {
+        operation(paths, path, method, response);
+    }
+    for (path, spec) in paths
+        .iter_mut()
+        .filter(|(path, _)| path.starts_with("/api/v1/channels"))
+    {
+        for (method, op) in spec.as_object_mut().expect("path object") {
+            if method == "parameters" {
+                continue;
+            }
+            let request = if method == "post" && path == "/api/v1/channels" {
+                Some("CreateChannelRequest")
+            } else if method == "post" && path.ends_with("/threads") {
+                Some("CreateThreadRequest")
+            } else if method == "post" && path.ends_with("/messages") {
+                Some("SendChatMessageRequest")
+            } else if path.ends_with("/reply") {
+                Some("ReplyChatMessageRequest")
+            } else if method == "patch" && path.ends_with("{threadId}") {
+                Some("UpdateThreadRequest")
+            } else {
+                None
+            };
+            if let Some(schema) = request {
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{schema}")}}}});
+            }
+            if method == "get" && path.ends_with("/messages") {
+                let params = op["parameters"].as_array_mut().unwrap();
+                params.push(json!({"name":"since","in":"query","schema":{"type":"string"},"description":"Exact message ID in this conversation. Pages return the earliest messages after this cursor, without gaps."}));
+                params.push(json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":200}}));
+            }
+        }
+    }
+    doc["openapi"] = json!("3.1.0");
+    doc["info"]["version"] = json!(pharos_api::CONTRACTS_VERSION);
+    let schemas = doc["components"]["schemas"].as_object_mut();
+    let mut canonical = serde_json::Map::new();
+    canonical.insert("ConversationRef".into(),json!({"oneOf":[{"type":"object","additionalProperties":false,"required":["kind","channelId"],"properties":{"kind":{"const":"channel"},"channelId":{"type":"string"}}},{"type":"object","additionalProperties":false,"required":["kind","channelId","threadId"],"properties":{"kind":{"const":"thread"},"channelId":{"type":"string"},"threadId":{"type":"string"}}}]}));
+    canonical.insert("ChatReceiptState".into(),json!({"type":"string","enum":["stored","pending","delivered","deliveryUncertain","consumed","deliveryRejected","deliveryMixed","unverifiedFallback"]}));
+    for (name, fields, required) in [
+        (
+            "ChannelSummary",
+            json!({"channelId":{"type":"string"},"title":{"type":"string"},"projectIds":strings(),"memberIds":strings(),"unreadCount":{"type":"integer","minimum":0},"lastActivityAt":{"type":["string","null"],"format":"date-time"}}),
+            vec![
+                "channelId",
+                "title",
+                "projectIds",
+                "memberIds",
+                "unreadCount",
+            ],
+        ),
+        (
+            "ThreadSummary",
+            json!({"channelId":{"type":"string"},"threadId":{"type":"string"},"title":{"type":"string"},"rootMessageId":{"type":["string","null"]},"projectIds":strings(),"participantIds":strings(),"defaultAssigneeMemberId":{"type":["string","null"]},"status":{"enum":["open","archived"]},"unreadCount":{"type":"integer","minimum":0},"lastActivityAt":{"type":["string","null"],"format":"date-time"}}),
+            vec![
+                "channelId",
+                "threadId",
+                "title",
+                "status",
+                "participantIds",
+                "unreadCount",
+            ],
+        ),
+        (
+            "ChatMessage",
+            json!({"id":{"type":"string"},"conversation":{"$ref":"#/components/schemas/ConversationRef"},"senderId":{"type":"string"},"senderName":{"type":"string"},"text":{"type":"string"},"timestamp":{"type":"string","format":"date-time"},"receipt":{"$ref":"#/components/schemas/ChatReceiptState"},"targetMemberIds":strings(),"replyTo":{"type":["object","null"]}}),
+            vec![
+                "id",
+                "conversation",
+                "senderId",
+                "text",
+                "timestamp",
+                "receipt",
+                "targetMemberIds",
+            ],
+        ),
+        (
+            "CreateChannelRequest",
+            json!({"title":{"type":"string"},"projectIds":strings(),"memberIds":strings(),"idempotencyKey":{"type":"string","minLength":1}}),
+            vec!["title", "idempotencyKey"],
+        ),
+        (
+            "CreateThreadRequest",
+            json!({"title":{"type":"string"},"rootMessageId":{"type":["string","null"]},"projectIds":strings(),"idempotencyKey":{"type":"string","minLength":1}}),
+            vec!["title", "idempotencyKey"],
+        ),
+        (
+            "SendChatMessageRequest",
+            json!({"text":{"type":"string"},"targetMemberIds":strings(),"replyToMessageId":{"type":["string","null"]},"idempotencyKey":{"type":["string","null"]}}),
+            vec!["text"],
+        ),
+        (
+            "ReplyChatMessageRequest",
+            json!({"asMember":{"type":"string"},"text":{"type":"string"},"messageId":{"type":["string","null"]},"targetMemberIds":strings(),"idempotencyKey":{"type":["string","null"]}}),
+            vec!["asMember", "text"],
+        ),
+        (
+            "UpdateThreadRequest",
+            json!({"title":{"type":"string"},"projectIds":strings(),"status":{"enum":["open","archived"]},"defaultAssigneeMemberId":{"type":["string","null"],"description":"Explicit null clears assignment. Omission preserves it."}}),
+            vec![],
+        ),
+    ] {
+        canonical.insert(
+            name.into(),
+            json!({"type":"object","properties":fields,"required":required}),
+        );
+    }
+    if let Some(schemas) = schemas {
+        schemas.extend(canonical);
+    } else {
+        doc["components"]["schemas"] = json!(canonical);
+    }
+}
+fn strings() -> Value {
+    json!({"type":"array","items":{"type":"string"}})
+}
+fn operation(paths: &mut serde_json::Map<String, Value>, path: &str, method: &str, response: &str) {
+    let params=path.split('/').filter_map(|p|p.strip_prefix('{')?.strip_suffix('}')).map(|name|json!({"name":name,"in":"path","required":true,"schema":{"type":"string"},"description":"Immutable exact ID, percent-decoded once; never a display title."})).collect::<Vec<_>>();
+    let status = if method == "post" && (path == "/api/v1/channels" || path.ends_with("/threads")) {
+        "201"
+    } else {
+        "200"
+    };
+    let mut responses = json!({"400":{"description":"invalidRequest or invalidRecipient; no partial admission"},"401":{"description":"Owner authentication or valid scoped member capability required"},"403":{"description":"forbiddenMemberToken or forbiddenAdminAction"},"404":{"description":"conversationNotFound; exact parent or reference mismatch"},"409":{"description":"conflict; archived destination, changed idempotency payload, or stale binding"}});
+    responses[status] = json!({"description":response});
+    paths.entry(path.to_owned()).or_insert_with(|| json!({}))[method] = json!({"summary":format!("{} {}",method.to_uppercase(),response),"parameters":params,"description":"Destination determines the transcript; targetMemberIds determines Agent recipients. Owner main-stream messages without targets are transcript-only. Human child messages without targets use the explicit eligible child assignee. Textual @mentions grant no delivery authority. Member capabilities are exact-scope; parent capability grants no child authority.","responses":responses});
+}

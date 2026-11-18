@@ -9,240 +9,28 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use pharos_api::{
     CanonicalTurn, ClientEvent, HostInventorySnapshot, HostInventoryStatus, LIFECYCLE_VERSION,
-    LifecycleVerbCapability, PharosApiError, ProjectSummary, ReplyThreadMessageRequest,
-    ReplyThreadMessageResponse, ResolveApprovalRequest, SendSessionMessageRequest,
-    SendThreadMessageRequest, SessionActivityItem, SessionActivityStatus, SessionGoal,
+    LifecycleVerbCapability, PharosApiError, ProjectSummary, ResolveApprovalRequest,
+    SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus, SessionGoal,
     SessionLifecycleAction, SessionLifecycleCapabilities, SessionLifecycleRequest,
     SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
-    SessionTodo, SteerSessionRequest, ThreadMessage, ThreadSummary, TodoStatus, TurnStatus,
+    SessionTodo, SteerSessionRequest, TodoStatus, TurnStatus,
 };
 use pharos_hitl::{QuestionnaireAnswer, StoredDecision};
-use pharos_protocol::ThreadReceiptState;
 use tokio::sync::RwLock;
 
-use super::real_thread::normalize_thread_member_ids;
 use super::session::{
-    CreateSessionRequest, CreateThreadKanbanCardRequest, EnqueueSessionPromptRequest,
-    PatchSessionQueueItemRequest, ProviderHookRequest, ProviderHookResponse, SessionCapabilities,
-    SessionConfigPatch, SessionConfigView, SessionLifecycleResponse, SessionQueueItemView,
-    SessionQueueListResponse, ThreadKanbanBoardResponse, ThreadKanbanCardView,
-    UpdateThreadKanbanCardRequest, idempotency_conflict_error, parse_provider_hook_event,
+    ChannelKanbanBoardResponse, ChannelKanbanCardView, CreateChannelKanbanCardRequest,
+    CreateSessionRequest, EnqueueSessionPromptRequest, PatchSessionQueueItemRequest,
+    ProviderHookRequest, ProviderHookResponse, SessionCapabilities, SessionConfigPatch,
+    SessionConfigView, SessionLifecycleResponse, SessionQueueItemView, SessionQueueListResponse,
+    UpdateChannelKanbanCardRequest, idempotency_conflict_error, parse_provider_hook_event,
     session_active_error, standard_modes,
 };
-use super::thread::CreateThreadRequest;
-use super::{EventBus, SessionService, ThreadService};
+use super::{EventBus, SessionService};
 
-const FAKE_THREAD_ID: &str = "fake-thread-1";
+const FAKE_CHANNEL_ID: &str = "fake-channel-1";
 const FAKE_SESSION_ID: &str = "fake-session-1";
 const FAKE_PROJECT_PATH: &str = "/tmp/pharos-fake-project";
-
-/// In-memory **fake** thread service for S4 HTTP/WS gates.
-#[derive(Debug, Clone)]
-pub struct FakeThreadService {
-    inner: Arc<RwLock<FakeThreadState>>,
-    events: EventBus,
-}
-
-#[derive(Debug, Default)]
-struct FakeThreadState {
-    threads: HashMap<String, ThreadSummary>,
-    messages: HashMap<String, Vec<ThreadMessage>>,
-    next_msg: u64,
-}
-
-impl FakeThreadService {
-    /// Build a fake with one seed thread and one seed message.
-    pub fn new(events: EventBus) -> Self {
-        let mut threads = HashMap::new();
-        threads.insert(
-            FAKE_THREAD_ID.to_string(),
-            ThreadSummary {
-                thread_id: FAKE_THREAD_ID.to_string(),
-                title: "Fake Thread (S4)".to_string(),
-                member_ids: vec!["human".into(), "grokbot".into()],
-                unread_count: 0,
-                last_activity_at: "2026-11-10T00:00:00Z".into(),
-            },
-        );
-        let mut messages = HashMap::new();
-        messages.insert(
-            FAKE_THREAD_ID.to_string(),
-            vec![ThreadMessage {
-                id: "fake-msg-1".into(),
-                thread_id: FAKE_THREAD_ID.to_string(),
-                sender_id: "human".into(),
-                sender_name: "Human".into(),
-                sender_avatar_seed: None,
-                text: "hello from FakeThreadService".into(),
-                timestamp: "2026-11-10T00:00:00Z".into(),
-                receipt: ThreadReceiptState::Pending,
-                target_member_ids: vec![],
-                reply_to: None,
-            }],
-        );
-        Self {
-            inner: Arc::new(RwLock::new(FakeThreadState {
-                threads,
-                messages,
-                next_msg: 2,
-            })),
-            events,
-        }
-    }
-}
-
-#[async_trait]
-impl ThreadService for FakeThreadService {
-    async fn list_threads(&self) -> Result<Vec<ThreadSummary>, PharosApiError> {
-        let guard = self.inner.read().await;
-        Ok(guard
-            .threads
-            .values()
-            .cloned()
-            .map(|mut summary| {
-                summary.member_ids = normalize_thread_member_ids(summary.member_ids);
-                summary
-            })
-            .collect())
-    }
-
-    async fn get_thread(&self, thread_id: &str) -> Result<ThreadSummary, PharosApiError> {
-        let guard = self.inner.read().await;
-        guard
-            .threads
-            .get(thread_id)
-            .cloned()
-            .map(|mut summary| {
-                summary.member_ids = normalize_thread_member_ids(summary.member_ids);
-                summary
-            })
-            .ok_or_else(|| PharosApiError::ThreadNotFound {
-                id: thread_id.to_string(),
-            })
-    }
-
-    async fn list_messages(&self, thread_id: &str) -> Result<Vec<ThreadMessage>, PharosApiError> {
-        let guard = self.inner.read().await;
-        if !guard.threads.contains_key(thread_id) {
-            return Err(PharosApiError::ThreadNotFound {
-                id: thread_id.to_string(),
-            });
-        }
-        Ok(guard.messages.get(thread_id).cloned().unwrap_or_default())
-    }
-
-    async fn send_message(
-        &self,
-        thread_id: &str,
-        request: SendThreadMessageRequest,
-    ) -> Result<ThreadMessage, PharosApiError> {
-        let mut guard = self.inner.write().await;
-        if !guard.threads.contains_key(thread_id) {
-            return Err(PharosApiError::ThreadNotFound {
-                id: thread_id.to_string(),
-            });
-        }
-        let id = format!("fake-msg-{}", guard.next_msg);
-        guard.next_msg += 1;
-        let msg = ThreadMessage {
-            id: id.clone(),
-            thread_id: thread_id.to_string(),
-            sender_id: "human".into(),
-            sender_name: "Human".into(),
-            sender_avatar_seed: None,
-            text: request.text,
-            timestamp: "2026-11-10T00:00:01Z".into(),
-            receipt: ThreadReceiptState::Pending,
-            target_member_ids: request.target_member_ids,
-            reply_to: None,
-        };
-        guard
-            .messages
-            .entry(thread_id.to_string())
-            .or_default()
-            .push(msg.clone());
-        self.events.publish(ClientEvent::ThreadMessageReceived {
-            thread_message: msg.clone(),
-        });
-        Ok(msg)
-    }
-
-    async fn reply(
-        &self,
-        thread_id: &str,
-        request: ReplyThreadMessageRequest,
-    ) -> Result<ReplyThreadMessageResponse, PharosApiError> {
-        let mut guard = self.inner.write().await;
-        if !guard.threads.contains_key(thread_id) {
-            return Err(PharosApiError::ThreadNotFound {
-                id: thread_id.to_string(),
-            });
-        }
-        let reply_id = format!("fake-msg-{}", guard.next_msg);
-        guard.next_msg += 1;
-        let reply_to = request
-            .message_id
-            .clone()
-            .unwrap_or_else(|| "fake-msg-1".into());
-        let msg = ThreadMessage {
-            id: reply_id.clone(),
-            thread_id: thread_id.to_string(),
-            sender_id: request.as_member.clone(),
-            sender_name: request.as_member.clone(),
-            sender_avatar_seed: None,
-            text: request.text,
-            timestamp: "2026-11-10T00:00:02Z".into(),
-            receipt: ThreadReceiptState::Pending,
-            target_member_ids: vec![],
-            reply_to: None,
-        };
-        guard
-            .messages
-            .entry(thread_id.to_string())
-            .or_default()
-            .push(msg.clone());
-        self.events.publish(ClientEvent::ThreadMessageReceived {
-            thread_message: msg,
-        });
-        Ok(ReplyThreadMessageResponse {
-            ok: true,
-            thread: thread_id.to_string(),
-            as_member: request.as_member,
-            reply_id,
-            reply_to,
-        })
-    }
-
-    async fn create_thread(
-        &self,
-        request: CreateThreadRequest,
-    ) -> Result<ThreadSummary, PharosApiError> {
-        let thread_id = request.thread_id.trim();
-        if thread_id.is_empty() {
-            return Err(PharosApiError::InvalidRequest {
-                message: "threadId must not be empty".into(),
-            });
-        }
-        let mut guard = self.inner.write().await;
-        if let Some(existing) = guard.threads.get(thread_id) {
-            return Ok(existing.clone());
-        }
-        let summary = ThreadSummary {
-            thread_id: thread_id.to_string(),
-            title: thread_id.to_string(),
-            member_ids: if request.member_ids.is_empty() {
-                vec!["human".into(), "grokbot".into()]
-            } else {
-                normalize_thread_member_ids(request.member_ids)
-            },
-            unread_count: 0,
-            last_activity_at: "2026-11-10T00:00:00Z".into(),
-        };
-        guard.threads.insert(thread_id.to_string(), summary.clone());
-        guard.messages.entry(thread_id.to_string()).or_default();
-        Ok(summary)
-    }
-}
 
 /// In-memory **fake** session / inventory / projects service for S4 gates.
 #[derive(Debug, Clone)]
@@ -260,7 +48,7 @@ struct FakeSessionState {
     /// In-memory model/mode per session (fake adapter exposes both fields).
     configs: HashMap<String, FakeSessionConfig>,
     queues: HashMap<String, Vec<SessionQueueItemView>>,
-    kanban: HashMap<String, Vec<ThreadKanbanCardView>>,
+    kanban: HashMap<String, Vec<ChannelKanbanCardView>>,
     deleted: HashSet<String>,
     idempotency: HashMap<(String, String), (String, WireSessionLifecycleResponse)>,
     next_turn: u32,
@@ -327,6 +115,8 @@ impl FakeSessionService {
         );
         let projects = vec![ProjectSummary {
             project_id: Some("fake-project-1".into()),
+            locations: vec![],
+            repository_url: None,
             project_path: FAKE_PROJECT_PATH.into(),
             name: "Fake Project (S4)".into(),
             tracked_devices: vec!["fake-host".into()],
@@ -1060,22 +850,22 @@ impl SessionService for FakeSessionService {
         })
     }
 
-    async fn list_thread_kanban_cards(
+    async fn list_channel_kanban_cards(
         &self,
-        thread_id: &str,
-    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        channel_id: &str,
+    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
         let guard = self.inner.read().await;
-        Ok(ThreadKanbanBoardResponse {
-            thread_id: thread_id.to_owned(),
-            cards: guard.kanban.get(thread_id).cloned().unwrap_or_default(),
+        Ok(ChannelKanbanBoardResponse {
+            channel_id: channel_id.to_owned(),
+            cards: guard.kanban.get(channel_id).cloned().unwrap_or_default(),
         })
     }
 
-    async fn create_thread_kanban_card(
+    async fn create_channel_kanban_card(
         &self,
-        thread_id: &str,
-        request: CreateThreadKanbanCardRequest,
-    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        channel_id: &str,
+        request: CreateChannelKanbanCardRequest,
+    ) -> Result<ChannelKanbanCardView, PharosApiError> {
         let title = request.title.trim();
         if title.is_empty() {
             return Err(PharosApiError::InvalidRequest {
@@ -1086,7 +876,7 @@ impl SessionService for FakeSessionService {
         let mut guard = self.inner.write().await;
         let card_num = guard.next_kanban_id;
         guard.next_kanban_id += 1;
-        let cards = guard.kanban.entry(thread_id.to_owned()).or_default();
+        let cards = guard.kanban.entry(channel_id.to_owned()).or_default();
         let next_pos = cards
             .iter()
             .filter(|c| c.status == status)
@@ -1094,9 +884,9 @@ impl SessionService for FakeSessionService {
             .max()
             .unwrap_or(-1)
             + 1;
-        let card = ThreadKanbanCardView {
+        let card = ChannelKanbanCardView {
             card_id: format!("fake-card-{card_num}"),
-            thread_id: thread_id.to_owned(),
+            channel_id: channel_id.to_owned(),
             title: title.to_owned(),
             status,
             assignee_member_id: normalize_fake_kanban_opt(request.assignee_member_id),
@@ -1110,14 +900,14 @@ impl SessionService for FakeSessionService {
         Ok(card)
     }
 
-    async fn update_thread_kanban_card(
+    async fn update_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
-        request: UpdateThreadKanbanCardRequest,
-    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        request: UpdateChannelKanbanCardRequest,
+    ) -> Result<ChannelKanbanCardView, PharosApiError> {
         let mut guard = self.inner.write().await;
-        let cards = guard.kanban.entry(thread_id.to_owned()).or_default();
+        let cards = guard.kanban.entry(channel_id.to_owned()).or_default();
         let Some(card) = cards.iter_mut().find(|c| c.card_id == card_id) else {
             return Err(PharosApiError::SessionNotFound {
                 id: card_id.to_owned(),
@@ -1151,13 +941,13 @@ impl SessionService for FakeSessionService {
         Ok(card.clone())
     }
 
-    async fn delete_thread_kanban_card(
+    async fn delete_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
-    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
         let mut guard = self.inner.write().await;
-        let cards = guard.kanban.entry(thread_id.to_owned()).or_default();
+        let cards = guard.kanban.entry(channel_id.to_owned()).or_default();
         let before = cards.len();
         cards.retain(|c| c.card_id != card_id);
         if cards.len() == before {
@@ -1165,8 +955,8 @@ impl SessionService for FakeSessionService {
                 id: card_id.to_owned(),
             });
         }
-        Ok(ThreadKanbanBoardResponse {
-            thread_id: thread_id.to_owned(),
+        Ok(ChannelKanbanBoardResponse {
+            channel_id: channel_id.to_owned(),
             cards: cards.clone(),
         })
     }
@@ -1295,16 +1085,16 @@ impl FakeEventBus {
         self.bus.publish(ClientEvent::SessionConnectionRestored {
             session_id: FAKE_SESSION_ID.into(),
         });
-        self.bus.publish(ClientEvent::ThreadMessageReceived {
-            thread_message: ThreadMessage {
+        self.bus.publish(ClientEvent::ChatMessageReceived {
+            chat_message: pharos_api::ChatMessage {
                 id: "fake-ws-msg-1".into(),
-                thread_id: FAKE_THREAD_ID.into(),
+                conversation: pharos_api::ConversationRef::channel(FAKE_CHANNEL_ID),
                 sender_id: "fake-pump".into(),
                 sender_name: "FakeEventBus".into(),
                 sender_avatar_seed: None,
                 text: "ws pump demo".into(),
                 timestamp: "2026-11-10T00:00:10Z".into(),
-                receipt: ThreadReceiptState::Pending,
+                receipt: pharos_api::ChatReceiptState::Stored,
                 target_member_ids: vec![],
                 reply_to: None,
             },
@@ -1314,7 +1104,7 @@ impl FakeEventBus {
 
 /// Seed ids exported for tests/evidence (all fake).
 pub mod ids {
-    pub const THREAD: &str = super::FAKE_THREAD_ID;
+    pub const CHANNEL: &str = super::FAKE_CHANNEL_ID;
     pub const SESSION: &str = super::FAKE_SESSION_ID;
 }
 

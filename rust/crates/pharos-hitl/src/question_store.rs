@@ -98,6 +98,8 @@ impl StoredQuestionState {
 pub struct StoredQuestion {
     pub request_id: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<pharos_api::ServerQuestionScope>,
     /// Native correlation persisted so a reply can be retried after a process
     /// restart while the provider request is still live (REPORT §4.10 P1).
     #[serde(default)]
@@ -198,6 +200,7 @@ pub fn validate_question_response(
     outcome: QuestionAnswerDisposition,
     answers: &[QuestionnaireAnswer],
 ) -> Result<(), QuestionStoreError> {
+    let active = question_activity(questions, answers)?;
     let mut seen = std::collections::BTreeSet::new();
     for answer in answers {
         if !seen.insert(answer.question_id.as_str()) {
@@ -215,6 +218,12 @@ pub fn validate_question_response(
                 answer.question_id
             )));
         };
+        if active.get(&question.id) == Some(&false) {
+            return Err(QuestionStoreError::Invalid(format!(
+                "inactive question {:?} must not be answered",
+                question.id
+            )));
+        }
         if question.secret {
             if !answer.selected.is_empty() {
                 return Err(QuestionStoreError::Invalid(format!(
@@ -264,7 +273,10 @@ pub fn validate_question_response(
         }
     }
     if outcome == QuestionAnswerDisposition::Answered {
-        for question in questions.iter().filter(|question| question.required) {
+        for question in questions
+            .iter()
+            .filter(|question| question.required && active.get(&question.id) != Some(&false))
+        {
             let answer = answers
                 .iter()
                 .find(|answer| answer.question_id == question.id);
@@ -275,6 +287,12 @@ pub fn validate_question_response(
                     !answer.selected.is_empty()
                         || answer.text.as_ref().is_some_and(|t| !t.is_empty())
                 }
+            }) || question.value_schema.as_ref().is_some_and(|schema| {
+                schema
+                    .get("x-pharos-hidden")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                    && schema.get("default").is_some()
             });
             if !answered {
                 return Err(QuestionStoreError::Invalid(format!(
@@ -285,6 +303,77 @@ pub fn validate_question_response(
         }
     }
     Ok(())
+}
+
+/// OpenCode conditions refer only to earlier fields; missing values make both
+/// equality and inequality conditions false, matching the provider contract.
+pub fn question_activity(
+    questions: &[Question],
+    answers: &[QuestionnaireAnswer],
+) -> Result<std::collections::HashMap<String, bool>, QuestionStoreError> {
+    if !questions.iter().any(|question| {
+        question
+            .value_schema
+            .as_ref()
+            .and_then(|schema| schema.get("x-pharos-when"))
+            .is_some()
+    }) {
+        return Ok(questions
+            .iter()
+            .map(|question| (question.id.clone(), true))
+            .collect());
+    }
+    let mut activity = std::collections::HashMap::new();
+    let mut values: std::collections::HashMap<String, serde_json::Value> =
+        std::collections::HashMap::new();
+    for question in questions {
+        let schema = question.value_schema.as_ref();
+        let active = schema
+            .and_then(|s| s.get("x-pharos-when"))
+            .and_then(serde_json::Value::as_array)
+            .is_none_or(|conditions| {
+                conditions.iter().all(|condition| {
+                    let Some(key) = condition.get("key").and_then(serde_json::Value::as_str) else {
+                        return false;
+                    };
+                    let Some(actual) = values.get(key) else {
+                        return false;
+                    };
+                    let Some(expected) = condition.get("value") else {
+                        return false;
+                    };
+                    let equal = actual
+                        .as_array()
+                        .map_or(actual == expected, |items| items.contains(expected));
+                    match condition.get("op").and_then(serde_json::Value::as_str) {
+                        Some("eq") => equal,
+                        Some("neq") => !equal,
+                        _ => false,
+                    }
+                })
+            });
+        activity.insert(question.id.clone(), active);
+        if !active {
+            continue;
+        }
+        if let Some(answer) = answers
+            .iter()
+            .find(|answer| answer.question_id == question.id)
+        {
+            if let Some(value) = question_answer_value(question, answer)? {
+                values.insert(question.id.clone(), value);
+            }
+        } else if let Some(schema) = schema
+            && schema
+                .get("x-pharos-hidden")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && let Some(default) = schema.get("default")
+        {
+            values.insert(question.id.clone(), default.clone());
+        }
+    }
+    Ok(activity)
 }
 
 /// Convert the UI's textual choices to the primitive types required by ACP.
@@ -403,6 +492,7 @@ impl<C: WallClock> QuestionRegistry<C> {
                 return Ok(QuestionRecordOutcome::IgnoredResolved);
             }
             existing.session_id = request.session_id.clone();
+            existing.scope = request.scope.clone();
             existing.native = request.native.clone();
             existing.intent = request.intent;
             existing.title = request.title.clone();
@@ -424,6 +514,7 @@ impl<C: WallClock> QuestionRegistry<C> {
         let record = StoredQuestion {
             request_id: request.request_id.clone(),
             session_id: request.session_id.clone(),
+            scope: request.scope.clone(),
             native: request.native.clone(),
             intent: request.intent,
             title: request.title.clone(),
@@ -861,6 +952,7 @@ pub fn question_request_from_legacy(record: &StoredApproval) -> Option<QuestionR
     Some(QuestionRequest {
         request_id: record.approval_id.clone(),
         session_id: record.session_id.clone(),
+        scope: None,
         native: NativeRef::legacy("legacy-v1-structured-questionnaire"),
         intent: QuestionIntent::parse(intent),
         title: None,
@@ -956,6 +1048,7 @@ mod tests {
         QuestionRequest {
             request_id: id.to_string(),
             session_id: "session-1".to_string(),
+            scope: None,
             native: NativeRef::new(
                 Provider::Dsh,
                 Transport::EventWaterfall,

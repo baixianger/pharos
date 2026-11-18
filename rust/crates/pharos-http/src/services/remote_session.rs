@@ -366,41 +366,41 @@ impl SessionService for RemoteSessionMergedService {
         }
     }
 
-    async fn list_thread_kanban_cards(
+    async fn list_channel_kanban_cards(
         &self,
-        thread_id: &str,
-    ) -> Result<super::session::ThreadKanbanBoardResponse, PharosApiError> {
-        self.local.list_thread_kanban_cards(thread_id).await
+        channel_id: &str,
+    ) -> Result<super::session::ChannelKanbanBoardResponse, PharosApiError> {
+        self.local.list_channel_kanban_cards(channel_id).await
     }
 
-    async fn create_thread_kanban_card(
+    async fn create_channel_kanban_card(
         &self,
-        thread_id: &str,
-        request: super::session::CreateThreadKanbanCardRequest,
-    ) -> Result<super::session::ThreadKanbanCardView, PharosApiError> {
+        channel_id: &str,
+        request: super::session::CreateChannelKanbanCardRequest,
+    ) -> Result<super::session::ChannelKanbanCardView, PharosApiError> {
         self.local
-            .create_thread_kanban_card(thread_id, request)
+            .create_channel_kanban_card(channel_id, request)
             .await
     }
 
-    async fn update_thread_kanban_card(
+    async fn update_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
-        request: super::session::UpdateThreadKanbanCardRequest,
-    ) -> Result<super::session::ThreadKanbanCardView, PharosApiError> {
+        request: super::session::UpdateChannelKanbanCardRequest,
+    ) -> Result<super::session::ChannelKanbanCardView, PharosApiError> {
         self.local
-            .update_thread_kanban_card(thread_id, card_id, request)
+            .update_channel_kanban_card(channel_id, card_id, request)
             .await
     }
 
-    async fn delete_thread_kanban_card(
+    async fn delete_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
-    ) -> Result<super::session::ThreadKanbanBoardResponse, PharosApiError> {
+    ) -> Result<super::session::ChannelKanbanBoardResponse, PharosApiError> {
         self.local
-            .delete_thread_kanban_card(thread_id, card_id)
+            .delete_channel_kanban_card(channel_id, card_id)
             .await
     }
 }
@@ -412,9 +412,10 @@ mod tests {
     use pharos_api::{SessionActivityStatus, TurnStatus};
     use pharos_session::remote::RemoteSessionSource;
 
-    use super::super::fake::{FakeSessionService, FakeThreadService};
+    use super::super::fake::FakeSessionService;
     use super::*;
     use crate::services::EventBus;
+    use pharos_chat::SqliteChatStore;
 
     /// In-memory remote host. Sessions are stored under the host's own
     /// (unprefixed) ids; this exercises the merge/prefix contract.
@@ -693,7 +694,7 @@ mod tests {
             local,
             vec![Arc::new(FakeRemote::new("host-b"))],
         ));
-        let threads = Arc::new(FakeThreadService::new(events.clone()));
+        let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let state = crate::AppState::new(threads, merged, events);
         assert_eq!(state.sessions.list_sessions().await.unwrap().len(), 2);
     }

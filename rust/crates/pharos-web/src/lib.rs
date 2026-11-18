@@ -26,12 +26,12 @@ use std::sync::Arc;
 use axum::{Router, response::Redirect, routing::get};
 use pharos_http::services::{
     AttachmentService, FileAttachmentService, FileMemberSettingsService, FileQuestionService,
-    FileThreadBindingService, MemberSettingsService, RealOptions, SessionAdapterChoice,
-    THREAD_BINDINGS_FILE, ThreadBindingService, build_real_app_state,
+    LEGACY_BINDINGS_FILE, MemberSettingsService, RealOptions, SessionAdapterChoice,
+    build_real_app_state, import_legacy_bindings,
 };
 use pharos_http::{
-    AppState, ApprovalService, EventBus, FakeSessionService, FakeThreadService,
-    FileApprovalService, InMemoryApprovalService,
+    AppState, ApprovalService, EventBus, FakeSessionService, FileApprovalService,
+    InMemoryApprovalService, SqliteChatStore,
 };
 use pharos_store_schema::paths::WEBUI_DIR;
 use tower_http::services::{ServeDir, ServeFile};
@@ -228,7 +228,7 @@ fn migrate_v1_questionnaires(data_dir: &Path) -> Result<(), String> {
 /// Construct `AppState` with an explicit approval service + fake S1/S2 services.
 pub fn app_state_with_approvals(approvals: Arc<dyn ApprovalService>) -> AppState {
     let events = EventBus::new(64);
-    let threads = Arc::new(FakeThreadService::new(events.clone()));
+    let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
     let sessions = Arc::new(FakeSessionService::new(events.clone()));
     AppState::with_approvals(threads, sessions, events, approvals)
 }
@@ -246,29 +246,14 @@ pub fn fake_app_state() -> AppState {
 /// A corrupt or unreadable store is surfaced as an error instead of silently
 /// falling back to memory or an empty store: a faked "persisted" success is
 /// worse than a failure. Never rewrites/truncates existing bytes on open.
-type SharedThreadBindingService = Arc<dyn ThreadBindingService>;
 type SharedMemberSettingsService = Arc<dyn MemberSettingsService>;
 type SharedAttachmentService = Arc<dyn AttachmentService>;
 
 fn open_web_stores(
     data_dir: &Path,
-) -> Result<
-    (
-        SharedThreadBindingService,
-        SharedMemberSettingsService,
-        SharedAttachmentService,
-    ),
-    String,
-> {
+) -> Result<(SharedMemberSettingsService, SharedAttachmentService), String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|err| format!("create data dir {}: {err}", data_dir.display()))?;
-    let bindings =
-        FileThreadBindingService::open(data_dir.join(THREAD_BINDINGS_FILE)).map_err(|err| {
-            format!(
-                "open thread bindings store under {}: {err}",
-                data_dir.display()
-            )
-        })?;
     let members = FileMemberSettingsService::open_in(data_dir).map_err(|err| {
         format!(
             "open member settings store under {}: {err}",
@@ -277,33 +262,38 @@ fn open_web_stores(
     })?;
     let attachments = FileAttachmentService::open_in(data_dir)
         .map_err(|err| format!("open attachments store under {}: {err}", data_dir.display()))?;
-    Ok((Arc::new(bindings), Arc::new(members), Arc::new(attachments)))
+    Ok((Arc::new(members), Arc::new(attachments)))
 }
 
 /// Construct AppState wired to **fake** S1/S2 services whose pending approvals
 /// AND web-endpoint stores (bindings / member settings / avatars / attachments)
 /// are persisted in `data_dir` (used by the explicit `--fake` binary mode).
 ///
-/// The fake Thread/Session state remains in memory; everything the web-endpoint
+/// Sessions are simulated; canonical collaboration uses the real SQLite store. All web-endpoint
 /// routes persist is durable across restarts, exactly like the real mode.
 pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
     migrate_v1_questionnaires(data_dir)?;
     let approvals = open_approval_store(data_dir)?;
     let questions = open_question_store(data_dir)?;
-    let (bindings, members, attachments) = open_web_stores(data_dir)?;
+    let (members, attachments) = open_web_stores(data_dir)?;
     let events = EventBus::new(64);
-    let threads = Arc::new(FakeThreadService::new(events.clone()));
     let sessions = Arc::new(FakeSessionService::new(events.clone()));
+    let chat = Arc::new(
+        pharos_chat::SqliteChatStore::open(&pharos_chat::resolve_db_path(data_dir))
+            .map_err(|e| e.to_string())?,
+    );
+    import_legacy_bindings(&chat, &data_dir.join(LEGACY_BINDINGS_FILE))
+        .map_err(|e| e.to_string())?;
     Ok(AppState::with_extras(
-        threads,
+        chat,
         sessions,
         events,
         Arc::new(approvals),
         Arc::new(questions),
-        bindings,
         members,
         attachments,
-    ))
+    )
+    .with_data_dir(data_dir))
 }
 
 /// Construct AppState wired to the **real** durable S1/S2 backends plus the
@@ -326,12 +316,11 @@ pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<
     // S1/S2 services, the file-backed web-endpoint stores, hosts, thread store,
     // and the shared event bus.
     let mut rebuilt = AppState::with_surfaces(
-        state.threads,
+        state.chat_store.clone().expect("chat store"),
         state.sessions,
         state.events,
         Arc::new(approvals),
         Arc::new(questions),
-        state.bindings,
         state.members,
         state.attachments,
         // Preserve the surface hub opened by `build_real_app_state` (durable
@@ -340,8 +329,8 @@ pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<
         state.surfaces,
     )
     .with_hosts(state.hosts);
-    if let Some(store) = state.thread_store {
-        rebuilt = rebuilt.with_thread_store(store);
+    if let Some(store) = state.chat_store {
+        rebuilt = rebuilt.with_chat_store(store);
     }
     if let Some(dir) = state.data_dir {
         rebuilt = rebuilt.with_data_dir(dir);
@@ -376,7 +365,7 @@ pub fn app_router_with_token(
 
     let api = pharos_http::api_router_without_webhook(state.clone());
     let api = match token {
-        Some(token) => auth::with_bearer_auth_and_store(api, token, state.thread_store.clone()),
+        Some(token) => auth::with_bearer_auth_and_store(api, token, state.chat_store.clone()),
         None => api,
     }
     .merge(pharos_http::github_webhook_router(state));
@@ -440,7 +429,28 @@ pub async fn serve_with_token(
     let app = app_router_with_token(state, &webui_dir, token);
     info!(%addr, webui = %webui_dir.display(), "pharos-web listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            #[cfg(unix)]
+            {
+                if let Ok(mut term) =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                {
+                    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+                } else {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+            let _ = tokio::task::spawn_blocking(
+                pharos_agent_session::http_worker::shutdown_owned_servers,
+            )
+            .await;
+        })
+        .await?;
     Ok(())
 }
 
@@ -476,7 +486,7 @@ pub async fn serve_ephemeral_with_token(
 /// Session data is in-memory.
 pub fn warn_fake_services() {
     warn!(
-        "pharos-web using FakeThreadService + FakeSessionService (S1/S2 fake mode); \
+        "pharos-web using SqliteChatStore + FakeSessionService (S1/S2 fake mode); \
          pending approvals are still persisted to disk"
     );
 }
@@ -688,21 +698,27 @@ mod tests {
 
     #[tokio::test]
     async fn fake_mode_persists_web_stores_across_restart() {
-        use pharos_http::services::{MemberSettingsPatch, ThreadBinding, UploadedAttachment};
+        use pharos_chat::ChatService;
+        use pharos_http::services::{MemberSettingsPatch, UploadedAttachment};
 
         let dir = tempfile::tempdir().expect("tempdir");
         {
             let state = persistent_app_state(dir.path()).expect("fake+durable state");
-            state
-                .bindings
-                .upsert(ThreadBinding::new(
-                    "thread-1",
-                    "human",
-                    "fake-session-1",
-                    None,
-                ))
-                .await
-                .expect("bind");
+            let store = state.chat_store.as_ref().unwrap();
+            let channel = store
+                .create_channel("fixture Channel", &[], &["agent".into()], "fixture-channel")
+                .unwrap();
+            store
+                .bind_chat_member(
+                    &pharos_api::ConversationRef::channel(channel.channel_id),
+                    "agent",
+                    &pharos_chat::MemberSessionTarget {
+                        host_id: "local".into(),
+                        provider: "fake".into(),
+                        session_id: "fake-session-1".into(),
+                    },
+                )
+                .unwrap();
             state
                 .members
                 .patch(
@@ -728,17 +744,25 @@ mod tests {
                 .await
                 .expect("attachment");
         }
-        assert!(dir.path().join("thread-bindings.json").is_file());
+        assert!(pharos_chat::resolve_db_path(dir.path()).is_file());
         assert!(dir.path().join("member-settings.json").is_file());
         assert!(dir.path().join("attachments").join("index.json").is_file());
 
         let reopened = persistent_app_state(dir.path()).expect("reopened fake state");
+        let channels = reopened
+            .chat_store
+            .as_ref()
+            .unwrap()
+            .list_channels()
+            .unwrap();
+        let channel = &channels[0].channel_id;
         assert!(
             reopened
-                .bindings
-                .get("thread-1", "human")
-                .await
-                .expect("get binding")
+                .chat_store
+                .as_ref()
+                .unwrap()
+                .chat_binding(&pharos_api::ConversationRef::channel(channel), "agent")
+                .unwrap()
                 .is_some()
         );
         assert_eq!(
@@ -767,15 +791,34 @@ mod tests {
 
     #[tokio::test]
     async fn real_mode_persists_web_stores_across_restart() {
-        use pharos_http::services::{MemberSettingsPatch, ThreadBinding, UploadedAttachment};
+        use pharos_http::services::{MemberSettingsPatch, UploadedAttachment};
 
         let dir = tempfile::tempdir().expect("tempdir");
+        let channel_id;
         {
             let state = real_app_state(dir.path(), SessionAdapterChoice::None).expect("real state");
+            let channel = pharos_chat::ChatService::create_channel(
+                state.chat_store.as_ref().expect("chat store").as_ref(),
+                "thread-1",
+                &[],
+                &["grokbot".into()],
+                "fixture-channel",
+            )
+            .expect("Channel");
+            channel_id = channel.channel_id;
             state
-                .bindings
-                .upsert(ThreadBinding::new("thread-1", "grokbot", "session-1", None))
-                .await
+                .chat_store
+                .as_ref()
+                .unwrap()
+                .bind_chat_member(
+                    &pharos_chat::ConversationRef::channel(&channel_id),
+                    "grokbot",
+                    &pharos_chat::MemberSessionTarget {
+                        host_id: "local".into(),
+                        provider: "simulated".into(),
+                        session_id: "session-1".into(),
+                    },
+                )
                 .expect("bind");
             state
                 .members
@@ -805,9 +848,13 @@ mod tests {
             real_app_state(dir.path(), SessionAdapterChoice::None).expect("reopened real state");
         assert!(
             reopened
-                .bindings
-                .get("thread-1", "grokbot")
-                .await
+                .chat_store
+                .as_ref()
+                .unwrap()
+                .chat_binding(
+                    &pharos_chat::ConversationRef::channel(&channel_id),
+                    "grokbot"
+                )
                 .expect("get binding")
                 .is_some()
         );
@@ -884,14 +931,14 @@ mod tests {
         let token = AuthToken::new("router-token").expect("token");
         let app = app_router_with_token(fake_app_state(), webui_dir, Some(token));
 
-        let (status, body) = call(app.clone(), request("/api/v1/threads", None)).await;
+        let (status, body) = call(app.clone(), request("/api/v1/channels", None)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body.contains("unauthorized"));
 
         let (status, _) = call(app.clone(), request("/health", None)).await;
         assert_eq!(status, StatusCode::OK);
 
-        let (status, _) = call(app, request("/api/v1/threads", Some("router-token"))).await;
+        let (status, _) = call(app, request("/api/v1/channels", Some("router-token"))).await;
         assert_eq!(status, StatusCode::OK);
     }
 
@@ -920,7 +967,7 @@ mod tests {
     async fn no_token_router_is_unchanged() {
         let webui_dir = Path::new("/nonexistent-webui-for-router-test");
         let app = app_router_with_token(fake_app_state(), webui_dir, None);
-        let (status, _) = call(app, request("/api/v1/threads", None)).await;
+        let (status, _) = call(app, request("/api/v1/channels", None)).await;
         assert_eq!(status, StatusCode::OK);
     }
 }

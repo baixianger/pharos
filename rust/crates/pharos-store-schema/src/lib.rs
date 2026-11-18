@@ -6,11 +6,17 @@
 
 use serde::{Deserialize, Serialize};
 
+mod chat_migration;
+pub use chat_migration::{
+    CHAT_CONTRACTS_VERSION, CHAT_SCHEMA_VERSION, CHAT_V3_DDL, LEGACY_CAPABILITY_REVOCATION,
+    migrate_chat_v3,
+};
+
 /// Same freeze as `pharos-protocol::CONTRACTS_VERSION`.
-pub const CONTRACTS_VERSION: &str = "0.1.0";
+pub const CONTRACTS_VERSION: &str = "0.2.0";
 
 /// Monotonic on-disk schema integer. Bump with every incompatible DDL change.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Filename of the schema migrations bookkeeping table.
 pub const MIGRATIONS_TABLE: &str = "schema_migrations";
@@ -119,6 +125,7 @@ pub mod tables {
     pub const SESSION_METADATA: &str = "session_metadata";
     pub const SESSION_QUEUE: &str = "session_queue";
     pub const THREAD_KANBAN_CARDS: &str = "thread_kanban_cards";
+    pub const CHANNEL_KANBAN_CARDS: &str = "channel_kanban_cards";
     // Projects (daemon-owned per RFC-007 Q8 default)
     pub const PROJECTS: &str = "projects";
     pub const PROJECT_CHECKOUTS: &str = "project_checkouts";
@@ -140,7 +147,8 @@ impl SchemaMeta {
     }
 }
 
-/// Ordered migrations up to SCHEMA_VERSION = 2.
+/// Historical SQL migrations through v2. Schema v3 is procedural; shared
+/// chat/replica consumers must call `migrate_chat_v3`, never replay this list.
 pub struct Migration {
     pub version: u32,
     pub name: &'static str,
@@ -387,7 +395,7 @@ mod tests {
     #[test]
     fn phase0_meta() {
         let meta = SchemaMeta::phase0();
-        assert_eq!(meta.contracts_version, "0.1.0");
+        assert_eq!(meta.contracts_version, "0.2.0");
         assert_eq!(meta.schema_version, SCHEMA_VERSION);
     }
 
@@ -412,10 +420,11 @@ mod tests {
 
     #[test]
     fn migrations_cover_schema_version() {
-        assert_eq!(SCHEMA_VERSION, 2);
+        assert_eq!(SCHEMA_VERSION, 3);
         assert_eq!(MIGRATIONS.len(), 2);
         assert_eq!(MIGRATIONS[0].version, 1);
-        assert_eq!(MIGRATIONS[1].version, SCHEMA_VERSION);
+        assert_eq!(MIGRATIONS[1].version, 2);
+        assert_eq!(CHAT_SCHEMA_VERSION, SCHEMA_VERSION);
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS messages"));
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS deliveries"));
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS session_goals"));

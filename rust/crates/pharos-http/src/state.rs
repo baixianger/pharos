@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
+use pharos_chat::SqliteChatStore;
 use pharos_session::SurfaceHub;
 
 use crate::hosts::HostRegistry;
 use crate::services::{
     ApprovalService, AttachmentService, EventBus, InMemoryApprovalService,
     InMemoryAttachmentService, InMemoryMemberSettingsService, InMemoryQuestionService,
-    InMemoryThreadBindingService, MemberSettingsService, QuestionService, SessionService,
-    ThreadBindingService, ThreadService,
+    MemberSettingsService, QuestionService, SessionService,
 };
 
 /// Per-`session_id` async mutex registry serializing Thread wake deliveries,
@@ -33,7 +33,6 @@ impl SessionDispatchLocks {
 /// Application state mounted on every API route.
 #[derive(Clone)]
 pub struct AppState {
-    pub threads: Arc<dyn ThreadService>,
     pub sessions: Arc<dyn SessionService>,
     pub events: EventBus,
     /// Durable pending approvals snapshot (in-memory unless wired to a file).
@@ -41,8 +40,6 @@ pub struct AppState {
     /// Durable pending questions snapshot (separate store namespace from
     /// approvals so both families can be pending at once).
     pub questions: Arc<dyn QuestionService>,
-    /// Durable Thread ↔ session bindings (in-memory unless wired to a file).
-    pub bindings: Arc<dyn ThreadBindingService>,
     /// Durable per-member settings / avatars (in-memory unless file-backed).
     pub members: Arc<dyn MemberSettingsService>,
     /// Durable session attachments (in-memory unless file-backed).
@@ -55,25 +52,31 @@ pub struct AppState {
     pub surfaces: Arc<SurfaceHub>,
     /// Local + mesh host descriptors and 60s cached agent presence probes (P8).
     pub hosts: Arc<HostRegistry>,
-    /// Durable SQLite Thread store for transactional wake deliveries, bindings,
+    /// Durable SQLite chat store for transactional wake deliveries, bindings,
     /// programmatic anti-loop chains, SuperAgent config, and GitHub repos.
-    pub thread_store: Option<Arc<pharos_thread::SqliteThreadStore>>,
+    pub chat_store: Option<Arc<pharos_chat::SqliteChatStore>>,
     /// Host data directory for out-of-band member capability token files (`0600`)
     /// and local reachable `public-base-url` discovery.
     pub data_dir: Option<std::path::PathBuf>,
     /// Per-session async dispatch lock shared across Thread wakes and session queue drain.
     pub session_dispatch_locks: SessionDispatchLocks,
+    /// Hook callbacks must remain independent of a running turn's dispatch
+    /// lock; an agent can synchronously report its state during that turn.
+    pub session_hook_locks: SessionDispatchLocks,
+    /// Canonical (conversation, member) identity guards. Hook callbacks acquire these
+    /// without waiting for dispatch; binding mutations acquire dispatch first.
+    pub chat_member_locks: SessionDispatchLocks,
 }
 
 impl AppState {
     /// Build state with the in-memory approval/store services (tests / fake server).
     pub fn new(
-        threads: Arc<dyn ThreadService>,
+        chat_store: Arc<SqliteChatStore>,
         sessions: Arc<dyn SessionService>,
         events: EventBus,
     ) -> Self {
         Self::with_approvals(
-            threads,
+            chat_store,
             sessions,
             events,
             Arc::new(InMemoryApprovalService::new()),
@@ -81,20 +84,19 @@ impl AppState {
     }
 
     /// Build state with an explicit approval service (e.g. `FileApprovalService`)
-    /// and in-memory web-endpoint stores (bindings / members / attachments).
+    /// and in-memory web-endpoint stores (members / attachments).
     pub fn with_approvals(
-        threads: Arc<dyn ThreadService>,
+        chat_store: Arc<SqliteChatStore>,
         sessions: Arc<dyn SessionService>,
         events: EventBus,
         approvals: Arc<dyn ApprovalService>,
     ) -> Self {
         Self::with_extras(
-            threads,
+            chat_store,
             sessions,
             events,
             approvals,
             Arc::new(InMemoryQuestionService::new()),
-            Arc::new(InMemoryThreadBindingService::new()),
             Arc::new(InMemoryMemberSettingsService::new()),
             Arc::new(InMemoryAttachmentService::new()),
         )
@@ -104,22 +106,20 @@ impl AppState {
     /// uses this to wire the file-backed stores under the Host data dir.
     #[allow(clippy::too_many_arguments)]
     pub fn with_extras(
-        threads: Arc<dyn ThreadService>,
+        chat_store: Arc<SqliteChatStore>,
         sessions: Arc<dyn SessionService>,
         events: EventBus,
         approvals: Arc<dyn ApprovalService>,
         questions: Arc<dyn QuestionService>,
-        bindings: Arc<dyn ThreadBindingService>,
         members: Arc<dyn MemberSettingsService>,
         attachments: Arc<dyn AttachmentService>,
     ) -> Self {
         Self::with_surfaces(
-            threads,
+            chat_store,
             sessions,
             events,
             approvals,
             questions,
-            bindings,
             members,
             attachments,
             Arc::new(SurfaceHub::new()),
@@ -130,36 +130,93 @@ impl AppState {
     /// right-panel [`SurfaceHub`] (durable store + WS broadcasts).
     #[allow(clippy::too_many_arguments)]
     pub fn with_surfaces(
-        threads: Arc<dyn ThreadService>,
+        chat_store: Arc<SqliteChatStore>,
         sessions: Arc<dyn SessionService>,
         events: EventBus,
         approvals: Arc<dyn ApprovalService>,
         questions: Arc<dyn QuestionService>,
-        bindings: Arc<dyn ThreadBindingService>,
         members: Arc<dyn MemberSettingsService>,
         attachments: Arc<dyn AttachmentService>,
         surfaces: Arc<SurfaceHub>,
     ) -> Self {
         Self {
-            threads,
             sessions,
             events,
             approvals,
             questions,
-            bindings,
             members,
             attachments,
             surfaces,
             hosts: Arc::new(HostRegistry::with_local_host()),
-            thread_store: None,
+            chat_store: Some(chat_store),
             data_dir: None,
             session_dispatch_locks: SessionDispatchLocks::default(),
+            session_hook_locks: SessionDispatchLocks::default(),
+            chat_member_locks: SessionDispatchLocks::default(),
         }
     }
 
     /// Acquire the per-`session_id` async dispatch lock.
     pub fn session_dispatch_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.session_dispatch_locks.lock_for(session_id)
+    }
+
+    pub fn chat_member_lock(
+        &self,
+        scope: &pharos_api::ConversationRef,
+        member: &str,
+    ) -> Arc<tokio::sync::Mutex<()>> {
+        let key = serde_json::to_string(&(scope.channel_id(), member)).expect("serialize identity");
+        self.chat_member_locks.lock_for(&key)
+    }
+    pub async fn lock_chat_binding_mutation(
+        &self,
+        scope: &pharos_api::ConversationRef,
+        member: &str,
+        target: Option<&str>,
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, crate::error::ApiError> {
+        use pharos_chat::ChatService;
+        let store = crate::services::chat::store(self)?;
+        let snapshots =
+            || -> Result<Vec<pharos_chat::ChatMemberBindingRecord>, crate::error::ApiError> {
+                let mut refs = vec![scope.clone()];
+                if scope.thread_id().is_none() {
+                    refs.extend(
+                        store
+                            .list_threads(scope.channel_id())
+                            .map_err(crate::services::chat::map_chat_error)?
+                            .into_iter()
+                            .map(|t| {
+                                pharos_api::ConversationRef::thread(t.channel_id, t.thread_id)
+                            }),
+                    );
+                }
+                refs.iter()
+                    .map(|r| {
+                        store
+                            .chat_binding(r, member)
+                            .map_err(crate::services::chat::map_chat_error)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|rows| rows.into_iter().flatten().collect())
+            };
+        loop {
+            let before = snapshots()?;
+            let mut sessions: Vec<_> = before.iter().map(|b| b.session_id.clone()).collect();
+            if let Some(target) = target {
+                sessions.push(target.into());
+            }
+            sessions.sort();
+            sessions.dedup();
+            let mut guards = Vec::new();
+            for session in sessions {
+                guards.push(self.session_dispatch_lock(&session).lock_owned().await);
+            }
+            guards.push(self.chat_member_lock(scope, member).lock_owned().await);
+            if snapshots()? == before {
+                return Ok(guards);
+            }
+        }
     }
 
     /// Replace the host registry (tests / mesh peer wiring).
@@ -177,8 +234,8 @@ impl AppState {
 
     /// Attach the durable SQLite Thread store (used for transactional wake
     /// deliveries, anti-loop chains, SuperAgent config, and GitHub bindings).
-    pub fn with_thread_store(mut self, store: Arc<pharos_thread::SqliteThreadStore>) -> Self {
-        self.thread_store = Some(store);
+    pub fn with_chat_store(mut self, store: Arc<pharos_chat::SqliteChatStore>) -> Self {
+        self.chat_store = Some(store);
         self
     }
 

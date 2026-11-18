@@ -367,8 +367,7 @@ async fn resolve_machine_descriptor(
     let all_sessions = state
         .sessions
         .list_sessions_filtered(ArchivedFilter::HideArchived)
-        .await
-        .unwrap_or_default();
+        .await?;
 
     let descriptor = match state.hosts.get_host(host_id) {
         Ok(host) => host,
@@ -381,7 +380,7 @@ async fn resolve_machine_descriptor(
                     platform: None,
                     arch: None,
                     roles: vec!["session-host".to_string()],
-                    reachable: true,
+                    reachable: false,
                     last_seen_at: None,
                     is_this_host: false,
                     agents: Vec::new(),
@@ -421,7 +420,10 @@ async fn build_machine_sessions_internal(
                 ApiError::backend_error(format!("session discovery worker panicked: {error}"))
             })?
     } else {
-        DiscoveryScanResult::default()
+        DiscoveryScanResult {
+            records: state.hosts.list_cached_discovered(host_id),
+            ..Default::default()
+        }
     };
 
     let mut tokens_by_agent: HashMap<String, u64> = HashMap::new();
@@ -434,7 +436,26 @@ async fn build_machine_sessions_internal(
         *tokens_by_agent.entry(key).or_insert(0) += rec.tokens_used;
     }
 
-    let response = merge_machine_sessions(host_id, live_sessions, discovery);
+    let mut response = merge_machine_sessions(host_id, live_sessions, discovery);
+    if !descriptor.is_this_host || !descriptor.reachable {
+        response.inventory_stale = true;
+        for session in &mut response.sessions {
+            session.inventory_stale = Some(true);
+        }
+        response.observation = Some(pharos_api::MachineObservation {
+            status: "unavailable".into(),
+            source: "owning_host_transport_unavailable".into(),
+            sampled_at: None,
+            reason: Some(
+                if descriptor.reachable {
+                    "remote_owner_not_connected"
+                } else {
+                    "host_unreachable"
+                }
+                .into(),
+            ),
+        });
+    }
     Ok((response, tokens_by_agent))
 }
 
@@ -488,24 +509,28 @@ pub async fn get_machine_usage(
         .read()
         .ok()
         .and_then(|guard| guard.get(&host_id).cloned());
-    let custom_root = state.hosts.discovery_root_path();
+    let custom_root = state
+        .hosts
+        .discovery_root_path()
+        .filter(|_| descriptor.is_this_host && descriptor.reachable);
     let has_usage_file = custom_root
         .as_ref()
         .is_some_and(|root| root.join(".pharos/usage.json").exists());
-    let cached_metrics = if !refresh && !has_usage_file {
-        state
-            .hosts
-            .system_metrics_cache
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(&host_id).cloned())
-    } else {
-        None
-    };
+    let cached_metrics =
+        if descriptor.is_this_host && descriptor.reachable && !refresh && !has_usage_file {
+            state
+                .hosts
+                .system_metrics_cache
+                .read()
+                .ok()
+                .and_then(|guard| guard.get(&host_id).cloned())
+        } else {
+            None
+        };
 
     let system_metrics = if let Some(cached) = cached_metrics {
         Some(cached)
-    } else if (descriptor.is_this_host && descriptor.reachable) || has_usage_file {
+    } else if descriptor.is_this_host && descriptor.reachable {
         let root_clone = custom_root.clone();
         let sampled =
             tokio::task::spawn_blocking(move || sample_local_system_metrics(root_clone.as_deref()))
@@ -811,7 +836,13 @@ fn probe_local_agents() -> Vec<AgentPresence> {
     let home = home_dir();
     probe_local_agents_with(
         &home,
-        |bin| find_in_path(bin).is_some(),
+        |bin| {
+            if bin == "claude" {
+                crate::services::resolve_claude_executable().is_ok()
+            } else {
+                find_in_path(bin).is_some()
+            }
+        },
         |key| std::env::var_os(key).is_some_and(|v| !v.is_empty()),
     )
 }
@@ -1063,8 +1094,8 @@ branch refs/heads/feat/p9
     async fn machine_usage_passive_cache_vs_explicit_refresh() {
         let dir = TempDir::new().unwrap();
         let events = crate::EventBus::new(16);
-        let threads: Arc<dyn crate::services::ThreadService> =
-            Arc::new(crate::services::FakeThreadService::new(events.clone()));
+        let threads: Arc<pharos_chat::SqliteChatStore> =
+            Arc::new(crate::services::SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions: Arc<dyn crate::services::SessionService> =
             Arc::new(crate::services::FakeSessionService::new(events.clone()));
         let hosts = Arc::new(HostRegistry::with_local_host());
@@ -1075,6 +1106,7 @@ branch refs/heads/feat/p9
             guard.insert(
                 LOCAL_HOST_ID.to_string(),
                 MachineSystemMetrics {
+                    observation: None,
                     cpu_percent: Some(12.5),
                     gpu_percent: None,
                     memory_used_bytes: Some(4 * 1024 * 1024 * 1024),

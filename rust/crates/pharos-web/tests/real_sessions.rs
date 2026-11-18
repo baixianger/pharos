@@ -7,6 +7,8 @@
 //! session seeds leak into the real backend, and that bearer-token auth works
 //! end to end.
 
+#[path = "../../../test-support/chat_fixture.rs"]
+mod chat_fixture;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -99,18 +101,18 @@ async fn real_services_expose_no_fake_data() {
 
     // Threads: a fresh real data dir has no threads at all — in particular no
     // `fake-thread-1` seed from the fake service.
-    let (status, threads) = get_json(&client, format!("{base}/api/v1/threads")).await;
+    let (status, threads) = get_json(&client, format!("{base}/api/v1/channels")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        threads,
+        threads["channels"],
         json!([]),
         "real backend must not seed fake threads, got {threads}"
     );
 
     let (status, missing_thread) =
-        get_json(&client, format!("{base}/api/v1/threads/fake-thread-1")).await;
+        get_json(&client, format!("{base}/api/v1/channels/fake-thread-1")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(missing_thread["error"]["code"], "threadNotFound");
+    assert_eq!(missing_thread["error"]["code"], "conversationNotFound");
 
     // Sessions: no fake session list, and unknown ids are honest 404s.
     let (status, sessions) = get_json(&client, format!("{base}/api/v1/sessions")).await;
@@ -179,6 +181,7 @@ async fn real_thread_roundtrip_persists_across_restart() {
     let client = client();
 
     let message_id: String;
+    let channel_id: String;
     {
         let (addr, handle) = serve_ephemeral(webui_dir.clone(), real_state(data_dir.path()))
             .await
@@ -188,12 +191,12 @@ async fn real_thread_roundtrip_persists_across_restart() {
         // Create the thread explicitly: no pre-seeded rooms exist.
         let (status, thread) = post_json(
             &client,
-            format!("{base}/api/v1/threads"),
-            json!({ "threadId": "http-thread-1", "memberIds": ["human", "grokbot"] }),
+            format!("{base}/api/v1/channels"),
+            json!({"title":"http-thread-1","idempotencyKey":"create-http","memberIds":["grokbot"]}),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "create thread: {thread}");
-        assert_eq!(thread["threadId"], "http-thread-1");
+        assert_eq!(status, StatusCode::CREATED, "create Channel: {thread}");
+        channel_id = thread["channelId"].as_str().unwrap().to_owned();
         let members = thread["memberIds"].as_array().expect("memberIds");
         assert!(members.iter().any(|member| member == "human"));
         assert!(members.iter().any(|member| member == "grokbot"));
@@ -201,8 +204,8 @@ async fn real_thread_roundtrip_persists_across_restart() {
         // Send a human message targeted at grokbot.
         let (status, sent) = post_json(
             &client,
-            format!("{base}/api/v1/threads/http-thread-1/messages"),
-            json!({ "text": "hello", "targetMemberIds": ["grokbot"] }),
+            format!("{base}/api/v1/channels/{channel_id}/messages"),
+            json!({ "text": "hello", "targetMemberIds": [] }),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "send message: {sent}");
@@ -220,18 +223,18 @@ async fn real_thread_roundtrip_persists_across_restart() {
 
         let (status, messages) = get_json(
             &client,
-            format!("{base}/api/v1/threads/http-thread-1/messages"),
+            format!("{base}/api/v1/channels/{channel_id}/messages"),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let messages = messages.as_array().expect("messages array");
+        let messages = messages["messages"].as_array().expect("messages array");
         assert_eq!(messages.len(), 1, "one message after send: {messages:?}");
         assert_eq!(messages[0]["text"], "hello");
 
         // Reply as grokbot, correlated to the human message using a capability token.
         let (tok_st, tok_body) = post_json(
             &client,
-            format!("{base}/api/v1/threads/http-thread-1/members/grokbot/token"),
+            format!("{base}/api/v1/channels/{channel_id}/members/grokbot/token"),
             json!({}),
         )
         .await;
@@ -242,7 +245,7 @@ async fn real_thread_roundtrip_persists_across_restart() {
             .to_string();
 
         let reply_res = client
-            .post(format!("{base}/api/v1/threads/http-thread-1/reply"))
+            .post(format!("{base}/api/v1/channels/{channel_id}/reply"))
             .header("x-pharos-member-token", &member_token)
             .json(&json!({ "asMember": "grokbot", "text": "ack", "messageId": message_id }))
             .send()
@@ -251,20 +254,19 @@ async fn real_thread_roundtrip_persists_across_restart() {
         let status = reply_res.status();
         let reply: Value = reply_res.json().await.expect("reply json");
         assert_eq!(status, StatusCode::OK, "reply: {reply}");
-        assert_eq!(reply["ok"], true);
-        assert_eq!(reply["replyTo"], message_id);
+        assert_eq!(reply["replyTo"]["messageId"], message_id);
         assert!(
-            !reply["replyId"].as_str().unwrap_or_default().is_empty(),
+            !reply["id"].as_str().unwrap_or_default().is_empty(),
             "replyId must be present: {reply}"
         );
 
         let (status, messages) = get_json(
             &client,
-            format!("{base}/api/v1/threads/http-thread-1/messages"),
+            format!("{base}/api/v1/channels/{channel_id}/messages"),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let messages = messages.as_array().expect("messages array");
+        let messages = messages["messages"].as_array().expect("messages array");
         assert_eq!(messages.len(), 2, "ack must be stored: {messages:?}");
         let reply_message = messages
             .iter()
@@ -285,23 +287,23 @@ async fn real_thread_roundtrip_persists_across_restart() {
         .expect("serve after restart");
     let base = format!("http://{addr}");
 
-    let (status, threads) = get_json(&client, format!("{base}/api/v1/threads")).await;
+    let (status, threads) = get_json(&client, format!("{base}/api/v1/channels")).await;
     assert_eq!(status, StatusCode::OK);
-    let threads = threads.as_array().expect("threads array");
+    let threads = threads["channels"].as_array().expect("threads array");
     assert!(
         threads
             .iter()
-            .any(|thread| thread["threadId"] == "http-thread-1"),
+            .any(|thread| thread["channelId"] == channel_id),
         "restarted server must still list http-thread-1, got {threads:?}"
     );
 
     let (status, messages) = get_json(
         &client,
-        format!("{base}/api/v1/threads/http-thread-1/messages"),
+        format!("{base}/api/v1/channels/{channel_id}/messages"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let messages = messages.as_array().expect("messages array");
+    let messages = messages["messages"].as_array().expect("messages array");
     assert_eq!(
         messages.len(),
         2,
@@ -333,7 +335,7 @@ async fn bearer_token_auth_over_real_http() {
 
     // API without a token -> 401 with the contract error body.
     let response = client
-        .get(format!("{base}/api/v1/threads"))
+        .get(format!("{base}/api/v1/channels"))
         .send()
         .await
         .expect("request");
@@ -344,7 +346,7 @@ async fn bearer_token_auth_over_real_http() {
 
     // Wrong token -> 401.
     let response = client
-        .get(format!("{base}/api/v1/threads"))
+        .get(format!("{base}/api/v1/channels"))
         .bearer_auth("wrong-token")
         .send()
         .await
@@ -353,18 +355,20 @@ async fn bearer_token_auth_over_real_http() {
 
     // Correct bearer header -> 200.
     let response = client
-        .get(format!("{base}/api/v1/threads"))
+        .get(format!("{base}/api/v1/channels"))
         .bearer_auth("integration-token-123")
         .send()
         .await
         .expect("request");
     assert_eq!(response.status(), StatusCode::OK);
     let threads: Value = response.json().await.expect("threads json");
-    assert_eq!(threads, json!([]));
+    assert_eq!(threads["channels"], json!([]));
 
     // Query token (browser WebSocket / simple clients) -> 200.
     let response = client
-        .get(format!("{base}/api/v1/threads?token=integration-token-123"))
+        .get(format!(
+            "{base}/api/v1/channels?token=integration-token-123"
+        ))
         .send()
         .await
         .expect("request");
@@ -372,7 +376,7 @@ async fn bearer_token_auth_over_real_http() {
 
     // Mutating API routes are protected too.
     let response = client
-        .post(format!("{base}/api/v1/threads"))
+        .post(format!("{base}/api/v1/channels"))
         .json(&json!({ "threadId": "unauthorized-thread" }))
         .send()
         .await
@@ -414,7 +418,7 @@ async fn github_webhook_bypasses_bearer_auth_but_requires_hmac() {
 
     // Normal API routes still require Bearer auth.
     let res = client
-        .get(format!("{base}/api/v1/threads"))
+        .get(format!("{base}/api/v1/channels"))
         .send()
         .await
         .expect("threads");
@@ -445,47 +449,44 @@ async fn github_webhook_bypasses_bearer_auth_but_requires_hmac() {
 async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     let dir = tempfile::tempdir().expect("tempdir");
     let state = real_state(dir.path());
-    let store = state.thread_store.as_ref().expect("thread_store").clone();
-    store
-        .join("t-gate-e", "human", "Human", Some("human"))
-        .unwrap();
-    store
-        .join("t-gate-e", "agent-a", "AgentA", Some("dsh"))
-        .unwrap();
-    store
-        .join("t-gate-e", "agent-b", "AgentB", Some("codex"))
-        .unwrap();
+    let store = state.chat_store.as_ref().expect("chat_store").clone();
+    chat_fixture::enroll_scenario(&store, "t-gate-e", "human", "Human").unwrap();
+    chat_fixture::enroll_scenario(&store, "t-gate-e", "agent-a", "AgentA").unwrap();
+    chat_fixture::enroll_scenario(&store, "t-gate-e", "agent-b", "AgentB").unwrap();
+    let channel_id = chat_fixture::channel_scope(&store, "t-gate-e")
+        .channel_id()
+        .to_owned();
     let tok_a = store
-        .issue_member_token("t-gate-e", "agent-a", 300.0, true)
+        .issue_chat_member_token(&chat_fixture::channel_scope(&store, "t-gate-e"), "agent-a")
         .unwrap();
 
     // Also test remote host delivery explicitly fails with remote_host_token_channel_unsupported.
     store
-        .upsert_binding(
-            "t-gate-e",
+        .bind_chat_member(
+            &chat_fixture::channel_scope(&store, "t-gate-e"),
             "agent-b",
-            "remote-mac",
-            "codex",
-            "remote-sess-1",
+            &pharos_chat::MemberSessionTarget {
+                host_id: ("remote-mac").into(),
+                provider: ("codex").into(),
+                session_id: ("remote-sess-1").into(),
+            },
         )
         .unwrap();
-    let human = pharos_thread::SenderIdentity {
+    let human = pharos_chat::SenderIdentity {
         member_id: "human".into(),
         nick: "Human".into(),
     };
     let sent = store
-        .send_message_with_deliveries(
-            "t-gate-e",
+        .send_chat_with_deliveries(
+            &chat_fixture::channel_scope(&store, "t-gate-e"),
             &human,
-            pharos_api::SendThreadMessageRequest {
+            pharos_api::SendChatMessageRequest {
                 text: "@AgentB remote ping".into(),
                 target_member_ids: vec!["agent-b".into()],
                 reply_to_message_id: None,
                 idempotency_key: None,
             },
-            None,
-            true,
-            pharos_thread::DEFAULT_MAX_AUTO_HOPS,
+            pharos_chat::DEFAULT_MAX_AUTO_HOPS,
         )
         .unwrap();
     let remote_outcome = pharos_http::services::thread_delivery::deliver_single_wake(
@@ -495,10 +496,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     )
     .await
     .expect("delivery record");
-    assert_eq!(
-        remote_outcome.state,
-        pharos_thread::WakeDeliveryState::Failed
-    );
+    assert_eq!(remote_outcome.state, pharos_chat::WakeDeliveryState::Failed);
     assert_eq!(
         remote_outcome.error.as_deref(),
         Some("remote_host_token_channel_unsupported")
@@ -514,7 +512,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     // 1. Agent A cannot read or ack Agent B's messages (401 at auth middleware or 403 at route).
     let res = client
         .get(format!(
-            "{base}/api/v1/threads/t-gate-e/members/agent-b/messages"
+            "{base}/api/v1/channels/{channel_id}/members/agent-b/messages"
         ))
         .header("X-Pharos-Member-Token", &tok_a)
         .send()
@@ -527,7 +525,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
 
     let res = client
         .post(format!(
-            "{base}/api/v1/threads/t-gate-e/members/agent-b/ack"
+            "{base}/api/v1/channels/{channel_id}/members/agent-b/ack"
         ))
         .header("X-Pharos-Member-Token", &tok_a)
         .json(&json!({"upToMessageId": sent.message.id}))
@@ -541,7 +539,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
 
     // 2. Agent A cannot reply as Agent B or as human.
     let res = client
-        .post(format!("{base}/api/v1/threads/t-gate-e/reply"))
+        .post(format!("{base}/api/v1/channels/{channel_id}/reply"))
         .header("X-Pharos-Member-Token", &tok_a)
         .json(&json!({"asMember": "agent-b", "text": "spoofed b"}))
         .send()
@@ -553,7 +551,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     ));
 
     let res = client
-        .post(format!("{base}/api/v1/threads/t-gate-e/reply"))
+        .post(format!("{base}/api/v1/channels/{channel_id}/reply"))
         .header("X-Pharos-Member-Token", &tok_a)
         .json(&json!({"asMember": "human", "text": "spoofed human"}))
         .send()
@@ -567,7 +565,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     // 3. Agent A cannot read/ack human messages.
     let res = client
         .get(format!(
-            "{base}/api/v1/threads/t-gate-e/members/human/messages"
+            "{base}/api/v1/channels/{channel_id}/members/human/messages"
         ))
         .header("X-Pharos-Member-Token", &tok_a)
         .send()
@@ -581,7 +579,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     // 4. Forged/empty token cannot access member routes (401 from Bearer middleware).
     let res = client
         .get(format!(
-            "{base}/api/v1/threads/t-gate-e/members/agent-a/messages"
+            "{base}/api/v1/channels/{channel_id}/members/agent-a/messages"
         ))
         .header("X-Pharos-Member-Token", "forged-token")
         .send()
@@ -590,10 +588,12 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
     // 5. After revoking Agent A's token, Agent A is rejected even on its own route.
-    store.revoke_member_tokens("t-gate-e", "agent-a").unwrap();
+    store
+        .revoke_chat_member_tokens(&chat_fixture::channel_scope(&store, "t-gate-e"), "agent-a")
+        .unwrap();
     let res = client
         .get(format!(
-            "{base}/api/v1/threads/t-gate-e/members/agent-a/messages"
+            "{base}/api/v1/channels/{channel_id}/members/agent-a/messages"
         ))
         .header("X-Pharos-Member-Token", &tok_a)
         .send()

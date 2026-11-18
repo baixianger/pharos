@@ -24,9 +24,8 @@ use pharos_api::{
 };
 use pharos_hitl::StoredDecision;
 use pharos_http::services::{
-    FakeSessionService, FakeThreadService, FileApprovalService, FileAttachmentService,
-    FileMemberSettingsService, FileThreadBindingService, InMemoryQuestionService, SessionService,
-    THREAD_BINDINGS_FILE,
+    FakeSessionService, FileApprovalService, FileAttachmentService, FileMemberSettingsService,
+    InMemoryQuestionService, SessionService, SqliteChatStore,
 };
 use pharos_http::{AppState, EventBus, api_router};
 use serde_json::{Value, json};
@@ -36,50 +35,72 @@ use tower::ServiceExt;
 const FAKE_THREAD: &str = "fake-thread-1";
 const FAKE_SESSION: &str = "fake-session-1";
 
+fn with_chat_fixture(state: AppState, dir: &Path) -> AppState {
+    let path = pharos_chat::resolve_db_path(dir);
+    let store = Arc::new(pharos_chat::SqliteChatStore::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO channels VALUES(?1,'Fixture display title',0,0)",
+        [FAKE_THREAD],
+    )
+    .unwrap();
+    for member in ["human", "grokbot"] {
+        conn.execute(
+            "INSERT OR IGNORE INTO channel_memberships VALUES(?1,?2,?3,?3,?4,0)",
+            rusqlite::params![
+                format!("fixture-{member}"),
+                FAKE_THREAD,
+                member,
+                if member == "human" { "human" } else { "agent" }
+            ],
+        )
+        .unwrap();
+    }
+    state.with_chat_store(store).with_data_dir(dir)
+}
+
 fn file_state(dir: &Path) -> AppState {
     let events = EventBus::new(64);
-    let threads = Arc::new(FakeThreadService::new(events.clone()));
+    let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
     let sessions = Arc::new(FakeSessionService::new(events.clone()));
-    let bindings = Arc::new(
-        FileThreadBindingService::open(dir.join(THREAD_BINDINGS_FILE)).expect("bindings store"),
-    );
     let members = Arc::new(FileMemberSettingsService::open_in(dir).expect("member store"));
     let attachments = Arc::new(FileAttachmentService::open_in(dir).expect("attachment store"));
     let approvals = Arc::new(
         FileApprovalService::open(dir.join("pending-approvals.json")).expect("approval store"),
     );
-    AppState::with_extras(
-        threads,
-        sessions,
-        events,
-        approvals,
-        Arc::new(InMemoryQuestionService::new()),
-        bindings,
-        members,
-        attachments,
+    with_chat_fixture(
+        AppState::with_extras(
+            threads,
+            sessions,
+            events,
+            approvals,
+            Arc::new(InMemoryQuestionService::new()),
+            members,
+            attachments,
+        ),
+        dir,
     )
 }
 
 fn state_with_sessions(dir: &Path, sessions: Arc<dyn SessionService>) -> AppState {
     let events = EventBus::new(64);
-    let threads = Arc::new(FakeThreadService::new(events.clone()));
-    let bindings = Arc::new(
-        FileThreadBindingService::open(dir.join(THREAD_BINDINGS_FILE)).expect("bindings store"),
-    );
+    let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
     let members = Arc::new(FileMemberSettingsService::open_in(dir).expect("member store"));
     let attachments = Arc::new(FileAttachmentService::open_in(dir).expect("attachment store"));
     let approvals = Arc::new(
         FileApprovalService::open(dir.join("pending-approvals.json")).expect("approval store"),
     );
-    AppState::with_extras(
-        threads,
-        sessions,
-        events,
-        approvals,
-        Arc::new(InMemoryQuestionService::new()),
-        bindings,
-        members,
-        attachments,
+    with_chat_fixture(
+        AppState::with_extras(
+            threads,
+            sessions,
+            events,
+            approvals,
+            Arc::new(InMemoryQuestionService::new()),
+            members,
+            attachments,
+        ),
+        dir,
     )
 }
 
@@ -251,32 +272,32 @@ async fn binding_crud_survives_restart_and_validates_inputs() {
     let (status, body) = call(
         &app,
         "PUT",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         Some(json!({ "sessionId": FAKE_SESSION })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["threadId"], FAKE_THREAD);
-    assert_eq!(body["member"], "grokbot");
+    assert_eq!(body["conversation"]["channelId"], FAKE_THREAD);
+    assert_eq!(body["memberId"], "grokbot");
     assert_eq!(body["sessionId"], FAKE_SESSION);
-    assert_eq!(body["agentType"], "fake");
-    assert!(body["boundAt"].as_str().expect("boundAt").ends_with('Z'));
+    assert_eq!(body["provider"], "fake");
+    assert!(body["updatedAt"].as_str().expect("boundAt").ends_with('Z'));
 
     // Unknown thread → 404, unknown session → 404, blank session → 400,
     // invalid member name → 400.
     let (status, body) = call(
         &app,
         "PUT",
-        "/api/v1/threads/nope/bindings/grokbot",
+        "/api/v1/channels/nope/bindings/grokbot",
         Some(json!({ "sessionId": FAKE_SESSION })),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body["error"]["code"], "threadNotFound");
+    assert_eq!(body["error"]["code"], "conversationNotFound");
     let (status, body) = call(
         &app,
         "PUT",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         Some(json!({ "sessionId": "missing-session" })),
     )
     .await;
@@ -285,7 +306,7 @@ async fn binding_crud_survives_restart_and_validates_inputs() {
     let (status, body) = call(
         &app,
         "PUT",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         Some(json!({ "sessionId": "  " })),
     )
     .await;
@@ -294,7 +315,7 @@ async fn binding_crud_survives_restart_and_validates_inputs() {
     let (status, body) = call(
         &app,
         "PUT",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/bad%20name"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/bad%20name"),
         Some(json!({ "sessionId": FAKE_SESSION })),
     )
     .await;
@@ -306,18 +327,18 @@ async fn binding_crud_survives_restart_and_validates_inputs() {
     let (status, body) = call(
         &app,
         "GET",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let bindings = body["bindings"].as_array().expect("bindings");
     assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[0]["member"], "grokbot");
+    assert_eq!(bindings[0]["memberId"], "grokbot");
     let (status, body) = call(
         &app,
         "GET",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         None,
     )
     .await;
@@ -327,7 +348,7 @@ async fn binding_crud_survives_restart_and_validates_inputs() {
     let (status, body) = call(
         &app,
         "DELETE",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         None,
     )
     .await;
@@ -336,16 +357,16 @@ async fn binding_crud_survives_restart_and_validates_inputs() {
     let (status, body) = call(
         &app,
         "GET",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body["error"]["code"], "threadBindingNotFound");
+    assert_eq!(body["error"]["code"], "bindingNotFound");
     let (status, _) = call(
         &app,
         "DELETE",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         None,
     )
     .await;
@@ -359,14 +380,14 @@ async fn thread_members_include_replica_members_bound_sessions_and_settings() {
     call(
         &app,
         "PUT",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         Some(json!({ "sessionId": FAKE_SESSION })),
     )
     .await;
     call(
         &app,
         "PUT",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/coder"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/coder"),
         Some(json!({ "sessionId": FAKE_SESSION })),
     )
     .await;
@@ -381,7 +402,7 @@ async fn thread_members_include_replica_members_bound_sessions_and_settings() {
     let (status, body) = call(
         &app,
         "GET",
-        &format!("/api/v1/threads/{FAKE_THREAD}/members"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/members"),
         None,
     )
     .await;
@@ -865,7 +886,7 @@ async fn member_view_lists_bindings() {
     call(
         &app,
         "PUT",
-        &format!("/api/v1/threads/{FAKE_THREAD}/bindings/grokbot"),
+        &format!("/api/v1/channels/{FAKE_THREAD}/bindings/grokbot"),
         Some(json!({ "sessionId": FAKE_SESSION })),
     )
     .await;
@@ -873,7 +894,7 @@ async fn member_view_lists_bindings() {
     assert_eq!(status, StatusCode::OK);
     let bindings = body["bindings"].as_array().expect("bindings");
     assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[0]["threadId"], FAKE_THREAD);
+    assert_eq!(bindings[0]["conversation"]["channelId"], FAKE_THREAD);
     assert_eq!(bindings[0]["sessionId"], FAKE_SESSION);
 }
 
@@ -1102,8 +1123,8 @@ async fn legacy_approval_body_still_works_and_openapi_lists_new_routes() {
     let (status, doc) = call(&app, "GET", "/openapi.json", None).await;
     assert_eq!(status, StatusCode::OK);
     for path in [
-        "/api/v1/threads/{threadId}/bindings",
-        "/api/v1/threads/{threadId}/members",
+        "/api/v1/channels/{channelId}/bindings",
+        "/api/v1/channels/{channelId}/members",
         "/api/v1/sessions/{sessionId}/config",
         "/api/v1/sessions/{sessionId}/stop",
         "/api/v1/sessions/{sessionId}/revive",
@@ -1114,6 +1135,6 @@ async fn legacy_approval_body_still_works_and_openapi_lists_new_routes() {
     ] {
         assert!(doc["paths"].get(path).is_some(), "openapi missing {path}");
     }
-    assert_eq!(doc["info"]["version"], "0.1.0");
+    assert_eq!(doc["info"]["version"], pharos_api::CONTRACTS_VERSION);
     let _ = ApprovalDecision::Rejected;
 }

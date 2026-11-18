@@ -97,6 +97,62 @@ pub struct LifecycleStore {
 }
 
 impl LifecycleStore {
+    /// Companion migration from historical group titles to immutable Channel
+    /// IDs. Call with the chat migration's frozen map, never today's roster.
+    pub fn migrate_channel_kanban_ids(
+        &self,
+        mapping: &[(String, String)],
+    ) -> Result<usize, SessionError> {
+        let apply = || -> rusqlite::Result<usize> {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS lifecycle_migrations (name TEXT PRIMARY KEY NOT NULL)",
+            )?;
+            let applied:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM lifecycle_migrations WHERE name='channel_kanban_ids_v1')",[],|r|r.get(0))?;
+            if applied {
+                tx.commit()?;
+                return Ok(0);
+            }
+            let cards: Vec<(String, String)> = tx
+                .prepare("SELECT card_id,channel_id FROM channel_kanban_cards")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut count = 0;
+            // Resolve the original snapshot before updating, so mapping order
+            // cannot cascade a card through another Channel's old title.
+            for (card, old) in cards {
+                let is_id = mapping.iter().any(|(_, id)| id == &old);
+                let by_title = mapping.iter().find(|(title, _)| title == &old);
+                if is_id && by_title.is_some_and(|(_, id)| id != &old) {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "ambiguous legacy Channel identity".into(),
+                    ));
+                }
+                if !is_id {
+                    let (_, id) = by_title.ok_or_else(|| {
+                        rusqlite::Error::InvalidParameterName(
+                            "unmapped legacy Kanban Channel".into(),
+                        )
+                    })?;
+                    count += tx.execute(
+                        "UPDATE channel_kanban_cards SET channel_id=?1 WHERE card_id=?2",
+                        params![id, card],
+                    )?;
+                }
+            }
+            tx.execute(
+                "INSERT INTO lifecycle_migrations VALUES ('channel_kanban_ids_v1')",
+                [],
+            )?;
+            tx.commit()?;
+            Ok(count)
+        };
+        apply().map_err(|e| SessionError::new(format!("channel Kanban identity migration: {e}")))
+    }
     pub fn default_path_under(data_dir: &Path) -> PathBuf {
         data_dir
             .join(paths::MESH_DIR)
@@ -160,6 +216,19 @@ impl LifecycleStore {
                 .map_err(|error| SessionError::new(format!("lifecycle migration insert: {error}")))?;
             }
         }
+        // Kanban lives in the lifecycle DB, separate from replica.sqlite3.
+        // Preserve its Channel ownership atomically without fabricating rows in
+        // the unrelated chat registry. Old API names are a Task 4 adapter only.
+        let kanban_tx = conn
+            .unchecked_transaction()
+            .map_err(|e| SessionError::new(format!("kanban migration transaction: {e}")))?;
+        let old:bool=kanban_tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_kanban_cards')",[],|r|r.get(0)).map_err(|e|SessionError::new(format!("kanban migration inventory: {e}")))?;
+        if old {
+            kanban_tx.execute_batch("ALTER TABLE thread_kanban_cards RENAME TO channel_kanban_cards; ALTER TABLE channel_kanban_cards RENAME COLUMN thread_id TO channel_id;").map_err(|e|SessionError::new(format!("channel kanban migration: {e}")))?;
+        }
+        kanban_tx
+            .commit()
+            .map_err(|e| SessionError::new(format!("kanban migration commit: {e}")))?;
         conn.execute_batch(&format!(
             "CREATE TABLE IF NOT EXISTS {} (
                     agent        TEXT NOT NULL,
@@ -208,7 +277,7 @@ impl LifecycleStore {
                     ON {}(session_id, position, created_at_ms);
                 CREATE TABLE IF NOT EXISTS {} (
                     card_id            TEXT PRIMARY KEY NOT NULL,
-                    thread_id          TEXT NOT NULL,
+                    channel_id          TEXT NOT NULL,
                     title              TEXT NOT NULL,
                     status             TEXT NOT NULL,
                     assignee_member_id TEXT,
@@ -218,13 +287,13 @@ impl LifecycleStore {
                     created_at_ms      INTEGER NOT NULL,
                     updated_at_ms      INTEGER NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS idx_thread_kanban_thread
-                    ON {}(thread_id, status, position, created_at_ms);",
+                CREATE INDEX IF NOT EXISTS idx_channel_kanban_channel
+                    ON {}(channel_id, status, position, created_at_ms);",
             tables::SESSION_METADATA,
             tables::SESSION_QUEUE,
             tables::SESSION_QUEUE,
-            tables::THREAD_KANBAN_CARDS,
-            tables::THREAD_KANBAN_CARDS
+            tables::CHANNEL_KANBAN_CARDS,
+            tables::CHANNEL_KANBAN_CARDS
         ))
         .map_err(|error| SessionError::new(format!("session metadata/queue ddl: {error}")))?;
         let mut col_stmt = conn
@@ -1152,26 +1221,26 @@ impl LifecycleStore {
         Ok(changed == 1)
     }
 
-    pub fn list_thread_kanban_cards(
+    pub fn list_channel_kanban_cards(
         &self,
-        thread_id: &str,
-    ) -> Result<Vec<ThreadKanbanCardRecord>, SessionError> {
+        channel_id: &str,
+    ) -> Result<Vec<ChannelKanbanCardRecord>, SessionError> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
-        query_kanban_cards(&conn, thread_id)
+        query_kanban_cards(&conn, channel_id)
     }
 
-    pub fn create_thread_kanban_card(
+    pub fn create_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         title: &str,
         status: Option<&str>,
         assignee_member_id: Option<&str>,
         session_id: Option<&str>,
         blocker_reason: Option<&str>,
-    ) -> Result<ThreadKanbanCardRecord, SessionError> {
+    ) -> Result<ChannelKanbanCardRecord, SessionError> {
         let trimmed_title = title.trim();
         if trimmed_title.is_empty() {
             return Err(SessionError::InvalidRequest(
@@ -1189,17 +1258,17 @@ impl LifecycleStore {
         let next_pos: i64 = conn
             .query_row(
                 &format!(
-                    "SELECT COALESCE(MAX(position), -1) + 1 FROM {} WHERE thread_id = ?1 AND status = ?2",
-                    tables::THREAD_KANBAN_CARDS
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM {} WHERE channel_id = ?1 AND status = ?2",
+                    tables::CHANNEL_KANBAN_CARDS
                 ),
-                params![thread_id, validated_status],
+                params![channel_id, validated_status],
                 |row| row.get(0),
             )
-            .map_err(|error| SessionError::new(format!("create_thread_kanban_card pos: {error}")))?;
+            .map_err(|error| SessionError::new(format!("create_channel_kanban_card pos: {error}")))?;
         let ts = now_ms();
-        let record = ThreadKanbanCardRecord {
+        let record = ChannelKanbanCardRecord {
             card_id: next_kanban_card_id(),
-            thread_id: thread_id.to_owned(),
+            channel_id: channel_id.to_owned(),
             title: trimmed_title.to_owned(),
             status: validated_status,
             assignee_member_id: assignee,
@@ -1212,14 +1281,14 @@ impl LifecycleStore {
         conn.execute(
             &format!(
                 "INSERT INTO {} (
-                    card_id, thread_id, title, status, assignee_member_id, session_id, blocker_reason,
+                    card_id, channel_id, title, status, assignee_member_id, session_id, blocker_reason,
                     position, created_at_ms, updated_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                tables::THREAD_KANBAN_CARDS
+                tables::CHANNEL_KANBAN_CARDS
             ),
             params![
                 record.card_id,
-                record.thread_id,
+                record.channel_id,
                 record.title,
                 record.status,
                 record.assignee_member_id,
@@ -1230,33 +1299,33 @@ impl LifecycleStore {
                 record.updated_at_ms,
             ],
         )
-        .map_err(|error| SessionError::new(format!("create_thread_kanban_card insert: {error}")))?;
+        .map_err(|error| SessionError::new(format!("create_channel_kanban_card insert: {error}")))?;
         Ok(record)
     }
 
-    pub fn update_thread_kanban_card(
+    pub fn update_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
-        patch: ThreadKanbanCardPatch,
-    ) -> Result<Option<ThreadKanbanCardRecord>, SessionError> {
+        patch: ChannelKanbanCardPatch,
+    ) -> Result<Option<ChannelKanbanCardRecord>, SessionError> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
-        let existing: Option<ThreadKanbanCardRecord> = conn
+        let existing: Option<ChannelKanbanCardRecord> = conn
             .query_row(
                 &format!(
-                    "SELECT card_id, thread_id, title, status, assignee_member_id, session_id, blocker_reason, \
+                    "SELECT card_id, channel_id, title, status, assignee_member_id, session_id, blocker_reason, \
                      position, created_at_ms, updated_at_ms \
-                     FROM {} WHERE thread_id = ?1 AND card_id = ?2",
-                    tables::THREAD_KANBAN_CARDS
+                     FROM {} WHERE channel_id = ?1 AND card_id = ?2",
+                    tables::CHANNEL_KANBAN_CARDS
                 ),
-                params![thread_id, card_id],
+                params![channel_id, card_id],
                 row_to_kanban_record,
             )
             .optional()
-            .map_err(|error| SessionError::new(format!("update_thread_kanban_card fetch: {error}")))?;
+            .map_err(|error| SessionError::new(format!("update_channel_kanban_card fetch: {error}")))?;
         let Some(mut record) = existing else {
             return Ok(None);
         };
@@ -1295,8 +1364,8 @@ impl LifecycleStore {
                     blocker_reason = ?5,
                     position = ?6,
                     updated_at_ms = ?7
-                 WHERE thread_id = ?8 AND card_id = ?9",
-                tables::THREAD_KANBAN_CARDS
+                 WHERE channel_id = ?8 AND card_id = ?9",
+                tables::CHANNEL_KANBAN_CARDS
             ),
             params![
                 record.title,
@@ -1306,17 +1375,19 @@ impl LifecycleStore {
                 record.blocker_reason,
                 record.position,
                 record.updated_at_ms,
-                thread_id,
+                channel_id,
                 card_id,
             ],
         )
-        .map_err(|error| SessionError::new(format!("update_thread_kanban_card update: {error}")))?;
+        .map_err(|error| {
+            SessionError::new(format!("update_channel_kanban_card update: {error}"))
+        })?;
         Ok(Some(record))
     }
 
-    pub fn delete_thread_kanban_card(
+    pub fn delete_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
     ) -> Result<bool, SessionError> {
         let conn = self
@@ -1326,12 +1397,12 @@ impl LifecycleStore {
         let deleted = conn
             .execute(
                 &format!(
-                    "DELETE FROM {} WHERE thread_id = ?1 AND card_id = ?2",
-                    tables::THREAD_KANBAN_CARDS
+                    "DELETE FROM {} WHERE channel_id = ?1 AND card_id = ?2",
+                    tables::CHANNEL_KANBAN_CARDS
                 ),
-                params![thread_id, card_id],
+                params![channel_id, card_id],
             )
-            .map_err(|error| SessionError::new(format!("delete_thread_kanban_card: {error}")))?;
+            .map_err(|error| SessionError::new(format!("delete_channel_kanban_card: {error}")))?;
         Ok(deleted > 0)
     }
 }
@@ -1397,9 +1468,9 @@ fn row_to_metadata_record(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadKanbanCardRecord {
+pub struct ChannelKanbanCardRecord {
     pub card_id: String,
-    pub thread_id: String,
+    pub channel_id: String,
     pub title: String,
     pub status: String,
     pub assignee_member_id: Option<String>,
@@ -1411,7 +1482,7 @@ pub struct ThreadKanbanCardRecord {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ThreadKanbanCardPatch {
+pub struct ChannelKanbanCardPatch {
     pub title: Option<String>,
     pub status: Option<String>,
     pub assignee_member_id: Option<Option<String>>,
@@ -1448,13 +1519,13 @@ fn next_kanban_card_id() -> String {
 
 fn query_kanban_cards(
     conn: &Connection,
-    thread_id: &str,
-) -> Result<Vec<ThreadKanbanCardRecord>, SessionError> {
+    channel_id: &str,
+) -> Result<Vec<ChannelKanbanCardRecord>, SessionError> {
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT card_id, thread_id, title, status, assignee_member_id, session_id, blocker_reason, \
+            "SELECT card_id, channel_id, title, status, assignee_member_id, session_id, blocker_reason, \
              position, created_at_ms, updated_at_ms \
-             FROM {} WHERE thread_id = ?1 \
+             FROM {} WHERE channel_id = ?1 \
              ORDER BY CASE status \
                  WHEN 'backlog' THEN 0 \
                  WHEN 'in_progress' THEN 1 \
@@ -1462,11 +1533,11 @@ fn query_kanban_cards(
                  WHEN 'review' THEN 3 \
                  WHEN 'done' THEN 4 \
                  ELSE 5 END ASC, position ASC, created_at_ms ASC, card_id ASC",
-            tables::THREAD_KANBAN_CARDS
+            tables::CHANNEL_KANBAN_CARDS
         ))
         .map_err(|error| SessionError::new(format!("query_kanban_cards prepare: {error}")))?;
     let rows = stmt
-        .query_map(params![thread_id], row_to_kanban_record)
+        .query_map(params![channel_id], row_to_kanban_record)
         .map_err(|error| SessionError::new(format!("query_kanban_cards query: {error}")))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|error| SessionError::new(format!("query_kanban_cards collect: {error}")))
@@ -1474,10 +1545,10 @@ fn query_kanban_cards(
 
 fn row_to_kanban_record(
     row: &rusqlite::Row<'_>,
-) -> Result<ThreadKanbanCardRecord, rusqlite::Error> {
-    Ok(ThreadKanbanCardRecord {
+) -> Result<ChannelKanbanCardRecord, rusqlite::Error> {
+    Ok(ChannelKanbanCardRecord {
         card_id: row.get(0)?,
-        thread_id: row.get(1)?,
+        channel_id: row.get(1)?,
         title: row.get(2)?,
         status: row.get(3)?,
         assignee_member_id: row.get(4)?,
@@ -1688,6 +1759,68 @@ pub fn read_agy_conversation_summaries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_kanban_migrates_to_channel_without_losing_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle.sqlite3");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL);INSERT INTO schema_migrations VALUES (2,'legacy','before');CREATE TABLE thread_kanban_cards (card_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,assignee_member_id TEXT,session_id TEXT,blocker_reason TEXT,position INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);INSERT INTO thread_kanban_cards VALUES ('card-id','channel-uuid','Retained','blocked','agent','native-session','approval',2,10,20);").unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let store = LifecycleStore::open_path(&path).unwrap();
+            let cards = store.list_channel_kanban_cards("channel-uuid").unwrap();
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].card_id, "card-id");
+            assert_eq!(cards[0].session_id.as_deref(), Some("native-session"));
+            let db = Connection::open(&path).unwrap();
+            assert_eq!(db.query_row("SELECT channel_id||'|'||blocker_reason||'|'||position||'|'||created_at_ms||'|'||updated_at_ms FROM channel_kanban_cards",[],|r|r.get::<_,String>(0)).unwrap(),"channel-uuid|approval|2|10|20");
+            assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='thread_kanban_cards'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        }
+    }
+
+    #[test]
+    fn kanban_identity_migration_uses_frozen_map_once_and_rejects_ambiguity() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let card = store
+            .create_channel_kanban_card("Old title", "Retained", None, None, None, None)
+            .unwrap();
+        assert_eq!(
+            store
+                .migrate_channel_kanban_ids(&[("Old title".into(), "stable-uuid".into())])
+                .unwrap(),
+            1
+        );
+        let cards = store.list_channel_kanban_cards("stable-uuid").unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].card_id, card.card_id);
+        assert_eq!(
+            store
+                .migrate_channel_kanban_ids(&[("stable-uuid".into(), "different-uuid".into())])
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .list_channel_kanban_cards("stable-uuid")
+                .unwrap()
+                .len(),
+            1
+        );
+        let store = LifecycleStore::open_in_memory().unwrap();
+        store
+            .create_channel_kanban_card("one", "Ambiguous", None, None, None, None)
+            .unwrap();
+        assert!(
+            store
+                .migrate_channel_kanban_ids(&[
+                    ("Old title".into(), "one".into()),
+                    ("one".into(), "two".into())
+                ])
+                .is_err()
+        );
+        assert_eq!(store.list_channel_kanban_cards("one").unwrap().len(), 1);
+    }
     use pharos_protocol::session_lifecycle::{LIFECYCLE_VERSION, SessionLifecycleAction};
 
     #[test]
@@ -1825,10 +1958,10 @@ mod tests {
     }
 
     #[test]
-    fn thread_kanban_cards_persist_update_and_delete() {
+    fn channel_kanban_cards_persist_update_and_delete() {
         let store = LifecycleStore::open_in_memory().unwrap();
         let card = store
-            .create_thread_kanban_card(
+            .create_channel_kanban_card(
                 "thr-1",
                 "Implement hooks",
                 Some("in_progress"),
@@ -1841,15 +1974,15 @@ mod tests {
         assert_eq!(card.assignee_member_id.as_deref(), Some("codex"));
 
         let err = store
-            .create_thread_kanban_card("thr-1", "Bad status", Some("unknown"), None, None, None)
+            .create_channel_kanban_card("thr-1", "Bad status", Some("unknown"), None, None, None)
             .unwrap_err();
         assert!(matches!(err, SessionError::InvalidRequest(_)));
 
         let updated = store
-            .update_thread_kanban_card(
+            .update_channel_kanban_card(
                 "thr-1",
                 &card.card_id,
-                ThreadKanbanCardPatch {
+                ChannelKanbanCardPatch {
                     status: Some("blocked".into()),
                     blocker_reason: Some(Some("Needs API key".into())),
                     ..Default::default()
@@ -1860,16 +1993,16 @@ mod tests {
         assert_eq!(updated.status, "blocked");
         assert_eq!(updated.blocker_reason.as_deref(), Some("Needs API key"));
 
-        let list = store.list_thread_kanban_cards("thr-1").unwrap();
+        let list = store.list_channel_kanban_cards("thr-1").unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].card_id, card.card_id);
 
         assert!(
             store
-                .delete_thread_kanban_card("thr-1", &card.card_id)
+                .delete_channel_kanban_card("thr-1", &card.card_id)
                 .unwrap()
         );
-        assert!(store.list_thread_kanban_cards("thr-1").unwrap().is_empty());
+        assert!(store.list_channel_kanban_cards("thr-1").unwrap().is_empty());
     }
 
     #[test]

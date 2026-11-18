@@ -31,16 +31,16 @@ use pharos_hitl::{
 use pharos_protocol::AdapterKind;
 use pharos_protocol::session_surface::SurfaceAdapterKind;
 use pharos_session::{
-    AdapterSessionService, ArchivedFilter, EventSink, LifecycleStore, SessionError,
-    SessionService as CoreSessionService, SurfaceHub, ThreadKanbanCardPatch,
+    AdapterSessionService, ArchivedFilter, ChannelKanbanCardPatch, EventSink, LifecycleStore,
+    SessionError, SessionService as CoreSessionService, SurfaceHub,
 };
 
 use super::session::{
-    CreateSessionRequest, CreateThreadKanbanCardRequest, EnqueueSessionPromptRequest,
-    PatchSessionQueueItemRequest, ProviderHookRequest, ProviderHookResponse, SessionCapabilities,
-    SessionConfigPatch, SessionConfigView, SessionLifecycleResponse, SessionQueueItemView,
-    SessionQueueListResponse, ThreadKanbanBoardResponse, ThreadKanbanCardView,
-    UpdateThreadKanbanCardRequest, directory_unreadable_error, idempotency_conflict_error,
+    ChannelKanbanBoardResponse, ChannelKanbanCardView, CreateChannelKanbanCardRequest,
+    CreateSessionRequest, EnqueueSessionPromptRequest, PatchSessionQueueItemRequest,
+    ProviderHookRequest, ProviderHookResponse, SessionCapabilities, SessionConfigPatch,
+    SessionConfigView, SessionLifecycleResponse, SessionQueueItemView, SessionQueueListResponse,
+    UpdateChannelKanbanCardRequest, directory_unreadable_error, idempotency_conflict_error,
     parse_provider_hook_event, session_active_error, standard_modes, unsupported_field,
     unsupported_operation,
 };
@@ -127,21 +127,39 @@ fn map_native_frame(
     // dsh frames carry an event name + payload; the JSON-RPC/ACP providers use
     // method + params. Reconstruct the exact shape the mapper expects, and keep
     // the raw payload so dsh correlation (`eventId`/`clientId`) survives.
+    let mut public_payload = native.payload.clone();
+    if let Some(payload) = public_payload.as_object_mut() {
+        payload.remove("_pharosExternalUrls");
+    }
     let message = if matches!(provider, QuestionProvider::Dsh) {
         serde_json::json!({
             "id": native.native_id,
             "event": native.method,
-            "payload": native.payload,
+            "payload": public_payload,
             "clientId": native.payload.get("clientId").cloned(),
         })
     } else {
         serde_json::json!({
             "id": native.native_id,
             "method": native.method,
-            "params": native.payload,
+            "params": public_payload,
         })
     };
-    if let Some(mapped) = map_inbound(provider, &message, &native.session_id) {
+    let is_opencode_http = native
+        .payload
+        .get("_pharosTransport")
+        .and_then(serde_json::Value::as_str)
+        == Some("opencode-http");
+    if let Some(mut mapped) = map_inbound(provider, &message, &native.session_id) {
+        if is_opencode_http {
+            mapped.request.native.provider = pharos_api::Provider::OpenCode;
+            mapped.request.native.transport = pharos_api::Transport::HttpSse;
+        }
+        mapped.request.scope = native
+            .payload
+            .get("_pharosServerScope")
+            .filter(|scope| !scope.is_null())
+            .and_then(|scope| serde_json::from_value(scope.clone()).ok());
         return Some((
             PendingFamily::Question {
                 request: mapped.request,
@@ -149,8 +167,13 @@ fn map_native_frame(
             provider,
         ));
     }
-    map_approval_inbound(provider, &message, &native.session_id)
-        .map(|request| (PendingFamily::Approval { request }, provider))
+    map_approval_inbound(provider, &message, &native.session_id).map(|mut request| {
+        if is_opencode_http {
+            request.native.provider = pharos_api::Provider::OpenCode;
+            request.native.transport = pharos_api::Transport::HttpSse;
+        }
+        (PendingFamily::Approval { request }, provider)
+    })
 }
 
 impl RealSessionService {
@@ -528,20 +551,27 @@ impl RealSessionService {
         let mut announced = 0;
         for native in natives {
             let agent_type = if self.agent_type == "auto" {
-                service
-                    .get_session(&native.session_id)
-                    .ok()
-                    .map(|session| session.agent_type)
+                native
+                    .payload
+                    .get("_pharosProviderKey")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
                     .or_else(|| {
-                        self.lifecycle
-                            .as_ref()
-                            .and_then(|store| {
-                                store
-                                    .get_session_metadata(&native.session_id)
-                                    .ok()
-                                    .flatten()
+                        service
+                            .get_session(&native.session_id)
+                            .ok()
+                            .map(|session| session.agent_type)
+                            .or_else(|| {
+                                self.lifecycle
+                                    .as_ref()
+                                    .and_then(|store| {
+                                        store
+                                            .get_session_metadata(&native.session_id)
+                                            .ok()
+                                            .flatten()
+                                    })
+                                    .map(|metadata| metadata.agent_type)
                             })
-                            .map(|metadata| metadata.agent_type)
                     })
             } else {
                 Some(self.agent_type.clone())
@@ -834,10 +864,12 @@ impl SessionService for RealSessionService {
         let instance = request.provider_instance_id.clone();
         let model = request.model.clone();
         if instance.is_some()
-            && requested_provider.is_some_and(|provider| provider != AdapterKind::Acp)
+            && requested_provider.is_some_and(|provider| {
+                !matches!(provider, AdapterKind::Acp | AdapterKind::OpenCode)
+            })
         {
             return Err(PharosApiError::InvalidRequest {
-                message: "providerInstanceId requires provider acp".into(),
+                message: "providerInstanceId requires provider acp or opencode".into(),
             });
         }
         let path = request.resolved_workspace_path()?;
@@ -1165,6 +1197,56 @@ impl SessionService for RealSessionService {
         self.live
             .as_ref()
             .is_some_and(|service| !service.is_adapter_disconnected(&session_id))
+    }
+
+    async fn question_external_url(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        field_id: &str,
+    ) -> Result<String, PharosApiError> {
+        let pending = self.native_pending.lock().map_err(|_| Self::lock_error())?;
+        let entry = pending
+            .get(request_id)
+            .ok_or_else(|| PharosApiError::Conflict {
+                message: "question is no longer active".into(),
+            })?;
+        if entry.native.session_id != session_id
+            || !matches!(entry.family, PendingFamily::Question { .. })
+        {
+            return Err(PharosApiError::Conflict {
+                message: "question is no longer active".into(),
+            });
+        }
+        let url = entry
+            .native
+            .payload
+            .get("_pharosExternalUrls")
+            .and_then(|urls| urls.get(field_id))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| PharosApiError::Conflict {
+                message: "external question field not found".into(),
+            })?
+            .to_owned();
+        drop(pending);
+        if self
+            .live
+            .as_ref()
+            .is_none_or(|service| service.is_adapter_disconnected(session_id))
+        {
+            return Err(PharosApiError::Conflict {
+                message: "question is no longer active".into(),
+            });
+        }
+        let parsed = reqwest::Url::parse(&url).map_err(|_| PharosApiError::InvalidRequest {
+            message: "invalid external URL".into(),
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(PharosApiError::InvalidRequest {
+                message: "external URL must use HTTP or HTTPS".into(),
+            });
+        }
+        Ok(url)
     }
 
     async fn resolve_approval_with_native(
@@ -1649,32 +1731,32 @@ impl SessionService for RealSessionService {
         })
     }
 
-    async fn list_thread_kanban_cards(
+    async fn list_channel_kanban_cards(
         &self,
-        thread_id: &str,
-    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        channel_id: &str,
+    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
         let store = self.kanban_store()?;
         let cards = store
-            .list_thread_kanban_cards(thread_id)
+            .list_channel_kanban_cards(channel_id)
             .map_err(map_session_error)?
             .into_iter()
-            .map(ThreadKanbanCardView::from_record)
+            .map(ChannelKanbanCardView::from_record)
             .collect();
-        Ok(ThreadKanbanBoardResponse {
-            thread_id: thread_id.to_owned(),
+        Ok(ChannelKanbanBoardResponse {
+            channel_id: channel_id.to_owned(),
             cards,
         })
     }
 
-    async fn create_thread_kanban_card(
+    async fn create_channel_kanban_card(
         &self,
-        thread_id: &str,
-        request: CreateThreadKanbanCardRequest,
-    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        channel_id: &str,
+        request: CreateChannelKanbanCardRequest,
+    ) -> Result<ChannelKanbanCardView, PharosApiError> {
         let store = self.kanban_store()?;
         let record = store
-            .create_thread_kanban_card(
-                thread_id,
+            .create_channel_kanban_card(
+                channel_id,
                 &request.title,
                 request.status.as_deref(),
                 request.assignee_member_id.as_deref(),
@@ -1682,17 +1764,17 @@ impl SessionService for RealSessionService {
                 request.blocker_reason.as_deref(),
             )
             .map_err(map_session_error)?;
-        Ok(ThreadKanbanCardView::from_record(record))
+        Ok(ChannelKanbanCardView::from_record(record))
     }
 
-    async fn update_thread_kanban_card(
+    async fn update_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
-        request: UpdateThreadKanbanCardRequest,
-    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        request: UpdateChannelKanbanCardRequest,
+    ) -> Result<ChannelKanbanCardView, PharosApiError> {
         let store = self.kanban_store()?;
-        let patch = ThreadKanbanCardPatch {
+        let patch = ChannelKanbanCardPatch {
             title: request.title,
             status: request.status,
             assignee_member_id: normalize_kanban_patch_opt(request.assignee_member_id),
@@ -1701,24 +1783,24 @@ impl SessionService for RealSessionService {
             position: request.position,
         };
         let Some(record) = store
-            .update_thread_kanban_card(thread_id, card_id, patch)
+            .update_channel_kanban_card(channel_id, card_id, patch)
             .map_err(map_session_error)?
         else {
             return Err(PharosApiError::SessionNotFound {
                 id: card_id.to_owned(),
             });
         };
-        Ok(ThreadKanbanCardView::from_record(record))
+        Ok(ChannelKanbanCardView::from_record(record))
     }
 
-    async fn delete_thread_kanban_card(
+    async fn delete_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
-    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
         let store = self.kanban_store()?;
         let deleted = store
-            .delete_thread_kanban_card(thread_id, card_id)
+            .delete_channel_kanban_card(channel_id, card_id)
             .map_err(map_session_error)?;
         if !deleted {
             return Err(PharosApiError::SessionNotFound {
@@ -1726,13 +1808,13 @@ impl SessionService for RealSessionService {
             });
         }
         let cards = store
-            .list_thread_kanban_cards(thread_id)
+            .list_channel_kanban_cards(channel_id)
             .map_err(map_session_error)?
             .into_iter()
-            .map(ThreadKanbanCardView::from_record)
+            .map(ChannelKanbanCardView::from_record)
             .collect();
-        Ok(ThreadKanbanBoardResponse {
-            thread_id: thread_id.to_owned(),
+        Ok(ChannelKanbanBoardResponse {
+            channel_id: channel_id.to_owned(),
             cards,
         })
     }
@@ -1878,6 +1960,9 @@ fn machine_id() -> String {
 /// Map the S2 service error surface onto the frozen HTTP contract errors.
 /// Right-panel capability-matrix adapter kind for a configured agent label.
 fn surface_adapter_for_agent(agent_type: &str) -> Option<SurfaceAdapterKind> {
+    if agent_type.starts_with("opencode:") {
+        return Some(SurfaceAdapterKind::OpenCode);
+    }
     match agent_type {
         "codex" => Some(SurfaceAdapterKind::Codex),
         "dsh" => Some(SurfaceAdapterKind::Dsh),
@@ -1929,6 +2014,44 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn opencode_http_interactions_record_the_real_transport() {
+        let native = NativeQuestionRequest {
+            native_id: serde_json::json!("q1"),
+            method: "elicitation/create".into(),
+            session_id: "s".into(),
+            payload: serde_json::json!({"_pharosTransport":"opencode-http","mode":"form","requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}}}}),
+        };
+        let (PendingFamily::Question { request }, _) =
+            map_native_frame("opencode:one", &native).unwrap()
+        else {
+            panic!("question expected")
+        };
+        assert_eq!(request.native.provider, pharos_api::Provider::OpenCode);
+        assert_eq!(request.native.transport, pharos_api::Transport::HttpSse);
+    }
+
+    #[test]
+    fn external_url_is_not_embedded_in_durable_question() {
+        let native = NativeQuestionRequest {
+            native_id: serde_json::json!("q"),
+            method: "elicitation/create".into(),
+            session_id: "s".into(),
+            payload: serde_json::json!({"_pharosTransport":"opencode-http","_pharosExternalUrls":{"auth":"https://example.test/?token=secret"},"mode":"form","requestedSchema":{"type":"object","properties":{"auth":{"type":"boolean","x-pharos-external":true,"const":true}}}}),
+        };
+        let (PendingFamily::Question { request }, _) =
+            map_native_frame("opencode", &native).unwrap()
+        else {
+            panic!("question expected")
+        };
+        assert!(
+            !serde_json::to_string(&request)
+                .unwrap()
+                .contains("example.test/?token=secret")
+        );
+        assert_eq!(request.questions[0].options.len(), 1);
+    }
 
     #[test]
     fn acp_permission_uses_offered_ids_and_does_not_widen_decisions() {
@@ -2625,7 +2748,7 @@ mod tests {
             .start_session("/tmp/pharos-live-ws", Some("yolo"))
             .unwrap();
         let state = crate::AppState::new(
-            Arc::new(crate::services::FakeThreadService::new(events.clone())),
+            Arc::new(crate::services::SqliteChatStore::open_in_memory().expect("owned chat store")),
             Arc::new(sessions),
             events,
         );
@@ -3121,7 +3244,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hook_stop_transitions_session_and_auto_wakes_on_send_message() {
+    async fn hook_session_end_transitions_session_and_auto_wakes_on_send_message() {
         use std::sync::Mutex;
 
         use crate::services::{ProviderHookRequest, SessionService};
@@ -3239,7 +3362,7 @@ mod tests {
                 "live-wake-1",
                 ProviderHookRequest {
                     provider: Some("claude".into()),
-                    event: "stop".into(),
+                    event: "SessionEnd".into(),
                     note: Some("idle exit".into()),
                 },
             )

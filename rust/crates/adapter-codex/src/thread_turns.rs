@@ -82,7 +82,7 @@ fn list_turns(
     thread_id: &str,
 ) -> Result<Vec<Value>, AdapterError> {
     let result = transport.request(
-        Value::from("pharos-thread-turns-list"),
+        Value::from("pharos-chat-turns-list"),
         "thread/turns/list",
         json!({
             "threadId": thread_id,

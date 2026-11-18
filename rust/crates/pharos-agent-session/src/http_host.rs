@@ -18,7 +18,8 @@ pub struct ServerIdentity {
     pub server_pid: u32,
     pub server_started: String,
     pub port: u16,
-    pub tmux_socket: PathBuf,
+    #[serde(alias = "tmuxSocket")]
+    pub control_socket: PathBuf,
 }
 
 /// A provider supplies its own HTTP health and connection semantics.
@@ -33,6 +34,21 @@ pub trait HttpServerBackend: Send + Sync {
     ) -> Result<(ServerIdentity, Self::Connection), Self::Error>;
     /// Start only a Pharos-owned process and return its observed identity.
     fn start_owned(&self) -> Result<(ServerIdentity, Self::Connection), Self::Error>;
+    /// Stop only a confirmed child belonging to a dead owner. False means the
+    /// backend could not prove ownership and must not signal it.
+    fn reap_owned_orphan(&self, _identity: &ServerIdentity) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    /// Remove only stale private control artifacts after identity checks.
+    fn clear_stale_control(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn supports_guarded_start(&self) -> bool {
+        false
+    }
+    fn owner_thread_running(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -77,7 +93,9 @@ impl HttpServerManager {
                 .map_err(AcquireError::Io)?;
             let server_alive = identity_matches(identity.server_pid, &identity.server_started)
                 .map_err(AcquireError::Io)?;
-            if worker_alive {
+            if worker_alive
+                && (identity.worker_pid != std::process::id() || backend.owner_thread_running())
+            {
                 // An unhealthy owner does not authorize starting a duplicate.
                 let (current, connection) = backend
                     .connect_and_check(&identity)
@@ -85,7 +103,7 @@ impl HttpServerManager {
                 if current.instance != identity.instance
                     || current.worker_pid != identity.worker_pid
                     || current.worker_started != identity.worker_started
-                    || current.tmux_socket != identity.tmux_socket
+                    || current.control_socket != identity.control_socket
                     || matches!(current.port, 0 | 3080 | 8787 | 18791)
                     || !identity_matches(current.server_pid, &current.server_started)
                         .map_err(AcquireError::Io)?
@@ -104,13 +122,41 @@ impl HttpServerManager {
                 }
                 return Ok((current, connection));
             }
-            if server_alive {
+            if server_alive
+                && (!backend
+                    .reap_owned_orphan(&identity)
+                    .map_err(AcquireError::Unhealthy)?
+                    || identity_matches(identity.server_pid, &identity.server_started)
+                        .map_err(AcquireError::Io)?)
+            {
                 return Err(AcquireError::OwnedServerWithoutWorker);
+            }
+            backend
+                .clear_stale_control()
+                .map_err(AcquireError::Unhealthy)?;
+            match fs::remove_file(&self.pending_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(AcquireError::Io(error)),
             }
         }
         // Crash during startup is ambiguous: never start another server merely
         // because an incomplete owner failed to publish its ledger.
-        let marker = match OpenOptions::new()
+        if self.pending_path.exists()
+            && backend.supports_guarded_start()
+            && let Ok(bytes) = fs::read(&self.pending_path)
+            && let Ok(marker) = serde_json::from_slice::<GuardedStart>(&bytes)
+            && marker.protocol == "guarded-child-v1"
+            && (!identity_matches(marker.owner_pid, &marker.owner_started)
+                .map_err(AcquireError::Io)?
+                || (marker.owner_pid == std::process::id() && !backend.owner_thread_running()))
+        {
+            backend
+                .clear_stale_control()
+                .map_err(AcquireError::Unhealthy)?;
+            fs::remove_file(&self.pending_path).map_err(AcquireError::Io)?;
+        }
+        let mut marker = match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&self.pending_path)
@@ -121,6 +167,21 @@ impl HttpServerManager {
             }
             Err(error) => return Err(AcquireError::Io(error)),
         };
+        if backend.supports_guarded_start() {
+            let owner_pid = std::process::id();
+            let owner_started = observe_start_time(owner_pid)
+                .map_err(AcquireError::Io)?
+                .ok_or_else(|| AcquireError::Io(io::Error::other("owner identity missing")))?;
+            serde_json::to_writer(
+                &mut marker,
+                &GuardedStart {
+                    protocol: "guarded-child-v1".into(),
+                    owner_pid,
+                    owner_started,
+                },
+            )
+            .map_err(|error| AcquireError::Io(io::Error::other(error)))?;
+        }
         marker.sync_all().map_err(AcquireError::Io)?;
         let (identity, connection) = backend.start_owned().map_err(AcquireError::Start)?;
         if identity.instance != backend.instance()
@@ -136,6 +197,14 @@ impl HttpServerManager {
         fs::remove_file(&self.pending_path).map_err(AcquireError::Io)?;
         Ok((identity, connection))
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuardedStart {
+    protocol: String,
+    owner_pid: u32,
+    owner_started: String,
 }
 
 /// Serialize inspection and startup across Pharos processes. Dropping releases
@@ -274,7 +343,7 @@ mod tests {
                 server_pid: pid,
                 server_started: started,
                 port: 42425,
-                tmux_socket: root.join("tmux.sock"),
+                control_socket: root.join("control.sock"),
             },
         });
         let workers: Vec<_> = (0..6)
@@ -311,7 +380,7 @@ mod tests {
                 server_pid: pid,
                 server_started: started,
                 port: 42426,
-                tmux_socket: root.join("tmux.sock"),
+                control_socket: root.join("control.sock"),
             },
         };
         write_ledger(&root.join("ledger.json"), &backend.identity).unwrap();
@@ -339,6 +408,61 @@ mod tests {
         assert!(!identity_matches(pid, "not-the-creation-time").unwrap());
     }
     #[test]
+    fn guarded_start_marker_recovers_only_after_owner_identity_is_gone() {
+        struct Guarded(FakeBackend);
+        impl HttpServerBackend for Guarded {
+            type Connection = ();
+            type Error = ();
+            fn instance(&self) -> &str {
+                self.0.instance()
+            }
+            fn connect_and_check(&self, id: &ServerIdentity) -> Result<(ServerIdentity, ()), ()> {
+                self.0.connect_and_check(id)
+            }
+            fn start_owned(&self) -> Result<(ServerIdentity, ()), ()> {
+                self.0.start_owned()
+            }
+            fn supports_guarded_start(&self) -> bool {
+                true
+            }
+        }
+        let root = std::env::temp_dir().join(format!("pharos-guard-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let pid = std::process::id();
+        let started = observe_start_time(pid).unwrap().unwrap();
+        let backend = Guarded(FakeBackend {
+            starts: AtomicUsize::new(0),
+            identity: ServerIdentity {
+                instance: "guarded".into(),
+                worker_pid: pid,
+                worker_started: started.clone(),
+                server_pid: pid,
+                server_started: started.clone(),
+                port: 44444,
+                control_socket: root.join("control.sock"),
+            },
+        });
+        let marker = root.join("start.pending");
+        let live = GuardedStart {
+            protocol: "guarded-child-v1".into(),
+            owner_pid: pid,
+            owner_started: started,
+        };
+        fs::write(&marker, serde_json::to_vec(&live).unwrap()).unwrap();
+        assert!(matches!(
+            HttpServerManager::new(&root).acquire(&backend),
+            Err(AcquireError::StartUncertain)
+        ));
+        let dead = GuardedStart {
+            owner_started: "not-the-owner".into(),
+            ..live
+        };
+        fs::write(&marker, serde_json::to_vec(&dead).unwrap()).unwrap();
+        assert!(HttpServerManager::new(&root).acquire(&backend).is_ok());
+        assert_eq!(backend.0.starts.load(Ordering::SeqCst), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn ledger_forbids_reserved_ports_and_contains_no_credentials() {
         let root =
             std::env::temp_dir().join(format!("pharos-ledger-test-{}", uuid::Uuid::new_v4()));
@@ -350,7 +474,7 @@ mod tests {
             server_pid: 2,
             server_started: "b".into(),
             port: 3080,
-            tmux_socket: root.join("tmux.sock"),
+            control_socket: root.join("control.sock"),
         };
         for port in [0, 3080, 8787, 18791] {
             identity.port = port;

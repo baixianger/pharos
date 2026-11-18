@@ -1,5 +1,6 @@
 //! Session service consuming `dyn SessionAdapter`.
 
+use parking_lot::FairMutex;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,8 +25,8 @@ use crate::events::{
     emit_session_updated, emit_turn_completed, emit_turn_started,
 };
 use crate::lifecycle_store::{
-    IdempotencyMatch, LifecycleStore, SessionMetadataRecord, ThreadKanbanCardPatch,
-    ThreadKanbanCardRecord, rfc3339_now,
+    ChannelKanbanCardPatch, ChannelKanbanCardRecord, IdempotencyMatch, LifecycleStore,
+    SessionMetadataRecord, rfc3339_now,
 };
 
 /// Three-way archive filter for `list_sessions_filtered`.
@@ -200,9 +201,10 @@ struct SessionRecord {
     turns: Vec<CanonicalTurn>,
 }
 
-/// Concrete service: `Mutex<Box<dyn SessionAdapter>>` + goals store + lifecycle store + event sink.
+/// A fair adapter lock keeps concurrent turn waits from starving questions,
+/// replies and interrupts; goals, lifecycle and events remain separate.
 pub struct AdapterSessionService {
-    adapter: Mutex<Box<dyn SessionAdapter>>,
+    adapter: FairMutex<Box<dyn SessionAdapter>>,
     sessions: Mutex<HashMap<String, SessionRecord>>,
     send_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     goals: Mutex<GoalsStore>,
@@ -224,7 +226,7 @@ impl AdapterSessionService {
             LifecycleStore::open_in_memory().expect("in-memory session lifecycle sqlite store"),
         );
         Self {
-            adapter: Mutex::new(adapter),
+            adapter: FairMutex::new(adapter),
             sessions: Mutex::new(HashMap::new()),
             send_gates: Mutex::new(HashMap::new()),
             goals: Mutex::new(goals),
@@ -257,10 +259,7 @@ impl AdapterSessionService {
     }
 
     pub fn supports_resume(&self) -> bool {
-        match self.adapter.lock() {
-            Ok(adapter) => adapter.supports_resume(),
-            Err(_) => false,
-        }
+        self.adapter.lock().supports_resume()
     }
 
     fn resolve_adapter_session_id(&self, session_id: &str) -> String {
@@ -277,10 +276,7 @@ impl AdapterSessionService {
 
     pub fn is_adapter_disconnected(&self, session_id: &str) -> bool {
         let adapter_id = self.resolve_adapter_session_id(session_id);
-        self.adapter
-            .lock()
-            .ok()
-            .is_some_and(|mut adapter| adapter.is_disconnected(&adapter_id))
+        self.adapter.lock().is_disconnected(&adapter_id)
     }
 
     /// Re-attach to a stopped or persisted/discovered session on the configured adapter.
@@ -402,10 +398,7 @@ impl AdapterSessionService {
 
         let resume_target = native_id.clone().unwrap_or_else(|| session_id.to_owned());
         let started = {
-            let mut adapter = self
-                .adapter
-                .lock()
-                .map_err(|_| SessionError::new("adapter lock"))?;
+            let mut adapter = self.adapter.lock();
             adapter
                 .resume_session_for(
                     session_id,
@@ -589,10 +582,7 @@ impl AdapterSessionService {
         let mut streamed_any = false;
         loop {
             let (result, peeked) = {
-                let mut adapter = self
-                    .adapter
-                    .lock()
-                    .map_err(|_| SessionError::new("adapter lock"))?;
+                let mut adapter = self.adapter.lock();
                 let result = adapter.wait_turn(adapter_session_id, turn_id, SLICE);
                 let timed_out = match &result {
                     Ok(_) => false,
@@ -644,34 +634,26 @@ impl AdapterSessionService {
     /// mid-session. A poisoned lock degrades to read-only rather than claiming
     /// a writable control the service cannot use.
     pub fn supports_mode_update(&self) -> bool {
-        match self.adapter.lock() {
-            Ok(adapter) => adapter.supports_mode_update(),
-            Err(_) => false,
-        }
+        self.adapter.lock().supports_mode_update()
     }
 
     pub fn supports_mode_update_for_session(&self, session_id: &str) -> bool {
-        match self.adapter.lock() {
-            Ok(adapter) => adapter.supports_mode_update_for_session(session_id),
-            Err(_) => false,
-        }
+        self.adapter
+            .lock()
+            .supports_mode_update_for_session(session_id)
     }
 
     pub fn lifecycle_capabilities_for_session(
         &self,
         session_id: &str,
     ) -> SessionLifecycleCapabilities {
-        match self.adapter.lock() {
-            Ok(adapter) => adapter.lifecycle_capabilities_for_session(session_id),
-            Err(_) => Default::default(),
-        }
+        self.adapter
+            .lock()
+            .lifecycle_capabilities_for_session(session_id)
     }
 
     pub fn supports_resume_for_session(&self, session_id: &str) -> bool {
-        match self.adapter.lock() {
-            Ok(adapter) => adapter.supports_resume_for_session(session_id),
-            Err(_) => false,
-        }
+        self.adapter.lock().supports_resume_for_session(session_id)
     }
 
     /// Change a session's mode on the adapter's real provider channel.
@@ -680,10 +662,7 @@ impl AdapterSessionService {
     /// returns its explicit error as [`SessionError::Adapter`].
     pub fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), SessionError> {
         let adapter_sid = self.resolve_adapter_session_id(session_id);
-        let mut adapter = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
+        let mut adapter = self.adapter.lock();
         adapter
             .set_mode(&adapter_sid, mode)
             .map_err(|error| SessionError::Adapter(error.to_string()))
@@ -693,10 +672,7 @@ impl AdapterSessionService {
     /// (REPORT §9 Phase 3). The HTTP layer applies them to its `SurfaceHub`;
     /// this service stays transport-only and never fabricates section data.
     pub fn take_surface_ingest(&self) -> Result<Vec<pharos_api::SurfaceIngestItem>, SessionError> {
-        let mut adapter = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
+        let mut adapter = self.adapter.lock();
         Ok(adapter.take_surface_ingest())
     }
 
@@ -827,24 +803,24 @@ impl AdapterSessionService {
         Ok(summary)
     }
 
-    pub fn list_thread_kanban_cards(
+    pub fn list_channel_kanban_cards(
         &self,
-        thread_id: &str,
-    ) -> Result<Vec<ThreadKanbanCardRecord>, SessionError> {
-        self.lifecycle.list_thread_kanban_cards(thread_id)
+        channel_id: &str,
+    ) -> Result<Vec<ChannelKanbanCardRecord>, SessionError> {
+        self.lifecycle.list_channel_kanban_cards(channel_id)
     }
 
-    pub fn create_thread_kanban_card(
+    pub fn create_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         title: &str,
         status: Option<&str>,
         assignee_member_id: Option<&str>,
         session_id: Option<&str>,
         blocker_reason: Option<&str>,
-    ) -> Result<ThreadKanbanCardRecord, SessionError> {
-        self.lifecycle.create_thread_kanban_card(
-            thread_id,
+    ) -> Result<ChannelKanbanCardRecord, SessionError> {
+        self.lifecycle.create_channel_kanban_card(
+            channel_id,
             title,
             status,
             assignee_member_id,
@@ -853,22 +829,23 @@ impl AdapterSessionService {
         )
     }
 
-    pub fn update_thread_kanban_card(
+    pub fn update_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
-        patch: ThreadKanbanCardPatch,
-    ) -> Result<Option<ThreadKanbanCardRecord>, SessionError> {
+        patch: ChannelKanbanCardPatch,
+    ) -> Result<Option<ChannelKanbanCardRecord>, SessionError> {
         self.lifecycle
-            .update_thread_kanban_card(thread_id, card_id, patch)
+            .update_channel_kanban_card(channel_id, card_id, patch)
     }
 
-    pub fn delete_thread_kanban_card(
+    pub fn delete_channel_kanban_card(
         &self,
-        thread_id: &str,
+        channel_id: &str,
         card_id: &str,
     ) -> Result<bool, SessionError> {
-        self.lifecycle.delete_thread_kanban_card(thread_id, card_id)
+        self.lifecycle
+            .delete_channel_kanban_card(channel_id, card_id)
     }
 }
 
@@ -948,12 +925,16 @@ impl AdapterSessionService {
         model: Option<&str>,
     ) -> Result<SessionSummary, SessionError> {
         let (started, adapter_native_id, agent_type) = {
-            let mut adapter = self
-                .adapter
-                .lock()
-                .map_err(|_| SessionError::new("adapter lock"))?;
+            let mut adapter = self.adapter.lock();
             let agent_type = instance
-                .map(|id| format!("acp:{id}"))
+                .map(|id| {
+                    format!(
+                        "{}:{id}",
+                        provider
+                            .unwrap_or(pharos_protocol::AdapterKind::Acp)
+                            .as_str()
+                    )
+                })
                 .or_else(|| provider.map(|p| p.as_str().to_owned()))
                 .unwrap_or_else(|| {
                     if self.agent_type == "auto" {
@@ -968,7 +949,11 @@ impl AdapterSessionService {
                 mode: mode.map(str::to_owned),
             };
             let started = if let Some(instance) = instance {
-                adapter.start_session_for_instance(instance, req)
+                adapter.start_session_for_provider_instance(
+                    provider.unwrap_or(pharos_protocol::AdapterKind::Acp),
+                    instance,
+                    req,
+                )
             } else {
                 match provider {
                     Some(p) => adapter.start_session_for_provider(p, req),
@@ -1196,10 +1181,7 @@ impl SessionService for AdapterSessionService {
         // ask a question mid-turn, and the web layer must be able to poll that
         // frame and deliver the human's answer while the turn is still open.
         let send_result = {
-            let mut adapter = self
-                .adapter
-                .lock()
-                .map_err(|_| SessionError::new("adapter lock"))?;
+            let mut adapter = self.adapter.lock();
             adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
         };
         let started = match send_result {
@@ -1222,10 +1204,7 @@ impl SessionService for AdapterSessionService {
                     rec.summary.status = SessionActivityStatus::Working;
                     emit_session_updated(self.events.as_ref(), rec.summary.clone());
                 }
-                let mut adapter = self
-                    .adapter
-                    .lock()
-                    .map_err(|_| SessionError::new("adapter lock"))?;
+                let mut adapter = self.adapter.lock();
                 let retry_result =
                     adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue);
                 drop(adapter);
@@ -1308,11 +1287,7 @@ impl SessionService for AdapterSessionService {
                 turn.status = TurnStatus::Unknown;
                 self.lifecycle
                     .update_session_turn(history_sequence, &turn)?;
-                let disconnected = self
-                    .adapter
-                    .lock()
-                    .ok()
-                    .is_some_and(|mut adapter| adapter.is_disconnected(&adapter_sid));
+                let disconnected = self.adapter.lock().is_disconnected(&adapter_sid);
                 if let Ok(mut sessions) = self.sessions.lock()
                     && let Some(rec) = sessions.get_mut(session_id)
                 {
@@ -1364,11 +1339,7 @@ impl SessionService for AdapterSessionService {
             }
             return Err(error);
         }
-        let observed_native = self
-            .adapter
-            .lock()
-            .ok()
-            .and_then(|adapter| adapter.native_session_id(&adapter_sid));
+        let observed_native = self.adapter.lock().native_session_id(&adapter_sid);
         {
             let mut sessions = self
                 .sessions
@@ -1409,10 +1380,7 @@ impl SessionService for AdapterSessionService {
 
     fn steer(&self, session_id: &str, request: SteerSessionRequest) -> Result<(), SessionError> {
         let adapter_sid = self.resolve_adapter_session_id(session_id);
-        let mut adapter = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
+        let mut adapter = self.adapter.lock();
         adapter
             .send_prompt(&adapter_sid, &request.text, PromptMode::Steer)
             .map_err(|e| SessionError::Adapter(e.to_string()))?;
@@ -1432,11 +1400,7 @@ impl SessionService for AdapterSessionService {
     }
 
     fn take_native_questions(&self) -> Result<Vec<NativeQuestionRequest>, SessionError> {
-        let mut frames = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?
-            .take_native_questions();
+        let mut frames = self.adapter.lock().take_native_questions();
         let sessions = self
             .sessions
             .lock()
@@ -1458,10 +1422,7 @@ impl SessionService for AdapterSessionService {
     }
 
     fn take_withdrawn_native(&self) -> Result<Vec<String>, SessionError> {
-        let mut adapter = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
+        let mut adapter = self.adapter.lock();
         Ok(adapter.take_withdrawn_native())
     }
 
@@ -1472,20 +1433,14 @@ impl SessionService for AdapterSessionService {
     ) -> Result<(), SessionError> {
         let mut routed = request.clone();
         routed.session_id = self.resolve_adapter_session_id(&request.session_id);
-        let mut adapter = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
+        let mut adapter = self.adapter.lock();
         adapter
             .respond_native_question(&routed, reply)
             .map_err(|error| SessionError::Adapter(error.to_string()))
     }
 
     fn take_progress_updates(&self) -> Result<Vec<(String, SessionProgress)>, SessionError> {
-        let mut adapter = self
-            .adapter
-            .lock()
-            .map_err(|_| SessionError::new("adapter lock"))?;
+        let mut adapter = self.adapter.lock();
         Ok(adapter.take_progress_updates())
     }
 
@@ -1519,10 +1474,7 @@ impl SessionService for AdapterSessionService {
     }
 
     fn lifecycle_capabilities(&self) -> SessionLifecycleCapabilities {
-        self.adapter
-            .lock()
-            .map(|adapter| adapter.lifecycle_capabilities())
-            .unwrap_or_default()
+        self.adapter.lock().lifecycle_capabilities()
     }
 
     fn archive_session(
@@ -1620,10 +1572,7 @@ impl SessionService for AdapterSessionService {
         }
 
         {
-            let mut adapter = self
-                .adapter
-                .lock()
-                .map_err(|_| SessionError::new("adapter lock"))?;
+            let mut adapter = self.adapter.lock();
             adapter
                 .set_archived(&vendor_thread_id, true, request.stop_activity)
                 .map_err(|err| Self::map_adapter_lifecycle_error("archive", session_id, err))?;
@@ -1757,10 +1706,7 @@ impl SessionService for AdapterSessionService {
         }
 
         {
-            let mut adapter = self
-                .adapter
-                .lock()
-                .map_err(|_| SessionError::new("adapter lock"))?;
+            let mut adapter = self.adapter.lock();
             adapter
                 .set_archived(&vendor_thread_id, false, false)
                 .map_err(|err| Self::map_adapter_lifecycle_error("restore", session_id, err))?;
@@ -1889,10 +1835,7 @@ impl SessionService for AdapterSessionService {
         }
 
         {
-            let mut adapter = self
-                .adapter
-                .lock()
-                .map_err(|_| SessionError::new("adapter lock"))?;
+            let mut adapter = self.adapter.lock();
             if is_working && request.stop_activity {
                 let _ = adapter.interrupt(&vendor_thread_id);
             }
@@ -2072,6 +2015,116 @@ mod tests {
     use std::sync::Arc;
     use tempfile::tempdir;
     use testutil::FakeAdapter;
+
+    #[test]
+    fn concurrent_waiting_turns_do_not_starve_human_question_polling() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        struct AskingAdapter {
+            inner: FakeAdapter,
+            finished: Arc<AtomicBool>,
+            started: mpsc::Sender<()>,
+        }
+        impl SessionAdapter for AskingAdapter {
+            fn kind(&self) -> pharos_protocol::AdapterKind {
+                self.inner.kind()
+            }
+            fn manifest(&self) -> pharos_api::AdapterManifest {
+                self.inner.manifest()
+            }
+            fn start_session(
+                &mut self,
+                req: StartSessionRequest,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                self.inner.start_session(req)
+            }
+            fn send_prompt(
+                &mut self,
+                sid: &str,
+                text: &str,
+                mode: PromptMode,
+            ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+                self.inner.send_prompt(sid, text, mode)
+            }
+            fn interrupt(
+                &mut self,
+                sid: &str,
+            ) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> {
+                self.inner.interrupt(sid)
+            }
+            fn wait_turn(
+                &mut self,
+                sid: &str,
+                turn: &str,
+                timeout: Duration,
+            ) -> Result<pharos_agent_session::TurnOutcome, AdapterError> {
+                if self.finished.load(Ordering::Acquire) {
+                    return self.inner.wait_turn(sid, turn, timeout);
+                }
+                let _ = self.started.send(());
+                std::thread::sleep(timeout);
+                Err(AdapterError::new("timed out waiting for a human answer"))
+            }
+            fn read_turns(
+                &mut self,
+                sid: &str,
+            ) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> {
+                self.inner.read_turns(sid)
+            }
+            fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+                self.finished.store(true, Ordering::Release);
+                vec![NativeQuestionRequest {
+                    session_id: "s1".into(),
+                    native_id: serde_json::json!("human-question"),
+                    method: "elicitation/create".into(),
+                    payload: serde_json::json!({}),
+                }]
+            }
+            fn close(&mut self) {
+                self.inner.close()
+            }
+        }
+        let root = tempdir().unwrap();
+        let finished = Arc::new(AtomicBool::new(false));
+        let (started, ready) = mpsc::channel();
+        let service = Arc::new(AdapterSessionService::new(
+            Box::new(AskingAdapter {
+                inner: FakeAdapter::new("s1"),
+                finished: finished.clone(),
+                started,
+            }),
+            pharos_goals::open_goals_db(root.path()).unwrap(),
+            Arc::new(RecordingEventSink::new()),
+            "test-host",
+            "claude",
+        ));
+        let workers: Vec<_> = ["s1", "s2"]
+            .into_iter()
+            .map(|sid| {
+                let service = service.clone();
+                std::thread::spawn(move || service.wait_turn_yielding(sid, sid, "turn", "hello"))
+            })
+            .collect();
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (sent, received) = mpsc::channel();
+        let polling_service = service.clone();
+        let poller = std::thread::spawn(move || {
+            sent.send(polling_service.take_native_questions()).unwrap();
+        });
+        let polled = received.recv_timeout(Duration::from_secs(2));
+        finished.store(true, Ordering::Release);
+        for worker in workers {
+            worker.join().unwrap().unwrap();
+        }
+        poller.join().unwrap();
+        assert_eq!(
+            polled
+                .expect("active turns starved the question poller")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn consumes_dyn_session_adapter_and_emits_progress_events() {

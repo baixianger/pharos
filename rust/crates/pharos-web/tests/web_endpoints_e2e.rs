@@ -31,9 +31,9 @@ use pharos_http::AppState;
 use pharos_http::services::SessionAdapterChoice;
 use pharos_http::services::fake::ids as fake_ids;
 use pharos_http::services::{
-    FakeThreadService, InMemoryApprovalService, InMemoryAttachmentService,
-    InMemoryMemberSettingsService, InMemoryQuestionService, InMemoryThreadBindingService,
-    SessionConfigView, SessionService, UploadedAttachment,
+    InMemoryApprovalService, InMemoryAttachmentService, InMemoryMemberSettingsService,
+    InMemoryQuestionService, SessionConfigView, SessionService, SqliteChatStore,
+    UploadedAttachment,
 };
 use pharos_web::{
     AuthToken, persistent_app_state, real_app_state, resolve_webui_dir, serve_ephemeral,
@@ -164,12 +164,36 @@ fn png_avatar() -> Vec<u8> {
     b"hello world".to_vec()
 }
 
+// Owned synthetic IDs are exact addresses, unrelated to display titles.
+fn fixture_state(dir: &std::path::Path) -> AppState {
+    let state = persistent_app_state(dir).expect("persistent fake Session seam");
+    let conn = rusqlite::Connection::open(pharos_chat::resolve_db_path(dir)).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO channels VALUES(?1,'Fixture Channel',0,0)",
+        [fake_ids::CHANNEL],
+    )
+    .unwrap();
+    for member in ["human", "grokbot"] {
+        conn.execute(
+            "INSERT OR IGNORE INTO channel_memberships VALUES(?1,?2,?3,?3,?4,0)",
+            rusqlite::params![
+                format!("fixture-{member}"),
+                fake_ids::CHANNEL,
+                member,
+                if member == "human" { "human" } else { "agent" }
+            ],
+        )
+        .unwrap();
+    }
+    state
+}
+
 fn session_url(base: &str, session_id: &str, suffix: &str) -> String {
     format!("{base}/api/v1/sessions/{session_id}{suffix}")
 }
 
 fn thread_url(base: &str, thread_id: &str, suffix: &str) -> String {
-    format!("{base}/api/v1/threads/{thread_id}{suffix}")
+    format!("{base}/api/v1/channels/{thread_id}{suffix}")
 }
 
 async fn shutdown(handle: tokio::task::JoinHandle<()>) {
@@ -186,12 +210,12 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
     let data_dir = tempfile::tempdir().expect("tempdir");
     let webui_dir = webui();
     let client = client();
-    let thread = fake_ids::THREAD;
+    let thread = fake_ids::CHANNEL;
     let session = fake_ids::SESSION;
 
     let (attachment_id, avatar_sha);
     {
-        let state = persistent_app_state(data_dir.path()).expect("persistent fake state");
+        let state = fixture_state(data_dir.path());
         let (addr, handle) = serve_ephemeral(webui_dir.clone(), state)
             .await
             .expect("serve ephemeral");
@@ -276,12 +300,12 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "put binding: {binding}");
-        assert_eq!(binding["threadId"], thread);
-        assert_eq!(binding["member"], "grokbot");
+        assert_eq!(binding["conversation"]["channelId"], thread);
+        assert_eq!(binding["memberId"], "grokbot");
         assert_eq!(binding["sessionId"], session);
-        assert_eq!(binding["agentType"], "fake");
+        assert_eq!(binding["provider"], "fake");
         assert!(
-            binding["boundAt"]
+            binding["updatedAt"]
                 .as_str()
                 .is_some_and(|value| value.ends_with('Z')),
             "boundAt must be RFC3339: {binding}"
@@ -423,7 +447,7 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
         assert_eq!(plain_turn["status"], "completed");
 
         // --- durable files exist under the data dir -------------------------
-        assert!(data_dir.path().join("thread-bindings.json").is_file());
+        assert!(pharos_chat::resolve_db_path(data_dir.path()).is_file());
         assert!(data_dir.path().join("member-settings.json").is_file());
         assert!(
             data_dir
@@ -481,8 +505,8 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
     let (status, grokbot) = get_json(&client, &format!("{base}/api/v1/members/grokbot")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        grokbot["bindings"],
-        json!([{ "threadId": thread, "sessionId": session }])
+        grokbot["bindings"][0]["conversation"],
+        json!({"kind":"channel","channelId":thread})
     );
 
     let (status, content_type, bytes) =
@@ -513,13 +537,13 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
 #[tokio::test]
 async fn web_endpoints_reject_invalid_input_and_missing_records() {
     let data_dir = tempfile::tempdir().expect("tempdir");
-    let state = persistent_app_state(data_dir.path()).expect("persistent fake state");
+    let state = fixture_state(data_dir.path());
     let (addr, handle) = serve_ephemeral(webui(), state)
         .await
         .expect("serve ephemeral");
     let base = format!("http://{addr}");
     let client = client();
-    let thread = fake_ids::THREAD;
+    let thread = fake_ids::CHANNEL;
     let session = fake_ids::SESSION;
 
     // --- 400 invalidRequest: bindings ---------------------------------------
@@ -544,7 +568,7 @@ async fn web_endpoints_reject_invalid_input_and_missing_records() {
     // Unknown session is an honest 404, not a stored dangling binding.
     let (status, body) = put_json(
         &client,
-        &thread_url(&base, thread, "/bindings/human"),
+        &thread_url(&base, thread, "/bindings/missing-agent"),
         json!({ "sessionId": "does-not-exist" }),
     )
     .await;
@@ -552,10 +576,10 @@ async fn web_endpoints_reject_invalid_input_and_missing_records() {
     assert_eq!(error_code(&body), "sessionNotFound");
     let (status, body) = get_json(&client, &thread_url(&base, thread, "/bindings/human")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "unbound pair: {body}");
-    assert_eq!(error_code(&body), "threadBindingNotFound");
+    assert_eq!(error_code(&body), "bindingNotFound");
     let (status, body) = delete_json(&client, &thread_url(&base, thread, "/bindings/human")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "delete unbound: {body}");
-    assert_eq!(error_code(&body), "threadBindingNotFound");
+    assert_eq!(error_code(&body), "bindingNotFound");
 
     // Unknown thread is threadNotFound for any binding/member read.
     for suffix in ["/bindings", "/bindings/human", "/members"] {
@@ -565,7 +589,7 @@ async fn web_endpoints_reject_invalid_input_and_missing_records() {
             StatusCode::NOT_FOUND,
             "unknown thread {suffix}: {body}"
         );
-        assert_eq!(error_code(&body), "threadNotFound");
+        assert_eq!(error_code(&body), "conversationNotFound");
     }
 
     // --- 400 invalidRequest: session config ---------------------------------
@@ -737,7 +761,7 @@ async fn web_endpoints_reject_invalid_input_and_missing_records() {
     // A thread that does not exist is 404 for messages too.
     let (status, body) = get_json(&client, &thread_url(&base, "no-such-thread", "/members")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(error_code(&body), "threadNotFound");
+    assert_eq!(error_code(&body), "conversationNotFound");
 
     shutdown(handle).await;
 }
@@ -1040,12 +1064,11 @@ impl SessionService for UnsupportedCapabilitySession {
 async fn unsupported_adapter_capabilities_answer_honest_502() {
     let events = pharos_http::EventBus::new(64);
     let state = Arc::new(AppState::with_extras(
-        Arc::new(FakeThreadService::new(events.clone())),
+        Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store")),
         Arc::new(UnsupportedCapabilitySession),
         events,
         Arc::new(InMemoryApprovalService::new()),
         Arc::new(InMemoryQuestionService::new()),
-        Arc::new(InMemoryThreadBindingService::new()),
         Arc::new(InMemoryMemberSettingsService::new()),
         Arc::new(InMemoryAttachmentService::new()),
     ));
@@ -1103,7 +1126,7 @@ async fn unsupported_adapter_capabilities_answer_honest_502() {
         );
         assert_eq!(error_code(&error), "unsupportedField");
         assert_eq!(error_field(&error), field);
-        assert_eq!(error["contractsVersion"], "0.1.0");
+        assert_eq!(error["contractsVersion"], pharos_api::CONTRACTS_VERSION);
         assert!(
             error["error"]["message"]
                 .as_str()
@@ -1203,17 +1226,17 @@ async fn bearer_token_protects_new_web_routes() {
     for (method, path, body) in [
         (
             reqwest::Method::GET,
-            "/api/v1/threads/t1/bindings",
+            "/api/v1/channels/t1/bindings",
             Value::Null,
         ),
         (
             reqwest::Method::PUT,
-            "/api/v1/threads/t1/bindings/human",
+            "/api/v1/channels/t1/bindings/human",
             json!({ "sessionId": "s1" }),
         ),
         (
             reqwest::Method::GET,
-            "/api/v1/threads/t1/members",
+            "/api/v1/channels/t1/members",
             Value::Null,
         ),
         (
@@ -1295,7 +1318,10 @@ async fn bearer_token_protects_new_web_routes() {
 
     for (path, expected_code) in [
         ("/api/v1/sessions/real-session/config", "sessionNotFound"),
-        ("/api/v1/threads/real-thread/bindings", "threadNotFound"),
+        (
+            "/api/v1/channels/real-thread/bindings",
+            "conversationNotFound",
+        ),
         (
             "/api/v1/attachments/0123456789abcdef0123456789abcdef",
             "attachmentNotFound",

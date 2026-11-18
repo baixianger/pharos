@@ -228,13 +228,28 @@ impl SessionAdapter for MultiProviderAdapter {
         instance: &str,
         request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError> {
-        let key = format!("acp:{instance}");
+        self.start_session_for_provider_instance(AdapterKind::Acp, instance, request)
+    }
+
+    fn start_session_for_provider_instance(
+        &mut self,
+        provider: AdapterKind,
+        instance: &str,
+        request: StartSessionRequest,
+    ) -> Result<StartedSession, AdapterError> {
+        if !matches!(provider, AdapterKind::Acp | AdapterKind::OpenCode) {
+            return Err(
+                AdapterError::new("provider does not support named instances")
+                    .with_code("unsupportedOperation"),
+            );
+        }
+        let key = format!("{}:{instance}", provider.as_str());
         let adapter = self.adapters.get_mut(&key).ok_or_else(|| {
-            AdapterError::new(format!("ACP instance {instance:?} is not configured"))
+            AdapterError::new(format!("provider instance {key:?} is not configured"))
                 .with_code("unsupportedOperation")
         })?;
         let started = adapter.start_session(request)?;
-        let public = format!("acp-{}", uuid::Uuid::new_v4());
+        let public = format!("{}-{}", provider.as_str(), uuid::Uuid::new_v4());
         self.instance_sessions
             .insert(public.clone(), (key.clone(), started.session_id));
         self.session_owners.insert(public.clone(), key);
@@ -300,7 +315,15 @@ impl SessionAdapter for MultiProviderAdapter {
                 .map(|adapter| adapter.take_native_questions())
                 .unwrap_or_default();
             for mut frame in frames {
-                if let Some(public) = self.public_for(&key, &frame.session_id) {
+                if frame
+                    .payload
+                    .get("_pharosServerScope")
+                    .is_some_and(|scope| !scope.is_null())
+                {
+                    self.session_owners
+                        .insert(frame.session_id.clone(), key.clone());
+                    frame.payload["_pharosProviderKey"] = serde_json::json!(key);
+                } else if let Some(public) = self.public_for(&key, &frame.session_id) {
                     frame.session_id = public;
                 }
                 out.push(frame);
@@ -433,7 +456,7 @@ impl SessionAdapter for MultiProviderAdapter {
             .get_mut(&provider)
             .ok_or_else(|| AdapterError::new("provider instance unavailable"))?
             .resume_session(request, vendor_session_id)?;
-        if provider.starts_with("acp:") {
+        if provider.starts_with("acp:") || provider.starts_with("opencode:") {
             self.instance_sessions.insert(
                 session_id.to_owned(),
                 (provider.clone(), started.session_id),

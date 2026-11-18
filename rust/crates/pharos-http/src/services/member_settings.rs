@@ -28,7 +28,7 @@ use std::sync::{Mutex, MutexGuard};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::bindings::ThreadBindingView;
+use super::bindings::LegacyBindingView;
 use super::persist::{
     StoreError, now_rfc3339, read_blob, read_versioned_store, sha256_hex, write_bytes_atomic,
     write_json_atomic,
@@ -82,7 +82,7 @@ impl MemberAvatarView {
 /// Durable member settings view (wire + persisted shape).
 ///
 /// `bindings` is composed by the HTTP layer from
-/// [`super::bindings::ThreadBindingService::for_member`]; the store itself
+/// the canonical SQLite conversation bindings; the settings store itself
 /// always returns an empty list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,7 +95,7 @@ pub struct MemberSettingsView {
     pub avatar_color: Option<String>,
     pub avatar: Option<MemberAvatarView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bindings: Vec<ThreadBindingView>,
+    pub bindings: Vec<LegacyBindingView>,
     pub updated_at: Option<String>,
 }
 

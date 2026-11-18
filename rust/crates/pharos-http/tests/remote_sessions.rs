@@ -25,7 +25,7 @@ use pharos_api::{
     SessionActivityStatus, SessionSummary, SteerSessionRequest, TurnStatus,
 };
 use pharos_http::services::{
-    EventBus, FakeSessionService, FakeThreadService, RemoteSessionMergedService, SessionService,
+    EventBus, FakeSessionService, RemoteSessionMergedService, SessionService, SqliteChatStore,
 };
 use pharos_http::{AppState, api_router};
 use pharos_session::remote::RemoteSessionSource;
@@ -165,7 +165,7 @@ impl RemoteSessionSource for FakeRemoteHost {
 
 fn app_with(remotes: Vec<Arc<dyn RemoteSessionSource>>) -> Router {
     let events = EventBus::new(32);
-    let threads = Arc::new(FakeThreadService::new(events.clone()));
+    let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
     let local: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
     let sessions = Arc::new(RemoteSessionMergedService::new(local, remotes));
     api_router(AppState::new(threads, sessions, events))
@@ -291,7 +291,7 @@ async fn unreachable_remote_fails_list_with_backend_unreachable() {
     assert_eq!(body["error"]["code"], "backendUnreachable");
     assert_eq!(body["error"]["backend"], REMOTE_HOST);
     assert_eq!(body["error"]["reason"], "peer offline");
-    assert_eq!(body["contractsVersion"], "0.1.0");
+    assert_eq!(body["contractsVersion"], pharos_api::CONTRACTS_VERSION);
 }
 
 #[tokio::test]
@@ -382,4 +382,210 @@ async fn two_remote_hosts_are_both_listed_with_their_own_prefix() {
         .collect();
     assert!(ids.contains(&"peer:host-b:remote-sess-1"), "{ids:?}");
     assert!(ids.contains(&"peer:host-c:remote-sess-1"), "{ids:?}");
+}
+
+#[tokio::test]
+async fn session_enrollment_associates_host_qualified_projects_additively() {
+    use pharos_chat::ChatService;
+    let root = tempfile::tempdir().unwrap();
+    let mut state =
+        pharos_http::build_real_app_state(pharos_http::RealOptions::new(root.path())).unwrap();
+    let store = state.chat_store.as_ref().unwrap().clone();
+    let local = Arc::new(FakeSessionService::new(state.events.clone()));
+    let local_summary = local.list_sessions().await.unwrap()[0].clone();
+    let mut remote = FakeRemoteHost::new(REMOTE_HOST);
+    remote
+        .sessions
+        .get_mut(REMOTE_SESSION)
+        .unwrap()
+        .workspace_path = local_summary.workspace_path.clone();
+    state.sessions = Arc::new(RemoteSessionMergedService::new(
+        local.clone(),
+        vec![Arc::new(remote)],
+    ));
+    let fixture_db = rusqlite::Connection::open(pharos_chat::resolve_db_path(root.path())).unwrap();
+    fixture_db
+        .execute(
+            "INSERT INTO projects VALUES('manual-project','Manual repository','',?1)",
+            [r#"{"repositoryUrl":"https://github.com/pai/manual"}"#],
+        )
+        .unwrap();
+    let channel = store
+        .create_channel(
+            "Resources",
+            &["manual-project".into()],
+            &["child-agent".into()],
+            "resources",
+        )
+        .unwrap();
+    let app = api_router(state);
+    let prefix = format!("/api/v1/channels/{}", channel.channel_id);
+    let (status, _) = post_json(
+        &app,
+        &format!("{prefix}/members/local-agent/join"),
+        json!({"sessionId":local_summary.session_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let local_ids = store.get_channel(&channel.channel_id).unwrap().project_ids;
+    assert_eq!(local_ids.len(), 2);
+    assert!(local_ids.contains(&"manual-project".into()));
+    let (status, thread) = post_json(
+        &app,
+        &format!("{prefix}/threads"),
+        json!({"title":"Child resources","idempotencyKey":"child"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let thread_id = thread["threadId"].as_str().unwrap();
+    let child_prefix = format!("{prefix}/threads/{thread_id}");
+    let (status, joined) = post_json(
+        &app,
+        &format!("{child_prefix}/members/child-agent/join"),
+        json!({"sessionId":PREFIXED_REMOTE_SESSION}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(joined["projectAssociation"], "linked");
+    let child_scope = pharos_api::ConversationRef::thread(&channel.channel_id, thread_id);
+    let child_links = store.get_thread(&child_scope).unwrap().project_ids;
+    assert_eq!(child_links.len(), 3);
+    assert!(child_links.contains(&"manual-project".into()));
+    assert_eq!(
+        store.get_channel(&channel.channel_id).unwrap().project_ids,
+        local_ids
+    );
+    let (status, _) = post_json(
+        &app,
+        &format!("{prefix}/members/remote-agent/join"),
+        json!({"sessionId":PREFIXED_REMOTE_SESSION}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let all = store.get_channel(&channel.channel_id).unwrap().project_ids;
+    assert_eq!(all.len(), 3);
+    let db = rusqlite::Connection::open(pharos_chat::resolve_db_path(root.path())).unwrap();
+    let locations:Vec<(String,String,String)>=db.prepare("SELECT host_device_id,project_id,checkout_path FROM project_checkouts ORDER BY host_device_id").unwrap().query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap().collect::<Result<_,_>>().unwrap();
+    assert_eq!(locations.len(), 2);
+    assert_eq!(locations[0].2, locations[1].2);
+    assert_ne!(locations[0].0, locations[1].0);
+    assert_ne!(locations[0].1, locations[1].1);
+    let retry = post_json(
+        &app,
+        &format!("{prefix}/members/remote-agent/join"),
+        json!({"sessionId":PREFIXED_REMOTE_SESSION}),
+    )
+    .await;
+    assert_eq!(retry.0, StatusCode::CONFLICT);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM project_checkouts", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        post_json(
+            &app,
+            &format!("{prefix}/members/remote-agent/leave"),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        store.get_channel(&channel.channel_id).unwrap().project_ids,
+        all
+    );
+    assert_eq!(
+        post_json(
+            &app,
+            &format!("{child_prefix}/members/child-agent/leave"),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        store.get_thread(&child_scope).unwrap().project_ids,
+        child_links
+    );
+    let (_, projects) = get(&app, "/api/v1/projects").await;
+    let projects = projects.as_array().unwrap();
+    assert_eq!(projects.len(), 3);
+    assert!(
+        projects
+            .iter()
+            .any(|p| p["locations"][0]["hostId"] == REMOTE_HOST)
+    );
+}
+
+#[tokio::test]
+async fn enrollment_without_authoritative_workspace_does_not_guess_a_project() {
+    use pharos_chat::ChatService;
+    let root = tempfile::tempdir().unwrap();
+    let mut state =
+        pharos_http::build_real_app_state(pharos_http::RealOptions::new(root.path())).unwrap();
+    let store = state.chat_store.as_ref().unwrap().clone();
+    let local = Arc::new(FakeSessionService::new(state.events.clone()));
+    let mut remote = FakeRemoteHost::new(REMOTE_HOST);
+    remote
+        .sessions
+        .get_mut(REMOTE_SESSION)
+        .unwrap()
+        .workspace_path
+        .clear();
+    state.sessions = Arc::new(RemoteSessionMergedService::new(
+        local,
+        vec![Arc::new(remote)],
+    ));
+    let channel = store
+        .create_channel("Unknown workspace", &[], &[], "c")
+        .unwrap();
+    let app = api_router(state);
+    let prefix = format!("/api/v1/channels/{}", channel.channel_id);
+    for (member, body) in [
+        ("unbound", json!({})),
+        ("no-cwd", json!({"sessionId":PREFIXED_REMOTE_SESSION})),
+    ] {
+        let (status, joined) =
+            post_json(&app, &format!("{prefix}/members/{member}/join"), body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(joined["projectAssociation"], "unknown");
+        assert!(joined["associatedProjectId"].is_null());
+    }
+    assert!(
+        store
+            .get_channel(&channel.channel_id)
+            .unwrap()
+            .project_ids
+            .is_empty()
+    );
+    let db = rusqlite::Connection::open(pharos_chat::resolve_db_path(root.path())).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM project_checkouts", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let (status, _) = post_json(
+        &app,
+        &format!("{prefix}/members/missing/join"),
+        json!({"sessionId":"peer:host-b:missing"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        !store
+            .get_channel(&channel.channel_id)
+            .unwrap()
+            .member_ids
+            .contains(&"missing".into())
+    );
 }

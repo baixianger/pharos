@@ -1,11 +1,11 @@
 //! Phase B: GitHub multi-repo bindings, HMAC-SHA256 webhook verification,
 //! delivery deduplication, and low-noise SuperAgent dispatch.
 
-use pharos_api::{ClientEvent, SendThreadMessageRequest};
-use pharos_thread::{DEFAULT_MAX_AUTO_HOPS, SenderIdentity};
+use pharos_api::{ClientEvent, SendChatMessageRequest};
+use pharos_chat::{DEFAULT_MAX_AUTO_HOPS, SenderIdentity};
 use serde_json::Value;
 
-use crate::services::{CreateThreadKanbanCardRequest, thread_delivery};
+use crate::services::{CreateChannelKanbanCardRequest, thread_delivery};
 use crate::state::AppState;
 
 const K256: [u32; 64] = [
@@ -207,11 +207,11 @@ pub async fn dispatch_github_event(
     event_name: &str,
     payload: &Value,
 ) -> Result<Vec<String>, String> {
-    let Some(store) = state.thread_store.as_ref() else {
+    let Some(store) = state.chat_store.as_ref() else {
         return Err("thread store unavailable".into());
     };
     let bindings = store
-        .threads_for_github_repo(github_host, repo_id)
+        .channels_for_github_repo(github_host, repo_id)
         .map_err(|e| e.to_string())?;
     let summary = summarize_github_event(event_name, payload);
     let mut routed_threads = Vec::new();
@@ -225,10 +225,9 @@ pub async fn dispatch_github_event(
         {
             continue;
         }
-        let thread_name = store
-            .room_name_for(&binding.thread_id)
-            .unwrap_or_else(|_| binding.thread_id.clone());
-        let sa = match store.get_superagent_config(&binding.thread_id) {
+        let channel_id = binding.channel_id.clone();
+        let scope = pharos_api::ConversationRef::channel(&channel_id);
+        let sa = match store.get_chat_superagent_config(&scope) {
             Ok(sa) => sa,
             Err(err) => {
                 let msg = err.to_string();
@@ -247,11 +246,11 @@ pub async fn dispatch_github_event(
             member_id: "human".into(),
             nick: "GitHub".into(),
         };
-        let send_res = match store.dispatch_github_thread_message_atomic(
+        let send_res = match store.dispatch_github_channel_message_atomic(
             delivery_id,
-            &binding.thread_id,
+            &binding.channel_id,
             &sender,
-            SendThreadMessageRequest {
+            SendChatMessageRequest {
                 text: format!("{summary} (delivery={delivery_id})"),
                 target_member_ids: target_member,
                 reply_to_message_id: None,
@@ -268,10 +267,11 @@ pub async fn dispatch_github_event(
             }
         };
 
-        let mut message = send_res.message.clone();
-        message.timestamp = crate::services::real_thread::normalize_timestamp(&message.timestamp);
-        state.events.publish(ClientEvent::ThreadMessageReceived {
-            thread_message: message,
+        let message = store
+            .chat_message(&scope, &send_res.message.id)
+            .map_err(|e| e.to_string())?;
+        state.events.publish(ClientEvent::ChatMessageReceived {
+            chat_message: message,
         });
 
         for del in &send_res.deliveries {
@@ -282,9 +282,9 @@ pub async fn dispatch_github_event(
         if let Some(reason) = is_high_importance_github_event(event_name, payload) {
             let _ = state
                 .sessions
-                .create_thread_kanban_card(
-                    &thread_name,
-                    CreateThreadKanbanCardRequest {
+                .create_channel_kanban_card(
+                    &channel_id,
+                    CreateChannelKanbanCardRequest {
                         title: format!("GitHub escalation: {event_name}"),
                         status: Some("blocked".into()),
                         assignee_member_id: sa.member_id.clone(),
@@ -295,7 +295,7 @@ pub async fn dispatch_github_event(
                 .await;
         }
 
-        routed_threads.push(thread_name);
+        routed_threads.push(channel_id);
     }
 
     let _ = store.update_github_delivery_status(delivery_id, "succeeded", None);

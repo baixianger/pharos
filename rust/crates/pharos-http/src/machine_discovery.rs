@@ -21,8 +21,9 @@ use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 use pharos_api::{
-    AgentPresence, HostDescriptor, MachineProviderUsage, MachineSessionsResponse,
-    MachineSystemMetrics, MachineUsageSnapshot, SessionActivityStatus, SessionSummary,
+    AgentPresence, HostDescriptor, MachineObservation, MachineProviderUsage,
+    MachineSessionsResponse, MachineSystemMetrics, MachineUsageSnapshot, SessionActivityStatus,
+    SessionSummary,
 };
 use pharos_session::{DiscoveredSessionRecord, LifecycleStore};
 use serde::Deserialize;
@@ -99,6 +100,8 @@ pub struct DiscoveryScanResult {
 #[serde(rename_all = "camelCase")]
 struct LocalUsageOverrideFile {
     #[serde(default)]
+    sampled_at: Option<String>,
+    #[serde(default)]
     providers: Vec<MachineProviderUsage>,
     #[serde(default)]
     system_metrics: Option<MachineSystemMetrics>,
@@ -132,8 +135,9 @@ pub fn scan_local_sessions(
     store: &LifecycleStore,
 ) -> DiscoveryScanResult {
     let mut result = DiscoveryScanResult::default();
-    let cached_by_path: HashMap<String, DiscoveredSessionRecord> = store
-        .list_discovered_sessions(Some(machine_id))
+    let cached_result = store.list_discovered_sessions(Some(machine_id));
+    let cache_unavailable = cached_result.is_err();
+    let cached_by_path: HashMap<String, DiscoveredSessionRecord> = cached_result
         .unwrap_or_default()
         .into_iter()
         .map(|rec| (rec.source_path.clone(), rec))
@@ -145,13 +149,25 @@ pub fn scan_local_sessions(
 
     let mut seen_paths = HashSet::new();
     let mut stale_set = HashSet::new();
+    if cache_unavailable {
+        stale_set.extend(DISCOVERY_SPECS.iter().map(|spec| spec.agent.to_string()));
+    }
 
     for spec in DISCOVERY_SPECS {
         let dirs = candidate_dirs_for_spec(spec, &base_root, custom_root.is_none());
         let mut files = Vec::new();
         for dir in dirs {
-            if fs::symlink_metadata(&dir).is_err() {
-                continue;
+            match fs::symlink_metadata(&dir) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    stale_set.insert(spec.agent.to_string());
+                    continue;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    stale_set.insert(spec.agent.to_string());
+                    continue;
+                }
             }
             if !collect_files_bounded(&dir, spec.extensions, 0, spec.max_depth, &mut files) {
                 stale_set.insert(spec.agent.to_string());
@@ -185,6 +201,7 @@ pub fn scan_local_sessions(
             match parse_session_file(spec.agent, machine_id, &path, size, mtime) {
                 Ok(parsed) => {
                     if let Err(error) = store.upsert_discovered_session(&parsed) {
+                        stale_set.insert(spec.agent.to_string());
                         tracing::warn!(?error, path = %path_str, "failed to cache discovered session");
                     } else {
                         let native_deleted = store.is_deleted(&parsed.native_id).unwrap_or(false);
@@ -261,6 +278,44 @@ pub fn scan_local_sessions(
         }
     }
 
+    // A failed provider read must not erase its last known inventory. A clean
+    // missing/deleted file is not resurrected, and tombstones still win.
+    for cached in cached_by_path.values() {
+        if result.stale_providers.contains(&cached.agent)
+            && !result.records.iter().any(|current| {
+                current.source_path == cached.source_path
+                    || (current.agent == cached.agent && current.native_id == cached.native_id)
+            })
+        {
+            result.records.push(cached.clone());
+        }
+    }
+    result.records.retain(|record| {
+        let synthetic_id = format!(
+            "discovered:{}:{}:{}",
+            record.agent, machine_id, record.native_id
+        );
+        !store.is_deleted(&record.native_id).unwrap_or(true)
+            && !store.is_deleted(&synthetic_id).unwrap_or(true)
+    });
+    result.records = coalesce_discovered_records(result.records);
+    // The logical-session cache must agree with the coalesced result, rather
+    // than whichever duplicate vendor file happened to be visited last.
+    let stored: HashMap<_, _> = store
+        .list_discovered_sessions(Some(machine_id))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|record| ((record.agent.clone(), record.native_id.clone()), record))
+        .collect();
+    for record in &result.records {
+        if stored.get(&(record.agent.clone(), record.native_id.clone())) != Some(record)
+            && store.upsert_discovered_session(record).is_err()
+            && !result.stale_providers.contains(&record.agent)
+        {
+            result.stale_providers.push(record.agent.clone());
+        }
+    }
+    result.stale_providers.sort();
     result.records.sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
@@ -269,14 +324,44 @@ pub fn scan_local_sessions(
     result
 }
 
+fn coalesce_discovered_records(
+    records: Vec<DiscoveredSessionRecord>,
+) -> Vec<DiscoveredSessionRecord> {
+    let mut unique: HashMap<(String, String, String), DiscoveredSessionRecord> = HashMap::new();
+    for record in records {
+        let key = (
+            record.machine_id.clone(),
+            normalize_agent(&record.agent).to_string(),
+            record.native_id.clone(),
+        );
+        match unique.entry(key) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(record);
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let existing = entry.get_mut();
+                let tokens = existing.tokens_used.max(record.tokens_used);
+                if (record.mtime, record.size, &record.source_path)
+                    > (existing.mtime, existing.size, &existing.source_path)
+                {
+                    *existing = record;
+                }
+                existing.tokens_used = tokens;
+            }
+        }
+    }
+    unique.into_values().collect()
+}
+
 /// Union-merge live sessions and discovered sessions for `machine_id`, computing
 /// `provenance` (`live | discovered | both`), `native_id`, `resume_command`, and
 /// `inventory_stale`.
 pub fn merge_machine_sessions(
     machine_id: &str,
     live_sessions: Vec<SessionSummary>,
-    discovery: DiscoveryScanResult,
+    mut discovery: DiscoveryScanResult,
 ) -> MachineSessionsResponse {
+    discovery.records = coalesce_discovered_records(discovery.records);
     let mut by_native_key: HashMap<(String, String), DiscoveredSessionRecord> = HashMap::new();
     for rec in &discovery.records {
         by_native_key.insert(
@@ -347,7 +432,11 @@ pub fn merge_machine_sessions(
                 .or_else(|| rec.model.clone()),
             updated_at: rec.updated_at.clone(),
             avatar_seed: rec.native_id.clone(),
-            inventory_stale: any_stale.then_some(true),
+            inventory_stale: discovery
+                .stale_providers
+                .iter()
+                .any(|provider| normalize_agent(provider) == normalize_agent(&rec.agent))
+                .then_some(true),
             connection_route: Some("discovered".to_string()),
             archived: false,
             archived_at: None,
@@ -364,6 +453,12 @@ pub fn merge_machine_sessions(
     });
 
     MachineSessionsResponse {
+        observation: Some(MachineObservation {
+            status: if any_stale { "partial" } else { "available" }.into(),
+            source: "local_bounded_session_scan".into(),
+            sampled_at: Some(rfc3339_now()),
+            reason: any_stale.then(|| "one_or_more_provider_stores_unreadable".into()),
+        }),
         machine_id: machine_id.to_string(),
         inventory_stale: any_stale,
         stale_providers: discovery.stale_providers,
@@ -384,8 +479,53 @@ pub fn build_machine_usage(
     system_metrics: Option<MachineSystemMetrics>,
 ) -> MachineUsageSnapshot {
     let now = rfc3339_now();
+    let is_local = descriptor.is_this_host && descriptor.reachable;
+    let custom_root = custom_root.filter(|_| is_local);
+    let override_providers = override_providers.filter(|_| is_local);
+    let system_metrics = system_metrics.filter(|_| is_local).map(|mut metrics| {
+        let source = metrics
+            .observation
+            .as_ref()
+            .map(|o| o.source.clone())
+            .unwrap_or_else(|| "local_os_commands".into());
+        annotate_system_metrics(&mut metrics, &source);
+        metrics
+    });
+    let any_stale = machine_sessions.inventory_stale
+        || system_metrics
+            .as_ref()
+            .and_then(|metrics| metrics.observation.as_ref())
+            .is_some_and(|o| o.status == "stale");
+    let observation = Some(MachineObservation {
+        status: if !is_local {
+            "unavailable"
+        } else if any_stale {
+            "stale"
+        } else {
+            "partial"
+        }
+        .into(),
+        source: if is_local {
+            "local_host_observations"
+        } else {
+            "owning_host_transport_unavailable"
+        }
+        .into(),
+        // Aggregate sections have independent sample times; updated_at is only
+        // response assembly time, never a replacement for those observations.
+        sampled_at: None,
+        reason: Some(
+            if is_local {
+                "session_token_totals_are_partial_not_account_quota"
+            } else {
+                "remote_owner_not_connected"
+            }
+            .into(),
+        ),
+    });
     if let Some(providers) = override_providers {
         return MachineUsageSnapshot {
+            observation,
             machine_id: descriptor.host_id.clone(),
             display_name: descriptor.display_name.clone(),
             reachable: descriptor.reachable,
@@ -402,12 +542,37 @@ pub fn build_machine_usage(
             && !parsed.providers.is_empty()
         {
             return MachineUsageSnapshot {
+                observation,
                 machine_id: descriptor.host_id.clone(),
                 display_name: descriptor.display_name.clone(),
                 reachable: descriptor.reachable,
                 updated_at: now,
-                providers: parsed.providers,
-                system_metrics: parsed.system_metrics.or(system_metrics),
+                providers: parsed
+                    .providers
+                    .into_iter()
+                    .map(|mut provider| {
+                        provider.observation = Some(sample_observation(
+                            "local_telemetry_file",
+                            parsed.sampled_at.as_deref(),
+                            true,
+                            true,
+                        ));
+                        if provider
+                            .observation
+                            .as_ref()
+                            .is_some_and(|o| o.status == "unavailable")
+                        {
+                            provider.windows.clear();
+                            provider.tokens_used = None;
+                        }
+                        provider.windows.retain(|window| {
+                            window.used_percent.is_finite()
+                                && (0.0..=100.0).contains(&window.used_percent)
+                        });
+                        provider
+                    })
+                    .collect(),
+                system_metrics,
             };
         }
     }
@@ -450,6 +615,8 @@ pub fn build_machine_usage(
 
         let status = if !descriptor.reachable {
             "unreachable"
+        } else if !is_local {
+            "unavailable"
         } else if !installed && session_count == 0 {
             "not_installed"
         } else if is_stale {
@@ -464,20 +631,24 @@ pub fn build_machine_usage(
         // Only explicit provider telemetry may supply usage windows.
         let windows = Vec::new();
 
-        let account_label = if status == "connected" {
-            presence
-                .and_then(|p| p.auth_method.as_ref())
-                .map(|_| format!("{} · local", descriptor.display_name))
-                .or_else(|| Some(descriptor.display_name.clone()))
-        } else {
-            None
-        };
-
         providers.push(MachineProviderUsage {
+            observation: Some(MachineObservation {
+                status: if !descriptor.reachable || !is_local {
+                    "unavailable"
+                } else if is_stale {
+                    "stale"
+                } else {
+                    "partial"
+                }
+                .into(),
+                source: "discovered_session_totals".into(),
+                sampled_at: (is_local && !is_stale).then(|| now.clone()),
+                reason: Some("partial_session_tokens_not_account_quota".into()),
+            }),
             id: id.to_string(),
             name: name.to_string(),
-            account_label,
-            plan: (status == "connected").then(|| "Local".to_string()),
+            account_label: None,
+            plan: None,
             installed,
             logged_in,
             status: status.to_string(),
@@ -486,6 +657,7 @@ pub fn build_machine_usage(
             tokens_used,
             error: match status {
                 "unreachable" => Some(format!("{} is offline", descriptor.display_name)),
+                "unavailable" => Some("owning host usage transport unavailable".into()),
                 "stale" => Some("session store unreadable".to_string()),
                 _ => None,
             },
@@ -493,6 +665,7 @@ pub fn build_machine_usage(
     }
 
     MachineUsageSnapshot {
+        observation,
         machine_id: descriptor.host_id.clone(),
         display_name: descriptor.display_name.clone(),
         reachable: descriptor.reachable,
@@ -553,7 +726,14 @@ fn collect_files_bounded(
         return false;
     };
     let mut ok = true;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                ok = false;
+                continue;
+            }
+        };
         let path = entry.path();
         let Ok(ft) = entry.file_type() else {
             ok = false;
@@ -647,9 +827,12 @@ fn parse_session_file(
         }
     }
 
-    let final_native_id = native_id
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| stem.clone());
+    let final_native_id = native_id.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "session identity missing from vendor record",
+        )
+    })?;
     let final_title = title
         .map(|s| truncate_chars(s.trim(), MAX_TITLE_CHARS))
         .filter(|s| !s.is_empty())
@@ -998,17 +1181,97 @@ fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
+fn sample_observation(
+    source: &str,
+    sampled_at: Option<&str>,
+    any: bool,
+    partial: bool,
+) -> MachineObservation {
+    let age = sampled_at
+        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+        .map(|sample| (OffsetDateTime::now_utc() - sample).whole_seconds());
+    let (status, reason) = match age {
+        None => ("unavailable", Some("sample_time_missing_or_invalid")),
+        Some(age) if age < -5 => ("unavailable", Some("sample_time_in_future")),
+        _ if !any => ("unavailable", Some("metrics_unavailable")),
+        Some(age) if age > 60 => ("stale", Some("sample_older_than_60_seconds")),
+        _ if partial => (
+            "partial",
+            Some("one_or_more_metrics_or_quota_sources_unavailable"),
+        ),
+        _ => ("available", None),
+    };
+    MachineObservation {
+        status: status.into(),
+        source: source.into(),
+        sampled_at: sampled_at.map(str::to_owned),
+        reason: reason.map(str::to_owned),
+    }
+}
+
+fn annotate_system_metrics(metrics: &mut MachineSystemMetrics, source: &str) {
+    for percent in [
+        &mut metrics.cpu_percent,
+        &mut metrics.gpu_percent,
+        &mut metrics.memory_percent,
+        &mut metrics.disk_percent,
+    ] {
+        if percent.is_some_and(|value| !value.is_finite() || !(0.0..=100.0).contains(&value)) {
+            *percent = None;
+        }
+    }
+    if metrics.memory_total_bytes == Some(0)
+        || matches!((metrics.memory_used_bytes,metrics.memory_total_bytes),(Some(used),Some(total)) if used>total)
+    {
+        metrics.memory_used_bytes = None;
+        metrics.memory_total_bytes = None;
+        metrics.memory_percent = None;
+    }
+    if metrics.disk_total_bytes == Some(0)
+        || matches!((metrics.disk_used_bytes,metrics.disk_total_bytes),(Some(used),Some(total)) if used>total)
+    {
+        metrics.disk_used_bytes = None;
+        metrics.disk_total_bytes = None;
+        metrics.disk_percent = None;
+    }
+    let available = [
+        metrics.cpu_percent.is_some(),
+        metrics.gpu_percent.is_some(),
+        metrics.memory_used_bytes.is_some(),
+        metrics.disk_used_bytes.is_some(),
+    ];
+    let observation = sample_observation(
+        source,
+        metrics.sampled_at.as_deref(),
+        available.iter().any(|v| *v),
+        !available.iter().all(|v| *v),
+    );
+    if observation.status == "unavailable"
+        && observation.reason.as_deref() != Some("metrics_unavailable")
+    {
+        let sampled_at = metrics.sampled_at.clone();
+        *metrics = MachineSystemMetrics {
+            sampled_at,
+            ..Default::default()
+        };
+    }
+    metrics.observation = Some(observation);
+}
+
 /// On-demand hardware utilization collector for the local host (no timers).
 pub fn sample_local_system_metrics(custom_root: Option<&Path>) -> MachineSystemMetrics {
     if let Some(root) = custom_root {
         let usage_file = root.join(".pharos/usage.json");
-        if let Ok(raw) = fs::read_to_string(&usage_file)
-            && let Ok(parsed) = serde_json::from_str::<LocalUsageOverrideFile>(&raw)
-            && let Some(mut metrics) = parsed.system_metrics
-        {
-            if metrics.sampled_at.is_none() {
-                metrics.sampled_at = Some(rfc3339_now());
-            }
+        let parsed = match fs::read_to_string(&usage_file) {
+            Ok(raw) => match serde_json::from_str::<LocalUsageOverrideFile>(&raw) {
+                Ok(parsed) => Some(parsed),
+                Err(_) => return unavailable_telemetry("telemetry_file_invalid"),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return unavailable_telemetry("telemetry_file_unreadable"),
+        };
+        if let Some(mut metrics) = parsed.and_then(|data| data.system_metrics) {
+            annotate_system_metrics(&mut metrics, "local_telemetry_file");
             return metrics;
         }
     }
@@ -1047,7 +1310,8 @@ pub fn sample_local_system_metrics(custom_root: Option<&Path>) -> MachineSystemM
             None => (None, None, None),
         };
 
-    MachineSystemMetrics {
+    let mut metrics = MachineSystemMetrics {
+        observation: None,
         cpu_percent,
         gpu_percent,
         memory_used_bytes,
@@ -1057,12 +1321,86 @@ pub fn sample_local_system_metrics(custom_root: Option<&Path>) -> MachineSystemM
         disk_total_bytes,
         disk_percent,
         sampled_at: Some(rfc3339_now()),
+    };
+    annotate_system_metrics(&mut metrics, "local_os_commands");
+    metrics
+}
+
+fn unavailable_telemetry(reason: &str) -> MachineSystemMetrics {
+    MachineSystemMetrics {
+        observation: Some(MachineObservation {
+            status: "unavailable".into(),
+            source: "local_telemetry_file".into(),
+            sampled_at: None,
+            reason: Some(reason.into()),
+        }),
+        ..Default::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiple_vendor_files_for_one_native_session_do_not_duplicate_inventory_or_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(".codex/sessions");
+        fs::create_dir_all(&folder).unwrap();
+        for (file, total) in [("first.jsonl", 10), ("second.jsonl", 20)] {
+            fs::write(
+                folder.join(file),
+                serde_json::json!({"session_id":"same-native","total_tokens":total}).to_string(),
+            )
+            .unwrap();
+        }
+        let lifecycle = LifecycleStore::open_in_memory().unwrap();
+        let scan = scan_local_sessions("local", Some(dir.path()), &lifecycle);
+        assert_eq!(
+            scan.records.len(),
+            1,
+            "one native Session must produce one logical record"
+        );
+        assert_eq!(
+            scan.records[0].tokens_used, 20,
+            "duplicate files must not be summed"
+        );
+        let merged = merge_machine_sessions("local", vec![], scan);
+        assert_eq!(merged.sessions.len(), 1);
+        assert_eq!(
+            lifecycle
+                .list_discovered_sessions(Some("local"))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn metrics_reject_future_samples_and_inconsistent_capacity() {
+        let mut future = MachineSystemMetrics {
+            cpu_percent: Some(10.0),
+            sampled_at: Some("2999-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        annotate_system_metrics(&mut future, "fixture");
+        assert!(future.cpu_percent.is_none());
+        assert_eq!(
+            future.observation.unwrap().reason.as_deref(),
+            Some("sample_time_in_future")
+        );
+        let mut invalid = MachineSystemMetrics {
+            memory_used_bytes: Some(20),
+            memory_total_bytes: Some(10),
+            memory_percent: Some(200.0),
+            sampled_at: Some(rfc3339_now()),
+            ..Default::default()
+        };
+        annotate_system_metrics(&mut invalid, "fixture");
+        assert!(invalid.memory_used_bytes.is_none());
+        assert!(invalid.memory_percent.is_none());
+        assert_eq!(invalid.observation.unwrap().status, "unavailable");
+    }
 
     #[test]
     fn discovered_tokens_do_not_fabricate_account_quota() {
@@ -1080,6 +1418,7 @@ mod tests {
             detail: None,
         };
         let sessions = MachineSessionsResponse {
+            observation: None,
             machine_id: "local".into(),
             inventory_stale: false,
             stale_providers: Vec::new(),

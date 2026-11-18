@@ -10,15 +10,14 @@
 
 use crate::error::{ApiError, ApiResult};
 use crate::services::{
-    EnqueueSessionPromptRequest, MemberSettingsPatch, MemberSettingsView,
-    PatchSessionQueueItemRequest, StoreError, ThreadBinding, normalize_thread_member_ids,
+    EnqueueSessionPromptRequest, MemberSettingsPatch, PatchSessionQueueItemRequest, StoreError,
 };
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use pharos_api::{PharosApiError, SendSessionMessageRequest, ThreadSummary};
+use pharos_api::{PharosApiError, SendSessionMessageRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -35,13 +34,6 @@ pub const MAX_ENCODED_BODY_BYTES: usize = 16 * 1024 * 1024;
 fn max_encoded_len(decoded_max: usize) -> usize {
     // 4 encoded chars per 3 bytes, plus padding/slack.
     decoded_max / 3 * 4 + 8
-}
-
-/// `PUT /api/v1/threads/{id}/bindings/{member}` body.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PutThreadBindingRequest {
-    pub session_id: String,
 }
 
 /// `POST /api/v1/sessions/{id}/attachments` body.
@@ -136,10 +128,10 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-// --- thread ↔ session bindings ---------------------------------------------
+// --- scoped member validation ---------------------------------------------
 
-/// Validate that `member` is acceptable as a Thread member name.
-fn validate_member_name(member: &str) -> Result<(), ApiError> {
+/// Validate that `member` is acceptable as a chat member identity.
+pub(crate) fn validate_member_name(member: &str) -> Result<(), ApiError> {
     let valid = !member.is_empty()
         && member.chars().count() <= 40
         && member
@@ -153,148 +145,6 @@ fn validate_member_name(member: &str) -> Result<(), ApiError> {
         }
         .into())
     }
-}
-
-async fn thread_summary(state: &AppState, thread_id: &str) -> ApiResult<ThreadSummary> {
-    state
-        .threads
-        .get_thread(thread_id)
-        .await
-        .map_err(Into::into)
-}
-
-pub async fn list_thread_bindings(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    thread_summary(&state, &thread_id).await?;
-    let bindings = state.bindings.list(&thread_id).await.map_err(store_error)?;
-    Ok(Json(json!({ "bindings": bindings })))
-}
-
-pub async fn get_thread_binding(
-    State(state): State<AppState>,
-    Path((thread_id, member)): Path<(String, String)>,
-) -> ApiResult<Json<Value>> {
-    thread_summary(&state, &thread_id).await?;
-    match state
-        .bindings
-        .get(&thread_id, &member)
-        .await
-        .map_err(store_error)?
-    {
-        Some(binding) => Ok(Json(json!(binding))),
-        None => Err(ApiError::thread_binding_not_found(&thread_id, &member)),
-    }
-}
-
-pub async fn put_thread_binding(
-    State(state): State<AppState>,
-    Path((thread_id, member)): Path<(String, String)>,
-    Json(body): Json<PutThreadBindingRequest>,
-) -> ApiResult<Json<Value>> {
-    thread_summary(&state, &thread_id).await?;
-    validate_member_name(&member)?;
-    if body.session_id.trim().is_empty() {
-        return Err(PharosApiError::InvalidRequest {
-            message: "sessionId must not be blank".to_string(),
-        }
-        .into());
-    }
-    // Validate against the current inventory: a binding must reference a real
-    // session (local now, remote once the cross-host stream composes inventory).
-    let session = state.sessions.get_session(&body.session_id).await?;
-    let binding = ThreadBinding::new(
-        thread_id.clone(),
-        member.clone(),
-        body.session_id.clone(),
-        Some(session.agent_type.clone()),
-    );
-    let stored = state.bindings.upsert(binding).await.map_err(store_error)?;
-    if let Some(store) = state.thread_store.as_ref() {
-        let (host_id, _) = crate::services::thread_delivery::split_session_host(&body.session_id);
-        store
-            .upsert_binding(
-                &thread_id,
-                &member,
-                host_id,
-                &session.agent_type,
-                &body.session_id,
-            )
-            .map_err(|e| {
-                ApiError::from(PharosApiError::OperationFailed {
-                    message: e.to_string(),
-                })
-            })?;
-    }
-    Ok(Json(json!(stored)))
-}
-
-pub async fn delete_thread_binding(
-    State(state): State<AppState>,
-    Path((thread_id, member)): Path<(String, String)>,
-) -> ApiResult<Json<Value>> {
-    thread_summary(&state, &thread_id).await?;
-    let removed = state
-        .bindings
-        .remove(&thread_id, &member)
-        .await
-        .map_err(store_error)?;
-    if !removed {
-        return Err(ApiError::thread_binding_not_found(&thread_id, &member));
-    }
-    if let Some(store) = state.thread_store.as_ref() {
-        store.remove_binding(&thread_id, &member).map_err(|e| {
-            ApiError::from(PharosApiError::OperationFailed {
-                message: e.to_string(),
-            })
-        })?;
-    }
-    Ok(Json(json!({
-        "ok": true,
-        "threadId": thread_id,
-        "member": member,
-        "removed": true,
-    })))
-}
-
-/// `GET /api/v1/threads/{id}/members` — replica members plus bound session
-/// members, each with its durable settings.
-pub async fn thread_members(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    let thread = thread_summary(&state, &thread_id).await?;
-    let bindings = state.bindings.list(&thread_id).await.map_err(store_error)?;
-    let sessions = state.sessions.list_sessions().await?;
-    let member_ids = normalize_thread_member_ids(
-        thread
-            .member_ids
-            .into_iter()
-            .chain(bindings.iter().map(|binding| binding.member.clone())),
-    );
-    let mut members = Vec::with_capacity(member_ids.len());
-    for member_id in member_ids {
-        let binding = bindings.iter().find(|binding| binding.member == member_id);
-        let session = binding.and_then(|binding| {
-            sessions
-                .iter()
-                .find(|session| session.session_id == binding.session_id)
-        });
-        let settings = state.members.get(&member_id).await.map_err(store_error)?;
-        members.push(json!({
-            "memberId": member_id,
-            "nick": member_id,
-            "agentType": session.map(|session| session.agent_type.clone())
-                .or_else(|| binding.and_then(|binding| binding.agent_type.clone())),
-            "machineId": session.map(|session| session.machine_id.clone()),
-            "status": session.map(|session| session.status),
-            "sessionId": binding.map(|binding| binding.session_id.clone()),
-            "boundAt": binding.map(|binding| binding.bound_at.clone()),
-            "settings": settings,
-        }));
-    }
-    Ok(Json(json!({ "members": members })))
 }
 
 // --- session configuration --------------------------------------------------
@@ -575,22 +425,15 @@ pub async fn get_attachment_content(
 
 // --- member settings / avatars ---------------------------------------------
 
-fn serialize_settings(settings: MemberSettingsView, bindings: Vec<ThreadBinding>) -> Value {
-    // The contract always exposes `bindings` (possibly empty); the store view
-    // skips empty vectors, so build the wire object explicitly.
-    let mut value = json!(settings);
-    value["bindings"] = json!(bindings.iter().map(ThreadBinding::view).collect::<Vec<_>>());
-    value
-}
-
 async fn settings_with_bindings(state: &AppState, member_id: &str) -> ApiResult<Value> {
     let settings = state.members.get(member_id).await.map_err(store_error)?;
-    let bindings = state
-        .bindings
-        .for_member(member_id)
-        .await
-        .map_err(store_error)?;
-    Ok(serialize_settings(settings, bindings))
+    let mut value = json!(settings);
+    value["bindings"] = json!(
+        crate::services::chat::store(state)?
+            .chat_bindings_for_member(member_id)
+            .map_err(crate::services::chat::map_chat_error)?
+    );
+    Ok(value)
 }
 
 pub async fn get_member(

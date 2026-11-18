@@ -41,7 +41,7 @@ async fn health_openapi_static_and_ws_pump() {
         .await
         .expect("health json");
     assert_eq!(health["ok"], true);
-    assert_eq!(health["contractsVersion"], "0.1.0");
+    assert_eq!(health["contractsVersion"], pharos_api::CONTRACTS_VERSION);
     assert_eq!(health["service"], "pharos-meshd");
 
     // --- OpenAPI ---
@@ -53,8 +53,8 @@ async fn health_openapi_static_and_ws_pump() {
         .json()
         .await
         .expect("openapi json");
-    assert_eq!(openapi["openapi"], "3.0.3");
-    assert_eq!(openapi["info"]["version"], "0.1.0");
+    assert_eq!(openapi["openapi"], "3.1.0");
+    assert_eq!(openapi["info"]["version"], pharos_api::CONTRACTS_VERSION);
     assert!(openapi["paths"].get("/health").is_some());
     assert!(openapi["paths"].get("/api/v1/events").is_some());
 
@@ -138,7 +138,11 @@ async fn health_openapi_static_and_ws_pump() {
         };
         let json: Value = serde_json::from_str(&text).unwrap();
         match json["eventType"].as_str() {
-            Some("threadMessageReceived") if json["threadMessage"]["text"] == "ws pump demo" => {
+            Some("chatMessageReceived") if json["chatMessage"]["text"] == "ws pump demo" => {
+                assert_eq!(
+                    json["chatMessage"]["conversation"],
+                    serde_json::json!({"kind":"channel","channelId":"fake-channel-1"})
+                );
                 saw_pump_message = true;
             }
             Some("sessionConnectionRestored") if json["sessionId"] == "fake-session-1" => {

@@ -201,6 +201,16 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
                     let detail = data.pointer("/reason/reason/kind").and_then(Value::as_str);
+                    // Provider errors may contain credentials or request URLs. Do not
+                    // persist their raw message; expose only a safe, actionable class.
+                    let missing_credential = data
+                        .pointer("/reason/error/message")
+                        .and_then(Value::as_str)
+                        .is_some_and(|message| {
+                            let text = message.to_ascii_lowercase();
+                            text.contains("credential")
+                                && (text.contains("api_key") || text.contains("api key"))
+                        });
                     let (status, raw) = map_end_reason(reason);
                     turn.status = status;
                     turn.raw_status = raw;
@@ -212,9 +222,10 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
                         // (never reported as a completed turn).
                         turn.parts.push(TurnPart::Error {
                             code: Some(reason.to_owned()),
-                            message: match detail {
-                                Some(detail) => format!("turn {reason}: {detail}"),
-                                None => format!("turn {reason}"),
+                            message: match (missing_credential, detail) {
+                                (true, _) => "Model provider credential is unavailable in the DSH server environment".into(),
+                                (false, Some(detail)) => format!("turn {reason}: {detail}"),
+                                (false, None) => format!("turn {reason}"),
                             },
                         });
                     }
@@ -663,6 +674,18 @@ mod tests {
                 text: "HELLO".into()
             }]
         );
+    }
+
+    #[test]
+    fn missing_provider_credential_is_explained_without_copying_provider_message() {
+        let records = vec![
+            json!({"type":"event","event":{"type":"turn/start","data":{"turn":1}}}),
+            json!({"type":"event","event":{"type":"turn/end","data":{"turn":1,"reason":{"kind":"error","error":{"code":"provider","message":"model provider credential API_KEY missing; synthetic-private-marker"}}}}}),
+        ];
+        let turns = parse_turns(&records);
+        assert_eq!(turns[0].status, TurnStatus::Failed);
+        assert!(matches!(&turns[0].parts[0], TurnPart::Error { message, .. }
+            if message.contains("credential") && !message.contains("synthetic-private-marker")));
     }
 
     #[test]

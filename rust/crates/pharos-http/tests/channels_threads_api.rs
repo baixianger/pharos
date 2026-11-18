@@ -1,0 +1,571 @@
+//! Owned SQLite + actual Axum handlers; provider adapters are disabled.
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use pharos_http::{AppState, RealOptions, api_router, build_real_app_state};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+async fn call(
+    app: &Router,
+    method: Method,
+    path: &str,
+    body: Value,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        request = request.header("x-pharos-member-token", token);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+fn setup() -> (tempfile::TempDir, AppState, Router) {
+    let root = tempfile::tempdir().unwrap();
+    let state = build_real_app_state(RealOptions::new(root.path())).unwrap();
+    let app = api_router(state.clone());
+    (root, state, app)
+}
+async fn channel(app: &Router, title: &str, key: &str) -> String {
+    let (status, value) = call(
+        app,
+        Method::POST,
+        "/api/v1/channels",
+        json!({"title":title,"projectIds":[],"memberIds":[],"idempotencyKey":key}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    value["channelId"].as_str().unwrap().to_owned()
+}
+async fn child(app: &Router, parent: &str, title: &str, key: &str) -> String {
+    let (status, value) = call(
+        app,
+        Method::POST,
+        &format!("/api/v1/channels/{parent}/threads"),
+        json!({"title":title,"projectIds":[],"idempotencyKey":key}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    value["threadId"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn state_constructor_uses_the_supplied_chat_store() {
+    use pharos_chat::{ChatService, SqliteChatStore};
+    use pharos_http::{EventBus, FakeSessionService};
+    use std::sync::Arc;
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let saved = store
+        .create_channel("Explicit store", &[], &[], "explicit-store")
+        .unwrap();
+    let events = EventBus::new(16);
+    let state = AppState::new(
+        store.clone(),
+        Arc::new(FakeSessionService::new(events.clone())),
+        events,
+    );
+    let (status, body) = call(
+        &api_router(state),
+        Method::GET,
+        "/api/v1/channels",
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["channels"][0]["channelId"], saved.channel_id);
+}
+
+#[tokio::test]
+async fn main_and_children_have_separate_json_rows_and_events() {
+    let (root, state, app) = setup();
+    let mut events = state.events.subscribe();
+    let parent = channel(&app, "Mutable title", "create").await;
+    let a = child(&app, &parent, "A", "a").await;
+    let b = child(&app, &parent, "B", "b").await;
+    for (suffix, marker, scope) in [
+        (
+            String::new(),
+            "MAIN_MARKER",
+            json!({"kind":"channel","channelId":parent}),
+        ),
+        (
+            format!("/threads/{a}"),
+            "CHILD_A_MARKER",
+            json!({"kind":"thread","channelId":parent,"threadId":a}),
+        ),
+        (
+            format!("/threads/{b}"),
+            "CHILD_B_MARKER",
+            json!({"kind":"thread","channelId":parent,"threadId":b}),
+        ),
+    ] {
+        let prefix = format!("/api/v1/channels/{parent}{suffix}");
+        let (status, message) = call(
+            &app,
+            Method::POST,
+            &format!("{prefix}/messages"),
+            json!({"text":marker,"targetMemberIds":[],"idempotencyKey":"same-key"}),
+            None,
+        )
+        .await;
+        assert!(status.is_success(), "{message}");
+        assert_eq!(message["conversation"], scope);
+        assert!(message["timestamp"].as_str().unwrap().contains('T'));
+        let (_, read) = call(
+            &app,
+            Method::GET,
+            &format!("{prefix}/messages"),
+            Value::Null,
+            None,
+        )
+        .await;
+        assert_eq!(read["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(read["messages"][0]["text"], marker);
+    }
+    let (status, renamed) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/channels/{parent}"),
+        json!({"title":"New title"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(renamed["channelId"], parent);
+    let mut seen = vec![];
+    while let Ok(Ok(event)) =
+        tokio::time::timeout(std::time::Duration::from_millis(20), events.recv()).await
+    {
+        let event = serde_json::to_value(event).unwrap();
+        if event["eventType"] == "chatMessageReceived" {
+            seen.push(event["chatMessage"]["conversation"].clone());
+        }
+    }
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[1]["threadId"], a);
+    assert_eq!(seen[2]["threadId"], b);
+    let db = rusqlite::Connection::open(pharos_chat::resolve_db_path(root.path())).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM chat_messages WHERE channel_id=?1 AND thread_id IS NULL",
+            [&parent],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    for id in [&a, &b] {
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM chat_messages WHERE channel_id=?1 AND thread_id=?2",
+                rusqlite::params![parent, id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_root_threads_is_410_and_never_writes() {
+    let (root, _, app) = setup();
+    for path in ["/api/v1/threads", "/api/v1/threads/old/messages"] {
+        for method in [Method::GET, Method::POST] {
+            let (status, error) = call(
+                &app,
+                method.clone(),
+                path,
+                json!({"text":"must not publish","threadId":"old"}),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::GONE, "{error}");
+        }
+    }
+    let db = rusqlite::Connection::open(pharos_chat::resolve_db_path(root.path())).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM chat_messages", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn wrong_parent_foreign_reply_and_foreign_root_are_rejected() {
+    let (_root, _state, app) = setup();
+    let parent = channel(&app, "Parent", "p").await;
+    let other = channel(&app, "Other", "o").await;
+    let thread = child(&app, &parent, "Child", "c").await;
+    let (status, _) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/channels/{other}/threads/{thread}"),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, message) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/channels/{other}/messages"),
+        json!({"text":"foreign","targetMemberIds":[]}),
+        None,
+    )
+    .await;
+    for path in [
+        format!("/api/v1/channels/{parent}/messages"),
+        format!("/api/v1/channels/{parent}/threads/{thread}/messages"),
+    ] {
+        let (status, _) = call(
+            &app,
+            Method::POST,
+            &path,
+            json!({"text":"must reject","replyToMessageId":message["id"],"targetMemberIds":[]}),
+            None,
+        )
+        .await;
+        assert!(!status.is_success());
+    }
+    let (status,_)=call(&app,Method::POST,&format!("/api/v1/channels/{parent}/threads"),json!({"title":"Bad root","rootMessageId":message["id"],"projectIds":[],"idempotencyKey":"bad-root"}),None).await;
+    assert!(!status.is_success());
+}
+
+#[tokio::test]
+async fn archived_child_requires_explicit_reopen() {
+    let (_root, _state, app) = setup();
+    let parent = channel(&app, "Parent", "p").await;
+    let thread = child(&app, &parent, "Child", "c").await;
+    let prefix = format!("/api/v1/channels/{parent}/threads/{thread}");
+    assert_eq!(
+        call(
+            &app,
+            Method::PATCH,
+            &prefix,
+            json!({"status":"archived"}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("{prefix}/messages"),
+            json!({"text":"blocked","targetMemberIds":[]}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(&app, Method::PATCH, &prefix, json!({"status":"open"}), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert!(
+        call(
+            &app,
+            Method::POST,
+            &format!("{prefix}/messages"),
+            json!({"text":"allowed","targetMemberIds":[]}),
+            None
+        )
+        .await
+        .0
+        .is_success()
+    );
+}
+
+#[tokio::test]
+async fn invalid_assignment_patch_is_atomic() {
+    let (_root, _state, app) = setup();
+    let parent = channel(&app, "Parent", "p").await;
+    let thread = child(&app, &parent, "Original title", "c").await;
+    let prefix = format!("/api/v1/channels/{parent}/threads/{thread}");
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &prefix,
+        json!({"title":"must roll back","defaultAssigneeMemberId":"missing"}),
+        None,
+    )
+    .await;
+    assert!(status.is_client_error());
+    let (_, read) = call(&app, Method::GET, &prefix, Value::Null, None).await;
+    assert_eq!(read["title"], "Original title");
+}
+
+#[tokio::test]
+async fn scoped_binding_assignment_and_leave_use_the_same_session_service() {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = build_real_app_state(RealOptions::new(root.path())).unwrap();
+    state.sessions =
+        std::sync::Arc::new(pharos_http::FakeSessionService::new(state.events.clone()));
+    let session = state.sessions.list_sessions().await.unwrap()[0]
+        .session_id
+        .clone();
+    let app = api_router(state.clone());
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/v1/channels",
+        json!({"title":"Scoped","memberIds":["agent"],"projectIds":[],"idempotencyKey":"scoped"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let parent = created["channelId"].as_str().unwrap();
+    let thread = child(&app, parent, "Child", "child").await;
+    let main = format!("/api/v1/channels/{parent}");
+    let child = format!("{main}/threads/{thread}");
+    for prefix in [&main, &child] {
+        let (status, binding) = call(
+            &app,
+            Method::PUT,
+            &format!("{prefix}/bindings/agent"),
+            json!({"sessionId":session}),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(binding["sessionId"], session);
+    }
+    assert_eq!(
+        call(
+            &app,
+            Method::PATCH,
+            &child,
+            json!({"defaultAssigneeMemberId":"agent"}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (_, main_message) = call(
+        &app,
+        Method::POST,
+        &format!("{main}/messages"),
+        json!({"text":"transcript only","targetMemberIds":[]}),
+        None,
+    )
+    .await;
+    assert_eq!(main_message["targetMemberIds"], json!([]));
+    let (_, child_message) = call(
+        &app,
+        Method::POST,
+        &format!("{child}/messages"),
+        json!({"text":"assigned","targetMemberIds":[]}),
+        None,
+    )
+    .await;
+    assert_eq!(child_message["targetMemberIds"], json!(["agent"]));
+    assert_eq!(
+        call(
+            &app,
+            Method::PATCH,
+            &child,
+            json!({"defaultAssigneeMemberId":null}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (_, cleared) = call(&app, Method::GET, &child, Value::Null, None).await;
+    assert!(cleared["defaultAssigneeMemberId"].is_null());
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("{child}/members/agent/leave"),
+            json!({}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            &format!("{main}/bindings/agent"),
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let db = rusqlite::Connection::open(pharos_chat::resolve_db_path(root.path())).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM chat_member_bindings WHERE conversation_kind='thread' AND conversation_id=?1",[&thread],|r|r.get::<_,i64>(0)).unwrap(),0);
+}
+
+#[tokio::test]
+async fn http_catch_up_pages_and_owner_read_cursors_do_not_cross_streams() {
+    use pharos_chat::{ChatService, ConversationRef, SendChatMessageRequest, SenderIdentity};
+    let (_root, state, app) = setup();
+    let parent = channel(&app, "Paging", "p").await;
+    let child = child(&app, &parent, "Child", "c").await;
+    let main = ConversationRef::channel(&parent);
+    let scope = ConversationRef::thread(&parent, &child);
+    let store = state.chat_store.as_ref().unwrap();
+    store
+        .enroll_chat_member(&main, "agent", "Agent", None)
+        .unwrap();
+    store
+        .bind_chat_member(
+            &scope,
+            "agent",
+            &pharos_chat::MemberSessionTarget {
+                host_id: "local".into(),
+                provider: "test".into(),
+                session_id: "simulated".into(),
+            },
+        )
+        .unwrap();
+    let ids: Vec<_> = (0..452)
+        .map(|n| {
+            store
+                .send_message(
+                    &scope,
+                    &SenderIdentity {
+                        member_id: "agent".into(),
+                        nick: "Agent".into(),
+                    },
+                    SendChatMessageRequest {
+                        text: format!("message {n}"),
+                        target_member_ids: vec![],
+                        reply_to_message_id: None,
+                        idempotency_key: None,
+                    },
+                )
+                .unwrap()
+                .id
+        })
+        .collect();
+    let prefix = format!("/api/v1/channels/{parent}/threads/{child}");
+    let (_, page) = call(
+        &app,
+        Method::GET,
+        &format!("{prefix}/messages?limit=200&since={}", ids[0]),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(page["messages"][0]["id"], ids[1]);
+    assert_eq!(page["messages"][199]["id"], ids[200]);
+    let (_, summary) = call(&app, Method::GET, &prefix, Value::Null, None).await;
+    assert_eq!(summary["unreadCount"], 452);
+    let mut updates = state.events.subscribe();
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("{prefix}/members/human/ack"),
+            json!({"upToMessageId":ids[200]}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let event = tokio::time::timeout(std::time::Duration::from_secs(1), updates.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let event = serde_json::to_value(event).unwrap();
+    assert_eq!(event["eventType"], "threadUpdated");
+    assert_eq!(event["thread"]["threadId"], child);
+    assert_eq!(event["thread"]["unreadCount"], 251);
+    let (_, summary) = call(&app, Method::GET, &prefix, Value::Null, None).await;
+    assert_eq!(summary["unreadCount"], 251);
+    assert!(
+        call(
+            &app,
+            Method::POST,
+            &format!("/api/v1/channels/{parent}/members/human/ack"),
+            json!({"upToMessageId":ids[200]}),
+            None
+        )
+        .await
+        .0
+        .is_client_error()
+    );
+}
+
+#[tokio::test]
+async fn encoded_ids_are_decoded_once_and_titles_are_not_addresses() {
+    let (root, _state, app) = setup();
+    let db = rusqlite::Connection::open(pharos_chat::resolve_db_path(root.path())).unwrap();
+    let channel = "literal%2F / & 讨论";
+    let thread = "child%2F / & 讨论";
+    db.execute(
+        "INSERT INTO channels VALUES(?1,'a display title',0,0)",
+        [channel],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO channel_memberships VALUES('owner',?1,'human','Human','human',0)",
+        [channel],
+    )
+    .unwrap();
+    db.execute("INSERT INTO chat_threads(id,channel_id,title,status,created_at,updated_at) VALUES(?1,?2,'child display title','open',0,0)",rusqlite::params![thread,channel]).unwrap();
+    let mut url = reqwest::Url::parse("http://localhost").unwrap();
+    url.path_segments_mut().unwrap().extend([
+        "api", "v1", "channels", channel, "threads", thread, "messages",
+    ]);
+    let (status, message) = call(
+        &app,
+        Method::POST,
+        url.path(),
+        json!({"text":"EXACT_ENCODED_MARKER"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        message["conversation"],
+        json!({"kind":"thread","channelId":channel,"threadId":thread})
+    );
+    let (status, _) = call(
+        &app,
+        Method::GET,
+        "/api/v1/channels/a%20display%20title/messages",
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let double = url.path().replace("%252F", "%2F");
+    assert_eq!(
+        call(&app, Method::GET, &double, Value::Null, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+}

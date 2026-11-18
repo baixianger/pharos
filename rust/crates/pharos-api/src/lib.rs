@@ -3,12 +3,19 @@
 //! DTOs and routes for streams S1–S6. No HTTP server lives here — S4 mounts
 //! these shapes. Swift ClientKit (S6) mirrors the same JSON.
 
-pub use pharos_protocol::{AdapterKind, DeliveryState, ThreadReceiptState};
+pub use pharos_protocol::{AdapterKind, DeliveryState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod chat;
+pub use chat::{
+    ChannelSummary, ChatMessage, ChatReceiptState, ChatReplyRef, ConversationRef,
+    CreateChannelRequest, CreateThreadRequest, ReplyChatMessageRequest, SendChatMessageRequest,
+    ThreadSummary, UpdateChannelRequest, UpdateThreadRequest,
+};
+
 /// Same freeze as `pharos-protocol::CONTRACTS_VERSION`.
-pub const CONTRACTS_VERSION: &str = "0.1.0";
+pub const CONTRACTS_VERSION: &str = "0.2.0";
 
 /// HTTP API major path prefix.
 pub const API_V1_PREFIX: &str = "/api/v1";
@@ -24,8 +31,8 @@ pub use pharos_protocol::session_surface::{
 
 pub use pharos_protocol::session_intent::{
     AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor, HostId,
-    MachineProviderUsage, MachineSystemMetrics, MachineUsageSnapshot, MachineUsageWindow,
-    NewSessionIntent, NewSessionResult, NewSessionTarget,
+    MachineObservation, MachineProviderUsage, MachineSystemMetrics, MachineUsageSnapshot,
+    MachineUsageWindow, NewSessionIntent, NewSessionResult, NewSessionTarget,
 };
 pub use pharos_protocol::session_lifecycle::{
     LIFECYCLE_VERSION, LifecycleVerbCapability, MAX_IDEMPOTENCY_KEY_BYTES, SessionActivityItem,
@@ -269,6 +276,8 @@ pub struct SessionSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineSessionsResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<MachineObservation>,
     pub machine_id: String,
     pub inventory_stale: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -278,12 +287,9 @@ pub struct MachineSessionsResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ThreadSummary {
-    pub thread_id: String,
-    pub title: String,
-    pub member_ids: Vec<String>,
-    pub unread_count: u32,
-    pub last_activity_at: String,
+pub struct ProjectLocation {
+    pub host_id: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,75 +297,16 @@ pub struct ThreadSummary {
 pub struct ProjectSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locations: Vec<ProjectLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_url: Option<String>,
     pub project_path: String,
     pub name: String,
     pub tracked_devices: Vec<String>,
     pub active_sessions_count: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub related_session_ids: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadReplyRef {
-    pub message_id: String,
-    pub sender_name: String,
-    pub preview: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadMessage {
-    pub id: String,
-    pub thread_id: String,
-    pub sender_id: String,
-    pub sender_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sender_avatar_seed: Option<String>,
-    pub text: String,
-    pub timestamp: String,
-    pub receipt: ThreadReceiptState,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub target_member_ids: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<ThreadReplyRef>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SendThreadMessageRequest {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub target_member_ids: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_to_message_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
-}
-
-/// CLI / API reply as a Thread member (S1 grokbot uses `as_member = "grokbot"`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReplyThreadMessageRequest {
-    pub as_member: String,
-    pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub target_member_ids: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReplyThreadMessageResponse {
-    pub ok: bool,
-    pub thread: String,
-    #[serde(rename = "as")]
-    pub as_member: String,
-    pub reply_id: String,
-    pub reply_to: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -776,6 +723,15 @@ impl From<&QuestionOption> for Question {
     }
 }
 
+/// A provider interaction belonging to a server location, not a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerQuestionScope {
+    pub kind: String,
+    pub provider_instance: String,
+    pub directory: String,
+}
+
 /// Normalized provider question batch. Every request carries a [`NativeRef`]
 /// so the reply can be delivered on the real channel or retried after a restart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -783,6 +739,8 @@ impl From<&QuestionOption> for Question {
 pub struct QuestionRequest {
     pub request_id: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ServerQuestionScope>,
     pub native: NativeRef,
     #[serde(default)]
     pub intent: QuestionIntent,
@@ -1470,12 +1428,16 @@ pub enum ClientEvent {
     #[serde(rename = "question.expired", rename_all = "camelCase")]
     QuestionExpired { request_id: String, reason: String },
     #[serde(rename_all = "camelCase")]
-    ThreadMessageReceived { thread_message: ThreadMessage },
+    ChannelUpdated { channel: ChannelSummary },
     #[serde(rename_all = "camelCase")]
-    ThreadReceiptUpdated {
-        thread_id: String,
+    ThreadUpdated { thread: ThreadSummary },
+    #[serde(rename_all = "camelCase")]
+    ChatMessageReceived { chat_message: ChatMessage },
+    #[serde(rename_all = "camelCase")]
+    ChatReceiptUpdated {
+        conversation: ConversationRef,
         message_id: String,
-        receipt: ThreadReceiptState,
+        receipt: ChatReceiptState,
     },
     #[serde(rename_all = "camelCase")]
     MemberStatusChanged { member_name: String, status: String },
@@ -1486,7 +1448,7 @@ pub enum ClientEvent {
 }
 
 // Re-export wake kind for OpenAPI docs.
-pub use pharos_protocol::{ThreadMentionWake, WebhookKind as ProtocolWebhookKind};
+pub use pharos_protocol::{ChatMentionWake, WebhookKind as ProtocolWebhookKind};
 
 /// Minimal OpenAPI 3.0 stub — S4 may expand; paths are frozen for 0.1.0.
 pub fn openapi_stub_json() -> Value {
@@ -1508,14 +1470,8 @@ pub fn openapi_stub_json() -> Value {
                 "get": { "operationId": "listSessions", "responses": { "200": { "description": "SessionSummary[]" } } }
             },
             "/api/v1/threads": {
-                "get": { "operationId": "listThreads", "responses": { "200": { "description": "ThreadSummary[]" } } }
-            },
-            "/api/v1/threads/{threadId}/messages": {
-                "get": { "operationId": "listThreadMessages", "responses": { "200": { "description": "ThreadMessage[]" } } },
-                "post": { "operationId": "sendThreadMessage", "responses": { "200": { "description": "ThreadMessage" } } }
-            },
-            "/api/v1/threads/{threadId}/reply": {
-                "post": { "operationId": "replyThreadMessage", "responses": { "200": { "description": "ReplyThreadMessageResponse" } } }
+                "get": {"responses":{"410":{"description":"legacyThreadsRouteRetired"}}},
+                "post": {"responses":{"410":{"description":"legacyThreadsRouteRetired"}}}
             },
             "/api/v1/sessions/{sessionId}/messages": {
                 "post": { "operationId": "sendSessionMessage", "responses": { "200": { "description": "CanonicalTurn" } } }
@@ -1671,14 +1627,27 @@ mod tests {
     use pharos_protocol::grokbot;
 
     #[test]
+    fn retired_group_events_are_rejected_by_contract_02() {
+        for event in [
+            serde_json::json!({"eventType":"threadMessageReceived","threadMessage":{"id":"m","threadId":"old-group","senderId":"human","senderName":"Human","text":"retired","timestamp":"before","receipt":"pending"}}),
+            serde_json::json!({"eventType":"threadReceiptUpdated","threadId":"old-group","messageId":"m","receipt":"pending"}),
+        ] {
+            assert!(
+                serde_json::from_value::<ClientEvent>(event).is_err(),
+                "retired group event must not acquire a canonical scope"
+            );
+        }
+    }
+
+    #[test]
     fn contracts_version() {
-        assert_eq!(CONTRACTS_VERSION, "0.1.0");
-        assert_eq!(HealthResponse::ok_meshd().contracts_version, "0.1.0");
+        assert_eq!(CONTRACTS_VERSION, "0.2.0");
+        assert_eq!(HealthResponse::ok_meshd().contracts_version, "0.2.0");
     }
 
     #[test]
     fn reply_request_grokbot_member() {
-        let req = ReplyThreadMessageRequest {
+        let req = ReplyChatMessageRequest {
             as_member: grokbot::MEMBER_ID.to_string(),
             text: "hi".into(),
             message_id: Some("m1".into()),
@@ -1700,14 +1669,31 @@ mod tests {
     }
 
     #[test]
-    fn openapi_lists_thread_reply() {
+    fn openapi_stub_cannot_advertise_retired_group_success_routes() {
         let doc = openapi_stub_json();
         assert!(
             doc["paths"]
                 .get("/api/v1/threads/{threadId}/reply")
-                .is_some()
+                .is_none()
         );
-        assert_eq!(doc["info"]["version"], "0.1.0");
+        assert!(
+            doc["paths"]
+                .get("/api/v1/threads/{threadId}/messages")
+                .is_none()
+        );
+        for method in ["get", "post"] {
+            assert!(
+                doc["paths"]["/api/v1/threads"][method]["responses"]
+                    .get("410")
+                    .is_some()
+            );
+            assert!(
+                doc["paths"]["/api/v1/threads"][method]["responses"]
+                    .get("200")
+                    .is_none()
+            );
+        }
+        assert_eq!(doc["info"]["version"], "0.2.0");
     }
 
     #[test]
@@ -1715,6 +1701,7 @@ mod tests {
         let request = QuestionRequest {
             request_id: "q1".into(),
             session_id: "s1".into(),
+            scope: None,
             native: NativeRef::new(
                 Provider::Dsh,
                 Transport::EventWaterfall,
@@ -1984,7 +1971,7 @@ mod session_surface_tests {
     fn surface_contract_reexports_are_additive() {
         assert_eq!(SESSION_SURFACE_CONTRACT_VERSION, 1);
         // The frozen HTTP contracts version is untouched.
-        assert_eq!(CONTRACTS_VERSION, "0.1.0");
+        assert_eq!(CONTRACTS_VERSION, "0.2.0");
         assert_eq!(
             session_surface_capability_entries_for_test(SurfaceAdapterKind::Codex).len(),
             SurfaceSectionKind::all().len()

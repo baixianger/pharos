@@ -283,9 +283,19 @@ async fn run() -> Result<(), String> {
             let handle = open_handle(data_dir, None, relay_disabled)
                 .await
                 .map_err(err)?;
+            let channel = pharos_replica::SyncedChannel {
+                channel_id: room.clone(),
+                title: room.clone(),
+                created_at: now_ts(),
+                deleted: false,
+            };
+            handle
+                .upsert_local_channel(channel.clone())
+                .await
+                .map_err(err)?;
             let message = SyncedMessage {
                 id: uuid::Uuid::new_v4().to_string(),
-                room_id: room,
+                conversation: pharos_protocol::chat::ConversationRef::channel(&room),
                 author_member_id: Some(handle.device_id().to_string()),
                 author_nick: "mesh".into(),
                 text,
@@ -303,6 +313,9 @@ async fn run() -> Result<(), String> {
                 .peer_sync_push(
                     peer,
                     ReplicaSyncPushRequest {
+                        root_messages: vec![],
+                        channels: vec![channel],
+                        threads: vec![],
                         messages: vec![message],
                     },
                     Duration::from_secs(20),
@@ -325,8 +338,8 @@ async fn run() -> Result<(), String> {
                 .peer_sync_pull(
                     peer,
                     ReplicaSyncPullRequest {
-                        room_id: room,
-                        since_ts: 0.0,
+                        conversation: room.map(pharos_protocol::chat::ConversationRef::channel),
+                        cursor: None,
                         limit: 100,
                     },
                     Duration::from_secs(20),

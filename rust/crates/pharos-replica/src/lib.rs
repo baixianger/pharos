@@ -15,9 +15,9 @@ pub use host_session::{
 };
 pub use pharos_iroh::{EndpointAddr, EndpointId, PeerDial};
 pub use rpc::{
-    HostRuntimeCallRequest, HostRuntimeCallResponse, HostRuntimeHello, ReplicaRpcError,
-    ReplicaRpcHeader, ReplicaSyncPullRequest, ReplicaSyncPullResponse, ReplicaSyncPushRequest,
-    ReplicaSyncPushResponse, SyncedMessage,
+    HostRuntimeCallRequest, HostRuntimeCallResponse, HostRuntimeHello, ReplicaMessageCursor,
+    ReplicaRpcError, ReplicaRpcHeader, ReplicaSyncPullRequest, ReplicaSyncPullResponse,
+    ReplicaSyncPushRequest, ReplicaSyncPushResponse, SyncedChannel, SyncedMessage, SyncedThread,
 };
 pub use runtime_client::{RuntimeClient, RuntimeClientError};
 pub use store::{DeviceIdentityRow, ReplicaStore, ReplicaStoreError, TrustGroupRow};

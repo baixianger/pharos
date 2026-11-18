@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 /// delivery liveness/reply inspection (`delivery.inspect-members`,
 /// `delivery.inspect-dsh-bindings`) reports the DSH session as able to receive
 /// and post the correlated reply.
-pub const RUNTIME_DRIVER_CAPABILITIES: &[&str] = &["delivery.poll", "mesh.reply-once-v1"];
+pub const RUNTIME_DRIVER_CAPABILITIES: &[&str] = &["delivery.poll", "session-inbox-v1"];
 
 /// Bound on the adapter's un-drained right-panel buffer. Oldest items are
 /// dropped first so a consumer that never drains cannot grow memory forever.
@@ -1058,7 +1058,7 @@ impl SessionAdapter for DshSessionAdapter {
         self.event_client_id = None;
         // Dropping the mux closes the socket and joins the reader thread.
         self.event_mux = None;
-        // The tmux-owned server intentionally survives Pharos shutdown.
+        // The shared direct-child supervisor owns provider shutdown.
         self.host = None;
     }
 }
@@ -1324,7 +1324,7 @@ mod tests {
     #[test]
     fn runtime_contract_capabilities_cover_poll_and_correlated_reply() {
         assert!(RUNTIME_DRIVER_CAPABILITIES.contains(&"delivery.poll"));
-        assert!(RUNTIME_DRIVER_CAPABILITIES.contains(&"mesh.reply-once-v1"));
+        assert!(RUNTIME_DRIVER_CAPABILITIES.contains(&"session-inbox-v1"));
     }
 
     #[test]

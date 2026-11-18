@@ -4,6 +4,8 @@
 //! create/read/message/reply, persistence across a state rebuild from the same
 //! data dir, and honest session responses when no vendor adapter is configured.
 
+#[path = "../../../test-support/chat_fixture.rs"]
+mod chat_fixture;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -58,38 +60,38 @@ async fn real_threads_create_read_message_reply_and_persist() {
     let app = app_for(dir.path());
 
     // No fake seed data.
-    let (status, threads) = get(&app, "/api/v1/threads").await;
+    let (status, threads) = get(&app, "/api/v1/channels").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(threads, json!([]));
+    assert_eq!(threads["channels"], json!([]));
 
     // Create a durable Thread through HTTP.
     let (status, thread) = send_json(
         &app,
         "POST",
-        "/api/v1/threads",
-        json!({"threadId": "http-thread-1", "memberIds": ["human", "grokbot"]}),
+        "/api/v1/channels",
+        json!({"title":"http-thread-1","idempotencyKey":"create-http","memberIds":["grokbot"]}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(thread["threadId"], "http-thread-1");
+    assert_eq!(status, StatusCode::CREATED);
+    let channel_id = thread["channelId"].as_str().unwrap().to_owned();
     assert_eq!(thread["title"], "http-thread-1");
     let members = thread["memberIds"].as_array().unwrap();
     assert!(members.iter().any(|m| m == "human"));
     assert!(members.iter().any(|m| m == "grokbot"));
 
-    let (status, _) = get(&app, "/api/v1/threads/http-thread-1").await;
+    let (status, _) = get(&app, &format!("/api/v1/channels/{channel_id}")).await;
     assert_eq!(status, StatusCode::OK);
 
     // Send a directed message.
     let (status, message) = send_json(
         &app,
         "POST",
-        "/api/v1/threads/http-thread-1/messages",
-        json!({"text": "hello", "targetMemberIds": ["grokbot"]}),
+        &format!("/api/v1/channels/{channel_id}/messages"),
+        json!({"text": "hello", "targetMemberIds": []}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(message["threadId"], "http-thread-1");
+    assert_eq!(message["conversation"]["channelId"], channel_id);
     assert_eq!(message["senderId"], "human");
     assert_eq!(message["text"], "hello");
     let message_id = message["id"].as_str().unwrap().to_string();
@@ -98,7 +100,7 @@ async fn real_threads_create_read_message_reply_and_persist() {
     let (tok_st, tok_body) = send_json(
         &app,
         "POST",
-        "/api/v1/threads/http-thread-1/members/grokbot/token",
+        &format!("/api/v1/channels/{channel_id}/members/grokbot/token"),
         json!({}),
     )
     .await;
@@ -114,7 +116,7 @@ async fn real_threads_create_read_message_reply_and_persist() {
     let (forbid_st, _) = send_json(
         &app,
         "POST",
-        "/api/v1/threads/http-thread-1/reply",
+        &format!("/api/v1/channels/{channel_id}/reply"),
         reply_body.clone(),
     )
     .await;
@@ -122,7 +124,7 @@ async fn real_threads_create_read_message_reply_and_persist() {
 
     let req1 = Request::builder()
         .method("POST")
-        .uri("/api/v1/threads/http-thread-1/reply")
+        .uri(format!("/api/v1/channels/{channel_id}/reply"))
         .header("content-type", "application/json")
         .header("x-pharos-member-token", &member_token)
         .body(Body::from(reply_body.to_string()))
@@ -131,13 +133,12 @@ async fn real_threads_create_read_message_reply_and_persist() {
     assert_eq!(res1.status(), StatusCode::OK);
     let bytes1 = res1.into_body().collect().await.unwrap().to_bytes();
     let reply: serde_json::Value = serde_json::from_slice(&bytes1).unwrap();
-    assert_eq!(reply["ok"], true);
-    assert_eq!(reply["replyTo"], message_id);
-    let reply_id = reply["replyId"].as_str().unwrap().to_string();
+    assert_eq!(reply["replyTo"]["messageId"], message_id);
+    let reply_id = reply["id"].as_str().unwrap().to_string();
 
     let req2 = Request::builder()
         .method("POST")
-        .uri("/api/v1/threads/http-thread-1/reply")
+        .uri(format!("/api/v1/channels/{channel_id}/reply"))
         .header("content-type", "application/json")
         .header("x-pharos-member-token", &member_token)
         .body(Body::from(reply_body.to_string()))
@@ -146,35 +147,35 @@ async fn real_threads_create_read_message_reply_and_persist() {
     assert_eq!(res2.status(), StatusCode::OK);
     let bytes2 = res2.into_body().collect().await.unwrap().to_bytes();
     let again: serde_json::Value = serde_json::from_slice(&bytes2).unwrap();
-    assert_eq!(again["replyId"], reply_id);
+    assert_eq!(again["id"], reply_id);
 
-    let (status, messages) = get(&app, "/api/v1/threads/http-thread-1/messages").await;
+    let (status, messages) = get(&app, &format!("/api/v1/channels/{channel_id}/messages")).await;
     assert_eq!(status, StatusCode::OK);
-    let messages = messages.as_array().unwrap();
+    let messages = messages["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1]["replyTo"]["messageId"], message_id);
 
     // Missing Thread is a 404, and a send never creates one implicitly.
-    let (status, error) = get(&app, "/api/v1/threads/missing").await;
+    let (status, error) = get(&app, "/api/v1/channels/missing").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(error["error"]["code"], "threadNotFound");
+    assert_eq!(error["error"]["code"], "conversationNotFound");
 
     // --- restart: rebuild state from the SAME data dir ---
     drop(app);
     let app = app_for(dir.path());
-    let (status, threads) = get(&app, "/api/v1/threads").await;
+    let (status, threads) = get(&app, "/api/v1/channels").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        threads
+        threads["channels"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["threadId"] == "http-thread-1"),
+            .any(|t| t["channelId"] == channel_id),
         "thread must survive state rebuild: {threads}"
     );
-    let (status, messages) = get(&app, "/api/v1/threads/http-thread-1/messages").await;
+    let (status, messages) = get(&app, &format!("/api/v1/channels/{channel_id}/messages")).await;
     assert_eq!(status, StatusCode::OK);
-    let texts: Vec<&str> = messages
+    let texts: Vec<&str> = messages["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -255,21 +256,36 @@ fn real_options_can_select_codex_adapter_without_connecting() {
 async fn thread_send_idempotency_http_retries_concurrent_and_conflict_checks() {
     let dir = TempDir::new().unwrap();
     let state: AppState = build_real_app_state(RealOptions::new(dir.path())).unwrap();
-    let store = state.thread_store.as_ref().expect("thread_store").clone();
+    let store = state.chat_store.as_ref().expect("chat_store").clone();
+    chat_fixture::enroll_scenario(&store, "t-idem-http", "human", "Human").unwrap();
+    chat_fixture::enroll_scenario(&store, "t-idem-http", "m1", "M1").unwrap();
+    chat_fixture::enroll_scenario(&store, "t-idem-http", "m2", "M2").unwrap();
     store
-        .join("t-idem-http", "human", "Human", Some("human"))
+        .bind_chat_member(
+            &chat_fixture::channel_scope(&store, "t-idem-http"),
+            "m1",
+            &pharos_chat::MemberSessionTarget {
+                host_id: ("local").into(),
+                provider: ("dsh").into(),
+                session_id: ("sess-m1").into(),
+            },
+        )
         .unwrap();
-    store.join("t-idem-http", "m1", "M1", Some("dsh")).unwrap();
     store
-        .join("t-idem-http", "m2", "M2", Some("codex"))
-        .unwrap();
-    store
-        .upsert_binding("t-idem-http", "m1", "local", "dsh", "sess-m1")
-        .unwrap();
-    store
-        .upsert_binding("t-idem-http", "m2", "local", "codex", "sess-m2")
+        .bind_chat_member(
+            &chat_fixture::channel_scope(&store, "t-idem-http"),
+            "m2",
+            &pharos_chat::MemberSessionTarget {
+                host_id: ("local").into(),
+                provider: ("codex").into(),
+                session_id: ("sess-m2").into(),
+            },
+        )
         .unwrap();
 
+    let channel_id = chat_fixture::channel_scope(&store, "t-idem-http")
+        .channel_id()
+        .to_owned();
     let app = api_router(state);
 
     // 1. Concurrent requests with the exact same idempotencyKey converge to 1 message & 1 delivery set.
@@ -278,39 +294,26 @@ async fn thread_send_idempotency_http_retries_concurrent_and_conflict_checks() {
         "targetMemberIds": ["m1"],
         "idempotencyKey": "idem-http-1"
     });
+    let messages_path = format!("/api/v1/channels/{channel_id}/messages");
     let (r1, r2) = tokio::join!(
-        send_json(
-            &app,
-            "POST",
-            "/api/v1/threads/t-idem-http/messages",
-            req_body.clone()
-        ),
-        send_json(
-            &app,
-            "POST",
-            "/api/v1/threads/t-idem-http/messages",
-            req_body.clone()
-        ),
+        send_json(&app, "POST", &messages_path, req_body.clone()),
+        send_json(&app, "POST", &messages_path, req_body.clone()),
     );
     assert_eq!(r1.0, StatusCode::OK);
     assert_eq!(r2.0, StatusCode::OK);
     assert_eq!(r1.1["id"], r2.1["id"]);
 
     // 2. Retry after lost response returns identical message ID.
-    let (r3_st, r3_body) = send_json(
-        &app,
-        "POST",
-        "/api/v1/threads/t-idem-http/messages",
-        req_body,
-    )
-    .await;
+    let (r3_st, r3_body) = send_json(&app, "POST", &messages_path, req_body).await;
     assert_eq!(r3_st, StatusCode::OK);
     assert_eq!(r3_body["id"], r1.1["id"]);
 
     // Verify DB has exactly 1 message and 1 delivery row.
-    let (_, msgs) = get(&app, "/api/v1/threads/t-idem-http/messages").await;
-    assert_eq!(msgs.as_array().unwrap().len(), 1);
-    let deliveries = store.list_deliveries("t-idem-http", None).unwrap();
+    let (_, msgs) = get(&app, &messages_path).await;
+    assert_eq!(msgs["messages"].as_array().unwrap().len(), 1);
+    let deliveries = store
+        .chat_deliveries(&chat_fixture::channel_scope(&store, "t-idem-http"), None)
+        .unwrap();
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0].member_id, "m1");
 
@@ -318,7 +321,7 @@ async fn thread_send_idempotency_http_retries_concurrent_and_conflict_checks() {
     let (c1_st, _) = send_json(
         &app,
         "POST",
-        "/api/v1/threads/t-idem-http/messages",
+        &messages_path,
         json!({
             "text": "@M1 hello idempotent world",
             "targetMemberIds": ["m2"],
@@ -326,13 +329,13 @@ async fn thread_send_idempotency_http_retries_concurrent_and_conflict_checks() {
         }),
     )
     .await;
-    assert_eq!(c1_st, StatusCode::BAD_REQUEST);
+    assert_eq!(c1_st, StatusCode::CONFLICT);
 
     // 4. Same key with different replyToMessageId -> 400 conflict.
     let (c2_st, _) = send_json(
         &app,
         "POST",
-        "/api/v1/threads/t-idem-http/messages",
+        &messages_path,
         json!({
             "text": "@M1 hello idempotent world",
             "targetMemberIds": ["m1"],
@@ -341,7 +344,7 @@ async fn thread_send_idempotency_http_retries_concurrent_and_conflict_checks() {
         }),
     )
     .await;
-    assert_eq!(c2_st, StatusCode::BAD_REQUEST);
+    assert_eq!(c2_st, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
@@ -457,7 +460,7 @@ async fn gate_c_session_serialization_cross_thread_uncertain_and_non_blocking_st
     let mut state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
     state.sessions = session_svc;
     state.events = events;
-    let store = state.thread_store.as_ref().expect("thread_store").clone();
+    let store = state.chat_store.as_ref().expect("chat_store").clone();
 
     let app = api_router(state.clone());
     let (st, sess) = send_json(
@@ -471,34 +474,48 @@ async fn gate_c_session_serialization_cross_thread_uncertain_and_non_blocking_st
     let sid = sess["sessionId"].as_str().unwrap().to_string();
 
     // Bind two different threads to the SAME session_id.
-    store.join("t1", "human", "Human", Some("human")).unwrap();
-    store.join("t1", "m1", "M1", Some("codex")).unwrap();
+    chat_fixture::enroll_scenario(&store, "t1", "human", "Human").unwrap();
+    chat_fixture::enroll_scenario(&store, "t1", "m1", "M1").unwrap();
     store
-        .upsert_binding("t1", "m1", "local", "codex", &sid)
+        .bind_chat_member(
+            &chat_fixture::channel_scope(&store, "t1"),
+            "m1",
+            &pharos_chat::MemberSessionTarget {
+                host_id: ("local").into(),
+                provider: ("codex").into(),
+                session_id: (&sid).into(),
+            },
+        )
         .unwrap();
-    store.join("t2", "human", "Human", Some("human")).unwrap();
-    store.join("t2", "m1", "M1", Some("codex")).unwrap();
+    chat_fixture::enroll_scenario(&store, "t2", "human", "Human").unwrap();
+    chat_fixture::enroll_scenario(&store, "t2", "m1", "M1").unwrap();
     store
-        .upsert_binding("t2", "m1", "local", "codex", &sid)
+        .bind_chat_member(
+            &chat_fixture::channel_scope(&store, "t2"),
+            "m1",
+            &pharos_chat::MemberSessionTarget {
+                host_id: ("local").into(),
+                provider: ("codex").into(),
+                session_id: (&sid).into(),
+            },
+        )
         .unwrap();
 
-    let human = pharos_thread::SenderIdentity {
+    let human = pharos_chat::SenderIdentity {
         member_id: "human".into(),
         nick: "Human".into(),
     };
     let d1 = store
-        .send_message_with_deliveries(
-            "t1",
+        .send_chat_with_deliveries(
+            &chat_fixture::channel_scope(&store, "t1"),
             &human,
-            pharos_api::SendThreadMessageRequest {
+            pharos_api::SendChatMessageRequest {
                 text: "@M1 cross-thread-1".into(),
                 target_member_ids: vec!["m1".into()],
                 reply_to_message_id: None,
                 idempotency_key: None,
             },
-            None,
-            true,
-            pharos_thread::DEFAULT_MAX_AUTO_HOPS,
+            pharos_chat::DEFAULT_MAX_AUTO_HOPS,
         )
         .unwrap();
 
@@ -560,9 +577,11 @@ async fn gate_c_session_serialization_cross_thread_uncertain_and_non_blocking_st
     // Wait for that transition before testing the next independent claim.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let first = store.list_deliveries("t1", None).unwrap();
+        let first = store
+            .chat_deliveries(&chat_fixture::channel_scope(&store, "t1"), None)
+            .unwrap();
         if first.iter().any(|row| {
-            row.message_id == d1.message.id && row.state == pharos_thread::WakeDeliveryState::Stored
+            row.message_id == d1.message.id && row.state == pharos_chat::WakeDeliveryState::Stored
         }) {
             break;
         }
@@ -575,73 +594,84 @@ async fn gate_c_session_serialization_cross_thread_uncertain_and_non_blocking_st
 
     // Cross-thread uncertain check: mark d1 uncertain -> t2 delivery for same sid MUST block.
     let d2 = store
-        .send_message_with_deliveries(
-            "t2",
+        .send_chat_with_deliveries(
+            &chat_fixture::channel_scope(&store, "t2"),
             &human,
-            pharos_api::SendThreadMessageRequest {
+            pharos_api::SendChatMessageRequest {
                 text: "@M1 cross-thread-2".into(),
                 target_member_ids: vec!["m1".into()],
                 reply_to_message_id: None,
                 idempotency_key: None,
             },
-            None,
-            true,
-            pharos_thread::DEFAULT_MAX_AUTO_HOPS,
+            pharos_chat::DEFAULT_MAX_AUTO_HOPS,
         )
         .unwrap();
     // Claim & mark d2's sibling? Wait: mark a fresh t1 delivery uncertain, then verify t2 cannot claim.
     let d1_b = store
-        .send_message_with_deliveries(
-            "t1",
+        .send_chat_with_deliveries(
+            &chat_fixture::channel_scope(&store, "t1"),
             &human,
-            pharos_api::SendThreadMessageRequest {
+            pharos_api::SendChatMessageRequest {
                 text: "@M1 cross-thread-uncertain".into(),
                 target_member_ids: vec!["m1".into()],
                 reply_to_message_id: None,
                 idempotency_key: None,
             },
-            None,
-            true,
-            pharos_thread::DEFAULT_MAX_AUTO_HOPS,
+            pharos_chat::DEFAULT_MAX_AUTO_HOPS,
         )
         .unwrap();
     // FIFO check: d1_b (newer) cannot jump ahead of d2 (older pending) on the same session_id.
     assert!(
         store
-            .claim_wake("t1", &d1_b.message.id, "m1", None)
+            .claim_chat_wake(
+                &chat_fixture::channel_scope(&store, "t1"),
+                &d1_b.message.id,
+                "m1",
+                None
+            )
             .unwrap()
             .is_none(),
         "newer pending in t1 must not jump ahead of older pending d2 in t2"
     );
     let c = store
-        .claim_wake("t2", &d2.message.id, "m1", None)
+        .claim_chat_wake(
+            &chat_fixture::channel_scope(&store, "t2"),
+            &d2.message.id,
+            "m1",
+            None,
+        )
         .unwrap()
         .unwrap();
     store
-        .complete_wake(
-            "t2",
+        .complete_chat_wake(
+            &chat_fixture::channel_scope(&store, "t2"),
             &d2.message.id,
             "m1",
             c.retry_token.as_deref().unwrap(),
-            pharos_thread::WakeDeliveryState::Uncertain,
+            pharos_chat::WakeDeliveryState::Uncertain,
             Some("mid_write_drop"),
         )
         .unwrap();
     assert!(
         store
-            .claim_wake("t1", &d1_b.message.id, "m1", None)
+            .claim_chat_wake(
+                &chat_fixture::channel_scope(&store, "t1"),
+                &d1_b.message.id,
+                "m1",
+                None
+            )
             .unwrap()
             .is_none(),
         "uncertain in t2 must block t1 on same session_id"
     );
     assert!(
         store
-            .reconcile_wake(
-                "t2",
+            .reconcile_chat_wake(
+                &chat_fixture::channel_scope(&store, "t2"),
                 &d2.message.id,
                 "m1",
-                pharos_thread::WakeDeliveryState::Failed,
-                Some("test reconciliation"),
+                pharos_chat::WakeDeliveryState::Failed,
+                Some("test reconciliation")
             )
             .unwrap()
     );

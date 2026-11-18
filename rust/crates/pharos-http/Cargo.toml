@@ -16,7 +16,7 @@ pharos-hitl = { workspace = true }
 pharos-store-schema = { workspace = true }
 # Real S1/S2 backends mounted by the default `pharos-web` binary (--fake keeps
 # the in-memory fakes for tests / explicit offline demos).
-pharos-thread = { workspace = true }
+pharos-chat = { workspace = true }
 pharos-session = { workspace = true }
 pharos-goals = { workspace = true }
 pharos-codex-adapter = { path = "../adapter-codex" }
@@ -34,6 +34,7 @@ async-trait = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 tracing = { workspace = true }
+sha2 = "0.10"
 
 [dev-dependencies]
 rusqlite = { workspace = true }

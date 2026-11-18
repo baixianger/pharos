@@ -291,6 +291,17 @@ impl ReplicaHandle {
             .map_err(|e| ReplicaRpcError::Store(e.to_string()))
     }
 
+    pub async fn upsert_local_channel(
+        &self,
+        channel: crate::SyncedChannel,
+    ) -> Result<(), ReplicaRpcError> {
+        self.store
+            .lock()
+            .await
+            .upsert_channel(&channel)
+            .map_err(|e| ReplicaRpcError::Store(e.to_string()))
+    }
+
     /// Close this handle's iroh endpoint. Tests use it to simulate a Host
     /// going offline; production callers keep the handle alive for its process.
     pub async fn shutdown(&self) -> Result<(), ReplicaRpcError> {
@@ -429,28 +440,26 @@ impl ReplicaHandle {
                 let pull: ReplicaSyncPullRequest = match request.body.as_deref() {
                     Some(bytes) => serde_json::from_slice(bytes)?,
                     None => ReplicaSyncPullRequest {
-                        room_id: None,
-                        since_ts: 0.0,
+                        conversation: None,
+                        cursor: None,
                         limit: 256,
                     },
                 };
                 let store = self.store.lock().await;
-                let rows = store
-                    .messages_since(pull.room_id.as_deref(), pull.since_ts, pull.limit)
+                let batch = store
+                    .sync_pull(&pull)
                     .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
-                let messages = rows.into_iter().map(synced_message).collect();
-                ok_exchange(&header, Some(ReplicaSyncPullResponse { messages }))
+                ok_exchange(&header, Some(batch))
             }
             ReplicaRpcOperation::ReplicaSyncPush => {
                 let push: ReplicaSyncPushRequest = decode_required_body(request.body.as_deref())?;
                 let store = self.store.lock().await;
-                let mut applied = 0u64;
-                for message in push.messages {
-                    store
-                        .upsert_message(&message_row(&message))
-                        .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
-                    applied += 1;
-                }
+                let applied = push.messages.len() as u64;
+                let messages: Vec<_> = push.messages.iter().map(message_row).collect();
+                let roots: Vec<_> = push.root_messages.iter().map(message_row).collect();
+                store
+                    .apply_sync(&push.channels, &push.threads, &roots, &messages)
+                    .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
                 ok_exchange(&header, Some(ReplicaSyncPushResponse { applied }))
             }
             ReplicaRpcOperation::HostSessionQuery => {
@@ -693,10 +702,10 @@ fn decode_required_body<T: serde::de::DeserializeOwned>(
     Ok(serde_json::from_slice(bytes)?)
 }
 
-fn synced_message(row: MessageRow) -> SyncedMessage {
+pub(crate) fn synced_message(row: MessageRow) -> SyncedMessage {
     SyncedMessage {
         id: row.id,
-        room_id: row.room_id,
+        conversation: row.conversation,
         author_member_id: row.author_member_id,
         author_nick: row.author_nick,
         text: row.text,
@@ -707,10 +716,10 @@ fn synced_message(row: MessageRow) -> SyncedMessage {
     }
 }
 
-fn message_row(message: &SyncedMessage) -> MessageRow {
+pub(crate) fn message_row(message: &SyncedMessage) -> MessageRow {
     MessageRow {
         id: message.id.clone(),
-        room_id: message.room_id.clone(),
+        conversation: message.conversation.clone(),
         author_member_id: message.author_member_id.clone(),
         author_nick: message.author_nick.clone(),
         text: message.text.clone(),

@@ -100,7 +100,7 @@ async fn peer_hello_sync_and_runtime_call() {
 
     let message = SyncedMessage {
         id: "msg-1".into(),
-        room_id: "room-smoke".into(),
+        conversation: pharos_protocol::chat::ConversationRef::channel("room-smoke"),
         author_member_id: Some("client".into()),
         author_nick: "client".into(),
         text: "peer-sync-smoke".into(),
@@ -113,6 +113,14 @@ async fn peer_hello_sync_and_runtime_call() {
         .peer_sync_push(
             peer.clone(),
             ReplicaSyncPushRequest {
+                root_messages: vec![],
+                channels: vec![pharos_replica::SyncedChannel {
+                    channel_id: "room-smoke".into(),
+                    title: "Smoke".into(),
+                    created_at: 1.0,
+                    deleted: false,
+                }],
+                threads: vec![],
                 messages: vec![message.clone()],
             },
             Duration::from_secs(15),
@@ -125,8 +133,10 @@ async fn peer_hello_sync_and_runtime_call() {
         .peer_sync_pull(
             peer.clone(),
             ReplicaSyncPullRequest {
-                room_id: Some("room-smoke".into()),
-                since_ts: 0.0,
+                conversation: Some(pharos_protocol::chat::ConversationRef::channel(
+                    "room-smoke",
+                )),
+                cursor: None,
                 limit: 10,
             },
             Duration::from_secs(15),

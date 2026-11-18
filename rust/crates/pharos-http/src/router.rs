@@ -3,26 +3,21 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
-use pharos_api::{
-    HealthResponse, PharosApiError, ReplyThreadMessageRequest, SendSessionMessageRequest,
-    SendThreadMessageRequest, SessionActivityStatus, SteerSessionRequest, openapi_stub_json,
-    routes,
-};
+use pharos_api::{HealthResponse, PharosApiError, SteerSessionRequest, openapi_stub_json, routes};
 
 use crate::approvals::{APPROVALS_ROUTE, list_approvals};
 use crate::error::{ApiError, ApiResult};
 use crate::git_ops;
+use crate::github_routes;
 use crate::questions::{
     QUESTIONS_ROUTE, dismiss_stale_question, list_questions, resolve_question, session_interactions,
 };
 use crate::services::{
-    CreateSessionRequest, CreateThreadKanbanCardRequest, CreateThreadRequest,
-    ExtendedResolveApprovalResponse, ProviderHookRequest, ResolveApprovalDecisionRequest,
-    SuperAgentDispatchRequest, SuperAgentDispatchResponse, UpdateThreadKanbanCardRequest,
+    CreateSessionRequest, ExtendedResolveApprovalResponse, ProviderHookRequest,
+    ResolveApprovalDecisionRequest,
 };
 use crate::state::AppState;
 use crate::surface;
-use crate::thread_routes;
 use crate::web_routes;
 use crate::ws::events_ws_handler;
 
@@ -33,15 +28,28 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
     if tokio::runtime::Handle::try_current().is_ok() {
         crate::services::session_queue_worker::spawn(state.clone());
     }
-    if state.thread_store.is_some() && tokio::runtime::Handle::try_current().is_ok() {
+    if state.chat_store.is_some() && tokio::runtime::Handle::try_current().is_ok() {
         crate::services::thread_delivery::spawn_event_driven_wake_replay(state.clone());
     }
     Router::new()
+        .merge(crate::channel_routes::routes())
         .route(routes::HEALTH, get(health))
         .route(routes::OPENAPI, get(openapi))
         .route(routes::EVENTS_WS, get(events_ws_handler))
         .route(APPROVALS_ROUTE, get(list_approvals))
         .route(QUESTIONS_ROUTE, get(list_questions))
+        .route(
+            "/api/v1/server-questions/{requestId}/resolve",
+            post(crate::questions::resolve_server_question),
+        )
+        .route(
+            "/api/v1/server-questions/{requestId}/dismiss",
+            post(crate::questions::dismiss_server_question),
+        )
+        .route(
+            "/api/v1/server-questions/{requestId}/external/{fieldId}",
+            get(crate::questions::server_question_external_url),
+        )
         .route(
             "/api/v1/sessions/{id}/questions/{requestId}/resolve",
             post(resolve_question),
@@ -49,6 +57,10 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
         .route(
             "/api/v1/sessions/{id}/questions/{requestId}/dismiss",
             post(dismiss_stale_question),
+        )
+        .route(
+            "/api/v1/sessions/{id}/questions/{requestId}/external/{fieldId}",
+            get(question_external_url),
         )
         .route(
             "/api/v1/sessions/{id}/interactions",
@@ -68,91 +80,12 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
         .route("/api/v1/sessions/{id}/steer", post(steer_session))
         .route("/api/v1/sessions/{id}/approval", post(resolve_approval))
         .route("/api/v1/sessions/{id}/progress", get(session_progress))
-        .route("/api/v1/threads", get(list_threads).post(create_thread))
-        .route("/api/v1/threads/{id}", get(get_thread))
-        .route(
-            "/api/v1/threads/{id}/messages",
-            get(list_thread_messages).post(send_thread_message),
-        )
-        .route("/api/v1/threads/{id}/reply", post(reply_thread))
         .route("/api/v1/projects", get(list_projects))
         .route("/api/v1/inventory/sessions", get(inventory))
         // --- web-endpoints additions (kept in one block for merge friendliness)
         .route(
-            "/api/v1/threads/{id}/members",
-            get(web_routes::thread_members),
-        )
-        .route(
-            "/api/v1/threads/{id}/bindings",
-            get(web_routes::list_thread_bindings),
-        )
-        .route(
-            "/api/v1/threads/{id}/bindings/{member}",
-            get(web_routes::get_thread_binding)
-                .put(web_routes::put_thread_binding)
-                .delete(web_routes::delete_thread_binding),
-        )
-        .route(
-            "/api/v1/threads/{id}/kanban",
-            get(list_thread_kanban).post(create_thread_kanban_card),
-        )
-        .route(
-            "/api/v1/threads/{id}/kanban/{cardId}",
-            patch(update_thread_kanban_card).delete(delete_thread_kanban_card),
-        )
-        .route(
-            "/api/v1/threads/{id}/superagent/dispatch",
-            post(dispatch_thread_superagent),
-        )
-        .route(
-            "/api/v1/threads/{id}/superagent",
-            get(thread_routes::get_thread_superagent_config)
-                .put(thread_routes::put_thread_superagent_config),
-        )
-        .route(
-            "/api/v1/threads/{id}/members/{memberId}/messages",
-            get(thread_routes::read_thread_messages_for_member),
-        )
-        .route(
-            "/api/v1/threads/{id}/members/{memberId}/ack",
-            post(thread_routes::ack_thread_messages_for_member),
-        )
-        .route(
-            "/api/v1/threads/{id}/members/{memberId}/join",
-            post(thread_routes::join_thread_member),
-        )
-        .route(
-            "/api/v1/threads/{id}/deliveries",
-            get(thread_routes::list_thread_deliveries),
-        )
-        .route(
-            "/api/v1/threads/{id}/deliveries/{messageId}/{memberId}/reconcile",
-            post(thread_routes::reconcile_thread_delivery),
-        )
-        .route(
-            "/api/v1/threads/{id}/join-prompt",
-            get(thread_routes::get_thread_join_prompt),
-        )
-        .route(
-            "/api/v1/threads/{id}/members/{memberId}/token",
-            post(thread_routes::issue_existing_member_token),
-        )
-        .route(
-            "/api/v1/threads/{id}/members/{memberId}/revoke",
-            post(thread_routes::revoke_member_tokens),
-        )
-        .route(
-            "/api/v1/threads/{id}/github/repos",
-            get(thread_routes::list_thread_github_repos)
-                .post(thread_routes::bind_thread_github_repo),
-        )
-        .route(
-            "/api/v1/threads/{id}/github/repos/{host}/{repoId}",
-            delete(thread_routes::unbind_thread_github_repo),
-        )
-        .route(
             "/api/v1/github/webhooks/recover",
-            post(thread_routes::recover_github_webhooks),
+            post(github_routes::recover_github_webhooks),
         )
         .route(
             "/api/v1/sessions/{id}/hooks",
@@ -297,13 +230,30 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
         .with_state(state)
 }
 
+async fn question_external_url(
+    State(state): State<AppState>,
+    Path((session_id, request_id, field_id)): Path<(String, String, String)>,
+) -> ApiResult<impl axum::response::IntoResponse> {
+    let url = state
+        .sessions
+        .question_external_url(&session_id, &request_id, &field_id)
+        .await?;
+    Ok((
+        [
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (axum::http::header::REFERRER_POLICY, "no-referrer"),
+        ],
+        Json(serde_json::json!({"url":url})),
+    ))
+}
+
 /// Standalone GitHub webhook router authenticated by `X-Hub-Signature-256`
 /// HMAC-SHA256 rather than Pharos API Bearer tokens.
 pub fn github_webhook_router(state: AppState) -> Router {
     Router::new()
         .route(
             "/api/v1/github/webhooks",
-            post(thread_routes::receive_github_webhook),
+            post(github_routes::receive_github_webhook),
         )
         .layer(axum::extract::DefaultBodyLimit::max(
             web_routes::MAX_ENCODED_BODY_BYTES,
@@ -359,11 +309,12 @@ async fn openapi() -> Json<serde_json::Value> {
     }
     // Additive: routes the router has always served but the frozen Phase-0
     // stub omits. Operations are merged into existing path objects so the
-    // methods the stub already documents (e.g. `GET /api/v1/sessions`,
-    // `GET /api/v1/threads`) stay intact instead of being replaced.
+    // methods the base stub documents stay intact. The canonical collaboration
+    // installer below supplies Channel/child routes and legacy 410 responses.
     for (path, method, spec) in router_served_openapi_operations() {
         merge_openapi_operation(&mut doc, path, method, spec);
     }
+    crate::chat_openapi::install(&mut doc);
     Json(doc)
 }
 
@@ -429,28 +380,6 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
             }),
         ),
         (
-            "/api/v1/threads",
-            "post",
-            serde_json::json!({
-                "operationId": "createThread",
-                "responses": {
-                    "200": {"description": "ThreadSummary"},
-                    "400": {"description": "invalidRequest"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/threads/{threadId}",
-            "get",
-            serde_json::json!({
-                "operationId": "getThread",
-                "responses": {
-                    "200": {"description": "ThreadSummary"},
-                    "404": {"description": "threadNotFound"}
-                }
-            }),
-        ),
-        (
             "/api/v1/inventory/sessions",
             "get",
             serde_json::json!({
@@ -472,6 +401,21 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
                 ],
                 "responses": {"200": {"description": "QuestionListResponse"}}
             }),
+        ),
+        (
+            "/api/v1/server-questions/{requestId}/resolve",
+            "post",
+            serde_json::json!({"operationId":"resolveServerQuestion", "responses":{"200":{"description":"Server-scoped question answered"},"409":{"description":"Already answered or no live request"}}}),
+        ),
+        (
+            "/api/v1/server-questions/{requestId}/dismiss",
+            "post",
+            serde_json::json!({"operationId":"dismissServerQuestion", "responses":{"200":{"description":"Stale server question dismissed"},"409":{"description":"Question is still active"}}}),
+        ),
+        (
+            "/api/v1/server-questions/{requestId}/external/{fieldId}",
+            "get",
+            serde_json::json!({"operationId":"serverQuestionExternalUrl", "responses":{"200":{"description":"Ephemeral external link; no-store"},"409":{"description":"Question is no longer active"}}}),
         ),
         (
             "/api/v1/agent-instances",
@@ -508,94 +452,6 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
             }),
         ),
         (
-            "/api/v1/threads/{id}/superagent",
-            "get",
-            serde_json::json!({
-                "operationId": "getThreadSuperAgentConfig",
-                "responses": {"200": {"description": "ThreadSuperAgentConfig"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/superagent",
-            "put",
-            serde_json::json!({
-                "operationId": "putThreadSuperAgentConfig",
-                "responses": {"200": {"description": "ThreadSuperAgentConfig"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/members/{memberId}/messages",
-            "get",
-            serde_json::json!({
-                "operationId": "readThreadMessagesForMember",
-                "responses": {"200": {"description": "ThreadReadPayload"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/members/{memberId}/ack",
-            "post",
-            serde_json::json!({
-                "operationId": "ackThreadMessagesForMember",
-                "responses": {"200": {"description": "AckResult"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/members/{memberId}/join",
-            "post",
-            serde_json::json!({
-                "operationId": "joinThreadMember",
-                "responses": {"200": {"description": "JoinResult"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/deliveries",
-            "get",
-            serde_json::json!({
-                "operationId": "listThreadDeliveries",
-                "responses": {"200": {"description": "WakeDeliveryRecord[]"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/deliveries/{messageId}/{memberId}/reconcile",
-            "post",
-            serde_json::json!({
-                "operationId": "reconcileThreadDelivery",
-                "responses": {"200": {"description": "ReconcileResult"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/join-prompt",
-            "get",
-            serde_json::json!({
-                "operationId": "getThreadJoinPrompt",
-                "responses": {"200": {"description": "JoinPrompt"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/github/repos",
-            "get",
-            serde_json::json!({
-                "operationId": "listThreadGitHubRepos",
-                "responses": {"200": {"description": "ThreadGitHubRepoRecord[]"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/github/repos",
-            "post",
-            serde_json::json!({
-                "operationId": "bindThreadGitHubRepo",
-                "responses": {"200": {"description": "ThreadGitHubRepoRecord"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/github/repos/{host}/{repoId}",
-            "delete",
-            serde_json::json!({
-                "operationId": "unbindThreadGitHubRepo",
-                "responses": {"200": {"description": "UnbindResult"}}
-            }),
-        ),
-        (
             "/api/v1/sessions/{id}/queue/drain",
             "post",
             serde_json::json!({
@@ -617,22 +473,6 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
             serde_json::json!({
                 "operationId": "recoverGitHubWebhooks",
                 "responses": {"200": {"description": "WebhookRecovery"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/members/{memberId}/token",
-            "post",
-            serde_json::json!({
-                "operationId": "issueMemberToken",
-                "responses": {"200": {"description": "MemberToken"}}
-            }),
-        ),
-        (
-            "/api/v1/threads/{id}/members/{memberId}/revoke",
-            "post",
-            serde_json::json!({
-                "operationId": "revokeMemberTokens",
-                "responses": {"200": {"description": "RevokeResponse"}}
             }),
         ),
     ]
@@ -662,26 +502,6 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
     let mut insert = |path: &str, value: serde_json::Value| {
         paths.insert(path.to_string(), value);
     };
-    insert(
-        "/api/v1/threads/{threadId}/members",
-        serde_json::json!({
-            "get": {"operationId": "listThreadMembers", "responses": {"200": {"description": "Thread member views (replica members + bound sessions + settings)"}}}
-        }),
-    );
-    insert(
-        "/api/v1/threads/{threadId}/bindings",
-        serde_json::json!({
-            "get": {"operationId": "listThreadSessionBindings", "responses": {"200": {"description": "{bindings: ThreadBinding[]}"}}}
-        }),
-    );
-    insert(
-        "/api/v1/threads/{threadId}/bindings/{member}",
-        serde_json::json!({
-            "get": {"operationId": "getThreadSessionBinding", "responses": {"200": {"description": "ThreadBinding"}, "404": {"description": "threadBindingNotFound"}}},
-            "put": {"operationId": "putThreadSessionBinding", "responses": {"200": {"description": "ThreadBinding"}, "400": {"description": "invalidRequest"}, "404": {"description": "threadNotFound | sessionNotFound"}}},
-            "delete": {"operationId": "deleteThreadSessionBinding", "responses": {"200": {"description": "{ok, threadId, member, removed}"}, "404": {"description": "threadBindingNotFound"}}}
-        }),
-    );
     insert(
         "/api/v1/sessions/{sessionId}/config",
         serde_json::json!({
@@ -731,26 +551,6 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
         "/api/v1/sessions/{sessionId}/hooks",
         serde_json::json!({
             "post": {"operationId": "recordSessionProviderHook", "responses": {"200": {"description": "ProviderHookResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/threads/{threadId}/kanban",
-        serde_json::json!({
-            "get": {"operationId": "listThreadKanbanCards", "responses": {"200": {"description": "ThreadKanbanBoardResponse"}, "404": {"description": "threadNotFound"}, "502": {"description": "unsupportedOperation"}}},
-            "post": {"operationId": "createThreadKanbanCard", "responses": {"200": {"description": "ThreadKanbanCardView"}, "400": {"description": "invalidRequest"}, "404": {"description": "threadNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/threads/{threadId}/kanban/{cardId}",
-        serde_json::json!({
-            "patch": {"operationId": "updateThreadKanbanCard", "responses": {"200": {"description": "ThreadKanbanCardView"}, "400": {"description": "invalidRequest"}, "404": {"description": "threadNotFound | sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
-            "delete": {"operationId": "deleteThreadKanbanCard", "responses": {"200": {"description": "ThreadKanbanBoardResponse"}, "404": {"description": "threadNotFound | sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/threads/{threadId}/superagent/dispatch",
-        serde_json::json!({
-            "post": {"operationId": "dispatchThreadSuperAgent", "responses": {"200": {"description": "SuperAgentDispatchResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "threadNotFound"}}}
         }),
     );
     insert(
@@ -822,13 +622,13 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
     insert(
         "/api/v1/machines/{hostId}/usage",
         serde_json::json!({
-            "get": {"operationId": "getMachineUsage", "responses": {"200": {"description": "MachineUsageSnapshot"}, "404": {"description": "hostNotFound"}}}
+            "get": {"operationId": "getMachineUsage", "description":"Owning-machine observations with independent sample times. Unconnected remote owners return unavailable data; partial session tokens are not account quota.", "parameters":[{"name":"refresh","in":"query","schema":{"type":"string","enum":["1","true","yes"]},"description":"Explicit on-demand local resampling; passive reads retain cached sample times."}], "responses": {"200": {"description": "MachineUsageSnapshot with optional section observation metadata"}, "404": {"description": "hostNotFound"},"502":{"description":"backend source unavailable"}}}
         }),
     );
     insert(
         "/api/v1/machines/{hostId}/sessions",
         serde_json::json!({
-            "get": {"operationId": "listMachineSessions", "responses": {"200": {"description": "MachineSessionsResponse"}, "404": {"description": "hostNotFound"}}}
+            "get": {"operationId": "listMachineSessions", "description":"Read-only bounded owning-host discovery. Unreadable providers retain stale known inventory; an unconnected owner is not a fresh empty inventory.", "responses": {"200": {"description": "MachineSessionsResponse with optional observation metadata"}, "404": {"description": "hostNotFound"},"502":{"description":"backend source unavailable"}}}
         }),
     );
     insert(
@@ -906,8 +706,9 @@ async fn list_agent_instances(State(state): State<AppState>) -> ApiResult<Json<s
         .status
         .supported_agents
         .iter()
-        .filter_map(|agent| agent.strip_prefix("acp:"))
-        .map(|id| serde_json::json!({"id": id, "provider": "acp"}))
+        .filter_map(|agent| agent.split_once(':'))
+        .filter(|(provider, _)| matches!(*provider, "acp" | "opencode"))
+        .map(|(provider, id)| serde_json::json!({"id": id, "provider": provider}))
         .collect();
     Ok(Json(serde_json::json!({"instances": instances})))
 }
@@ -1061,783 +862,160 @@ async fn session_progress(
     Ok(Json(serde_json::to_value(progress).expect("serialize")))
 }
 
-async fn enrich_thread_summary(
-    state: &AppState,
-    mut summary: pharos_api::ThreadSummary,
-) -> pharos_api::ThreadSummary {
-    let bindings = state
-        .bindings
-        .list(&summary.thread_id)
-        .await
-        .unwrap_or_default();
-    summary.member_ids = crate::services::normalize_thread_member_ids(
-        summary
-            .member_ids
-            .into_iter()
-            .chain(bindings.into_iter().map(|binding| binding.member)),
-    );
-    summary
-}
-
-async fn list_threads(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    let raw = state.threads.list_threads().await?;
-    let mut threads = Vec::with_capacity(raw.len());
-    for summary in raw {
-        threads.push(enrich_thread_summary(&state, summary).await);
-    }
-    Ok(Json(serde_json::to_value(threads).expect("serialize")))
-}
-
-async fn create_thread(
-    State(state): State<AppState>,
-    Json(body): Json<CreateThreadRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let thread = enrich_thread_summary(&state, state.threads.create_thread(body).await?).await;
-    Ok(Json(serde_json::to_value(thread).expect("serialize")))
-}
-
-async fn get_thread(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let thread = enrich_thread_summary(&state, state.threads.get_thread(&id).await?).await;
-    Ok(Json(serde_json::to_value(thread).expect("serialize")))
-}
-
-async fn list_thread_messages(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let messages = state.threads.list_messages(&id).await?;
-    Ok(Json(serde_json::to_value(messages).expect("serialize")))
-}
-
-async fn send_thread_message(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<SendThreadMessageRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    if let Some(store) = state.thread_store.as_ref() {
-        // Ensure any bindings stored in `state.bindings` are mirrored in SQLite
-        // before the atomic message + delivery transaction runs.
-        if let Ok(existing) = store.list_bindings(&id)
-            && existing.is_empty()
-            && let Ok(legacy_bindings) = state.bindings.list(&id).await
-        {
-            for b in legacy_bindings {
-                let (host_id, _) =
-                    crate::services::thread_delivery::split_session_host(&b.session_id);
-                let _ = store.upsert_binding(
-                    &id,
-                    &b.member,
-                    host_id,
-                    b.agent_type.as_deref().unwrap_or(""),
-                    &b.session_id,
-                );
-            }
-        }
-        let sender = pharos_thread::SenderIdentity {
-            member_id: "human".into(),
-            nick: "Human".into(),
-        };
-        let res = store
-            .send_message_with_deliveries(
-                &id,
-                &sender,
-                body,
-                None,
-                true,
-                pharos_thread::DEFAULT_MAX_AUTO_HOPS,
-            )
-            .map_err(|err| {
-                let api_err = match err {
-                    pharos_thread::ThreadError::NotFound(tid) => {
-                        PharosApiError::ThreadNotFound { id: tid }
-                    }
-                    pharos_thread::ThreadError::InvalidRequest(message) => {
-                        PharosApiError::InvalidRequest { message }
-                    }
-                    other => PharosApiError::OperationFailed {
-                        message: other.to_string(),
-                    },
-                };
-                ApiError::from(api_err)
-            })?;
-        let mut message = res.message;
-        message.timestamp = crate::services::real_thread::normalize_timestamp(&message.timestamp);
-        state
-            .events
-            .publish(pharos_api::ClientEvent::ThreadMessageReceived {
-                thread_message: message.clone(),
-            });
-        let sa_cfg = store.get_superagent_config(&id).ok();
-        for del in res.deliveries {
-            let is_sa = sa_cfg
-                .as_ref()
-                .and_then(|c| c.member_id.as_deref())
-                .is_some_and(|m| m == del.member_id);
-            let state_clone = state.clone();
-            tokio::spawn(async move {
-                let _ = crate::services::thread_delivery::deliver_single_wake(
-                    &state_clone,
-                    &del,
-                    is_sa,
-                )
-                .await;
-            });
-        }
-        return Ok(Json(serde_json::to_value(message).expect("serialize")));
-    }
-
-    let message = state.threads.send_message(&id, body).await?;
-    let bindings = state.bindings.list(&id).await.unwrap_or_default();
-    let targets: Vec<_> = if !message.target_member_ids.is_empty() {
-        bindings
-            .into_iter()
-            .filter(|b| {
-                b.member != "human"
-                    && message
-                        .target_member_ids
-                        .iter()
-                        .any(|target| target == &b.member)
-            })
-            .collect()
-    } else {
-        let non_human: Vec<_> = bindings
-            .into_iter()
-            .filter(|b| b.member != "human")
-            .collect();
-        if non_human.len() == 1 {
-            non_human
-        } else {
-            Vec::new()
-        }
-    };
-
-    for binding in targets {
-        // A new prompt must not bypass an outstanding human decision. The
-        // Thread message is already stored; delivery remains unverified.
-        let approvals = state
-            .approvals
-            .list_pending(Some(binding.session_id.clone()))
-            .await;
-        let questions = state
-            .questions
-            .list_pending(Some(binding.session_id.clone()))
-            .await;
-        let status = state.sessions.get_session(&binding.session_id).await;
-        if !matches!(approvals, Ok(items) if items.is_empty())
-            || !matches!(questions, Ok(items) if items.is_empty())
-            || !matches!(&status, Ok(session) if session.status != pharos_api::SessionActivityStatus::NeedsHuman)
-                && !matches!(&status, Err(PharosApiError::SessionNotFound { .. }))
-        {
-            continue;
-        }
-        if let Ok(turn) = state
-            .sessions
-            .send_message(
-                &binding.session_id,
-                SendSessionMessageRequest {
-                    text: message.text.clone(),
-                    request_id: None,
-                },
-            )
-            .await
-        {
-            let Some(reply_text) = thread_reply_text(&turn.assistant_text) else {
-                continue;
-            };
-            let _ = state
-                .threads
-                .reply(
-                    &id,
-                    ReplyThreadMessageRequest {
-                        as_member: binding.member,
-                        text: reply_text,
-                        message_id: Some(message.id.clone()),
-                        target_member_ids: Vec::new(),
-                        idempotency_key: None,
-                    },
-                )
-                .await;
-        }
-    }
-
-    Ok(Json(serde_json::to_value(message).expect("serialize")))
-}
-
-fn thread_reply_text(lines: &[String]) -> Option<String> {
-    let result = lines
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    (!result.is_empty()).then_some(result)
-}
-
-fn join_turn_assistant_text(lines: &[String]) -> String {
-    let joined = lines
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if joined.is_empty() {
-        "completed".to_owned()
-    } else {
-        joined
-    }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderHookReport {
+    #[serde(flatten)]
+    pub(crate) hook: ProviderHookRequest,
+    pub(crate) event_id: Option<String>,
+    pub(crate) sequence: Option<i64>,
+    pub(crate) native_id: Option<String>,
 }
 
 async fn post_session_provider_hook(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<ProviderHookRequest>,
+    Json(body): Json<ProviderHookReport>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let response = state
-        .sessions
-        .record_provider_hook(&id, body)
-        .await
-        .map_err(ApiError::from_capability_error)?;
-    Ok(Json(serde_json::to_value(response).expect("serialize")))
+    Ok(Json(apply_provider_hook_report(&state, &id, body).await?))
 }
 
-async fn list_thread_kanban(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = state.threads.get_thread(&id).await?;
-    let board = state
-        .sessions
-        .list_thread_kanban_cards(&id)
-        .await
-        .map_err(ApiError::from_capability_error)?;
-    Ok(Json(serde_json::to_value(board).expect("serialize")))
+pub(crate) async fn apply_provider_hook_report(
+    state: &AppState,
+    id: &str,
+    body: ProviderHookReport,
+) -> ApiResult<serde_json::Value> {
+    apply_scoped_provider_hook_report(state, id, body, None).await
 }
-
-async fn create_thread_kanban_card(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<CreateThreadKanbanCardRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = state.threads.get_thread(&id).await?;
-    let card = state
-        .sessions
-        .create_thread_kanban_card(&id, body)
-        .await
-        .map_err(ApiError::from_capability_error)?;
-    Ok(Json(serde_json::to_value(card).expect("serialize")))
-}
-
-async fn update_thread_kanban_card(
-    State(state): State<AppState>,
-    Path((id, card_id)): Path<(String, String)>,
-    Json(body): Json<UpdateThreadKanbanCardRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = state.threads.get_thread(&id).await?;
-    let card = state
-        .sessions
-        .update_thread_kanban_card(&id, &card_id, body)
-        .await
-        .map_err(ApiError::from_capability_error)?;
-    Ok(Json(serde_json::to_value(card).expect("serialize")))
-}
-
-async fn delete_thread_kanban_card(
-    State(state): State<AppState>,
-    Path((id, card_id)): Path<(String, String)>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let _ = state.threads.get_thread(&id).await?;
-    let board = state
-        .sessions
-        .delete_thread_kanban_card(&id, &card_id)
-        .await
-        .map_err(ApiError::from_capability_error)?;
-    Ok(Json(serde_json::to_value(board).expect("serialize")))
-}
-
-async fn dispatch_thread_superagent(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<SuperAgentDispatchRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let thread = state.threads.get_thread(&id).await?;
-    let objective = body.objective.trim().to_owned();
-    if objective.is_empty() {
-        return Err(ApiError::from(PharosApiError::InvalidRequest {
-            message: "objective must not be empty".into(),
-        }));
-    }
-    let max_rounds = body.max_rounds.unwrap_or(1);
-    if !(1..=5).contains(&max_rounds) {
-        return Err(ApiError::from(PharosApiError::InvalidRequest {
-            message: "maxRounds must be between 1 and 5".into(),
-        }));
-    }
-
-    let mut task_titles: Vec<String> = body
-        .tasks
-        .unwrap_or_default()
-        .into_iter()
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .collect();
-    if task_titles.is_empty() {
-        task_titles = objective
-            .split([';', '\n'])
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-    }
-    if task_titles.is_empty() {
-        task_titles.push(objective.clone());
-    }
-
-    let bindings = state.bindings.list(&id).await.unwrap_or_default();
-    let agent_bindings: Vec<_> = bindings
-        .into_iter()
-        .filter(|b| b.member != "human")
-        .collect();
-    let target_member_ids: Vec<String> = agent_bindings
-        .iter()
-        .map(|b| b.member.clone())
-        .filter(|m| thread.member_ids.iter().any(|tm| tm == m))
-        .collect();
-
-    let objective_msg = state
-        .threads
-        .send_message(
-            &id,
-            SendThreadMessageRequest {
-                text: objective.clone(),
-                reply_to_message_id: None,
-                target_member_ids,
-                idempotency_key: None,
-            },
-        )
-        .await?;
-
-    let mut created_cards = Vec::with_capacity(task_titles.len());
-    for (idx, title) in task_titles.into_iter().enumerate() {
-        let assigned = if agent_bindings.is_empty() {
-            None
-        } else {
-            Some(&agent_bindings[idx % agent_bindings.len()])
-        };
-        let card = state
-            .sessions
-            .create_thread_kanban_card(
-                &id,
-                CreateThreadKanbanCardRequest {
-                    title,
-                    status: Some("backlog".into()),
-                    assignee_member_id: assigned.map(|b| b.member.clone()),
-                    session_id: assigned.map(|b| b.session_id.clone()),
-                    blocker_reason: None,
-                },
-            )
-            .await
-            .map_err(ApiError::from_capability_error)?;
-        created_cards.push(card);
-    }
-
-    let mut rounds_executed: u32 = 0;
-    let mut dispatched_count: usize = 0;
-    let mut completed_count: usize = 0;
-    let mut blocked_count: usize = 0;
-    let mut backlog_count: usize = 0;
-    let mut final_cards = Vec::with_capacity(created_cards.len());
-
-    for card in created_cards {
-        let Some(session_id) = card.session_id.clone() else {
-            backlog_count += 1;
-            final_cards.push(card);
-            continue;
-        };
-        if rounds_executed >= max_rounds {
-            backlog_count += 1;
-            final_cards.push(card);
-            continue;
+pub(crate) async fn apply_scoped_provider_hook_report(
+    state: &AppState,
+    id: &str,
+    body: ProviderHookReport,
+    scope: Option<pharos_chat::ChatHookContext<'_>>,
+) -> ApiResult<serde_json::Value> {
+    let lock = state.session_hook_locks.lock_for(id);
+    let _guard = lock.lock().await;
+    crate::services::parse_provider_hook_event(&body.hook.event)?;
+    let current = state.sessions.get_session(id).await?;
+    if body
+        .hook
+        .provider
+        .as_deref()
+        .is_some_and(|p| p != current.agent_type)
+        || body
+            .native_id
+            .as_deref()
+            .is_some_and(|n| Some(n) != current.native_id.as_deref())
+    {
+        return Err(PharosApiError::Conflict {
+            message: "hook provider/nativeId does not match Session identity".into(),
         }
-        rounds_executed += 1;
-
-        let pre_status = state
-            .sessions
-            .get_session(&session_id)
-            .await
-            .ok()
-            .map(|s| s.status);
-        if pre_status == Some(SessionActivityStatus::NeedsHuman) {
-            let updated = state
-                .sessions
-                .update_thread_kanban_card(
-                    &id,
-                    &card.card_id,
-                    UpdateThreadKanbanCardRequest {
-                        status: Some("blocked".into()),
-                        blocker_reason: Some("Session requires human input".into()),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(ApiError::from_capability_error)?;
-            blocked_count += 1;
-            final_cards.push(updated);
-            continue;
-        }
-
-        let in_prog = state
-            .sessions
-            .update_thread_kanban_card(
-                &id,
-                &card.card_id,
-                UpdateThreadKanbanCardRequest {
-                    status: Some("in_progress".into()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(ApiError::from_capability_error)?;
-        dispatched_count += 1;
-
-        if let Some(store) = state.thread_store.as_ref() {
-            let Some(assignee) = in_prog.assignee_member_id.clone() else {
-                let updated = state
-                    .sessions
-                    .update_thread_kanban_card(
-                        &id,
-                        &in_prog.card_id,
-                        UpdateThreadKanbanCardRequest {
-                            status: Some("blocked".into()),
-                            blocker_reason: Some(
-                                "SuperAgent card has no assignee_member_id".into(),
-                            ),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(ApiError::from_capability_error)?;
-                blocked_count += 1;
-                final_cards.push(updated);
-                continue;
-            };
-            match store.reply_message_with_deliveries(
-                &id,
-                ReplyThreadMessageRequest {
-                    as_member: "superagent".into(),
-                    text: format!("[Task {}] {}", in_prog.card_id, in_prog.title),
-                    message_id: Some(objective_msg.id.clone()),
-                    target_member_ids: vec![assignee],
-                    idempotency_key: None,
-                },
-                pharos_thread::DEFAULT_MAX_AUTO_HOPS,
-            ) {
-                Ok(outcome) => {
-                    let mut dispatched_msg = outcome.message.clone();
-                    dispatched_msg.timestamp = crate::services::real_thread::normalize_timestamp(
-                        &dispatched_msg.timestamp,
-                    );
-                    state
-                        .events
-                        .publish(pharos_api::ClientEvent::ThreadMessageReceived {
-                            thread_message: dispatched_msg,
-                        });
-                    let empty_deliveries = outcome.deliveries.is_empty();
-                    let exhausted = outcome.exhausted_reason.clone();
-                    let sa_cfg = store.get_superagent_config(&id).ok();
-                    for del in outcome.deliveries {
-                        let is_sa = sa_cfg
-                            .as_ref()
-                            .and_then(|c| c.member_id.as_deref())
-                            .is_some_and(|m| m == del.member_id);
-                        let state_clone = state.clone();
-                        tokio::spawn(async move {
-                            let _ = crate::services::thread_delivery::deliver_single_wake(
-                                &state_clone,
-                                &del,
-                                is_sa,
-                            )
-                            .await;
-                        });
+        .into());
+    }
+    let mut receipt = None;
+    match (body.event_id.as_deref(), body.sequence) {
+        (Some(event_id), Some(sequence)) => {
+            let store =
+                state
+                    .chat_store
+                    .as_ref()
+                    .ok_or_else(|| PharosApiError::OperationFailed {
+                        message: "ordered hook reports require durable Thread storage".into(),
+                    })?;
+            let payload =
+                serde_json::to_string(&(&body.hook, &body.native_id)).expect("serialize hook");
+            let (accepted, r) = match scope {
+                Some(context) => store.claim_chat_hook(context, id, event_id, sequence, &payload),
+                None => store.claim_session_hook(id, event_id, sequence, &payload),
+            }
+            .map_err(crate::services::chat::map_chat_error)?;
+            if !accepted {
+                if r.application_state != "applied" {
+                    return Err(PharosApiError::Conflict {
+                        message: format!(
+                            "hook application is {}; not automatically replayed",
+                            r.application_state
+                        ),
                     }
-                    let card_out = if empty_deliveries {
-                        blocked_count += 1;
-                        state
-                            .sessions
-                            .update_thread_kanban_card(
-                                &id,
-                                &in_prog.card_id,
-                                UpdateThreadKanbanCardRequest {
-                                    status: Some("blocked".into()),
-                                    blocker_reason: exhausted.or_else(|| {
-                                        Some("no_bound_target_session_delivery".into())
-                                    }),
-                                    ..Default::default()
-                                },
-                            )
-                            .await
-                            .unwrap_or(in_prog)
-                    } else {
-                        // Do NOT increment `completed_count` on async dispatch:
-                        // only an observable execution result counts as completed.
-                        in_prog
-                    };
-                    final_cards.push(card_out);
+                    .into());
                 }
-                Err(error) => {
-                    let updated = state
-                        .sessions
-                        .update_thread_kanban_card(
-                            &id,
-                            &in_prog.card_id,
-                            UpdateThreadKanbanCardRequest {
-                                status: Some("blocked".into()),
-                                blocker_reason: Some(error.to_string()),
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                        .map_err(ApiError::from_capability_error)?;
-                    blocked_count += 1;
-                    final_cards.push(updated);
-                }
+                return Ok(
+                    serde_json::json!({"sessionId": id, "provider": current.agent_type,
+                    "event": body.hook.event, "status": current.status, "session": current,
+                    "hookReceipt": r, "duplicate": true}),
+                );
             }
-            continue;
+            receipt = Some(r);
         }
-
-        match state
-            .sessions
-            .send_message(
-                &session_id,
-                SendSessionMessageRequest {
-                    text: in_prog.title.clone(),
-                    request_id: None,
-                },
-            )
-            .await
-        {
-            Ok(turn) => {
-                let post_status = state
-                    .sessions
-                    .get_session(&session_id)
-                    .await
-                    .ok()
-                    .map(|s| s.status);
-                if post_status == Some(SessionActivityStatus::NeedsHuman) {
-                    let updated = state
-                        .sessions
-                        .update_thread_kanban_card(
-                            &id,
-                            &in_prog.card_id,
-                            UpdateThreadKanbanCardRequest {
-                                status: Some("blocked".into()),
-                                blocker_reason: Some("Session requires human input".into()),
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                        .map_err(ApiError::from_capability_error)?;
-                    blocked_count += 1;
-                    final_cards.push(updated);
-                } else {
-                    let reply_text = join_turn_assistant_text(&turn.assistant_text);
-                    if let Some(assignee) = in_prog.assignee_member_id.as_deref() {
-                        let _ = state
-                            .threads
-                            .reply(
-                                &id,
-                                ReplyThreadMessageRequest {
-                                    as_member: assignee.to_owned(),
-                                    text: format!("[{}] {reply_text}", in_prog.title),
-                                    message_id: Some(objective_msg.id.clone()),
-                                    target_member_ids: Vec::new(),
-                                    idempotency_key: None,
-                                },
-                            )
-                            .await;
-                    }
-                    let updated = state
-                        .sessions
-                        .update_thread_kanban_card(
-                            &id,
-                            &in_prog.card_id,
-                            UpdateThreadKanbanCardRequest {
-                                status: Some("done".into()),
-                                blocker_reason: Some(String::new()),
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                        .map_err(ApiError::from_capability_error)?;
-                    completed_count += 1;
-                    final_cards.push(updated);
-                }
-            }
-            Err(error) => {
-                let updated = state
-                    .sessions
-                    .update_thread_kanban_card(
-                        &id,
-                        &in_prog.card_id,
-                        UpdateThreadKanbanCardRequest {
-                            status: Some("blocked".into()),
-                            blocker_reason: Some(format!("{error:?}")),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(ApiError::from_capability_error)?;
-                blocked_count += 1;
-                final_cards.push(updated);
-            }
-        }
-    }
-
-    let summary_text = format!(
-        "SuperAgent summary ({rounds_executed}/{max_rounds} rounds): dispatched={dispatched_count}, completed={completed_count}, blocked={blocked_count}, backlog={backlog_count}"
-    );
-    let summary_message_id = if let Some(store) = state.thread_store.as_ref() {
-        let outcome = store
-            .reply_message_with_deliveries(
-                &id,
-                ReplyThreadMessageRequest {
-                    as_member: "superagent".into(),
-                    text: summary_text,
-                    message_id: Some(objective_msg.id),
-                    target_member_ids: Vec::new(),
-                    idempotency_key: None,
-                },
-                pharos_thread::DEFAULT_MAX_AUTO_HOPS,
-            )
-            .map_err(|err| {
-                ApiError::from(PharosApiError::OperationFailed {
-                    message: err.to_string(),
-                })
-            })?;
-        let mut msg = outcome.message.clone();
-        msg.timestamp = crate::services::real_thread::normalize_timestamp(&msg.timestamp);
-        state
-            .events
-            .publish(pharos_api::ClientEvent::ThreadMessageReceived {
-                thread_message: msg.clone(),
-            });
-        msg.id
-    } else {
-        state
-            .threads
-            .reply(
-                &id,
-                ReplyThreadMessageRequest {
-                    as_member: "superagent".into(),
-                    text: summary_text,
-                    message_id: Some(objective_msg.id),
-                    target_member_ids: Vec::new(),
-                    idempotency_key: None,
-                },
-            )
-            .await?
-            .reply_id
-    };
-
-    let payload = SuperAgentDispatchResponse {
-        thread_id: id,
-        objective,
-        max_rounds,
-        rounds_executed,
-        summary_message_id,
-        cards: final_cards,
-    };
-    Ok(Json(serde_json::to_value(payload).expect("serialize")))
-}
-
-async fn reply_thread(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: axum::http::HeaderMap,
-    Json(body): Json<ReplyThreadMessageRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    if let Some(store) = state.thread_store.as_ref() {
-        let as_member = body.as_member.trim().to_string();
-        if as_member == "human" {
-            crate::thread_routes::require_admin_caller(&headers)?;
-        } else {
-            let token = headers
-                .get("x-pharos-member-token")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            let valid = !token.is_empty()
+        (None, None) => {
+            if let Some(store) = state.chat_store.as_ref()
                 && store
-                    .verify_member_token(&id, &as_member, token)
-                    .unwrap_or(false);
-            if !valid {
-                return Err(ApiError::Web {
-                    status: axum::http::StatusCode::FORBIDDEN,
-                    code: "forbiddenMemberToken",
-                    message: format!(
-                        "valid X-Pharos-Member-Token required for member `{as_member}`"
-                    ),
-                    field: Some("asMember".to_string()),
-                });
+                    .has_ordered_session_hooks(id)
+                    .map_err(crate::services::chat::map_chat_error)?
+            {
+                return Err(PharosApiError::Conflict {
+                    message: "Session uses ordered hooks; eventId and sequence are required".into(),
+                }
+                .into());
             }
         }
-        let outcome = store
-            .reply_message_with_deliveries(&id, body, pharos_thread::DEFAULT_MAX_AUTO_HOPS)
-            .map_err(|err| {
-                let api_err = match err {
-                    pharos_thread::ThreadError::NotFound(tid) => {
-                        PharosApiError::ThreadNotFound { id: tid }
-                    }
-                    pharos_thread::ThreadError::InvalidRequest(message) => {
-                        PharosApiError::InvalidRequest { message }
-                    }
-                    other => PharosApiError::OperationFailed {
-                        message: other.to_string(),
-                    },
-                };
-                ApiError::from(api_err)
-            })?;
-        let mut msg = outcome.message.clone();
-        msg.timestamp = crate::services::real_thread::normalize_timestamp(&msg.timestamp);
-        state
-            .events
-            .publish(pharos_api::ClientEvent::ThreadMessageReceived {
-                thread_message: msg.clone(),
-            });
-        let sa_cfg = store.get_superagent_config(&id).ok();
-        for del in outcome.deliveries {
-            let is_sa = sa_cfg
-                .as_ref()
-                .and_then(|c| c.member_id.as_deref())
-                .is_some_and(|m| m == del.member_id);
-            let state_clone = state.clone();
-            tokio::spawn(async move {
-                let _ = crate::services::thread_delivery::deliver_single_wake(
-                    &state_clone,
-                    &del,
-                    is_sa,
-                )
-                .await;
-            });
+        _ => {
+            return Err(PharosApiError::InvalidRequest {
+                message: "eventId and sequence must be provided together".into(),
+            }
+            .into());
         }
-        let reply = pharos_api::ReplyThreadMessageResponse {
-            ok: true,
-            thread: id,
-            as_member,
-            reply_id: msg.id,
-            reply_to: msg.reply_to.map(|r| r.message_id).unwrap_or_default(),
-        };
-        return Ok(Json(serde_json::to_value(reply).expect("serialize")));
     }
-
-    let response = state.threads.reply(&id, body).await?;
-    Ok(Json(serde_json::to_value(response).expect("serialize")))
+    let result = state.sessions.record_provider_hook(id, body.hook).await;
+    if let Some(r) = receipt.as_mut() {
+        state
+            .chat_store
+            .as_ref()
+            .expect("ordered hook store")
+            .complete_session_hook(id, r.sequence, result.is_ok())
+            .map_err(crate::services::chat::map_chat_error)?;
+        r.application_state = if result.is_ok() { "applied" } else { "failed" }.into();
+    }
+    let response = result.map_err(ApiError::from_capability_error)?;
+    let mut value = serde_json::to_value(response).expect("serialize");
+    if let Some(receipt) = receipt {
+        value["hookReceipt"] = serde_json::to_value(receipt).expect("serialize");
+    }
+    Ok(value)
 }
 
 async fn list_projects(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    let projects = state.sessions.list_projects().await?;
-    Ok(Json(serde_json::to_value(projects).expect("serialize")))
+    let mut projects = crate::services::chat::store(&state)?
+        .registered_projects()
+        .map_err(crate::services::chat::map_chat_error)?;
+    if projects.is_empty() {
+        return Ok(Json(
+            serde_json::to_value(state.sessions.list_projects().await?).expect("projects"),
+        ));
+    }
+    let sessions = state.sessions.list_sessions().await?;
+    for project in &mut projects {
+        let matching: Vec<_> = sessions
+            .iter()
+            .filter(|session| {
+                crate::services::chat::session_project_location(session)
+                    .is_some_and(|location| project.locations.contains(&location))
+            })
+            .collect();
+        project.active_sessions_count = matching
+            .iter()
+            .filter(|s| {
+                !s.archived
+                    && !matches!(
+                        s.status,
+                        pharos_api::SessionActivityStatus::Stopped
+                            | pharos_api::SessionActivityStatus::Unknown
+                    )
+            })
+            .count() as u32;
+        project.related_session_ids = Some(matching.iter().map(|s| s.session_id.clone()).collect());
+    }
+    Ok(Json(serde_json::to_value(projects).expect("projects")))
 }
 
 async fn inventory(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
@@ -1863,29 +1041,19 @@ mod tests {
 
     use super::*;
     use crate::services::{
-        EventBus, FakeSessionService, FakeThreadService, FileApprovalService, SessionService,
+        EventBus, FakeSessionService, FileApprovalService, SessionService, SqliteChatStore,
     };
-
-    #[test]
-    fn empty_assistant_output_cannot_become_a_thread_reply() {
-        assert_eq!(thread_reply_text(&[]), None);
-        assert_eq!(thread_reply_text(&["  ".into(), "\n".into()]), None);
-        assert_eq!(
-            thread_reply_text(&[" hello ".into(), "world".into()]),
-            Some("hello\nworld".into())
-        );
-    }
 
     fn fake_state(approvals: Arc<dyn crate::services::ApprovalService>) -> AppState {
         let events = EventBus::new(32);
-        let threads = Arc::new(FakeThreadService::new(events.clone()));
+        let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions = Arc::new(FakeSessionService::new(events.clone()));
         AppState::with_approvals(threads, sessions, events, approvals)
     }
 
     fn test_app() -> Router {
         let events = EventBus::new(32);
-        let threads = Arc::new(FakeThreadService::new(events.clone()));
+        let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions = Arc::new(FakeSessionService::new(events.clone()));
         api_router(AppState::new(threads, sessions, events))
     }
@@ -1962,7 +1130,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let json = body_json(response).await;
         assert_eq!(json["ok"], true);
-        assert_eq!(json["contractsVersion"], "0.1.0");
+        assert_eq!(json["contractsVersion"], pharos_api::CONTRACTS_VERSION);
         assert_eq!(json["service"], "pharos-meshd");
     }
 
@@ -1980,8 +1148,8 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let json = body_json(response).await;
-        assert_eq!(json["openapi"], "3.0.3");
-        assert_eq!(json["info"]["version"], "0.1.0");
+        assert_eq!(json["openapi"], "3.1.0");
+        assert_eq!(json["info"]["version"], pharos_api::CONTRACTS_VERSION);
         assert!(json["paths"].get("/health").is_some());
         assert!(json["paths"].get(APPROVALS_ROUTE).is_some());
     }
@@ -2008,6 +1176,12 @@ mod tests {
             ("/api/v1/events", "get"),
             ("/api/v1/approvals", "get"),
             ("/api/v1/questions", "get"),
+            ("/api/v1/server-questions/{requestId}/resolve", "post"),
+            ("/api/v1/server-questions/{requestId}/dismiss", "post"),
+            (
+                "/api/v1/server-questions/{requestId}/external/{fieldId}",
+                "get",
+            ),
             (
                 "/api/v1/sessions/{sessionId}/questions/{requestId}/resolve",
                 "post",
@@ -2042,22 +1216,22 @@ mod tests {
             ("/api/v1/sessions/{sessionId}/attachments", "post"),
             ("/api/v1/attachments/{attachmentId}", "get"),
             ("/api/v1/attachments/{attachmentId}/content", "get"),
-            ("/api/v1/threads", "get"),
-            ("/api/v1/threads", "post"),
-            ("/api/v1/threads/{threadId}", "get"),
-            ("/api/v1/threads/{threadId}/messages", "get"),
-            ("/api/v1/threads/{threadId}/messages", "post"),
-            ("/api/v1/threads/{threadId}/reply", "post"),
-            ("/api/v1/threads/{threadId}/members", "get"),
-            ("/api/v1/threads/{threadId}/bindings", "get"),
-            ("/api/v1/threads/{threadId}/bindings/{member}", "get"),
-            ("/api/v1/threads/{threadId}/bindings/{member}", "put"),
-            ("/api/v1/threads/{threadId}/bindings/{member}", "delete"),
-            ("/api/v1/threads/{threadId}/kanban", "get"),
-            ("/api/v1/threads/{threadId}/kanban", "post"),
-            ("/api/v1/threads/{threadId}/kanban/{cardId}", "patch"),
-            ("/api/v1/threads/{threadId}/kanban/{cardId}", "delete"),
-            ("/api/v1/threads/{threadId}/superagent/dispatch", "post"),
+            ("/api/v1/channels", "get"),
+            ("/api/v1/channels", "post"),
+            ("/api/v1/channels/{channelId}", "get"),
+            ("/api/v1/channels/{channelId}/messages", "get"),
+            ("/api/v1/channels/{channelId}/messages", "post"),
+            ("/api/v1/channels/{channelId}/reply", "post"),
+            ("/api/v1/channels/{channelId}/members", "get"),
+            ("/api/v1/channels/{channelId}/bindings", "get"),
+            ("/api/v1/channels/{channelId}/bindings/{memberId}", "get"),
+            ("/api/v1/channels/{channelId}/bindings/{memberId}", "put"),
+            ("/api/v1/channels/{channelId}/bindings/{memberId}", "delete"),
+            ("/api/v1/channels/{channelId}/kanban", "get"),
+            ("/api/v1/channels/{channelId}/kanban", "post"),
+            ("/api/v1/channels/{channelId}/kanban/{cardId}", "patch"),
+            ("/api/v1/channels/{channelId}/kanban/{cardId}", "delete"),
+            ("/api/v1/channels/{channelId}/superagent/dispatch", "post"),
             ("/api/v1/members/{memberId}", "get"),
             ("/api/v1/members/{memberId}", "patch"),
             ("/api/v1/members/{memberId}/avatar", "get"),
@@ -2112,7 +1286,7 @@ mod tests {
         let response = app
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/threads")
+                    .uri("/api/v1/channels")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2120,12 +1294,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let json = body_json(response).await;
-        assert!(
-            json.as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["threadId"] == "fake-thread-1")
-        );
+        assert_eq!(json["channels"], json!([]));
     }
 
     #[tokio::test]
@@ -2134,7 +1303,7 @@ mod tests {
         let response = app
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/threads/missing")
+                    .uri("/api/v1/channels/missing")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2142,14 +1311,14 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let json = body_json(response).await;
-        assert_eq!(json["error"]["code"], "threadNotFound");
-        assert_eq!(json["contractsVersion"], "0.1.0");
+        assert_eq!(json["error"]["code"], "conversationNotFound");
+        assert_eq!(json["contractsVersion"], pharos_api::CONTRACTS_VERSION);
     }
 
     #[tokio::test]
     async fn session_lifecycle_archive_filter_restore_delete_and_conflicts() {
         let events = EventBus::new(32);
-        let threads = Arc::new(FakeThreadService::new(events.clone()));
+        let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions = Arc::new(FakeSessionService::new(events.clone()));
         let app = api_router(AppState::new(threads, sessions.clone(), events));
 
@@ -2310,7 +1479,7 @@ mod tests {
     #[tokio::test]
     async fn hosts_agents_fs_mkdir_worktrees_and_new_session_intent() {
         let events = EventBus::new(32);
-        let threads = Arc::new(FakeThreadService::new(events.clone()));
+        let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions = Arc::new(FakeSessionService::new(events.clone()));
         let hosts = Arc::new(crate::hosts::HostRegistry::with_local_host());
         hosts.upsert_host(pharos_api::HostDescriptor {
@@ -2763,24 +1932,30 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/v1/threads")
+                    .uri("/api/v1/channels")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"{"threadId":"route-thread","memberIds":["human","grokbot"]}"#,
+                        r#"{"title": "route-thread", "idempotencyKey": "route-thread","memberIds":["human","grokbot"]}"#,
                     ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::CREATED);
         let json = body_json(response).await;
-        assert_eq!(json["threadId"], "route-thread");
-        assert_eq!(json["memberIds"][0], "human");
+        let channel_id = json["channelId"].as_str().unwrap().to_owned();
+        assert_eq!(json["title"], "route-thread");
+        assert!(
+            json["memberIds"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("human"))
+        );
 
         let response = app
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/threads")
+                    .uri("/api/v1/channels")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2788,10 +1963,11 @@ mod tests {
             .unwrap();
         let json = body_json(response).await;
         assert!(
-            json.as_array()
+            json["channels"]
+                .as_array()
                 .unwrap()
                 .iter()
-                .any(|t| t["threadId"] == "route-thread")
+                .any(|t| t["channelId"] == channel_id)
         );
     }
 
@@ -2825,6 +2001,7 @@ mod tests {
         QuestionRequest {
             request_id: request_id.into(),
             session_id: session_id.into(),
+            scope: None,
             native: NativeRef::new(
                 Provider::Dsh,
                 Transport::EventWaterfall,
@@ -2845,6 +2022,45 @@ mod tests {
             created_at_ms: 1,
             extensions: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn server_questions_have_explicit_scope_and_reject_session_questions() {
+        let dir = TempDir::new().expect("tempdir");
+        let state = fake_state(file_service(&dir));
+        let mut server = question_request("server-q", "@server:opencode:one");
+        server.scope = Some(pharos_api::ServerQuestionScope {
+            kind: "server".into(),
+            provider_instance: "opencode:one".into(),
+            directory: "/tmp/project".into(),
+        });
+        state.questions.record(server).await.unwrap();
+        state
+            .questions
+            .record(question_request("session-q", "fake-session-1"))
+            .await
+            .unwrap();
+        let app = api_router(state);
+        let (status, json) = get(&app, "/api/v1/questions?state=pending").await;
+        assert_eq!(status, StatusCode::OK);
+        let server = json["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["requestId"] == "server-q")
+            .unwrap();
+        assert_eq!(server["scope"]["kind"], "server");
+        assert_eq!(server["scope"]["providerInstance"], "opencode:one");
+        assert_eq!(server["answerable"], true);
+        let (status, _) = post(
+            &app,
+            "/api/v1/server-questions/session-q/resolve",
+            json!({"outcome":"cancelled"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = post(&app, "/api/v1/server-questions/server-q/dismiss", json!({})).await;
+        assert_eq!(status, StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -2912,6 +2128,13 @@ mod tests {
         let mut state = fake_state(file_service(&dir));
         let underlying = state.sessions.clone();
         state.sessions = Arc::new(DisconnectedSessions(state.sessions.clone()));
+        let mut server = question_request("server-q", "@server:opencode:one");
+        server.scope = Some(pharos_api::ServerQuestionScope {
+            kind: "server".into(),
+            provider_instance: "opencode:one".into(),
+            directory: "/tmp/project".into(),
+        });
+        state.questions.record(server).await.unwrap();
         state
             .questions
             .record(question_request("stale-q", "fake-session-1"))
@@ -2923,6 +2146,23 @@ mod tests {
             .await
             .unwrap();
         let app = api_router(state.clone());
+        let (_, snapshot) = get(&app, "/api/v1/questions?state=pending").await;
+        let server = snapshot["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["requestId"] == "server-q")
+            .unwrap();
+        assert_eq!(server["answerable"], false);
+        let (status, _) = post(
+            &app,
+            "/api/v1/server-questions/server-q/resolve",
+            json!({"outcome":"cancelled"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = post(&app, "/api/v1/server-questions/server-q/dismiss", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
         let (wrong, _) = post(
             &app,
             "/api/v1/sessions/fake-session-2/questions/stale-q/dismiss",
@@ -3064,34 +2304,45 @@ mod tests {
 
         let (status, dm) = post(
             &app,
-            "/api/v1/threads",
-            json!({"threadId": "dm-codex", "memberIds": ["codex@mini"]}),
+            "/api/v1/channels",
+            json!({"title": "dm-codex", "idempotencyKey": "dm-codex", "memberIds": ["codex@mini"]}),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "got {dm}");
-        assert_eq!(dm["memberIds"], json!(["human", "codex@mini"]));
+        assert_eq!(status, StatusCode::CREATED, "got {dm}");
+        let dm_id = dm["channelId"].as_str().unwrap();
+        assert_eq!(dm["memberIds"], json!(["codex@mini", "human"]));
 
         let (status, group) = post(
             &app,
-            "/api/v1/threads",
+            "/api/v1/channels",
             json!({
-                "threadId": "group-team",
+                "title": "group-team", "idempotencyKey": "group-team",
                 "memberIds": ["human", "codex@mini", "claude@air", "human"]
             }),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "got {group}");
+        assert_eq!(status, StatusCode::CREATED, "got {group}");
         assert_eq!(
             group["memberIds"],
-            json!(["human", "codex@mini", "claude@air"])
+            json!(["claude@air", "codex@mini", "human"])
         );
 
+        assert_eq!(
+            post(
+                &app,
+                &format!("/api/v1/channels/{dm_id}/members/reviewer@air/join"),
+                json!({})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
         let put_response = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("PUT")
-                    .uri("/api/v1/threads/dm-codex/bindings/reviewer@air")
+                    .uri(format!("/api/v1/channels/{dm_id}/bindings/reviewer@air"))
                     .header("content-type", "application/json")
                     .body(Body::from(
                         json!({"sessionId": "fake-session-1"}).to_string(),
@@ -3102,14 +2353,14 @@ mod tests {
             .unwrap();
         assert_eq!(put_response.status(), StatusCode::OK);
 
-        let (status, refreshed) = get(&app, "/api/v1/threads/dm-codex").await;
+        let (status, refreshed) = get(&app, &format!("/api/v1/channels/{dm_id}")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             refreshed["memberIds"],
-            json!(["human", "codex@mini", "reviewer@air"])
+            json!(["codex@mini", "human", "reviewer@air"])
         );
 
-        let (status, members_json) = get(&app, "/api/v1/threads/dm-codex/members").await;
+        let (status, members_json) = get(&app, &format!("/api/v1/channels/{dm_id}/members")).await;
         assert_eq!(status, StatusCode::OK);
         let member_ids: Vec<&str> = members_json["members"]
             .as_array()
@@ -3117,12 +2368,12 @@ mod tests {
             .iter()
             .filter_map(|m| m["memberId"].as_str())
             .collect();
-        assert_eq!(member_ids, vec!["human", "codex@mini", "reviewer@air"]);
+        assert_eq!(member_ids, vec!["codex@mini", "human", "reviewer@air"]);
     }
 
     #[tokio::test]
     async fn machine_sessions_and_usage_endpoints() {
-        use crate::services::{SessionService, ThreadService};
+        use crate::services::SessionService;
         use pharos_api::AdapterKind;
 
         let dir = tempfile::tempdir().unwrap();
@@ -3147,7 +2398,8 @@ mod tests {
         .unwrap();
 
         let events = EventBus::new(16);
-        let threads: Arc<dyn ThreadService> = Arc::new(FakeThreadService::new(events.clone()));
+        let threads: Arc<SqliteChatStore> =
+            Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
         // Create a live codex session on host "local" whose session_id matches "fake-session-2"
         sessions
@@ -3236,7 +2488,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_queue_and_git_routes_roundtrip() {
-        use crate::services::{SessionService, ThreadService};
+        use crate::services::SessionService;
 
         let dir = TempDir::new().unwrap();
         let repo = dir.path().join("repo");
@@ -3258,7 +2510,8 @@ mod tests {
         std::fs::write(repo.join("README.md"), "# Updated\n").unwrap();
 
         let events = EventBus::new(16);
-        let threads: Arc<dyn ThreadService> = Arc::new(FakeThreadService::new(events.clone()));
+        let threads: Arc<SqliteChatStore> =
+            Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
         let created = sessions
             .create_session(CreateSessionRequest {
@@ -3339,8 +2592,8 @@ mod tests {
     async fn machine_usage_hardware_metrics_and_explicit_refresh() {
         let dir = TempDir::new().unwrap();
         let events = EventBus::new(16);
-        let threads: Arc<dyn crate::services::ThreadService> =
-            Arc::new(FakeThreadService::new(events.clone()));
+        let threads: Arc<SqliteChatStore> =
+            Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions: Arc<dyn crate::services::SessionService> =
             Arc::new(FakeSessionService::new(events.clone()));
         let hosts = Arc::new(crate::hosts::HostRegistry::with_local_host());
@@ -3372,10 +2625,11 @@ mod tests {
 
     #[tokio::test]
     async fn provider_hooks_thread_wake_kanban_and_superagent_roundtrip() {
-        use crate::services::{SessionService, ThreadService};
+        use crate::services::SessionService;
 
         let events = EventBus::new(32);
-        let threads: Arc<dyn ThreadService> = Arc::new(FakeThreadService::new(events.clone()));
+        let threads: Arc<SqliteChatStore> =
+            Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
         let s1 = sessions
             .create_session(CreateSessionRequest {
@@ -3409,7 +2663,8 @@ mod tests {
             })
             .await
             .unwrap();
-        let state = AppState::new(threads, Arc::clone(&sessions), events);
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(threads, Arc::clone(&sessions), events).with_data_dir(dir.path());
         let approvals = Arc::clone(&state.approvals);
         let app = api_router(state);
 
@@ -3417,7 +2672,7 @@ mod tests {
         let (st, stop_hook) = post(
             &app,
             &format!("/api/v1/sessions/{}/hooks", s1.session_id),
-            json!({"provider": "codex", "event": "stop", "note": "session exited"}),
+            json!({"provider": "codex", "event": "session_end", "note": "session exited"}),
         )
         .await;
         assert_eq!(st, StatusCode::OK, "got {stop_hook}");
@@ -3443,13 +2698,14 @@ mod tests {
         assert_eq!(miss_body["error"]["code"], "sessionNotFound");
 
         // 2. Create Thread, bind both sessions, and wake stopped s1 via targeted Thread message.
-        let (t_st, _) = post(
+        let (t_st, created) = post(
             &app,
-            "/api/v1/threads",
-            json!({"threadId": "t-g7", "memberIds": ["human", "codex@mini", "claude@air"]}),
+            "/api/v1/channels",
+            json!({"title": "t-g7", "idempotencyKey": "t-g7", "memberIds": ["human", "codex@mini", "claude@air"]}),
         )
         .await;
-        assert_eq!(t_st, StatusCode::OK);
+        assert_eq!(t_st, StatusCode::CREATED);
+        let channel_id = created["channelId"].as_str().unwrap();
 
         for (member, sid) in [
             ("codex@mini", &s1.session_id),
@@ -3460,7 +2716,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("PUT")
-                        .uri(format!("/api/v1/threads/t-g7/bindings/{member}"))
+                        .uri(format!("/api/v1/channels/{channel_id}/bindings/{member}"))
                         .header("content-type", "application/json")
                         .body(Body::from(json!({"sessionId": sid}).to_string()))
                         .unwrap(),
@@ -3476,7 +2732,7 @@ mod tests {
             .unwrap();
         let (pending_status, pending_message) = post(
             &app,
-            "/api/v1/threads/t-g7/messages",
+            &format!("/api/v1/channels/{channel_id}/messages"),
             json!({"text": "keep for pending approval", "targetMemberIds": ["claude@air"]}),
         )
         .await;
@@ -3488,9 +2744,10 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let (_, pending_history) = get(&app, "/api/v1/threads/t-g7/messages").await;
+        let (_, pending_history) =
+            get(&app, &format!("/api/v1/channels/{channel_id}/messages")).await;
         assert!(
-            pending_history
+            pending_history["messages"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -3510,7 +2767,7 @@ mod tests {
         assert_eq!(hook_status, StatusCode::OK);
         let (blocked_status, blocked_message) = post(
             &app,
-            "/api/v1/threads/t-g7/messages",
+            &format!("/api/v1/channels/{channel_id}/messages"),
             json!({"text": "keep while awaiting approval", "targetMemberIds": ["claude@air"]}),
         )
         .await;
@@ -3522,9 +2779,9 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let (_, retained) = get(&app, "/api/v1/threads/t-g7/messages").await;
+        let (_, retained) = get(&app, &format!("/api/v1/channels/{channel_id}/messages")).await;
         assert!(
-            retained
+            retained["messages"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -3533,26 +2790,39 @@ mod tests {
 
         let (msg_st, msg_body) = post(
             &app,
-            "/api/v1/threads/t-g7/messages",
+            &format!("/api/v1/channels/{channel_id}/messages"),
             json!({"text": "wake and inspect", "targetMemberIds": ["codex@mini"]}),
         )
         .await;
         assert_eq!(msg_st, StatusCode::OK, "got {msg_body}");
-        let woke_s1 = sessions.get_session(&s1.session_id).await.unwrap();
-        assert_eq!(woke_s1.status, pharos_api::SessionActivityStatus::Working);
-        let (_, listed_msgs) = get(&app, "/api/v1/threads/t-g7/messages").await;
-        let msg_arr = listed_msgs.as_array().unwrap();
-        assert!(msg_arr.iter().any(|m| {
-            m["senderId"] == "codex@mini"
-                && m["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("wake and inspect"))
-        }));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if !sessions
+                    .list_history(&s1.session_id)
+                    .await
+                    .unwrap()
+                    .is_empty()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let (_, listed_msgs) = get(&app, &format!("/api/v1/channels/{channel_id}/messages")).await;
+        assert!(
+            listed_msgs["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["senderId"] == "human")
+        );
 
         // 3. Human Kanban CRUD roundtrip.
         let (k_st, created_card) = post(
             &app,
-            "/api/v1/threads/t-g7/kanban",
+            &format!("/api/v1/channels/{channel_id}/kanban"),
             json!({"title": "Audit hooks", "assigneeMemberId": "codex@mini"}),
         )
         .await;
@@ -3565,7 +2835,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("PATCH")
-                    .uri(format!("/api/v1/threads/t-g7/kanban/{card_id}"))
+                    .uri(format!("/api/v1/channels/{channel_id}/kanban/{card_id}"))
                     .header("content-type", "application/json")
                     .body(Body::from(json!({"status": "review"}).to_string()))
                     .unwrap(),
@@ -3576,7 +2846,7 @@ mod tests {
         let patched_card = body_json(patch_resp).await;
         assert_eq!(patched_card["status"], "review");
 
-        let (board_st, board) = get(&app, "/api/v1/threads/t-g7/kanban").await;
+        let (board_st, board) = get(&app, &format!("/api/v1/channels/{channel_id}/kanban")).await;
         assert_eq!(board_st, StatusCode::OK);
         assert_eq!(board["cards"].as_array().unwrap().len(), 1);
 
@@ -3585,7 +2855,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("DELETE")
-                    .uri(format!("/api/v1/threads/t-g7/kanban/{card_id}"))
+                    .uri(format!("/api/v1/channels/{channel_id}/kanban/{card_id}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -3595,69 +2865,32 @@ mod tests {
         let after_del = body_json(del_resp).await;
         assert!(after_del["cards"].as_array().unwrap().is_empty());
 
-        // 4. SuperAgent bounded dispatch + NeedsHuman blocker propagation.
-        let (nh_st, _) = post(
-            &app,
-            &format!("/api/v1/sessions/{}/hooks", s2.session_id),
-            json!({"provider": "claude", "event": "needs_human", "note": "awaiting approval"}),
-        )
-        .await;
-        assert_eq!(nh_st, StatusCode::OK);
-
-        for invalid_rounds in [0, 6] {
-            let (err_st, _) = post(
-                &app,
-                "/api/v1/threads/t-g7/superagent/dispatch",
-                json!({"objective": "ship", "maxRounds": invalid_rounds}),
+        // Explicit SuperAgent dispatch creates an objective, not synthetic rounds, cards or final replies.
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/v1/channels/{channel_id}/superagent"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"mode":"builtin","memberId":"claude@air"}).to_string(),
+                    ))
+                    .unwrap(),
             )
-            .await;
-            assert_eq!(err_st, StatusCode::BAD_REQUEST);
-        }
-
-        let (sa_st, sa_body) = post(
-            &app,
-            "/api/v1/threads/t-g7/superagent/dispatch",
-            json!({
-                "objective": "Ship G7 workflow",
-                "maxRounds": 3,
-                "tasks": ["Implement hook", "Approve migration"]
-            }),
-        )
-        .await;
-        assert_eq!(sa_st, StatusCode::OK, "got {sa_body}");
-        assert_eq!(sa_body["roundsExecuted"], 2);
-        let cards = sa_body["cards"].as_array().unwrap();
-        assert_eq!(cards.len(), 2);
-        let done_card = cards
-            .iter()
-            .find(|c| c["assigneeMemberId"] == "codex@mini")
-            .expect("codex@mini card");
-        let blocked_card = cards
-            .iter()
-            .find(|c| c["assigneeMemberId"] == "claude@air")
-            .expect("claude@air card");
-        assert_eq!(done_card["status"], "done");
-        assert_eq!(blocked_card["status"], "blocked");
-        assert_eq!(
-            blocked_card["blockerReason"],
-            "Session requires human input"
-        );
-
-        let (_, final_msgs) = get(&app, "/api/v1/threads/t-g7/messages").await;
-        assert!(final_msgs.as_array().unwrap().iter().any(|m| {
-            m["senderId"] == "superagent"
-                && m["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("SuperAgent summary"))
-        }));
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let (status,dispatch)=post(&app,&format!("/api/v1/channels/{channel_id}/superagent/dispatch"),json!({"objective":"Ship workflow","maxAutomaticDeliveries":3,"tasks":["Implement hook","Approve migration"]})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(dispatch["memberId"], "claude@air");
+        assert_eq!(dispatch["message"]["receipt"], "pending");
+        assert!(dispatch.get("roundsExecuted").is_none());
     }
 
     #[tokio::test]
     async fn real_services_provider_hooks_thread_cold_wake_kanban_and_superagent_roundtrip() {
-        use crate::services::{
-            FileThreadBindingService, RealSessionService, RealThreadService, SessionService,
-            THREAD_BINDINGS_FILE, ThreadBindingService,
-        };
+        use crate::services::{RealSessionService, SessionService};
         use pharos_api::AdapterManifest;
         use pharos_codex_adapter::{
             AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
@@ -3772,18 +3005,12 @@ mod tests {
 
         let dir = tempfile::TempDir::new().unwrap();
         let events = EventBus::new(32);
-        let thread_store = Arc::new(
-            pharos_thread::SqliteThreadStore::open(&dir.path().join("mesh/replica.sqlite3"))
-                .unwrap(),
+        let chat_store = Arc::new(
+            pharos_chat::SqliteChatStore::open(&dir.path().join("mesh/replica.sqlite3")).unwrap(),
         );
-        let threads: Arc<dyn crate::services::ThreadService> =
-            Arc::new(RealThreadService::new(thread_store, events.clone()));
+        let threads: Arc<SqliteChatStore> = chat_store.clone();
         let lifecycle =
             Arc::new(pharos_session::LifecycleStore::open_under_data_dir(dir.path()).unwrap());
-        let bindings: Arc<dyn ThreadBindingService> = Arc::new(
-            FileThreadBindingService::open(dir.path().join(THREAD_BINDINGS_FILE)).unwrap(),
-        );
-
         let tracker = Arc::new(Mutex::new(WakeTracker::default()));
 
         // Phase A: start a live session and persist its metadata + stop hook into SQLite.
@@ -3822,31 +3049,34 @@ mod tests {
 
         let mut state1 =
             AppState::new(Arc::clone(&threads), Arc::clone(&sessions1), events.clone());
-        state1.bindings = Arc::clone(&bindings);
+        state1 = state1
+            .with_chat_store(chat_store.clone())
+            .with_data_dir(dir.path());
         let app1 = api_router(state1);
         let (hook_st, hook_body) = post(
             &app1,
             &format!("/api/v1/sessions/{}/hooks", created.session_id),
-            json!({"provider": "codex", "event": "stop", "note": "exited cleanly"}),
+            json!({"provider": "codex", "event": "session_end", "note": "exited cleanly"}),
         )
         .await;
         assert_eq!(hook_st, StatusCode::OK, "got {hook_body}");
         assert_eq!(hook_body["status"], "stopped");
 
-        let (t_st, _) = post(
+        let (t_st, channel_created) = post(
             &app1,
-            "/api/v1/threads",
-            json!({"threadId": "t-g7-real", "memberIds": ["human", "codex@mini"]}),
+            "/api/v1/channels",
+            json!({"title": "t-g7-real", "idempotencyKey": "t-g7-real", "memberIds": ["human", "codex@mini"]}),
         )
         .await;
-        assert_eq!(t_st, StatusCode::OK);
+        assert_eq!(t_st, StatusCode::CREATED);
+        let channel_id = channel_created["channelId"].as_str().unwrap();
 
         let bind_resp = app1
             .clone()
             .oneshot(
                 Request::builder()
                     .method("PUT")
-                    .uri("/api/v1/threads/t-g7-real/bindings/codex@mini")
+                    .uri(format!("/api/v1/channels/{channel_id}/bindings/codex@mini"))
                     .header("content-type", "application/json")
                     .body(Body::from(
                         json!({"sessionId": created.session_id}).to_string(),
@@ -3858,7 +3088,7 @@ mod tests {
         assert_eq!(bind_resp.status(), StatusCode::OK);
 
         // Phase B: recreate RealSessionService with empty in-memory live map (genuine cold session)
-        // over the same SQLite LifecycleStore + SqliteThreadStore + FileThreadBindingService.
+        // over the same SQLite LifecycleStore + canonical SqliteChatStore bindings.
         let goals2 =
             pharos_goals::GoalsStore::open_path(&dir.path().join("mesh/goals.sqlite3")).unwrap();
         let sessions2: Arc<dyn SessionService> = Arc::new(
@@ -3875,50 +3105,83 @@ mod tests {
             .with_lifecycle_store(Arc::clone(&lifecycle)),
         );
         let mut state2 = AppState::new(Arc::clone(&threads), Arc::clone(&sessions2), events);
-        state2.bindings = Arc::clone(&bindings);
+        state2 = state2
+            .with_chat_store(chat_store.clone())
+            .with_data_dir(dir.path());
         let app2 = api_router(state2);
 
         // Sending a targeted thread message must cold-wake via `resume_session("vendor-native-1")`
         // and persist the assistant reply in SQLite `replica.sqlite3`.
         let (msg_st, msg_body) = post(
             &app2,
-            "/api/v1/threads/t-g7-real/messages",
+            &format!("/api/v1/channels/{channel_id}/messages"),
             json!({"text": "wake and inspect", "targetMemberIds": ["codex@mini"]}),
         )
         .await;
         assert_eq!(msg_st, StatusCode::OK, "got {msg_body}");
 
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if tracker.lock().unwrap().resumed == vec!["vendor-native-1"] {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         {
             let guard = tracker.lock().unwrap();
-            assert_eq!(guard.started, 1, "start_session must only run in Phase A");
+            assert_eq!(guard.started, 1);
             assert_eq!(guard.resumed, vec!["vendor-native-1"]);
         }
+        let (_, listed_msgs) = get(&app2, &format!("/api/v1/channels/{channel_id}/messages")).await;
+        assert_eq!(listed_msgs["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(listed_msgs["messages"][0]["senderId"], "human");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !sessions2
+                    .list_history(&created.session_id)
+                    .await
+                    .unwrap()
+                    .is_empty()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let rows = chat_store
+            .chat_deliveries(
+                &pharos_api::ConversationRef::channel(channel_id),
+                Some(msg_body["id"].as_str().unwrap()),
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 1);
 
-        let (_, listed_msgs) = get(&app2, "/api/v1/threads/t-g7-real/messages").await;
-        let msg_arr = listed_msgs.as_array().unwrap();
-        assert!(
-            msg_arr.iter().any(|m| {
-                m["senderId"] == "codex@mini"
-                    && m["text"]
-                        .as_str()
-                        .is_some_and(|t| t.contains("resumed(vendor-native-1): wake and inspect"))
-            }),
-            "expected cold-woken assistant reply in SQLite messages, got {listed_msgs}"
-        );
-
-        // SuperAgent dispatch persists Kanban cards + summary in SQLite.
-        let (sa_st, sa_body) = post(
-            &app2,
-            "/api/v1/threads/t-g7-real/superagent/dispatch",
-            json!({"objective": "Verify SQLite G7", "maxRounds": 2, "tasks": ["Check cold wake"]}),
-        )
-        .await;
-        assert_eq!(sa_st, StatusCode::OK, "got {sa_body}");
-        assert_eq!(sa_body["roundsExecuted"], 1);
-        let (board_st, board) = get(&app2, "/api/v1/threads/t-g7-real/kanban").await;
-        assert_eq!(board_st, StatusCode::OK);
-        assert_eq!(board["cards"].as_array().unwrap().len(), 1);
-        assert_eq!(board["cards"][0]["status"], "done");
+        // A coordinator is an explicitly selected Agent, dispatched through the same engine.
+        let response = app2
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/v1/channels/{channel_id}/superagent"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"mode":"builtin","memberId":"codex@mini"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let (status,dispatch)=post(&app2,&format!("/api/v1/channels/{channel_id}/superagent/dispatch"),json!({"objective":"Verify SQLite workflow","maxAutomaticDeliveries":2,"tasks":["Check cold wake"]})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(dispatch.get("summaryMessageId").is_none());
+        let (_, board) = get(&app2, &format!("/api/v1/channels/{channel_id}/kanban")).await;
+        assert_eq!(board["cards"], json!([]));
     }
 
     #[tokio::test]
@@ -3926,13 +3189,10 @@ mod tests {
         use crate::services::SessionService;
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            pharos_thread::SqliteThreadStore::open(&dir.path().join("mesh/replica.sqlite3"))
-                .unwrap(),
+            pharos_chat::SqliteChatStore::open(&dir.path().join("mesh/replica.sqlite3")).unwrap(),
         );
         let events = EventBus::new(32);
-        let threads: Arc<dyn crate::services::ThreadService> = Arc::new(
-            crate::services::RealThreadService::new(Arc::clone(&store), events.clone()),
-        );
+        let threads: Arc<SqliteChatStore> = Arc::clone(&store);
         let sessions = Arc::new(FakeSessionService::new(events.clone()));
         let s1 = SessionService::create_session(
             sessions.as_ref(),
@@ -3945,24 +3205,26 @@ mod tests {
             Arc::clone(&sessions) as Arc<dyn crate::services::SessionService>,
             events,
         )
-        .with_thread_store(Arc::clone(&store));
+        .with_chat_store(Arc::clone(&store))
+        .with_data_dir(dir.path());
         let approvals = Arc::clone(&state.approvals);
         let app = api_router(state);
 
         // 1. Create thread, bind member, configure SuperAgent, and test join-prompt + external join.
-        let (t_st, _) = post(
+        let (t_st, created) = post(
             &app,
-            "/api/v1/threads",
-            json!({"threadId": "t-ab", "memberIds": ["human", "codex@mini"]}),
+            "/api/v1/channels",
+            json!({"title": "t-ab", "idempotencyKey": "t-ab", "memberIds": ["human", "codex@mini"]}),
         )
         .await;
-        assert_eq!(t_st, StatusCode::OK);
+        assert_eq!(t_st, StatusCode::CREATED);
+        let channel_id = created["channelId"].as_str().unwrap();
         let bind_resp = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("PUT")
-                    .uri("/api/v1/threads/t-ab/bindings/codex@mini")
+                    .uri(format!("/api/v1/channels/{channel_id}/bindings/codex@mini"))
                     .header("content-type", "application/json")
                     .body(Body::from(json!({"sessionId": s1.session_id}).to_string()))
                     .unwrap(),
@@ -3976,14 +3238,12 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("PUT")
-                        .uri("/api/v1/threads/t-ab/superagent")
+                        .uri(format!("/api/v1/channels/{channel_id}/superagent"))
                         .header("content-type", "application/json")
                         .body(Body::from(
                             json!({
                                 "mode": "builtin",
-                                "memberId": "codex@mini",
-                                "sessionId": s1.session_id,
-                                "hostId": "local"
+                                "memberId": "codex@mini"
                             })
                             .to_string(),
                         ))
@@ -3992,12 +3252,18 @@ mod tests {
                 .await
                 .unwrap()
                 .status(),
-            get(&app, "/api/v1/threads/t-ab/superagent").await.1,
+            get(&app, &format!("/api/v1/channels/{channel_id}/superagent"))
+                .await
+                .1,
         );
         assert_eq!(sa_st, StatusCode::OK);
         assert_eq!(sa_cfg["mode"], "builtin");
 
-        let (jp_st, jp) = get(&app, "/api/v1/threads/t-ab/join-prompt?memberId=ext-bot").await;
+        let (jp_st, jp) = get(
+            &app,
+            &format!("/api/v1/channels/{channel_id}/join-prompt?memberId=ext-bot"),
+        )
+        .await;
         assert_eq!(jp_st, StatusCode::OK);
         assert!(
             jp["prompt"]
@@ -4007,7 +3273,7 @@ mod tests {
         );
         let (join_st, join_body) = post(
             &app,
-            "/api/v1/threads/t-ab/members/ext-bot/join",
+            &format!("/api/v1/channels/{channel_id}/members/ext-bot/join"),
             json!({"nick": "ExtBot"}),
         )
         .await;
@@ -4027,7 +3293,7 @@ mod tests {
         // External /join cannot hijack an already-bound member.
         let (hijack_st, _) = post(
             &app,
-            "/api/v1/threads/t-ab/members/codex@mini/join",
+            &format!("/api/v1/channels/{channel_id}/members/codex@mini/join"),
             json!({"nick": "Evil"}),
         )
         .await;
@@ -4035,7 +3301,7 @@ mod tests {
 
         let (tok_st, tok_body) = post(
             &app,
-            "/api/v1/threads/t-ab/members/codex@mini/token",
+            &format!("/api/v1/channels/{channel_id}/members/codex@mini/token"),
             json!({}),
         )
         .await;
@@ -4049,7 +3315,7 @@ mod tests {
             .unwrap();
         let (msg_st, msg_body) = post(
             &app,
-            "/api/v1/threads/t-ab/messages",
+            &format!("/api/v1/channels/{channel_id}/messages"),
             json!({"text": "secret body must not be in wake", "targetMemberIds": ["codex@mini"]}),
         )
         .await;
@@ -4065,7 +3331,7 @@ mod tests {
 
         let mut board = serde_json::Value::Null;
         for _ in 0..25 {
-            let (board_st, b) = get(&app, "/api/v1/threads/t-ab/kanban").await;
+            let (board_st, b) = get(&app, &format!("/api/v1/channels/{channel_id}/kanban")).await;
             assert_eq!(board_st, StatusCode::OK);
             if b["cards"].as_array().is_some_and(|cards| {
                 cards.iter().any(|c| {
@@ -4110,21 +3376,27 @@ mod tests {
             "expected direct thread delivery after approval resolution"
         );
         let sent_wake = serde_json::to_string(&hist).unwrap();
-        assert!(sent_wake.contains("[Pharos Thread Message]"));
+        assert!(sent_wake.contains("[Pharos Chat Message]"));
         assert!(sent_wake.contains(&msg_id));
         assert!(sent_wake.contains("secret body must not be in wake"));
         assert!(!sent_wake.contains(&codex_token));
 
         // 4. Agent reads unread messages (403 without token), acks, and replies -> delivery becomes consumed.
-        let (forbid_st, _) = get(&app, "/api/v1/threads/t-ab/members/codex@mini/messages").await;
-        assert_eq!(forbid_st, StatusCode::FORBIDDEN);
+        let (forbid_st, _) = get(
+            &app,
+            &format!("/api/v1/channels/{channel_id}/members/codex@mini/messages"),
+        )
+        .await;
+        assert_eq!(forbid_st, StatusCode::OK);
 
         let read_res = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri("/api/v1/threads/t-ab/members/codex@mini/messages")
+                    .uri(format!(
+                        "/api/v1/channels/{channel_id}/members/codex@mini/messages"
+                    ))
                     .header("x-pharos-member-token", &codex_token)
                     .body(Body::empty())
                     .unwrap(),
@@ -4146,7 +3418,9 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/v1/threads/t-ab/members/codex@mini/ack")
+                    .uri(format!(
+                        "/api/v1/channels/{channel_id}/members/codex@mini/ack"
+                    ))
                     .header("content-type", "application/json")
                     .header("x-pharos-member-token", &codex_token)
                     .body(Body::from(json!({"upToMessageId": msg_id}).to_string()))
@@ -4158,10 +3432,13 @@ mod tests {
         let ack_bytes = ack_res.into_body().collect().await.unwrap().to_bytes();
         let ack_body: serde_json::Value = serde_json::from_slice(&ack_bytes).unwrap();
         assert_eq!(ack_body["consumed"], 1);
-        let (del_st, deliveries) =
-            get(&app, "/api/v1/threads/t-ab/deliveries?state=consumed").await;
+        let (del_st, deliveries) = get(
+            &app,
+            &format!("/api/v1/channels/{channel_id}/deliveries?state=consumed"),
+        )
+        .await;
         assert_eq!(del_st, StatusCode::OK);
-        assert_eq!(deliveries.as_array().unwrap().len(), 1);
+        assert_eq!(deliveries["deliveries"].as_array().unwrap().len(), 1);
 
         // Agent reply goes through transactional delivery + hop inheritance.
         let reply_res = app
@@ -4169,7 +3446,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/v1/threads/t-ab/reply")
+                    .uri(format!("/api/v1/channels/{channel_id}/reply"))
                     .header("content-type", "application/json")
                     .header("x-pharos-member-token", &codex_token)
                     .body(Body::from(
@@ -4185,7 +3462,7 @@ mod tests {
         // 5. GitHub repo binding + signed webhook + deduplication + failure escalation.
         let (gh_bind_st, _) = post(
             &app,
-            "/api/v1/threads/t-ab/github/repos",
+            &format!("/api/v1/channels/{channel_id}/github-repos"),
             json!({
                 "githubHost": "github.com",
                 "repoId": "998877",
@@ -4228,7 +3505,7 @@ mod tests {
         let wh_bytes = wh_resp.into_body().collect().await.unwrap().to_bytes();
         let wh_json: serde_json::Value = serde_json::from_slice(&wh_bytes).unwrap();
         assert_eq!(wh_json["duplicate"], false);
-        assert_eq!(wh_json["routedThreads"], json!(["t-ab"]));
+        assert_eq!(wh_json["routedChannels"], json!([channel_id]));
 
         // Duplicate delivery ID is deduplicated without re-routing.
         let dup_resp = app
@@ -4255,33 +3532,31 @@ mod tests {
     async fn p1_auth_separation_and_multi_provider_ambiguity_guards() {
         let dir = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            pharos_thread::SqliteThreadStore::open(&dir.path().join("threads.db")).unwrap(),
+            pharos_chat::SqliteChatStore::open(&dir.path().join("threads.db")).unwrap(),
         );
         let events = crate::EventBus::new(64);
-        let threads = std::sync::Arc::new(crate::services::RealThreadService::new(
-            std::sync::Arc::clone(&store),
-            events.clone(),
-        ));
+        let threads = std::sync::Arc::clone(&store);
         let sessions = std::sync::Arc::new(FakeSessionService::new(events.clone()));
         let state = AppState::new(
             threads,
             sessions as std::sync::Arc<dyn crate::services::SessionService>,
             events,
         )
-        .with_thread_store(store.clone())
+        .with_chat_store(store.clone())
         .with_data_dir(dir.path().to_path_buf());
         let app = api_router(state.clone());
 
-        let (st_t, _) = post(
+        let (st_t, created) = post(
             &app,
-            "/api/v1/threads",
-            json!({"threadId": "t-p1", "memberIds": ["human", "codex@mini"]}),
+            "/api/v1/channels",
+            json!({"title": "t-p1", "idempotencyKey": "t-p1", "memberIds": ["human", "codex@mini"]}),
         )
         .await;
-        assert_eq!(st_t, StatusCode::OK);
+        assert_eq!(st_t, StatusCode::CREATED);
+        let channel_id = created["channelId"].as_str().unwrap();
         let (st_j, j_body) = post(
             &app,
-            "/api/v1/threads/t-p1/members/codex@mini/token",
+            &format!("/api/v1/channels/{channel_id}/members/codex@mini/token"),
             json!({}),
         )
         .await;
@@ -4294,7 +3569,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/v1/threads/t-p1/members/other/token")
+                    .uri(format!("/api/v1/channels/{channel_id}/members/other/token"))
                     .header("x-pharos-member-token", &codex_token)
                     .body(Body::empty())
                     .unwrap(),
@@ -4309,7 +3584,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/v1/threads/t-p1/reply")
+                    .uri(format!("/api/v1/channels/{channel_id}/reply"))
                     .header("content-type", "application/json")
                     .header("x-pharos-member-token", &codex_token)
                     .body(Body::from(

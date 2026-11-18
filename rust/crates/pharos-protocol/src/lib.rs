@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod chat;
+
 /// Cross-Host Session query/action wire bodies (`host.session.query.v1` /
 /// `host.session.action.v1`). Additive: payloads carry their own version.
 pub mod host_session;
@@ -26,7 +28,7 @@ pub mod session_surface;
 pub mod session_surface_capabilities;
 
 /// Frozen contract semver for this Phase 0 tag (`rust-contracts-0.1.0`).
-pub const CONTRACTS_VERSION: &str = "0.1.0";
+pub const CONTRACTS_VERSION: &str = "0.2.0";
 
 /// Agent Runtime JSON-RPC service name (Swift `AgentRuntimeProtocol.service`).
 pub const AGENT_RUNTIME_SERVICE: &str = "me.pai.pharos.agent-runtime";
@@ -161,22 +163,6 @@ pub enum ReplicaRpcDisposition {
 }
 
 // ---------------------------------------------------------------------------
-// Thread receipts (client-facing mesh delivery honesty)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadReceiptState {
-    Pending,
-    Delivered,
-    Consumed,
-    UnverifiedFallback,
-    DeliveryUncertain,
-    DeliveryRejected,
-    DeliveryMixed,
-}
-
-// ---------------------------------------------------------------------------
 // Grokbot / human-proxy wake protocol (ID-only payloads)
 // ---------------------------------------------------------------------------
 
@@ -191,31 +177,31 @@ pub mod grokbot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WebhookKind {
-    ThreadMention,
+    ChatMention,
     HitlRequest,
 }
 
-/// Wake-only Thread mention (never carries message body or secrets).
+/// Wake-only scoped chat mention (never carries message body or secrets).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadMentionWake {
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatMentionWake {
     pub kind: WebhookKind,
-    pub thread: String,
+    pub conversation: chat::ConversationRef,
     pub message: String,
     pub from: String,
     pub host: String,
 }
 
-impl ThreadMentionWake {
+impl ChatMentionWake {
     pub fn new(
-        thread: impl Into<String>,
+        conversation: chat::ConversationRef,
         message: impl Into<String>,
         from: impl Into<String>,
         host: impl Into<String>,
     ) -> Self {
         Self {
-            kind: WebhookKind::ThreadMention,
-            thread: thread.into(),
+            kind: WebhookKind::ChatMention,
+            conversation,
             message: message.into(),
             from: from.into(),
             host: host.into(),
@@ -283,7 +269,7 @@ mod tests {
 
     #[test]
     fn contracts_version_is_phase0() {
-        assert_eq!(CONTRACTS_VERSION, "0.1.0");
+        assert_eq!(CONTRACTS_VERSION, "0.2.0");
     }
 
     #[test]
@@ -297,12 +283,17 @@ mod tests {
     }
 
     #[test]
-    fn thread_mention_is_id_only_shape() {
-        let wake = ThreadMentionWake::new("t1", "m1", "human", "mini");
-        let v = serde_json::to_value(&wake).unwrap();
-        assert_eq!(v["kind"], "thread-mention");
-        assert!(v.get("text").is_none());
-        assert!(v.get("body").is_none());
+    fn chat_mention_is_scope_exact_and_id_only() {
+        let raw = serde_json::json!({"kind":"chat-mention","conversation":{"kind":"thread","channelId":"parent","threadId":"child"},"message":"m1","from":"human","host":"mini"});
+        let wake: ChatMentionWake = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&wake).unwrap(), raw);
+        for invalid in [
+            serde_json::json!({"kind":"thread-mention","thread":"bare-title","message":"m1","from":"human","host":"mini"}),
+            serde_json::json!({"kind":"chat-mention","conversation":{"kind":"thread","threadId":"child"},"message":"m1","from":"human","host":"mini"}),
+            serde_json::json!({"kind":"chat-mention","conversation":{"kind":"channel","channelId":"parent"},"message":"m1","from":"human","host":"mini","body":"must-not-transport-text"}),
+        ] {
+            assert!(serde_json::from_value::<ChatMentionWake>(invalid).is_err());
+        }
     }
 
     #[test]

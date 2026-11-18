@@ -49,17 +49,18 @@ async fn mark_dead_questions(
                 .sessions
                 .has_live_interaction(&question.request_id)
                 .await
-            && state
-                .sessions
-                .get_session(&question.session_id)
-                .await
-                .is_ok_and(|session| {
-                    matches!(
-                        session.status,
-                        pharos_api::SessionActivityStatus::Stopped
-                            | pharos_api::SessionActivityStatus::Unknown
-                    )
-                })
+            && (question.scope.is_some()
+                || state
+                    .sessions
+                    .get_session(&question.session_id)
+                    .await
+                    .is_ok_and(|session| {
+                        matches!(
+                            session.status,
+                            pharos_api::SessionActivityStatus::Stopped
+                                | pharos_api::SessionActivityStatus::Unknown
+                        )
+                    }))
         {
             if let Err(error) = state
                 .questions
@@ -266,6 +267,9 @@ pub async fn resolve_question(
             return Err(ApiError::from_capability_error(error));
         }
     }
+    if question.scope.is_some() {
+        return Ok(Json(response));
+    }
     crate::services::thread_delivery::replay_pending_wakes_for_session(
         &state,
         &id,
@@ -279,6 +283,90 @@ pub async fn resolve_question(
             .await;
     });
     Ok(Json(response))
+}
+
+async fn server_question(
+    state: &AppState,
+    request_id: &str,
+) -> Result<crate::services::QuestionView, PharosApiError> {
+    let question =
+        state
+            .questions
+            .get(request_id)
+            .await?
+            .ok_or_else(|| PharosApiError::InvalidRequest {
+                message: "server question not found".into(),
+            })?;
+    if question
+        .scope
+        .as_ref()
+        .is_none_or(|scope| scope.kind != "server")
+    {
+        return Err(PharosApiError::InvalidRequest {
+            message: "question is not server-scoped".into(),
+        });
+    }
+    Ok(question)
+}
+
+pub async fn resolve_server_question(
+    State(state): State<AppState>,
+    Path(request_id): Path<String>,
+    Json(body): Json<ResolveQuestionRequest>,
+) -> ApiResult<Json<ResolveQuestionResponse>> {
+    let question = server_question(&state, &request_id).await?;
+    if !state.sessions.has_live_interaction(&request_id).await {
+        state.questions.mark_unanswerable(&request_id).await?;
+        return Err(PharosApiError::Conflict {
+            message: "server question no longer has a live provider request".into(),
+        }
+        .into());
+    }
+    resolve_question(
+        State(state),
+        Path((question.session_id, request_id)),
+        Json(body),
+    )
+    .await
+}
+
+pub async fn dismiss_server_question(
+    State(state): State<AppState>,
+    Path(request_id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let question = server_question(&state, &request_id).await?;
+    if question.state != "pending" || state.sessions.has_live_interaction(&request_id).await {
+        return Err(PharosApiError::Conflict {
+            message: "server question is not stale".into(),
+        }
+        .into());
+    }
+    state.questions.withdraw(&request_id).await?;
+    state.events.publish(ClientEvent::QuestionExpired {
+        request_id: request_id.clone(),
+        reason: "stale server request dismissed".into(),
+    });
+    Ok(Json(
+        serde_json::json!({"ok":true,"requestId":request_id,"state":"withdrawn"}),
+    ))
+}
+
+pub async fn server_question_external_url(
+    State(state): State<AppState>,
+    Path((request_id, field_id)): Path<(String, String)>,
+) -> ApiResult<impl axum::response::IntoResponse> {
+    let question = server_question(&state, &request_id).await?;
+    let url = state
+        .sessions
+        .question_external_url(&question.session_id, &request_id, &field_id)
+        .await?;
+    Ok((
+        [
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (axum::http::header::REFERRER_POLICY, "no-referrer"),
+        ],
+        Json(serde_json::json!({"url":url})),
+    ))
 }
 
 /// `QuestionResolved` events are emitted by the session layer after a real

@@ -7,9 +7,9 @@
 //!
 //! ```text
 //! <data-dir>/
-//!   mesh/replica.sqlite3    # rooms / memberships / messages (pharos-thread)
+//!   mesh/replica.sqlite3    # rooms / memberships / messages (pharos-chat)
 //!   mesh/goals.sqlite3      # session_goals / session_todos (pharos-goals)
-//!   thread-bindings.json    # durable Thread <-> session bindings
+//!   thread-bindings.json    # preserved legacy bindings, imported once to SQLite
 //!   member-settings.json    # durable member settings
 //!   avatars/<sha256>.<ext>  # raw avatar bytes
 //!   attachments/index.json  # durable attachment metadata
@@ -26,9 +26,8 @@ use pharos_session::{SurfaceHub, SurfaceStore};
 
 use crate::services::{
     AttachmentService, EventBus, FileAttachmentService, FileMemberSettingsService,
-    FileThreadBindingService, InMemoryApprovalService, InMemoryQuestionService,
-    MemberSettingsService, RealSessionService, RealThreadService, SessionService, StoreError,
-    THREAD_BINDINGS_FILE, ThreadBindingService, ThreadService,
+    InMemoryApprovalService, InMemoryQuestionService, LEGACY_BINDINGS_FILE, MemberSettingsService,
+    RealSessionService, SessionService, StoreError, import_legacy_bindings,
 };
 use crate::state::AppState;
 
@@ -156,6 +155,30 @@ fn configured_acp_instances() -> Result<Vec<AcpInstanceConfig>, String> {
     Ok(configs)
 }
 
+fn configured_opencode_instances() -> Result<Vec<String>, String> {
+    let raw = match std::env::var("PHAROS_OPENCODE_INSTANCES") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(Vec::new()),
+        Err(_) => return Err("PHAROS_OPENCODE_INSTANCES is not valid UTF-8".into()),
+    };
+    let ids: Vec<String> = serde_json::from_str(&raw)
+        .map_err(|_| "PHAROS_OPENCODE_INSTANCES must be a JSON array of instance IDs".to_owned())?;
+    let mut seen = std::collections::HashSet::new();
+    for id in &ids {
+        if id.is_empty()
+            || id.len() > 64
+            || id == "default"
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+            || !seen.insert(id)
+        {
+            return Err("OpenCode instance IDs must be unique lowercase letters, digits, '-' or '_' (max 64), excluding default".into());
+        }
+    }
+    Ok(ids)
+}
+
 /// Options for [`build_real_app_state`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RealOptions {
@@ -185,7 +208,7 @@ pub enum RealServiceError {
     #[error("data dir: {0}")]
     DataDir(String),
     #[error("thread store: {0}")]
-    Thread(#[from] pharos_thread::ThreadError),
+    Thread(#[from] pharos_chat::ChatError),
     #[error("goals store: {0}")]
     Goals(#[from] pharos_goals::GoalsError),
     #[error("session adapter: {0}")]
@@ -213,16 +236,21 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     let surfaces = Arc::new(SurfaceHub::with_store(surface_store));
 
     let thread_db = mesh_dir.join(pharos_store_schema::paths::REPLICA_DB);
-    let store = Arc::new(pharos_thread::SqliteThreadStore::open(&thread_db)?);
+    let store = Arc::new(pharos_chat::SqliteChatStore::open(&thread_db)?);
+    import_legacy_bindings(&store, &data_dir.join(LEGACY_BINDINGS_FILE))?;
     let _ = store.recover_in_flight_on_startup()?;
-    let threads: Arc<dyn ThreadService> =
-        Arc::new(RealThreadService::new(store.clone(), events.clone()));
+    let threads = store.clone();
 
     let goals = pharos_goals::open_goals_db(&mesh_dir)?;
     let lifecycle = Arc::new(
         pharos_session::LifecycleStore::open_under_data_dir(&data_dir)
             .map_err(|error| RealServiceError::DataDir(format!("open lifecycle store: {error}")))?,
     );
+    lifecycle
+        .migrate_channel_kanban_ids(&store.legacy_channel_map()?)
+        .map_err(|error| {
+            RealServiceError::DataDir(format!("migrate Channel Kanban identities: {error}"))
+        })?;
     let real_sessions: RealSessionService = match options.session_adapter {
         SessionAdapterChoice::None => RealSessionService::unconfigured(goals, events.clone()),
         SessionAdapterChoice::Codex => {
@@ -373,6 +401,13 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
             if let Ok(a) = super::opencode_http_adapter::OpenCodeHttpAdapter::connect(&data_dir) {
                 adapters.insert("opencode".into(), Box::new(a));
             }
+            for id in configured_opencode_instances().map_err(RealServiceError::Adapter)? {
+                let adapter = super::opencode_http_adapter::OpenCodeHttpAdapter::connect_instance(
+                    &data_dir, &id,
+                )
+                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
+                adapters.insert(format!("opencode:{id}"), Box::new(adapter));
+            }
             if adapters.is_empty() {
                 RealSessionService::unconfigured(goals, events.clone())
             } else {
@@ -413,9 +448,6 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
 
     // File-backed web-endpoint stores under the same Host data dir. Opening a
     // corrupt store is a hard error (never a silent reset).
-    let bindings: Arc<dyn ThreadBindingService> = Arc::new(FileThreadBindingService::open(
-        data_dir.join(THREAD_BINDINGS_FILE),
-    )?);
     let members: Arc<dyn MemberSettingsService> =
         Arc::new(FileMemberSettingsService::open_in(&data_dir)?);
     let attachments: Arc<dyn AttachmentService> =
@@ -431,13 +463,12 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         // approval store; the HTTP crate itself stays data-dir agnostic here.
         Arc::new(InMemoryApprovalService::new()),
         Arc::new(InMemoryQuestionService::new()),
-        bindings,
         members,
         attachments,
         surfaces,
     )
     .with_hosts(hosts)
-    .with_thread_store(store)
+    .with_chat_store(store)
     .with_data_dir(data_dir))
 }
 
@@ -501,16 +532,35 @@ mod tests {
 
     #[tokio::test]
     async fn build_real_state_wires_file_backed_web_stores() {
-        use crate::services::{MemberSettingsPatch, ThreadBinding, UploadedAttachment};
+        use crate::services::{MemberSettingsPatch, UploadedAttachment};
 
         let dir = tempfile::tempdir().unwrap();
         let options = RealOptions::new(dir.path());
+        let channel_id;
         {
             let state = build_real_app_state(options.clone()).unwrap();
+            let channel = pharos_chat::ChatService::create_channel(
+                state.chat_store.as_ref().expect("chat store").as_ref(),
+                "thread-1",
+                &[],
+                &["agent-1".into()],
+                "fixture-channel",
+            )
+            .expect("Channel");
+            channel_id = channel.channel_id;
             state
-                .bindings
-                .upsert(ThreadBinding::new("thread-1", "human", "session-1", None))
-                .await
+                .chat_store
+                .as_ref()
+                .unwrap()
+                .bind_chat_member(
+                    &pharos_chat::ConversationRef::channel(&channel_id),
+                    "agent-1",
+                    &pharos_chat::MemberSessionTarget {
+                        host_id: "local".into(),
+                        provider: "simulated".into(),
+                        session_id: "session-1".into(),
+                    },
+                )
                 .expect("bind");
             state
                 .members
@@ -538,16 +588,20 @@ mod tests {
                 .expect("attachment");
         }
         // The stores materialize their files under the data dir on first write.
-        assert!(dir.path().join("thread-bindings.json").is_file());
+        assert!(dir.path().join("mesh/replica.sqlite3").is_file());
         assert!(dir.path().join("member-settings.json").is_file());
         assert!(dir.path().join("attachments").join("index.json").is_file());
 
         let reopened = build_real_app_state(options).unwrap();
         assert!(
             reopened
-                .bindings
-                .get("thread-1", "human")
-                .await
+                .chat_store
+                .as_ref()
+                .unwrap()
+                .chat_binding(
+                    &pharos_chat::ConversationRef::channel(&channel_id),
+                    "agent-1"
+                )
                 .expect("get binding")
                 .is_some()
         );

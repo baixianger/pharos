@@ -25,8 +25,8 @@ use http_body_util::BodyExt;
 use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest, ClientEvent};
 use pharos_hitl::{HITL_TIMEOUT_SECS, PendingApprovalStore, WallClock};
 use pharos_http::{
-    AppState, ApprovalService, EventBus, FakeSessionService, FakeThreadService,
-    FileApprovalService, SessionService, ThreadService, api_router,
+    AppState, ApprovalService, EventBus, FakeSessionService, FileApprovalService, SessionService,
+    SqliteChatStore, api_router,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -75,7 +75,8 @@ fn approval(approval_id: &str, session_id: &str) -> ApprovalRequest {
 
 fn state_with(approvals: Arc<dyn ApprovalService>) -> AppState {
     let events = EventBus::new(64);
-    let threads: Arc<dyn ThreadService> = Arc::new(FakeThreadService::new(events.clone()));
+    let threads: Arc<SqliteChatStore> =
+        Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
     let sessions: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
     AppState::with_approvals(threads, sessions, events, approvals)
 }
@@ -615,7 +616,8 @@ async fn snapshot_and_resolve_error_contract() {
     assert_eq!(json["error"]["code"], "approvalNotFound");
     assert_eq!(json["error"]["id"], "missing");
     assert_eq!(
-        json["contractsVersion"], "0.1.0",
+        json["contractsVersion"],
+        pharos_api::CONTRACTS_VERSION,
         "contract error bodies must carry contractsVersion"
     );
 
@@ -632,7 +634,7 @@ async fn snapshot_and_resolve_error_contract() {
         "a path/approval session mismatch must be 400 invalidRequest; body: {json}"
     );
     assert_eq!(json["error"]["code"], "invalidRequest");
-    assert_eq!(json["contractsVersion"], "0.1.0");
+    assert_eq!(json["contractsVersion"], pharos_api::CONTRACTS_VERSION);
     let items = snapshot(&app).await;
     assert_eq!(
         ids(&items),
@@ -659,7 +661,7 @@ async fn snapshot_and_resolve_error_contract() {
         "state=expired must be 400 invalidRequest; body: {json}"
     );
     assert_eq!(json["error"]["code"], "invalidRequest");
-    assert_eq!(json["contractsVersion"], "0.1.0");
+    assert_eq!(json["contractsVersion"], pharos_api::CONTRACTS_VERSION);
     assert!(
         json.get("approvals").is_none(),
         "an unsupported state must not return a fabricated approvals list"
@@ -808,7 +810,7 @@ async fn pre_existing_routes_keep_their_shape() {
     let (status, json) = get(&app, "/health").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["ok"], true);
-    assert_eq!(json["contractsVersion"], "0.1.0");
+    assert_eq!(json["contractsVersion"], pharos_api::CONTRACTS_VERSION);
 
     let (status, json) = get(&app, "/api/v1/sessions").await;
     assert_eq!(

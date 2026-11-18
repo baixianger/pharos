@@ -185,7 +185,7 @@ pub struct HostRuntimeCallResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SyncedMessage {
     pub id: String,
-    pub room_id: String,
+    pub conversation: pharos_protocol::chat::ConversationRef,
     pub author_member_id: Option<String>,
     pub author_nick: String,
     pub text: String,
@@ -202,14 +202,22 @@ fn empty_json_array() -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReplicaSyncPullRequest {
     #[serde(default)]
-    pub room_id: Option<String>,
+    pub conversation: Option<pharos_protocol::chat::ConversationRef>,
     #[serde(default)]
-    pub since_ts: f64,
+    pub cursor: Option<ReplicaMessageCursor>,
     #[serde(default = "default_limit")]
     pub limit: i64,
+}
+
+/// Complete stable continuation; IDs break timestamp ties on every replica.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplicaMessageCursor {
+    pub ts: f64,
+    pub message_id: String,
 }
 
 fn default_limit() -> i64 {
@@ -219,13 +227,42 @@ fn default_limit() -> i64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplicaSyncPullResponse {
+    pub channels: Vec<SyncedChannel>,
+    pub threads: Vec<SyncedThread>,
     pub messages: Vec<SyncedMessage>,
+    /// Parent-main anchors needed by the metadata, separate from the page.
+    pub root_messages: Vec<SyncedMessage>,
+    pub next_cursor: Option<ReplicaMessageCursor>,
+}
+
+/// Replicated entity metadata carries no Session binding or capability grant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedChannel {
+    pub channel_id: String,
+    pub title: String,
+    pub created_at: f64,
+    pub deleted: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedThread {
+    pub channel_id: String,
+    pub thread_id: String,
+    pub title: String,
+    pub root_message_id: Option<String>,
+    pub status: String,
+    pub created_at: f64,
+    pub updated_at: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplicaSyncPushRequest {
+    pub channels: Vec<SyncedChannel>,
+    pub threads: Vec<SyncedThread>,
     pub messages: Vec<SyncedMessage>,
+    pub root_messages: Vec<SyncedMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +275,22 @@ pub struct ReplicaSyncPushResponse {
 mod tests {
     use super::*;
     use pharos_protocol::ReplicaRpcDisposition;
+
+    #[test]
+    fn retired_or_misspelled_replica_scope_never_becomes_an_all_stream_pull() {
+        for input in [
+            r#"{"roomId":"A","sinceTs":0,"limit":256}"#,
+            r#"{"conversaton":{"kind":"channel","channelId":"A"},"limit":1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ReplicaSyncPullRequest>(input).is_err(),
+                "scope must fail closed: {input}"
+            );
+        }
+        let all: ReplicaSyncPullRequest =
+            serde_json::from_str(r#"{"conversation":null,"limit":1}"#).unwrap();
+        assert!(all.conversation.is_none());
+    }
 
     #[test]
     fn header_roundtrip_uses_contract_disposition() {

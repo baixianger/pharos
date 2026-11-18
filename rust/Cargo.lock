@@ -2865,18 +2865,23 @@ version = "0.1.0"
 dependencies = [
  "pharos-agent-core",
  "pharos-api",
+ "pharos-chat",
  "pharos-codex-adapter",
  "pharos-goals",
+ "pharos-grokbot",
+ "pharos-http",
  "pharos-mesh",
  "pharos-protocol",
  "pharos-session",
- "pharos-thread",
+ "pharos-web",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "ureq",
+ "url",
  "uuid",
 ]
 
@@ -2895,22 +2900,51 @@ dependencies = [
 
 [[package]]
 name = "pharos-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pharos-protocol",
  "serde",
  "serde_json",
+ "time",
+]
+
+[[package]]
+name = "pharos-chat"
+version = "0.1.0"
+dependencies = [
+ "pharos-api",
+ "pharos-protocol",
+ "pharos-replica",
+ "pharos-store-schema",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
 name = "pharos-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "libc",
+ "pharos-api",
+ "pharos-chat",
  "pharos-grokbot",
+ "pharos-http",
  "pharos-protocol",
- "pharos-thread",
+ "pharos-session",
+ "pharos-web",
+ "reqwest 0.12.28",
+ "rusqlite",
  "serde_json",
+ "tempfile",
+ "tokio",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -2951,7 +2985,6 @@ dependencies = [
  "pharos-api",
  "pharos-protocol",
  "pharos-store-schema",
- "pharos-thread",
  "serde",
  "serde_json",
  "tempfile",
@@ -2993,17 +3026,18 @@ dependencies = [
  "pharos-adapter-dsh",
  "pharos-agent-session",
  "pharos-api",
+ "pharos-chat",
  "pharos-codex-adapter",
  "pharos-goals",
  "pharos-hitl",
  "pharos-protocol",
  "pharos-session",
  "pharos-store-schema",
- "pharos-thread",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -3055,7 +3089,7 @@ dependencies = [
 
 [[package]]
 name = "pharos-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3084,6 +3118,7 @@ name = "pharos-session"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "parking_lot",
  "pharos-agent-session",
  "pharos-api",
  "pharos-goals",
@@ -3103,10 +3138,12 @@ dependencies = [
 
 [[package]]
 name = "pharos-store-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3118,22 +3155,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pharos-thread"
-version = "0.1.0"
-dependencies = [
- "pharos-api",
- "pharos-protocol",
- "pharos-store-schema",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
 name = "pharos-web"
 version = "0.1.0"
 dependencies = [
@@ -3142,10 +3163,11 @@ dependencies = [
  "futures-util",
  "pharos-agent-session",
  "pharos-api",
+ "pharos-chat",
  "pharos-http",
  "pharos-store-schema",
- "pharos-thread",
  "reqwest 0.12.28",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",

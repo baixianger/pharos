@@ -3,9 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pharos_protocol::{ThreadMentionWake, WebhookKind};
+use pharos_protocol::chat::ConversationRef;
+use pharos_protocol::{ChatMentionWake, WebhookKind};
 use pharos_store_schema::host_config;
-use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookConfig {
@@ -63,31 +63,33 @@ pub fn load_webhook_config(env_file: &Path) -> Option<WebhookConfig> {
     Some(WebhookConfig { url, key })
 }
 
-/// Wake-only Thread mention. Payload carries IDs only — never message text.
-pub fn notify_thread_mention(
-    thread: &str,
+/// ID-only transport utility, not a Sessions adapter or chat dispatch path.
+pub fn notify_chat_mention(
+    conversation: &ConversationRef,
     message_id: &str,
     from: &str,
     host: &str,
     env_file: &Path,
 ) -> NotifyResult {
-    if thread.is_empty()
+    if conversation.channel_id().trim().is_empty()
+        || conversation.id().trim().is_empty()
         || message_id.is_empty()
         || from.is_empty()
         || host.is_empty()
-        || thread.len() > 256
+        || conversation.channel_id().len() > 256
+        || conversation.id().len() > 256
         || message_id.len() > 256
         || from.len() > 256
         || host.len() > 256
     {
-        return NotifyResult::Failed("invalid thread-mention ids".into());
+        return NotifyResult::Failed("invalid chat-mention ids".into());
     }
     let Some(config) = load_webhook_config(env_file) else {
         return NotifyResult::SkippedMissingConfig;
     };
-    let wake = ThreadMentionWake {
-        kind: WebhookKind::ThreadMention,
-        thread: thread.to_string(),
+    let wake = ChatMentionWake {
+        kind: WebhookKind::ChatMention,
+        conversation: conversation.clone(),
         message: message_id.to_string(),
         from: from.to_string(),
         host: host.to_string(),
@@ -97,15 +99,6 @@ pub fn notify_thread_mention(
         Ok(v) => v,
         Err(e) => return NotifyResult::Failed(e.to_string()),
     };
-    // Protocol doc uses flat keys: kind/thread/message/from/host (kebab kind).
-    // ThreadMentionWake already serializes kind as "thread-mention".
-    let _ = json!({
-        "kind": "thread-mention",
-        "thread": thread,
-        "message": message_id,
-        "from": from,
-        "host": host,
-    });
     post_webhook_json(&config, &body)
 }
 
@@ -142,7 +135,13 @@ mod tests {
     fn missing_env_is_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.env");
-        let result = notify_thread_mention("t1", "m1", "human", "mini", &path);
+        let result = notify_chat_mention(
+            &ConversationRef::thread("c1", "t1"),
+            "m1",
+            "human",
+            "mini",
+            &path,
+        );
         assert_eq!(result, NotifyResult::SkippedMissingConfig);
     }
 

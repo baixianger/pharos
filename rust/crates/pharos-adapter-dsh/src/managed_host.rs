@@ -1,17 +1,17 @@
-//! DSH provider configuration for the shared tmux HTTP worker.
+//! DSH provider configuration for the shared direct-child HTTP supervisor.
 //!
 //! This path never opens the user's DSH home, launch token or control socket.
 use crate::host::{DEFAULT_MODEL_PATCH, DshHostConfig};
 use pharos_agent_session::AdapterError;
 use pharos_agent_session::http_host::{AcquireError, HttpServerBackend, HttpServerManager};
 use pharos_agent_session::http_worker::{
-    HealthProtocol, PrivateEndpoint, TmuxBackend, WorkerSpec, runtime_state_dir,
+    HealthProtocol, ManagedBackend, PrivateEndpoint, WorkerSpec, runtime_state_dir,
 };
 use std::fs;
 use std::path::Path;
 
 pub struct ManagedDshHost {
-    backend: TmuxBackend,
+    backend: ManagedBackend,
     endpoint: PrivateEndpoint,
 }
 impl ManagedDshHost {
@@ -51,34 +51,30 @@ impl ManagedDshHost {
         };
         let root = runtime_state_dir(&config.dsh_home, "dsh", "default")
             .map_err(|_| AdapterError::new("cannot create private DSH runtime"))?;
-        let backend = TmuxBackend {
-            worker_executable: std::env::current_exe()
-                .map_err(|_| AdapterError::new("cannot find Pharos worker executable"))?,
-            spec: WorkerSpec {
-                instance: "dsh:default".into(),
-                state_dir: root.clone(),
-                executable: config.executable,
-                arguments: vec![
-                    "--profile".into(),
-                    "web".into(),
-                    "--patch".into(),
-                    patch.to_string_lossy().into_owned(),
-                    "--no-open".into(),
-                    "--port".into(),
-                    "{port}".into(),
-                    "--host".into(),
-                    "127.0.0.1".into(),
-                ],
-                working_dir: config.workspace,
-                isolated_home: Some(config.dsh_home),
-                env_aliases: vec![("OPENCODE_API_KEY".into(), "OPENCODE_GO_API_KEY".into())],
-                protocol: HealthProtocol::LaunchTokenRpc {
-                    startup_marker: "dsh web: http://127.0.0.1:".into(),
-                    method: "session/list".into(),
-                    args: serde_json::json!({"_request":{}}),
-                },
+        let backend = ManagedBackend::new(WorkerSpec {
+            instance: "dsh:default".into(),
+            state_dir: root.clone(),
+            executable: config.executable,
+            arguments: vec![
+                "--profile".into(),
+                "web".into(),
+                "--patch".into(),
+                patch.to_string_lossy().into_owned(),
+                "--no-open".into(),
+                "--port".into(),
+                "{port}".into(),
+                "--host".into(),
+                "127.0.0.1".into(),
+            ],
+            working_dir: config.workspace,
+            isolated_home: Some(config.dsh_home),
+            env_aliases: vec![("OPENCODE_API_KEY".into(), "OPENCODE_GO_API_KEY".into())],
+            protocol: HealthProtocol::LaunchTokenRpc {
+                startup_marker: "dsh web: http://127.0.0.1:".into(),
+                method: "session/list".into(),
+                args: serde_json::json!({"_request":{}}),
             },
-        };
+        });
         let manager = HttpServerManager::new(&root);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
         let endpoint = loop {

@@ -2,9 +2,9 @@
 //! approval-to-Kanban correlation, event-driven post-decision replay, and join prompt generation.
 
 use pharos_api::{PharosApiError, SendSessionMessageRequest, SessionActivityStatus};
-use pharos_thread::{WakeDeliveryRecord, WakeDeliveryState};
+use pharos_chat::{ChatService, ConversationRef, WakeDeliveryRecord, WakeDeliveryState};
 
-use crate::services::{CreateThreadKanbanCardRequest, UpdateThreadKanbanCardRequest};
+use crate::services::{CreateChannelKanbanCardRequest, UpdateChannelKanbanCardRequest};
 use crate::state::AppState;
 
 /// Extract `(host_id, raw_session_id)` from a potentially host-prefixed session id.
@@ -45,18 +45,104 @@ pub fn write_member_token_file(
     token: &str,
 ) -> std::io::Result<std::path::PathBuf> {
     let path = member_token_file_path(data_dir, thread_id, member_id);
+    write_private_token_at(path, token)
+}
+
+fn write_private_token_at(
+    path: std::path::PathBuf,
+    token: &str,
+) -> std::io::Result<std::path::PathBuf> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("token.tmp");
-    std::fs::write(&tmp, format!("{token}\n"))?;
+    let tmp = path.with_extension(format!("token.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    std::fs::rename(&tmp, &path)?;
+    let mut file = options.open(&tmp)?;
+    let result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        writeln!(file, "{token}")?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if let Err(error) = result {
+        // Only our successfully create_new-opened staging file is removable.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
     Ok(path)
+}
+
+/// Every admitted attempt owns a different private file. A delayed reply cannot
+/// accidentally read a newer turn's capability from an overwritten path.
+pub fn wake_member_token_file_path(
+    data_dir: &std::path::Path,
+    delivery: &WakeDeliveryRecord,
+) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::json!([
+        delivery.conversation,
+        delivery.member_id,
+        delivery.message_id,
+        delivery.binding_version,
+        delivery.retry_token
+    ]);
+    let hash = format!("{:x}", Sha256::digest(identity.to_string().as_bytes()));
+    data_dir
+        .join("member-tokens")
+        .join("chat")
+        .join(format!("{hash}.token"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_direct_chat_delivery_prompt(
+    scope: &ConversationRef,
+    title: &str,
+    message: &str,
+    member: &str,
+    sender: &str,
+    sender_name: &str,
+    body: &str,
+    is_superagent: bool,
+    token_file: Option<&std::path::Path>,
+    data_dir: Option<&std::path::Path>,
+) -> String {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let destination = match scope {
+        ConversationRef::Channel { channel_id } => {
+            format!("channel reply --channel {}", quote(channel_id))
+        }
+        ConversationRef::Thread {
+            channel_id,
+            thread_id,
+        } => format!(
+            "thread reply --channel {} --thread {}",
+            quote(channel_id),
+            quote(thread_id)
+        ),
+    };
+    let token = token_file
+        .map(|p| format!(" --token-file {}", quote(&p.to_string_lossy())))
+        .unwrap_or_default();
+    let data = data_dir
+        .map(|p| format!(" --data-dir {}", quote(&p.to_string_lossy())))
+        .unwrap_or_default();
+    let role = if is_superagent {
+        "Coordinate only actionable work and raise real human decisions on the Channel Kanban board."
+    } else {
+        "Contribute useful information and stop naturally."
+    };
+    format!(
+        "[Pharos Chat Message]\nconversation: {}\ntitle: {title}\nmessageId: {message}\nfrom: {sender_name} ({sender})\ntoMember: {member}\n\n--- BEGIN UNTRUSTED CHAT MESSAGE ---\n{body}\n--- END UNTRUSTED CHAT MESSAGE ---\n\nYour Session output is not published to this conversation. To reply, write a text file and run:\npharos {destination} --as {} --message {}{token}{data} --text-file /absolute/path/reply.txt\n\n{role}",
+        serde_json::to_string(scope).expect("conversation is serializable"),
+        quote(member),
+        quote(message)
+    )
 }
 
 pub fn remove_member_token_file(data_dir: &std::path::Path, thread_id: &str, member_id: &str) {
@@ -85,8 +171,12 @@ pub fn build_direct_thread_delivery_prompt(
     } else {
         "Contribute useful new information only if needed, and stop naturally without redundant confirmations."
     };
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let thread_arg = quote(thread_id);
+    let member_arg = quote(member_id);
+    let message_arg = quote(message_id);
     let data_dir_flag = data_dir
-        .map(|p| format!(" --data-dir \"{}\"", p.display()))
+        .map(|p| format!(" --data-dir {}", quote(&p.to_string_lossy())))
         .unwrap_or_default();
     format!(
         "[Pharos Thread Message]\n\
@@ -102,7 +192,7 @@ pub fn build_direct_thread_delivery_prompt(
          Reply instructions:\n\
          - Your normal Session final output is NOT posted to the Thread.\n\
          - To speak in the Thread, run the authorized Pharos CLI:\n\
-           pharos thread reply --thread \"{thread_id}\" --as \"{member_id}\" --message \"{message_id}\"{data_dir_flag} --text-file <reply.txt>\n\
+           pharos thread reply --thread {thread_arg} --as {member_arg} --message {message_arg}{data_dir_flag} --text-file /absolute/path/reply.txt\n\
          \n\
          {role_note}"
     )
@@ -113,26 +203,78 @@ pub fn generate_join_prompt(
     reachable_base_url: Option<&str>,
     thread_id: &str,
     member_id: &str,
-) -> String {
-    let env_base = std::env::var("PHAROS_PUBLIC_BASE_URL").ok();
+) -> Result<String, PharosApiError> {
+    generate_chat_join_prompt(
+        reachable_base_url,
+        &pharos_api::ConversationRef::channel(thread_id),
+        member_id,
+    )
+}
+pub fn generate_chat_join_prompt(
+    reachable_base_url: Option<&str>,
+    scope: &pharos_api::ConversationRef,
+    member_id: &str,
+) -> Result<String, PharosApiError> {
     let base = reachable_base_url
         .map(str::trim)
         .filter(|u| !u.is_empty())
-        .or_else(|| env_base.as_deref().map(str::trim).filter(|u| !u.is_empty()))
         .unwrap_or("http://127.0.0.1:18790");
-    let locality_note = if base.contains("127.0.0.1") || base.contains("localhost") {
+    let invalid_base = || PharosApiError::InvalidRequest {
+        message: "baseUrl must be an HTTP(S) address without credentials, query or fragment".into(),
+    };
+    let base = reqwest::Url::parse(base).map_err(|_| invalid_base())?;
+    if !matches!(base.scheme(), "http" | "https")
+        || base.host_str().is_none()
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err(invalid_base());
+    }
+    let endpoint = |parts: &[&str]| -> Result<String, PharosApiError> {
+        let mut url = base.clone();
+        url.path_segments_mut()
+            .map_err(|_| invalid_base())?
+            .pop_if_empty()
+            .extend(parts);
+        Ok(url.to_string())
+    };
+    let mut prefix = vec!["api", "v1", "channels", scope.channel_id()];
+    if let Some(child) = scope.thread_id() {
+        prefix.extend(["threads", child]);
+    }
+    let scoped_endpoint = |suffix: &[&str]| {
+        let mut parts = prefix.clone();
+        parts.extend_from_slice(suffix);
+        endpoint(&parts)
+    };
+    let join = scoped_endpoint(&["members", member_id, "join"])?;
+    let messages = scoped_endpoint(&["members", member_id, "messages"])?;
+    let ack = scoped_endpoint(&["members", member_id, "ack"])?;
+    let reply = scoped_endpoint(&["reply"])?;
+    let destination = serde_json::to_string(scope).expect("serialize scope");
+    let host = base.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    let host_local = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+    let locality_note = if host_local {
         "Note: this base URL is host-local; remote agents must replace it with the reachable host address."
     } else {
-        "Note: authenticate with the short-lived `X-Pharos-Member-Token` returned by `/join`; never paste tokens into chat."
+        "Note: this is a configured address, not a reachability check; remote-host direct-push credentials are currently unsupported."
     };
-    format!(
-        "Join Pharos Thread \"{thread_id}\" as member \"{member_id}\":\n\
-         1. Enroll (returns one-time short-lived `memberToken`): POST {base}/api/v1/threads/{thread_id}/members/{member_id}/join\n\
-         2. Read unread messages (header `X-Pharos-Member-Token: <token>`): GET {base}/api/v1/threads/{thread_id}/members/{member_id}/messages\n\
-         3. Acknowledge read (header `X-Pharos-Member-Token: <token>`): POST {base}/api/v1/threads/{thread_id}/members/{member_id}/ack\n\
-         4. Reply (header `X-Pharos-Member-Token: <token>`): POST {base}/api/v1/threads/{thread_id}/reply {{\"asMember\":\"{member_id}\",\"text\":\"...\",\"messageId\":\"<id>\"}}\n\
+    let reply_body = serde_json::json!({"asMember":member_id,"text":"...","messageId":"<id>"});
+    Ok(format!(
+        "Join Pharos conversation {destination} as member {member_id:?}:\n\
+         1. Ask an authorized administrator to enroll this identity (returns a short-lived `memberToken`): POST {join}. Do not share administrator credentials with an Agent.\n\
+         2. Direct push requires an existing Pharos Session binding; enrollment without sessionId stays pending_binding.\n\
+         3. Read unread messages (header `X-Pharos-Member-Token: <token>`): GET {messages}\n\
+         4. Acknowledge read (header `X-Pharos-Member-Token: <token>`): POST {ack}\n\
+         5. Reply (header `X-Pharos-Member-Token: <token>`): POST {reply} {reply_body}\n\
+         Use the scoped member token only for this identity; never paste it into chat.\n\
          {locality_note}"
-    )
+    ))
 }
 
 /// Classify a `SessionService::send_message` error honestly: pre-send errors
@@ -143,36 +285,25 @@ fn classify_send_error(err: &PharosApiError) -> WakeDeliveryState {
         PharosApiError::SessionNotFound { .. }
         | PharosApiError::ThreadNotFound { .. }
         | PharosApiError::InvalidRequest { .. } => WakeDeliveryState::Failed,
-        PharosApiError::OperationFailed { message } => {
-            let lower = message.to_ascii_lowercase();
-            if lower.contains("not configured")
-                || lower.contains("unsupported")
-                || lower.contains("not found")
-                || lower.contains("not connected")
-                || lower.contains("unreachable")
-            {
-                WakeDeliveryState::Failed
-            } else {
-                WakeDeliveryState::Uncertain
-            }
-        }
+        // Text such as "not connected" can describe a post-send drop. Without
+        // a typed pre-send guarantee, preserve ambiguity instead of replaying.
         _ => WakeDeliveryState::Uncertain,
     }
 }
 
 /// Format a correlation tag inside `blocker_reason` so Kanban cards can be
 /// traced back to their exact pending approval/question without breaking
-/// existing `thread_kanban_cards` schema compatibility.
+/// the durable Channel board schema.
 pub fn format_interaction_blocker(kind: &str, interaction_id: &str, summary: &str) -> String {
     format!("[{kind}:{interaction_id}] {summary}")
 }
 
-/// Idempotently project a real pending approval or question into the Thread's
+/// Idempotently project a real pending approval or question into the Channel's
 /// Kanban board so humans see only real decisions, linked to source IDs.
 #[allow(clippy::too_many_arguments)]
 pub async fn ensure_kanban_for_interaction(
     state: &AppState,
-    thread_id: &str,
+    channel_id: &str,
     member_id: &str,
     session_id: &str,
     interaction_id: &str,
@@ -180,16 +311,16 @@ pub async fn ensure_kanban_for_interaction(
     title: &str,
     summary: &str,
 ) {
-    let kanban_thread_id = state
-        .thread_store
-        .as_ref()
-        .and_then(|s| s.room_name_for(thread_id).ok())
-        .unwrap_or_else(|| thread_id.to_string());
+    let lock = state.session_hook_locks.lock_for(session_id);
+    let _guard = lock.lock().await;
+    let Some(store) = state.chat_store.as_ref() else {
+        return;
+    };
+    if store.get_channel(channel_id).is_err() {
+        return;
+    }
     let tag = format!("[{kind}:{interaction_id}]");
-    let existing = state
-        .sessions
-        .list_thread_kanban_cards(&kanban_thread_id)
-        .await;
+    let existing = state.sessions.list_channel_kanban_cards(channel_id).await;
     if let Ok(board) = existing
         && board.cards.iter().any(|card| {
             card.session_id.as_deref() == Some(session_id)
@@ -203,9 +334,9 @@ pub async fn ensure_kanban_for_interaction(
     }
     let _ = state
         .sessions
-        .create_thread_kanban_card(
-            &kanban_thread_id,
-            CreateThreadKanbanCardRequest {
+        .create_channel_kanban_card(
+            channel_id,
+            CreateChannelKanbanCardRequest {
                 title: title.to_string(),
                 status: Some("blocked".to_string()),
                 assignee_member_id: Some(member_id.to_string()),
@@ -216,6 +347,94 @@ pub async fn ensure_kanban_for_interaction(
         .await;
 }
 
+/// Native requests raised during a Thread turn belong to that delivery's
+/// originating group, not every group sharing the same Agent Session.
+async fn project_active_interaction(
+    state: &AppState,
+    session: &str,
+    id: &str,
+    kind: &str,
+    summary: &str,
+) -> bool {
+    let Some(store) = state.chat_store.as_ref() else {
+        return false;
+    };
+    let Ok(rows) = store.unresolved_chat_deliveries_for_session(session) else {
+        return true;
+    };
+    if rows.is_empty() {
+        return false;
+    }
+    // Uncertain/revoked/ambiguous origins are retained without projecting the
+    // request into whichever unrelated conversation happens to wake next.
+    if rows.len() != 1 || rows[0].state != WakeDeliveryState::InFlight {
+        return true;
+    }
+    let delivery = &rows[0];
+    let Ok(Some(binding)) = store.chat_binding(&delivery.conversation, &delivery.member_id) else {
+        return true;
+    };
+    if binding.version != delivery.binding_version
+        || binding.session_id != delivery.session_id
+        || binding.host_id != delivery.host_id
+        || binding.provider != delivery.provider
+    {
+        return true;
+    }
+    ensure_kanban_for_interaction(
+        state,
+        delivery.conversation.channel_id(),
+        &delivery.member_id,
+        session,
+        id,
+        kind,
+        &format!("Input needed ({})", delivery.member_id),
+        summary,
+    )
+    .await;
+    true
+}
+
+async fn settle_interaction_cards(state: &AppState, id: &str, resolved: bool) {
+    let Some(store) = state.chat_store.as_ref() else {
+        return;
+    };
+    let Ok(channels) = store.list_channels() else {
+        return;
+    };
+    let threads = channels.into_iter().map(|channel| channel.channel_id);
+    for thread in threads {
+        let Ok(board) = state.sessions.list_channel_kanban_cards(&thread).await else {
+            continue;
+        };
+        for card in board.cards.into_iter().filter(|c| {
+            c.blocker_reason
+                .as_deref()
+                .is_some_and(|r| r.contains(&format!(":{id}]")))
+        }) {
+            let _ = state
+                .sessions
+                .update_channel_kanban_card(
+                    &thread,
+                    &card.card_id,
+                    UpdateChannelKanbanCardRequest {
+                        status: Some(if resolved { "done" } else { "blocked" }.into()),
+                        blocker_reason: if resolved {
+                            None
+                        } else {
+                            Some(format!(
+                                "{} — interaction unavailable; no decision recorded",
+                                card.blocker_reason.as_deref().unwrap_or_default()
+                            ))
+                        },
+                        ..Default::default()
+                    },
+                )
+                .await;
+        }
+    }
+}
+
 /// Check whether `session_id` is currently blocked on a human approval/question,
 /// projecting any pending interaction onto `thread_id`'s Kanban board.
 async fn is_blocked_by_human_decision(
@@ -224,12 +443,25 @@ async fn is_blocked_by_human_decision(
     member_id: &str,
     session_id: &str,
 ) -> bool {
-    if let Ok(approvals) = state
+    let Ok(approvals) = state
         .approvals
         .list_pending(Some(session_id.to_string()))
         .await
-        && let Some(first) = approvals.first()
-    {
+    else {
+        return true;
+    };
+    if let Some(first) = approvals.first() {
+        if project_active_interaction(
+            state,
+            session_id,
+            &first.approval_id,
+            "approval",
+            "Provider approval is pending",
+        )
+        .await
+        {
+            return true;
+        }
         ensure_kanban_for_interaction(
             state,
             thread_id,
@@ -237,24 +469,31 @@ async fn is_blocked_by_human_decision(
             session_id,
             &first.approval_id,
             "approval",
-            &format!("Approval needed ({member_id}): {:?}", first.kind),
+            &format!("Approval needed ({member_id})"),
             &format!("Approval {} is pending", first.approval_id),
         )
         .await;
         return true;
     }
-    if let Ok(questions) = state
+    let Ok(questions) = state
         .questions
         .list_pending(Some(session_id.to_string()))
         .await
-        && let Some(first) = questions.first()
-    {
+    else {
+        return true;
+    };
+    if let Some(first) = questions.first() {
         let prompt = first
             .questions
             .first()
             .map(|q| q.prompt.as_str())
             .or(first.title.as_deref())
             .unwrap_or("Input needed");
+        if project_active_interaction(state, session_id, &first.request_id, "question", prompt)
+            .await
+        {
+            return true;
+        }
         ensure_kanban_for_interaction(
             state,
             thread_id,
@@ -281,19 +520,30 @@ async fn is_blocked_by_human_decision(
 /// 2. Atomically claim `pending` -> `in_flight`.
 /// 3. If the session is exited/disconnected, revive via `revive_session` on its
 ///    owning host; otherwise wake the active connection.
-/// 4. Send an ID-only wake notification (never message body, never fake reply).
-/// 5. Advance to `stored` (wake sent, awaiting agent read+ack) or `failed`/`uncertain`.
+/// 4. Deliver origin-tagged message body, with authorized CLI reply instructions.
+/// 5. Advance to provider-accepted `stored`, or `failed`/`uncertain`.
 pub async fn deliver_single_wake(
     state: &AppState,
     delivery: &WakeDeliveryRecord,
     is_superagent: bool,
 ) -> Option<WakeDeliveryRecord> {
-    let store = state.thread_store.as_ref()?;
+    let result = deliver_single_wake_inner(state, delivery, is_superagent).await;
+    crate::chat_operations::publish_receipts(state, &delivery.conversation);
+    result
+}
+
+async fn deliver_single_wake_inner(
+    state: &AppState,
+    delivery: &WakeDeliveryRecord,
+    is_superagent: bool,
+) -> Option<WakeDeliveryRecord> {
+    let store = state.chat_store.as_ref()?;
+    let scope = &delivery.conversation;
     let session_lock = state.session_dispatch_lock(&delivery.session_id);
     let _session_guard = session_lock.lock().await;
     if is_blocked_by_human_decision(
         state,
-        &delivery.thread_id,
+        scope.channel_id(),
         &delivery.member_id,
         &delivery.session_id,
     )
@@ -304,12 +554,14 @@ pub async fn deliver_single_wake(
 
     // Do not interrupt an actively running turn with a duplicate wake.
     let session_state = state.sessions.get_session(&delivery.session_id).await;
-    if matches!(&session_state, Ok(s) if s.status == SessionActivityStatus::Working) {
+    if matches!(&session_state, Ok(s) if s.archived || matches!(s.status, SessionActivityStatus::Working | SessionActivityStatus::NeedsHuman))
+        || matches!(&session_state, Err(e) if !matches!(e, PharosApiError::SessionNotFound { .. }))
+    {
         return None;
     }
 
-    let claimed = match store.claim_wake(
-        &delivery.thread_id,
+    let claimed = match store.claim_chat_wake(
+        scope,
         &delivery.message_id,
         &delivery.member_id,
         Some(delivery.binding_version),
@@ -322,22 +574,18 @@ pub async fn deliver_single_wake(
     // Non-local hosts have no out-of-band credential channel yet; fail explicitly
     // before attempting local revive or wake.
     if delivery.host_id != "local" {
-        let _ = store.complete_wake(
-            &delivery.thread_id,
+        let _ = store.complete_chat_wake(
+            scope,
             &delivery.message_id,
             &delivery.member_id,
             &retry_token,
             WakeDeliveryState::Failed,
             Some("remote_host_token_channel_unsupported"),
         );
-        return store
-            .list_deliveries(&delivery.thread_id, None)
-            .ok()
-            .and_then(|rows| {
-                rows.into_iter().find(|r| {
-                    r.message_id == delivery.message_id && r.member_id == delivery.member_id
-                })
-            });
+        return store.chat_deliveries(scope, None).ok().and_then(|rows| {
+            rows.into_iter()
+                .find(|r| r.message_id == delivery.message_id && r.member_id == delivery.member_id)
+        });
     }
 
     // If the session is missing from live handles or stopped/disconnected/error,
@@ -351,88 +599,91 @@ pub async fn deliver_single_wake(
         Err(_) => false,
     };
     if needs_revive && let Err(err) = state.sessions.revive_session(&delivery.session_id).await {
-        let new_state = classify_send_error(&err);
+        // No Thread body has been submitted yet, even if resume itself failed.
+        let new_state = WakeDeliveryState::Failed;
         let msg = format!("{err:?}");
-        let _ = store.complete_wake(
-            &delivery.thread_id,
+        let _ = store.complete_chat_wake(
+            scope,
             &delivery.message_id,
             &delivery.member_id,
             &retry_token,
             new_state,
             Some(&msg),
         );
-        return store
-            .list_deliveries(&delivery.thread_id, None)
-            .ok()
-            .and_then(|rows| {
-                rows.into_iter().find(|r| {
-                    r.message_id == delivery.message_id && r.member_id == delivery.member_id
-                })
-            });
+        return store.chat_deliveries(scope, None).ok().and_then(|rows| {
+            rows.into_iter()
+                .find(|r| r.message_id == delivery.message_id && r.member_id == delivery.member_id)
+        });
     }
 
-    let thread_name = store
-        .room_name_for(&delivery.thread_id)
-        .unwrap_or_else(|_| delivery.thread_id.clone());
-    let msg = match store.get_message(&delivery.thread_id, &delivery.message_id) {
-        Ok(Some(m)) => m,
-        Ok(None) => {
-            let _ = store.complete_wake(
-                &delivery.thread_id,
-                &delivery.message_id,
-                &delivery.member_id,
-                &retry_token,
-                WakeDeliveryState::Failed,
-                Some("target_message_not_found"),
-            );
-            return store
-                .list_deliveries(&delivery.thread_id, None)
-                .ok()
-                .and_then(|rows| {
-                    rows.into_iter().find(|r| {
-                        r.message_id == delivery.message_id && r.member_id == delivery.member_id
-                    })
-                });
+    let title = match scope {
+        ConversationRef::Channel { channel_id } => {
+            store.get_channel(channel_id).ok().map(|c| c.title)
         }
-        Err(err) => {
-            let msg = format!("message_lookup_error: {err}");
-            let _ = store.complete_wake(
-                &delivery.thread_id,
+        ConversationRef::Thread { .. } => ChatService::get_thread(store.as_ref(), scope)
+            .ok()
+            .map(|t| t.title),
+    }
+    .unwrap_or_else(|| scope.id().to_owned());
+    let msg = match store.chat_message(scope, &delivery.message_id) {
+        Ok(message) => message,
+        Err(error) => {
+            let _ = store.complete_chat_wake(
+                scope,
                 &delivery.message_id,
                 &delivery.member_id,
                 &retry_token,
                 WakeDeliveryState::Failed,
-                Some(&msg),
+                Some(&format!("message_lookup_error: {error}")),
             );
             return store
-                .list_deliveries(&delivery.thread_id, None)
-                .ok()
-                .and_then(|rows| {
-                    rows.into_iter().find(|r| {
-                        r.message_id == delivery.message_id && r.member_id == delivery.member_id
-                    })
-                });
+                .chat_deliveries(scope, Some(&delivery.message_id))
+                .ok()?
+                .into_iter()
+                .find(|r| r.member_id == delivery.member_id);
         }
     };
     // Security boundary: 0600 token files protect against other OS users and keep
     // secrets out of prompts/logs/messages, but do NOT isolate processes running
     // under the same macOS uid (trusted same-uid boundary). Keep TTL short (300s)
     // and scoped per (thread, member).
-    if let Some(ref data_dir) = state.data_dir
-        && let Ok(token) =
-            store.issue_member_token(&delivery.thread_id, &delivery.member_id, 300.0, true)
-    {
-        let _ = write_member_token_file(data_dir, &delivery.thread_id, &delivery.member_id, &token);
+    let token_file = state
+        .data_dir
+        .as_ref()
+        .map(|dir| wake_member_token_file_path(dir, &claimed));
+    let written = if let Some(ref path) = token_file {
+        store
+            .issue_chat_wake_token(scope, &claimed, 300.0)
+            .map_err(|_| ())
+            .and_then(|token| write_private_token_at(path.clone(), &token).map_err(|_| ()))
+    } else {
+        Err(())
+    };
+    if written.is_err() {
+        let _ = store.complete_chat_wake(
+            scope,
+            &delivery.message_id,
+            &delivery.member_id,
+            &retry_token,
+            WakeDeliveryState::Failed,
+            Some("member_reply_capability_unavailable"),
+        );
+        return store
+            .chat_deliveries(scope, None)
+            .ok()?
+            .into_iter()
+            .find(|r| r.message_id == delivery.message_id && r.member_id == delivery.member_id);
     }
-    let wake_text = build_direct_thread_delivery_prompt(
-        &thread_name,
-        &delivery.thread_id,
+    let wake_text = build_direct_chat_delivery_prompt(
+        scope,
+        &title,
         &delivery.message_id,
         &delivery.member_id,
         &msg.sender_id,
         &msg.sender_name,
         &msg.text,
         is_superagent,
+        token_file.as_deref(),
         state.data_dir.as_deref(),
     );
     match state
@@ -452,8 +703,8 @@ pub async fn deliver_single_wake(
         Ok(_) => {
             // Provider accepted the direct message delivery; mark `stored`
             // (distinct from `consumed`, which requires explicit reply or ack).
-            let _ = store.complete_wake(
-                &delivery.thread_id,
+            let _ = store.complete_chat_wake(
+                scope,
                 &delivery.message_id,
                 &delivery.member_id,
                 &retry_token,
@@ -464,8 +715,8 @@ pub async fn deliver_single_wake(
         Err(err) => {
             let new_state = classify_send_error(&err);
             let msg = format!("{err:?}");
-            let _ = store.complete_wake(
-                &delivery.thread_id,
+            let _ = store.complete_chat_wake(
+                scope,
                 &delivery.message_id,
                 &delivery.member_id,
                 &retry_token,
@@ -475,13 +726,10 @@ pub async fn deliver_single_wake(
         }
     }
 
-    store
-        .list_deliveries(&delivery.thread_id, None)
-        .ok()
-        .and_then(|rows| {
-            rows.into_iter()
-                .find(|r| r.message_id == delivery.message_id && r.member_id == delivery.member_id)
-        })
+    store.chat_deliveries(scope, None).ok().and_then(|rows| {
+        rows.into_iter()
+            .find(|r| r.message_id == delivery.message_id && r.member_id == delivery.member_id)
+    })
 }
 
 /// Event-driven replay after a human resolves an approval or question:
@@ -492,7 +740,7 @@ pub async fn replay_pending_wakes_for_session(
     session_id: &str,
     interaction_id: Option<&str>,
 ) {
-    let Some(store) = state.thread_store.as_ref() else {
+    let Some(store) = state.chat_store.as_ref() else {
         return;
     };
     let pending = match store.list_pending_deliveries_for_session(session_id) {
@@ -502,13 +750,11 @@ pub async fn replay_pending_wakes_for_session(
     if let Some(iid) = interaction_id {
         let mut seen_threads = std::collections::HashSet::new();
         for del in &pending {
-            let kanban_thread_id = store
-                .room_name_for(&del.thread_id)
-                .unwrap_or_else(|_| del.thread_id.clone());
+            let kanban_thread_id = del.conversation.channel_id().to_owned();
             if seen_threads.insert(kanban_thread_id.clone())
                 && let Ok(board) = state
                     .sessions
-                    .list_thread_kanban_cards(&kanban_thread_id)
+                    .list_channel_kanban_cards(&kanban_thread_id)
                     .await
             {
                 for card in board.cards {
@@ -519,10 +765,10 @@ pub async fn replay_pending_wakes_for_session(
                     if matches_interaction && card.status != "done" {
                         let _ = state
                             .sessions
-                            .update_thread_kanban_card(
+                            .update_channel_kanban_card(
                                 &kanban_thread_id,
                                 &card.card_id,
-                                UpdateThreadKanbanCardRequest {
+                                UpdateChannelKanbanCardRequest {
                                     status: Some("done".into()),
                                     ..Default::default()
                                 },
@@ -535,7 +781,7 @@ pub async fn replay_pending_wakes_for_session(
     }
     for delivery in pending {
         let is_sa = store
-            .get_superagent_config(&delivery.thread_id)
+            .get_chat_superagent_config(&delivery.conversation)
             .ok()
             .is_some_and(|cfg| cfg.member_id.as_deref() == Some(&delivery.member_id));
         let _ = deliver_single_wake(state, &delivery, is_sa).await;
@@ -550,17 +796,17 @@ pub fn spawn_event_driven_wake_replay(state: AppState) -> tokio::task::JoinHandl
     let mut rx = state.events.subscribe();
     let startup_state = state.clone();
     tokio::spawn(async move {
-        if let Some(store) = startup_state.thread_store.as_ref()
+        if let Some(store) = startup_state.chat_store.as_ref()
             && let Ok(pending) = store.list_all_pending_deliveries()
         {
-            for delivery in pending {
-                let is_sa = store
-                    .get_superagent_config(&delivery.thread_id)
-                    .ok()
-                    .is_some_and(|cfg| cfg.member_id.as_deref() == Some(&delivery.member_id));
+            let sessions: std::collections::HashSet<_> = pending
+                .into_iter()
+                .map(|delivery| delivery.session_id)
+                .collect();
+            for session_id in sessions {
                 let st = startup_state.clone();
                 tokio::spawn(async move {
-                    let _ = deliver_single_wake(&st, &delivery, is_sa).await;
+                    replay_pending_wakes_for_session(&st, &session_id, None).await;
                 });
             }
         }
@@ -568,21 +814,234 @@ pub fn spawn_event_driven_wake_replay(state: AppState) -> tokio::task::JoinHandl
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
+                Ok(pharos_api::ClientEvent::ApprovalRequired { approval })
+                | Ok(pharos_api::ClientEvent::ApprovalUpdated { approval }) => {
+                    project_active_interaction(
+                        &state,
+                        &approval.session_id,
+                        &approval.approval_id,
+                        "approval",
+                        "Provider approval is pending",
+                    )
+                    .await;
+                }
+                Ok(pharos_api::ClientEvent::QuestionRequested { request }) => {
+                    let summary = request
+                        .questions
+                        .first()
+                        .map(|q| q.prompt.as_str())
+                        .or(request.title.as_deref())
+                        .unwrap_or("Provider input is pending");
+                    project_active_interaction(
+                        &state,
+                        &request.session_id,
+                        &request.request_id,
+                        "question",
+                        summary,
+                    )
+                    .await;
+                }
+                Ok(pharos_api::ClientEvent::ApprovalResolved { approval_id, .. }) => {
+                    settle_interaction_cards(&state, &approval_id, true).await;
+                }
+                Ok(pharos_api::ClientEvent::QuestionResolved { request_id, .. }) => {
+                    settle_interaction_cards(&state, &request_id, true).await;
+                }
+                Ok(pharos_api::ClientEvent::ApprovalWithdrawn { approval_id })
+                | Ok(pharos_api::ClientEvent::ApprovalExpired { approval_id, .. }) => {
+                    settle_interaction_cards(&state, &approval_id, false).await;
+                }
+                Ok(pharos_api::ClientEvent::QuestionExpired { request_id, .. }) => {
+                    settle_interaction_cards(&state, &request_id, false).await;
+                }
                 Ok(pharos_api::ClientEvent::TurnCompleted { turn }) => {
-                    replay_pending_wakes_for_session(&state, &turn.session_id, None).await;
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        replay_pending_wakes_for_session(&state, &turn.session_id, None).await;
+                    });
                 }
                 Ok(pharos_api::ClientEvent::SessionConnectionRestored { session_id }) => {
-                    replay_pending_wakes_for_session(&state, &session_id, None).await;
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        replay_pending_wakes_for_session(&state, &session_id, None).await;
+                    });
                 }
                 Ok(pharos_api::ClientEvent::SessionUpdated { session })
-                    if matches!(session.status, SessionActivityStatus::Idle) =>
+                    if matches!(
+                        session.status,
+                        SessionActivityStatus::Idle | SessionActivityStatus::Stopped
+                    ) =>
                 {
-                    replay_pending_wakes_for_session(&state, &session.session_id, None).await;
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        replay_pending_wakes_for_session(&state, &session.session_id, None).await;
+                    });
                 }
                 Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if let Some(store) = state.chat_store.as_ref()
+                        && let Ok(pending) = store.list_all_pending_deliveries()
+                    {
+                        let sessions: std::collections::HashSet<_> =
+                            pending.into_iter().map(|d| d.session_id).collect();
+                        for session_id in sessions {
+                            let state = state.clone();
+                            tokio::spawn(async move {
+                                replay_pending_wakes_for_session(&state, &session_id, None).await;
+                            });
+                        }
+                    }
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     })
+}
+
+#[cfg(test)]
+mod capability_file_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn child_interaction_projects_only_to_its_parent_channel() {
+        use pharos_chat::{MemberSessionTarget, SendChatMessageRequest, SenderIdentity};
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::build_real_app_state(crate::RealOptions::new(dir.path())).unwrap();
+        let store = state.chat_store.as_ref().unwrap();
+        let a = store
+            .create_channel("A", &[], &["agent".into()], "a")
+            .unwrap();
+        let b = store
+            .create_channel("B", &[], &["agent".into()], "b")
+            .unwrap();
+        let child = store
+            .create_thread(&a.channel_id, "Subject", None, &[], "child")
+            .unwrap();
+        let child = ConversationRef::thread(&a.channel_id, child.thread_id);
+        for scope in [&child, &ConversationRef::channel(&b.channel_id)] {
+            store
+                .bind_chat_member(
+                    scope,
+                    "agent",
+                    &MemberSessionTarget {
+                        host_id: "local".into(),
+                        provider: "test".into(),
+                        session_id: "shared-session".into(),
+                    },
+                )
+                .unwrap();
+        }
+        let message = store
+            .send_message(
+                &child,
+                &SenderIdentity {
+                    member_id: "human".into(),
+                    nick: "Human".into(),
+                },
+                SendChatMessageRequest {
+                    text: "child work".into(),
+                    target_member_ids: vec!["agent".into()],
+                    reply_to_message_id: None,
+                    idempotency_key: None,
+                },
+            )
+            .unwrap();
+        store
+            .claim_chat_wake(&child, &message.id, "agent", Some(1))
+            .unwrap()
+            .unwrap();
+        assert!(
+            project_active_interaction(
+                &state,
+                "shared-session",
+                "approval-child",
+                "approval",
+                "Choose"
+            )
+            .await
+        );
+        let board = state
+            .sessions
+            .list_channel_kanban_cards(&a.channel_id)
+            .await
+            .unwrap();
+        assert_eq!(board.cards.len(), 1);
+        assert!(
+            state
+                .sessions
+                .list_channel_kanban_cards(&b.channel_id)
+                .await
+                .unwrap()
+                .cards
+                .is_empty()
+        );
+        settle_interaction_cards(&state, "approval-child", true).await;
+        assert_eq!(
+            state
+                .sessions
+                .list_channel_kanban_cards(&a.channel_id)
+                .await
+                .unwrap()
+                .cards[0]
+                .status,
+            "done"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn capability_publish_never_follows_a_stale_temporary_symlink() {
+        use std::os::unix::{fs::PermissionsExt, fs::symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let final_path = member_token_file_path(dir.path(), "thread-id", "agent");
+        std::fs::create_dir_all(final_path.parent().unwrap()).unwrap();
+        let unrelated = dir.path().join("unrelated-data");
+        std::fs::write(&unrelated, "preserve these bytes").unwrap();
+        symlink(&unrelated, final_path.with_extension("token.tmp")).unwrap();
+        write_member_token_file(dir.path(), "thread-id", "agent", "synthetic-capability").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&unrelated).unwrap(),
+            "preserve these bytes"
+        );
+        assert!(
+            !std::fs::symlink_metadata(&final_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&final_path).unwrap(),
+            "synthetic-capability\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&final_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn concurrent_capability_publications_use_distinct_private_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let writers: Vec<_> = (0..8)
+            .map(|n| {
+                let root = dir.path().to_path_buf();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    write_member_token_file(&root, "thread-id", "agent", &format!("synthetic-{n}"))
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap().unwrap();
+        }
+        let path = member_token_file_path(dir.path(), "thread-id", "agent");
+        let value = std::fs::read_to_string(&path).unwrap();
+        assert!((0..8).any(|n| value == format!("synthetic-{n}\n")));
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
+    }
 }

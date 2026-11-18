@@ -1,9 +1,9 @@
-//! OpenCode v2 HTTP SessionAdapter, backed by a Pharos-owned lazy tmux worker.
+//! OpenCode 1.x/2.x HTTP SessionAdapter with a Pharos-owned lazy child.
 //! A successful prompt POST only admits input. Turn completion is taken from
 //! the provider event stream, never inferred from an HTTP status.
 use pharos_agent_session::http_host::{AcquireError, HttpServerManager};
 use pharos_agent_session::http_worker::{
-    HealthProtocol, PrivateEndpoint, TmuxBackend, WorkerSpec, runtime_state_dir,
+    HealthProtocol, ManagedBackend, PrivateEndpoint, WorkerSpec, runtime_state_dir,
 };
 use pharos_agent_session::{
     AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
@@ -44,10 +44,14 @@ struct Active {
     delivered: bool,
     text: String,
     status: TurnStatus,
+    assistant_ids: HashSet<String>,
+    parts: std::collections::BTreeMap<String, String>,
+    error: Option<String>,
 }
 
 pub struct OpenCodeHttpAdapter {
-    backend: TmuxBackend,
+    v1: bool,
+    backend: ManagedBackend,
     manager: HttpServerManager,
     connection: Option<Connection>,
     sessions: HashMap<String, String>,
@@ -56,9 +60,29 @@ pub struct OpenCodeHttpAdapter {
     pending: Vec<NativeQuestionRequest>,
     seen_permissions: HashSet<String>,
     withdrawn: Vec<String>,
+    models: HashMap<String, Value>,
+    v1_questions: HashMap<String, Vec<String>>,
+    /// Correlates location-scoped forms without assuming a session or a
+    /// globally unique vendor form ID.
+    server_forms: HashMap<(String, String), String>,
+    server_form_seen: HashSet<(String, String)>,
+    server_form_order: std::collections::VecDeque<(String, String)>,
 }
 impl OpenCodeHttpAdapter {
+    fn scoped_path(&self, path: &str, directory: &str) -> Result<String, AdapterError> {
+        if !self.v1 {
+            return Ok(path.to_owned());
+        }
+        let mut url = reqwest::Url::parse(&format!("http://localhost{path}"))
+            .map_err(|_| AdapterError::new("invalid OpenCode API path"))?;
+        url.query_pairs_mut().append_pair("directory", directory);
+        Ok(format!("{}?{}", url.path(), url.query().unwrap_or("")))
+    }
     pub fn connect(data_dir: &Path) -> Result<Self, AdapterError> {
+        Self::connect_instance(data_dir, "default")
+    }
+
+    pub fn connect_instance(data_dir: &Path, instance: &str) -> Result<Self, AdapterError> {
         let executable =
             super::opencode_adapter::resolve_opencode_executable().map_err(AdapterError::new)?;
         let version = std::process::Command::new(&executable)
@@ -75,36 +99,50 @@ impl OpenCodeHttpAdapter {
             .split('.')
             .next()
             .and_then(|n| n.parse::<u64>().ok());
-        if !version.chars().all(|c| c.is_ascii_digit() || c == '.') || major != Some(2) {
-            return Err(AdapterError::new("OpenCode HTTP adapter currently requires a verified 2.x CLI; use the optional ACP path for other versions").with_code("unsupportedOperation"));
+        let components: Vec<u64> = version.split('.').filter_map(|v| v.parse().ok()).collect();
+        if components.len() != 3
+            || !(major == Some(2)
+                || (major == Some(1) && (components[1], components[2]) >= (14, 19)))
+        {
+            return Err(
+                AdapterError::new("OpenCode HTTP requires 1.14.19 or newer, or 2.x")
+                    .with_code("unsupportedOperation"),
+            );
         }
-        let root = runtime_state_dir(data_dir, "opencode", "default")
+        let v1 = major == Some(1);
+        let root = runtime_state_dir(data_dir, "opencode", instance)
             .map_err(|_| AdapterError::new("cannot create private OpenCode runtime"))?;
-        let backend = TmuxBackend {
-            worker_executable: std::env::current_exe()
-                .map_err(|_| AdapterError::new("cannot find Pharos worker"))?,
-            spec: WorkerSpec {
-                instance: "opencode:default".into(),
-                state_dir: root.clone(),
-                executable,
-                arguments: vec![
-                    "serve".into(),
-                    "--hostname".into(),
-                    "127.0.0.1".into(),
-                    "--port".into(),
-                    "{port}".into(),
-                ],
-                working_dir: data_dir.to_owned(),
-                isolated_home: None,
-                env_aliases: Vec::new(),
-                protocol: HealthProtocol::JsonBasic {
-                    path: "/api/info".into(),
-                    password_env: "OPENCODE_PASSWORD".into(),
-                    username: "opencode".into(),
-                },
+        let backend = ManagedBackend::new(WorkerSpec {
+            instance: format!("opencode:{instance}"),
+            state_dir: root.clone(),
+            executable,
+            arguments: vec![
+                "serve".into(),
+                "--hostname".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                "{port}".into(),
+            ],
+            working_dir: data_dir.to_owned(),
+            isolated_home: None,
+            env_aliases: if v1 {
+                vec![("OPENCODE_API_KEY".into(), "OPENCODE_GO_API_KEY".into())]
+            } else {
+                Vec::new()
             },
-        };
+            protocol: HealthProtocol::JsonBasic {
+                path: if v1 { "/global/health" } else { "/api/info" }.into(),
+                password_env: if v1 {
+                    "OPENCODE_SERVER_PASSWORD"
+                } else {
+                    "OPENCODE_PASSWORD"
+                }
+                .into(),
+                username: "opencode".into(),
+            },
+        });
         Ok(Self {
+            v1,
             backend,
             manager: HttpServerManager::new(&root),
             connection: None,
@@ -114,6 +152,11 @@ impl OpenCodeHttpAdapter {
             pending: Vec::new(),
             seen_permissions: HashSet::new(),
             withdrawn: Vec::new(),
+            models: HashMap::new(),
+            v1_questions: HashMap::new(),
+            server_forms: HashMap::new(),
+            server_form_seen: HashSet::new(),
+            server_form_order: std::collections::VecDeque::new(),
         })
     }
 
@@ -150,7 +193,12 @@ impl OpenCodeHttpAdapter {
             .connect_timeout(Duration::from_secs(5))
             .build()
             .map_err(|_| AdapterError::new("cannot create OpenCode event client"))?;
-        let address = format!("http://127.0.0.1:{}/api/event", endpoint.identity.port);
+        let event_path = if self.v1 {
+            "/global/event"
+        } else {
+            "/api/event"
+        };
+        let address = format!("http://127.0.0.1:{}{event_path}", endpoint.identity.port);
         let credential = endpoint.credential.clone();
         let (events_tx, events_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -198,6 +246,16 @@ impl OpenCodeHttpAdapter {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, AdapterError> {
+        self.request_at(method, path, body, None)
+    }
+
+    fn request_at(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        directory: Option<&str>,
+    ) -> Result<Value, AdapterError> {
         let conn = self
             .connection
             .as_ref()
@@ -208,6 +266,17 @@ impl OpenCodeHttpAdapter {
             .inner()
             .request(method, url)
             .basic_auth("opencode", Some(&conn.endpoint.credential));
+        if let Some(directory) = directory {
+            let mut url = reqwest::Url::parse("http://localhost/").expect("constant URL");
+            url.query_pairs_mut().append_pair("directory", directory);
+            let encoded = url
+                .query()
+                .unwrap_or("")
+                .strip_prefix("directory=")
+                .unwrap_or("")
+                .replace('+', "%20");
+            request = request.header("x-opencode-directory", encoded);
+        }
         if let Some(body) = body {
             request = request.json(&body);
         }
@@ -241,13 +310,118 @@ impl OpenCodeHttpAdapter {
                                 .drain()
                                 .map(|id| id.strip_prefix("form:").unwrap_or(&id).to_owned()),
                         );
+                        self.withdrawn
+                            .extend(self.server_forms.drain().map(|(_, id)| id));
+                        self.server_form_seen.clear();
+                        self.server_form_order.clear();
                     }
                     break;
                 }
                 _ => break,
             };
+            let event = if self.v1 {
+                event.get("payload").cloned().unwrap_or(Value::Null)
+            } else {
+                event
+            };
             let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-            let data = event.get("data").cloned().unwrap_or(Value::Null);
+            let data = event
+                .get(if self.v1 { "properties" } else { "data" })
+                .cloned()
+                .unwrap_or(Value::Null);
+            let location = event.pointer("/location/directory").and_then(Value::as_str);
+            if !self.v1
+                && matches!(kind, "form.replied" | "form.cancelled")
+                && data.get("sessionID").and_then(Value::as_str) == Some("global")
+                && let (Some(directory), Some(id)) =
+                    (location, data.get("id").and_then(Value::as_str))
+                && let Some(token) = self
+                    .server_forms
+                    .remove(&(directory.to_owned(), id.to_owned()))
+            {
+                self.withdrawn.push(token);
+            }
+            if !self.v1
+                && kind == "form.created"
+                && let Some(form) = data.get("form")
+                && let (Some(sid), Some(id), Some(fields)) = (
+                    form.get("sessionID").and_then(Value::as_str),
+                    form.get("id").and_then(Value::as_str),
+                    form.get("fields").and_then(Value::as_array),
+                )
+                && fields.iter().any(|field| {
+                    field.get("type").and_then(Value::as_str) == Some("external")
+                        && field
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .and_then(|url| reqwest::Url::parse(url).ok())
+                            .is_none_or(|url| !matches!(url.scheme(), "http" | "https"))
+                })
+                && (self.active.contains_key(sid) || (sid == "global" && location.is_some()))
+            {
+                let cancelled = self
+                    .request_at(
+                        reqwest::Method::DELETE,
+                        &format!("/api/session/{sid}/form/{id}"),
+                        None,
+                        if sid == "global" { location } else { None },
+                    )
+                    .is_ok();
+                if cancelled && let Some(active) = self.active.get_mut(sid) {
+                    active.status = TurnStatus::Failed;
+                    active.error = Some("OpenCode external form URL must use HTTP or HTTPS".into());
+                }
+                if !cancelled && let Some(conn) = self.connection.as_mut() {
+                    conn.stream_dead = true;
+                }
+                continue;
+            }
+            if self.v1
+                && kind == "question.asked"
+                && let (Some(sid), Some(id), Some(questions)) = (
+                    data.get("sessionID").and_then(Value::as_str),
+                    data.get("id").and_then(Value::as_str),
+                    data.get("questions").and_then(Value::as_array),
+                )
+                && self.sessions.contains_key(sid)
+                && self.seen_permissions.insert(format!("form:{id}"))
+            {
+                let mut properties = serde_json::Map::new();
+                let mut keys = Vec::new();
+                for (index, question) in questions.iter().enumerate() {
+                    let key = format!("q{index:04}");
+                    let multi = question.get("multiple").and_then(Value::as_bool) == Some(true);
+                    let custom = question
+                        .get("custom")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let options: Vec<Value> = question
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|o| {
+                            o.get("label")
+                                .and_then(Value::as_str)
+                                .map(|label| json!({"const":label,"title":label,"description":o.get("description").and_then(Value::as_str).unwrap_or("")}))
+                        })
+                        .collect();
+                    let mut prop = json!({"type":if multi { "array" } else { "string" },"title":question.get("question").and_then(Value::as_str).unwrap_or("Question"),"x-pharos-allow-custom":custom});
+                    if multi {
+                        prop["items"] = json!({"type":"string"});
+                    }
+                    if !options.is_empty() {
+                        let target = if multi { &mut prop["items"] } else { &mut prop };
+                        target[if custom { "x-pharos-options" } else { "anyOf" }] = json!(options);
+                    }
+                    properties.insert(key.clone(), prop);
+                    keys.push(key);
+                }
+                if !keys.is_empty() {
+                    self.v1_questions.insert(id.to_owned(), keys.clone());
+                    self.pending.push(NativeQuestionRequest { native_id:json!(id),method:"elicitation/create".into(),session_id:sid.into(),payload:json!({"_pharosTransport":"opencode-http","sessionId":sid,"mode":"form","message":"OpenCode question","requestedSchema":{"type":"object","properties":properties,"required":keys}}) });
+                }
+            }
             if kind == "form.created"
                 && let Some(form) = data.get("form")
                 && let (Some(sid), Some(id), Some(fields)) = (
@@ -255,34 +429,132 @@ impl OpenCodeHttpAdapter {
                     form.get("id").and_then(Value::as_str),
                     form.get("fields").and_then(Value::as_array),
                 )
-                && self.sessions.contains_key(sid)
-                && self.seen_permissions.insert(format!("form:{id}"))
+                && (self.sessions.contains_key(sid) || (sid == "global" && location.is_some()))
+                && (sid == "global" || self.seen_permissions.insert(format!("form:{id}")))
+                && (sid != "global"
+                    || !self
+                        .server_form_seen
+                        .contains(&(location.unwrap_or("").to_owned(), id.to_owned())))
             {
                 let mut properties = serde_json::Map::new();
-                for field in fields {
+                let mut required = Vec::new();
+                let mut external_urls = serde_json::Map::new();
+                for (index, field) in fields.iter().enumerate() {
                     let (Some(key), Some(kind)) = (
                         field.get("key").and_then(Value::as_str),
                         field.get("type").and_then(Value::as_str),
                     ) else {
                         continue;
                     };
+                    let multi = kind == "multiselect";
+                    let external = kind == "external";
+                    let kind = if multi {
+                        "array"
+                    } else if external {
+                        "boolean"
+                    } else {
+                        kind
+                    };
                     let mut property = json!({"type":kind,"title":field.get("description").or_else(||field.get("title")).and_then(Value::as_str).unwrap_or(key)});
+                    property["x-pharos-order"] = json!(index);
+                    if external {
+                        property["x-pharos-external"] = json!(true);
+                        property["const"] = json!(true);
+                        if let Some(url) = field.get("url") {
+                            external_urls.insert(key.to_owned(), url.clone());
+                        }
+                    }
+                    if let Some(when) = field.get("when") {
+                        property["x-pharos-when"] = when.clone();
+                    }
+                    if field.get("hidden").and_then(Value::as_bool) == Some(true) {
+                        property["x-pharos-hidden"] = json!(true);
+                    }
+                    if multi {
+                        property["items"] = json!({"type":"string"});
+                    }
+                    for constraint in [
+                        "minimum",
+                        "maximum",
+                        "minLength",
+                        "maxLength",
+                        "pattern",
+                        "format",
+                        "default",
+                        "minItems",
+                        "maxItems",
+                    ] {
+                        if let Some(value) = field.get(constraint) {
+                            property[constraint] = value.clone();
+                        }
+                    }
+                    let custom = field.get("custom").and_then(Value::as_bool) == Some(true);
+                    if custom {
+                        property["x-pharos-allow-custom"] = json!(true);
+                    }
                     if let Some(options) = field.get("options").and_then(Value::as_array) {
                         let values: Vec<Value> = options
                             .iter()
-                            .filter_map(|option| option.get("value").cloned())
+                            .filter_map(|option| option.get("value").and_then(Value::as_str).map(|value| json!({"const":value,"title":option.get("label").and_then(Value::as_str).unwrap_or(value),"description":option.get("description").and_then(Value::as_str).unwrap_or("")})))
                             .collect();
                         if !values.is_empty() {
-                            property["enum"] = json!(values);
+                            let target = if multi {
+                                &mut property["items"]
+                            } else {
+                                &mut property
+                            };
+                            target[if custom { "x-pharos-options" } else { "anyOf" }] =
+                                json!(values);
                         }
+                    }
+                    if external
+                        || field
+                            .get("required")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    {
+                        required.push(key.to_owned());
                     }
                     properties.insert(key.to_owned(), property);
                 }
                 if !properties.is_empty() {
-                    let required: Vec<String> = properties.keys().cloned().collect();
+                    let (native_id, public_id, scope) = if sid == "global" {
+                        let directory = location.expect("global forms require a location");
+                        let instance = self
+                            .connection
+                            .as_ref()
+                            .expect("event connection")
+                            .endpoint
+                            .identity
+                            .instance
+                            .clone();
+                        let token = format!("server-form-{}", uuid::Uuid::new_v4());
+                        let key = (directory.to_owned(), id.to_owned());
+                        self.server_forms.insert(key.clone(), token.clone());
+                        self.server_form_seen.insert(key.clone());
+                        self.server_form_order.push_back(key);
+                        // Retain recent completed IDs as tombstones so late
+                        // event redelivery cannot resurrect a resolved card.
+                        while self.server_form_order.len() > 4096 {
+                            if let Some(old) = self.server_form_order.pop_front() {
+                                if self.server_forms.contains_key(&old) {
+                                    self.server_form_order.push_back(old);
+                                    break;
+                                }
+                                self.server_form_seen.remove(&old);
+                            }
+                        }
+                        (
+                            token,
+                            format!("@server:{instance}"),
+                            json!({"kind":"server","providerInstance":instance,"directory":directory}),
+                        )
+                    } else {
+                        (id.to_owned(), sid.to_owned(), Value::Null)
+                    };
                     self.pending.push(NativeQuestionRequest {
-                        native_id: json!(id), method: "elicitation/create".into(), session_id: sid.into(),
-                        payload: json!({"sessionId":sid,"mode":"form","message":form.get("title"),"requestedSchema":{"type":"object","properties":properties,"required":required}}),
+                        native_id: json!(native_id), method: "elicitation/create".into(), session_id: public_id,
+                        payload: json!({"_pharosTransport":"opencode-http","_pharosExternalUrls":external_urls,"_pharosServerScope":scope,"_pharosFormId":id,"sessionId":sid,"mode":"form","message":form.get("title"),"requestedSchema":{"type":"object","properties":properties,"required":required}}),
                     });
                 }
             }
@@ -294,7 +566,7 @@ impl OpenCodeHttpAdapter {
                 && let Some(id) = data.get("id").and_then(Value::as_str)
                 && self.seen_permissions.insert(id.to_owned())
             {
-                let payload = json!({"sessionId":sid,"toolCall":{"title":data.get("action"),"rawInput":data.get("resources")},"options":[{"optionId":"once","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"reject","kind":"reject_once"}]});
+                let payload = json!({"_pharosTransport":"opencode-http","sessionId":sid,"toolCall":{"title":data.get(if self.v1 { "permission" } else { "action" }),"rawInput":data.get(if self.v1 { "patterns" } else { "resources" })},"options":[{"optionId":"once","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"reject","kind":"reject_once"}]});
                 self.pending.push(NativeQuestionRequest {
                     native_id: json!(id),
                     method: "session/request_permission".into(),
@@ -305,12 +577,48 @@ impl OpenCodeHttpAdapter {
             let Some(active) = self.active.get_mut(sid) else {
                 continue;
             };
+            if self.v1 {
+                if kind == "session.status"
+                    && data.pointer("/status/type").and_then(Value::as_str) == Some("busy")
+                {
+                    active.delivered = true;
+                }
+                if kind == "message.updated"
+                    && data.pointer("/info/role").and_then(Value::as_str) == Some("assistant")
+                    && let Some(id) = data.pointer("/info/id").and_then(Value::as_str)
+                {
+                    active.assistant_ids.insert(id.to_owned());
+                }
+                if active.delivered
+                    && kind == "message.part.updated"
+                    && data.pointer("/part/type").and_then(Value::as_str) == Some("text")
+                    && let (Some(mid), Some(id), Some(text)) = (
+                        data.pointer("/part/messageID").and_then(Value::as_str),
+                        data.pointer("/part/id").and_then(Value::as_str),
+                        data.pointer("/part/text").and_then(Value::as_str),
+                    )
+                    && active.assistant_ids.contains(mid)
+                {
+                    active.parts.insert(id.to_owned(), text.to_owned());
+                    active.text = active.parts.values().cloned().collect();
+                }
+                if active.delivered && kind == "session.idle" && !active.status.is_terminal() {
+                    active.status = TurnStatus::Completed;
+                }
+                if kind == "session.error" {
+                    active.status = TurnStatus::Failed;
+                }
+                continue;
+            }
             if kind == "session.inbox.delivered"
                 && data.get("inboxID").and_then(Value::as_str) == Some(&active.inbox_id)
             {
                 active.delivered = true;
             }
             if !active.delivered {
+                continue;
+            }
+            if active.status.is_terminal() {
                 continue;
             }
             match kind {
@@ -359,15 +667,31 @@ impl SessionAdapter for OpenCodeHttpAdapter {
         request: StartSessionRequest,
     ) -> Result<StartedSession, AdapterError> {
         self.ensure_connection()?;
-        let mut body = json!({"location":{"directory":request.workspace_path}});
+        let mut body = if self.v1 {
+            json!({})
+        } else {
+            json!({"location":{"directory":request.workspace_path}})
+        };
+        let mut selected_model = None;
         if let Some(model) = request.model {
             let (provider, id) = model
                 .split_once('/')
                 .filter(|(provider, id)| !provider.is_empty() && !id.is_empty())
                 .ok_or_else(|| AdapterError::new("OpenCode model must be provider/model"))?;
-            body["model"] = json!({"providerID":provider,"id":id});
+            selected_model = Some(if self.v1 {
+                json!({"providerID":provider,"modelID":id})
+            } else {
+                json!({"providerID":provider,"id":id})
+            });
+            if !self.v1 {
+                body["model"] = selected_model.clone().unwrap();
+            }
         }
-        let response = self.request(reqwest::Method::POST, "/api/session", Some(body))?;
+        let path = self.scoped_path(
+            if self.v1 { "/session" } else { "/api/session" },
+            &request.workspace_path,
+        )?;
+        let response = self.request(reqwest::Method::POST, &path, Some(body))?;
         let data = response.get("data").unwrap_or(&response);
         let id = data
             .get("id")
@@ -375,16 +699,27 @@ impl SessionAdapter for OpenCodeHttpAdapter {
             .ok_or_else(|| AdapterError::new("OpenCode session create omitted id"))?
             .to_owned();
         let cwd = data
-            .pointer("/location/directory")
+            .pointer(if self.v1 {
+                "/directory"
+            } else {
+                "/location/directory"
+            })
             .and_then(Value::as_str)
             .ok_or_else(|| AdapterError::new("OpenCode session create omitted directory"))?
             .to_owned();
-        if Path::new(&cwd) != Path::new(&request.workspace_path) {
+        if std::fs::canonicalize(&cwd)
+            .map_err(|_| AdapterError::new("OpenCode workspace is unavailable"))?
+            != std::fs::canonicalize(&request.workspace_path)
+                .map_err(|_| AdapterError::new("requested workspace is unavailable"))?
+        {
             return Err(AdapterError::new(
                 "OpenCode created a session in the wrong workspace",
             ));
         }
         self.sessions.insert(id.clone(), cwd);
+        if let Some(model) = selected_model {
+            self.models.insert(id.clone(), model);
+        }
         Ok(StartedSession {
             session_id: id.clone(),
             vendor_thread_id: id,
@@ -400,23 +735,46 @@ impl SessionAdapter for OpenCodeHttpAdapter {
     ) -> Result<StartedSession, AdapterError> {
         self.active.remove(vendor_session_id);
         self.ensure_connection()?;
-        let response = self.request(
-            reqwest::Method::GET,
-            &format!("/api/session/{vendor_session_id}"),
-            None,
+        let path = self.scoped_path(
+            &format!(
+                "{}/{vendor_session_id}",
+                if self.v1 { "/session" } else { "/api/session" }
+            ),
+            &request.workspace_path,
         )?;
+        let response = self.request(reqwest::Method::GET, &path, None)?;
         let data = response.get("data").unwrap_or(&response);
         let cwd = data
-            .pointer("/location/directory")
+            .pointer(if self.v1 {
+                "/directory"
+            } else {
+                "/location/directory"
+            })
             .and_then(Value::as_str)
             .ok_or_else(|| AdapterError::new("OpenCode resume omitted workspace"))?;
-        if Path::new(cwd) != Path::new(&request.workspace_path) {
+        if std::fs::canonicalize(cwd)
+            .map_err(|_| AdapterError::new("OpenCode workspace is unavailable"))?
+            != std::fs::canonicalize(&request.workspace_path)
+                .map_err(|_| AdapterError::new("requested workspace is unavailable"))?
+        {
             return Err(AdapterError::new(
                 "OpenCode session workspace differs from Pharos; verify the original directory before resuming",
             ));
         }
         self.sessions
             .insert(vendor_session_id.to_owned(), cwd.to_owned());
+        if let Some(model) = request.model
+            && let Some((provider, id)) = model.split_once('/')
+        {
+            self.models.insert(
+                vendor_session_id.into(),
+                if self.v1 {
+                    json!({"providerID":provider,"modelID":id})
+                } else {
+                    json!({"providerID":provider,"id":id})
+                },
+            );
+        }
         Ok(StartedSession {
             session_id: vendor_session_id.into(),
             vendor_thread_id: vendor_session_id.into(),
@@ -447,16 +805,34 @@ impl SessionAdapter for OpenCodeHttpAdapter {
         if self.is_disconnected(session_id) {
             return Err(AdapterError::new("OpenCode connection is unavailable").with_pre_send(true));
         }
-        let response = self.request(
-            reqwest::Method::POST,
-            &format!("/api/session/{session_id}/prompt"),
-            Some(json!({"text":prompt})),
+        let directory = self.sessions.get(session_id).expect("known session");
+        let path = self.scoped_path(
+            &format!(
+                "{}/{session_id}/{}",
+                if self.v1 { "/session" } else { "/api/session" },
+                if self.v1 { "prompt_async" } else { "prompt" }
+            ),
+            directory,
         )?;
+        let mut body = if self.v1 {
+            json!({"parts":[{"type":"text","text":prompt}]})
+        } else {
+            json!({"text":prompt})
+        };
+        if self.v1
+            && let Some(model) = self.models.get(session_id)
+        {
+            body["model"] = model.clone();
+        }
+        let response = self.request(reqwest::Method::POST, &path, Some(body))?;
         let data = response.get("data").unwrap_or(&response);
-        let inbox = data
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| AdapterError::new("OpenCode prompt response omitted input id"))?;
+        let inbox = if self.v1 {
+            "v1-async"
+        } else {
+            data.get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AdapterError::new("OpenCode prompt response omitted input id"))?
+        };
         let turn_id = format!("opencode-http-turn-{}", uuid::Uuid::new_v4());
         self.active.insert(
             session_id.into(),
@@ -466,6 +842,9 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                 delivered: false,
                 text: String::new(),
                 status: TurnStatus::InProgress,
+                assistant_ids: HashSet::new(),
+                parts: std::collections::BTreeMap::new(),
+                error: None,
             },
         );
         Ok(StartedTurn {
@@ -474,11 +853,24 @@ impl SessionAdapter for OpenCodeHttpAdapter {
         })
     }
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
-        self.request(
-            reqwest::Method::POST,
-            &format!("/api/session/{session_id}/interrupt"),
-            Some(json!({})),
+        let directory = self
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| AdapterError::new("unknown OpenCode session"))?;
+        let path = self.scoped_path(
+            &format!(
+                "{}/{session_id}/{}",
+                if self.v1 { "/session" } else { "/api/session" },
+                if self.v1 { "abort" } else { "interrupt" }
+            ),
+            directory,
         )?;
+        self.request(reqwest::Method::POST, &path, Some(json!({})))?;
+        if self.v1
+            && let Some(active) = self.active.get_mut(session_id)
+        {
+            active.status = TurnStatus::Interrupted;
+        }
         Ok(InterruptOutcome {
             session_id: session_id.into(),
             turn_id: self.active.get(session_id).map(|a| a.turn_id.clone()),
@@ -508,7 +900,7 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                     status: active.status,
                     raw_status: format!("{:?}", active.status),
                     assistant_text: active.text,
-                    vendor_error: None,
+                    vendor_error: active.error,
                     parts: Vec::new(),
                 };
                 self.finished
@@ -536,7 +928,7 @@ impl SessionAdapter for OpenCodeHttpAdapter {
             status: active.status,
             raw_status: "inProgress".into(),
             assistant_text: active.text.clone(),
-            vendor_error: None,
+            vendor_error: active.error.clone(),
             parts: Vec::new(),
         })
     }
@@ -556,18 +948,84 @@ impl SessionAdapter for OpenCodeHttpAdapter {
         request: &NativeQuestionRequest,
         reply: Value,
     ) -> Result<(), AdapterError> {
-        let id = request
+        let correlation_id = request
             .native_id
             .as_str()
             .ok_or_else(|| AdapterError::new("invalid OpenCode permission id"))?;
+        let server_scope = request
+            .payload
+            .get("_pharosServerScope")
+            .filter(|v| !v.is_null());
+        let directory = server_scope
+            .and_then(|scope| scope.get("directory"))
+            .and_then(Value::as_str);
+        let id = if server_scope.is_some() {
+            request
+                .payload
+                .get("_pharosFormId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AdapterError::new("missing OpenCode server form id"))?
+        } else {
+            correlation_id
+        };
+        if server_scope.is_some() && directory.is_none() {
+            return Err(AdapterError::new("missing OpenCode server form location"));
+        }
         if request.method == "elicitation/create" {
             let result = reply.get("result").unwrap_or(&reply);
-            if result.get("action").and_then(Value::as_str) != Some("accept") {
-                self.request(
-                    reqwest::Method::DELETE,
-                    &format!("/api/session/{}/form/{id}", request.session_id),
-                    None,
+            if self.v1 {
+                let directory = self
+                    .sessions
+                    .get(&request.session_id)
+                    .ok_or_else(|| AdapterError::new("unknown OpenCode session"))?;
+                let accept = result.get("action").and_then(Value::as_str) == Some("accept");
+                let path = self.scoped_path(
+                    &format!("/question/{id}/{}", if accept { "reply" } else { "reject" }),
+                    directory,
                 )?;
+                let body = if accept {
+                    let content = result
+                        .get("content")
+                        .and_then(Value::as_object)
+                        .ok_or_else(|| AdapterError::new("missing OpenCode answers"))?;
+                    let keys = self.v1_questions.get(id).ok_or_else(|| {
+                        AdapterError::new("OpenCode question is no longer active")
+                    })?;
+                    let answers: Vec<Value> = keys
+                        .iter()
+                        .map(|key| match content.get(key) {
+                            Some(Value::Array(items)) => json!(items),
+                            Some(Value::String(value)) => json!([value]),
+                            _ => json!([]),
+                        })
+                        .collect();
+                    json!({"answers":answers})
+                } else {
+                    json!({})
+                };
+                self.request(reqwest::Method::POST, &path, Some(body))?;
+                self.v1_questions.remove(id);
+                self.seen_permissions.remove(&format!("form:{id}"));
+                return Ok(());
+            }
+            if result.get("action").and_then(Value::as_str) != Some("accept") {
+                self.request_at(
+                    reqwest::Method::DELETE,
+                    &format!(
+                        "/api/session/{}/form/{id}",
+                        if server_scope.is_some() {
+                            "global"
+                        } else {
+                            &request.session_id
+                        }
+                    ),
+                    None,
+                    directory,
+                )?;
+                if let Some(directory) = directory {
+                    self.server_forms
+                        .remove(&(directory.to_owned(), id.to_owned()));
+                }
                 self.seen_permissions.remove(&format!("form:{id}"));
                 return Ok(());
             }
@@ -575,11 +1033,23 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                 .get("content")
                 .cloned()
                 .ok_or_else(|| AdapterError::new("missing OpenCode form answer"))?;
-            self.request(
+            self.request_at(
                 reqwest::Method::POST,
-                &format!("/api/session/{}/form/{id}/reply", request.session_id),
+                &format!(
+                    "/api/session/{}/form/{id}/reply",
+                    if server_scope.is_some() {
+                        "global"
+                    } else {
+                        &request.session_id
+                    }
+                ),
                 Some(json!({"answer":answer})),
+                directory,
             )?;
+            if let Some(directory) = directory {
+                self.server_forms
+                    .remove(&(directory.to_owned(), id.to_owned()));
+            }
             self.seen_permissions.remove(&format!("form:{id}"));
             return Ok(());
         }
@@ -593,10 +1063,23 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                 ));
             }
         };
+        let directory = self
+            .sessions
+            .get(&request.session_id)
+            .ok_or_else(|| AdapterError::new("unknown OpenCode session"))?;
+        let path = if self.v1 {
+            self.scoped_path(&format!("/permission/{id}/reply"), directory)?
+        } else {
+            format!("/api/session/{}/permission/{id}/reply", request.session_id)
+        };
         self.request(
             reqwest::Method::POST,
-            &format!("/api/session/{}/permission/{id}/reply", request.session_id),
-            Some(json!({"decision":decision})),
+            &path,
+            Some(if self.v1 {
+                json!({"reply":decision})
+            } else {
+                json!({"decision":decision})
+            }),
         )?;
         self.seen_permissions.remove(id);
         Ok(())
@@ -619,25 +1102,31 @@ mod tests {
         let (sender, events) = mpsc::channel();
         sender.send(json!({"type":"permission.asked","data":{"sessionID":"s","id":"p","action":"shell"}})).unwrap();
         sender.send(json!({"type":"form.created","data":{"form":{"sessionID":"s","id":"f","title":"Choice","fields":[{"key":"q0","type":"string","options":[{"value":"Red"},{"value":"Blue"}]}]}}})).unwrap();
+        for directory in ["/work/one", "/work/two"] {
+            sender.send(json!({"type":"form.created","location":{"directory":directory},"data":{"form":{"sessionID":"global","id":"same-vendor-id","fields":[{"key":"count","type":"integer"}]}}})).unwrap();
+        }
+        // Redelivery of the same provider event must not create a second card.
+        sender.send(json!({"type":"form.created","location":{"directory":"/work/one"},"data":{"form":{"sessionID":"global","id":"same-vendor-id","fields":[{"key":"count","type":"integer"}]}}})).unwrap();
+        sender.send(json!({"type":"form.replied","location":{"directory":"/work/one"},"data":{"sessionID":"global","id":"same-vendor-id"}})).unwrap();
+        // An old create frame arriving after settlement must not resurrect it.
+        sender.send(json!({"type":"form.created","location":{"directory":"/work/one"},"data":{"form":{"sessionID":"global","id":"same-vendor-id","fields":[{"key":"count","type":"integer"}]}}})).unwrap();
         drop(sender);
         let mut adapter = OpenCodeHttpAdapter {
-            backend: TmuxBackend {
-                worker_executable: root.clone(),
-                spec: WorkerSpec {
-                    instance: "test".into(),
-                    state_dir: root.clone(),
-                    executable: root.clone(),
-                    arguments: vec![],
-                    working_dir: root.clone(),
-                    isolated_home: None,
-                    env_aliases: vec![],
-                    protocol: HealthProtocol::JsonBasic {
-                        path: "/api/info".into(),
-                        password_env: "OPENCODE_PASSWORD".into(),
-                        username: "opencode".into(),
-                    },
+            v1: false,
+            backend: ManagedBackend::new(WorkerSpec {
+                instance: "test".into(),
+                state_dir: root.clone(),
+                executable: root.clone(),
+                arguments: vec![],
+                working_dir: root.clone(),
+                isolated_home: None,
+                env_aliases: vec![],
+                protocol: HealthProtocol::JsonBasic {
+                    path: "/api/info".into(),
+                    password_env: "OPENCODE_PASSWORD".into(),
+                    username: "opencode".into(),
                 },
-            },
+            }),
             manager: HttpServerManager::new(&root),
             connection: Some(Connection {
                 endpoint: PrivateEndpoint {
@@ -648,7 +1137,7 @@ mod tests {
                         server_pid: 2,
                         server_started: "test".into(),
                         port: 40000,
-                        tmux_socket: root.clone(),
+                        control_socket: root.clone(),
                     },
                     credential: String::new(),
                 },
@@ -662,18 +1151,38 @@ mod tests {
             pending: vec![],
             seen_permissions: HashSet::new(),
             withdrawn: vec![],
+            models: HashMap::new(),
+            v1_questions: HashMap::new(),
+            server_forms: HashMap::new(),
+            server_form_seen: HashSet::new(),
+            server_form_order: std::collections::VecDeque::new(),
         };
         let pending = adapter.take_native_questions();
-        assert_eq!(pending.len(), 2);
+        assert_eq!(pending.len(), 4);
         assert!(pending.iter().any(|q| {
             q.method == "elicitation/create"
                 && q.payload
-                    .pointer("/requestedSchema/properties/q0/enum")
+                    .pointer("/requestedSchema/properties/q0/anyOf")
                     .is_some()
         }));
+        let globals: Vec<_> = pending
+            .iter()
+            .filter(|q| q.payload["_pharosServerScope"]["kind"] == "server")
+            .collect();
+        assert_eq!(globals.len(), 2);
+        assert_ne!(globals[0].native_id, globals[1].native_id);
+        assert_ne!(
+            globals[0].payload["_pharosServerScope"]["directory"],
+            globals[1].payload["_pharosServerScope"]["directory"]
+        );
         let mut withdrawn = adapter.take_withdrawn_native();
         withdrawn.sort();
-        assert_eq!(withdrawn, ["f", "p"]);
+        assert_eq!(withdrawn.len(), 4);
+        assert!(withdrawn.contains(&"f".to_owned()));
+        assert!(withdrawn.contains(&"p".to_owned()));
+        for q in globals {
+            assert!(withdrawn.contains(&q.native_id.as_str().unwrap().to_owned()));
+        }
         assert!(adapter.take_withdrawn_native().is_empty());
     }
 }

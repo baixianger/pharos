@@ -143,10 +143,25 @@ pub struct MachineUsageWindow {
     pub resets_at: Option<String>,
 }
 
+/// Provenance and freshness of one machine data section. Missing metadata is unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineObservation {
+    /// `available`, `partial`, `stale`, or `unavailable`; absence is unknown.
+    pub status: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// Usage & status for a single platform/account on one specific machine (never carries secrets).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineProviderUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<MachineObservation>,
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,7 +170,7 @@ pub struct MachineProviderUsage {
     pub plan: Option<String>,
     pub installed: bool,
     pub logged_in: bool,
-    /// `"connected" | "not_logged_in" | "not_installed" | "stale" | "unreachable"`
+    /// `"connected" | "not_logged_in" | "not_installed" | "stale" | "unreachable" | "unavailable"`
     pub status: String,
     #[serde(default)]
     pub windows: Vec<MachineUsageWindow>,
@@ -171,6 +186,8 @@ pub struct MachineProviderUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineSystemMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<MachineObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,6 +212,8 @@ pub struct MachineSystemMetrics {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineUsageSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<MachineObservation>,
     pub machine_id: String,
     pub display_name: String,
     pub reachable: bool,
@@ -203,4 +222,25 @@ pub struct MachineUsageSnapshot {
     pub providers: Vec<MachineProviderUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_metrics: Option<MachineSystemMetrics>,
+}
+
+#[cfg(test)]
+mod machine_observation_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_machine_payloads_keep_missing_observation_unknown() {
+        let legacy = serde_json::json!({"machineId":"local","displayName":"Local","reachable":true,"updatedAt":"2026-11-17T00:00:00Z"});
+        let snapshot: MachineUsageSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(snapshot.observation.is_none());
+        assert!(
+            !serde_json::to_value(snapshot)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("observation")
+        );
+        let metrics: MachineSystemMetrics = serde_json::from_str("{}").unwrap();
+        assert!(metrics.observation.is_none());
+    }
 }

@@ -111,27 +111,32 @@ pub fn parse_provider_hook_event(event: &str) -> Result<SessionActivityStatus, P
     let trimmed = event.trim();
     let normalized = trimmed.to_ascii_lowercase().replace('-', "_");
     match normalized.as_str() {
-        "working" | "turn_start" | "turn_started" | "session_start" | "started" | "running"
-        | "resume" | "resumed" => Ok(SessionActivityStatus::Working),
+        "working" | "turn_start" | "turn_started" | "started" | "running" | "userpromptsubmit"
+        | "user_prompt_submit" | "pretooluse" | "posttooluse" => Ok(SessionActivityStatus::Working),
         "needs_human" | "needshuman" | "needs_input" | "permission" | "permission_request"
-        | "approval" | "waiting_input" | "blocked" => Ok(SessionActivityStatus::NeedsHuman),
-        "idle" | "turn_complete" | "turn_completed" | "ready" | "waiting" => {
+        | "approval" | "waiting_input" | "blocked" | "permissionrequest" => {
+            Ok(SessionActivityStatus::NeedsHuman)
+        }
+        "idle" | "turn_complete" | "turn_completed" | "ready" | "waiting" | "stop"
+        | "session_start" | "sessionstart" | "resume" | "resumed" => {
             Ok(SessionActivityStatus::Idle)
         }
-        "stopped" | "stop" | "session_end" | "ended" | "offline" | "disconnected" | "exit"
-        | "exited" => Ok(SessionActivityStatus::Stopped),
+        "stopped" | "session_end" | "sessionend" | "ended" | "offline" | "exit" | "exited" => {
+            Ok(SessionActivityStatus::Stopped)
+        }
+        "unknown" | "disconnected" | "stopfailure" => Ok(SessionActivityStatus::Unknown),
         _ => Err(PharosApiError::InvalidRequest {
             message: format!("unsupported provider hook event `{trimmed}`"),
         }),
     }
 }
 
-/// One card on a Thread's durable Human Kanban Board (G7).
+/// One card on a Channel's durable Human Kanban Board (G7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ThreadKanbanCardView {
+pub struct ChannelKanbanCardView {
     pub card_id: String,
-    pub thread_id: String,
+    pub channel_id: String,
     pub title: String,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,11 +150,11 @@ pub struct ThreadKanbanCardView {
     pub updated_at_ms: i64,
 }
 
-impl ThreadKanbanCardView {
-    pub fn from_record(record: pharos_session::ThreadKanbanCardRecord) -> Self {
+impl ChannelKanbanCardView {
+    pub fn from_record(record: pharos_session::ChannelKanbanCardRecord) -> Self {
         Self {
             card_id: record.card_id,
-            thread_id: record.thread_id,
+            channel_id: record.channel_id,
             title: record.title,
             status: record.status,
             assignee_member_id: record.assignee_member_id,
@@ -162,18 +167,18 @@ impl ThreadKanbanCardView {
     }
 }
 
-/// `GET` / `DELETE` response for a Thread's Kanban Board.
+/// `GET` / `DELETE` response for a Channel's Kanban Board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ThreadKanbanBoardResponse {
-    pub thread_id: String,
-    pub cards: Vec<ThreadKanbanCardView>,
+pub struct ChannelKanbanBoardResponse {
+    pub channel_id: String,
+    pub cards: Vec<ChannelKanbanCardView>,
 }
 
-/// `POST /api/v1/threads/{id}/kanban` body.
+/// `POST /api/v1/channels/{id}/kanban` body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CreateThreadKanbanCardRequest {
+pub struct CreateChannelKanbanCardRequest {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
@@ -185,10 +190,10 @@ pub struct CreateThreadKanbanCardRequest {
     pub blocker_reason: Option<String>,
 }
 
-/// `PATCH /api/v1/threads/{id}/kanban/{cardId}` body.
+/// `PATCH /api/v1/channels/{id}/kanban/{cardId}` body.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UpdateThreadKanbanCardRequest {
+pub struct UpdateChannelKanbanCardRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +217,9 @@ pub struct SuperAgentDispatchRequest {
     pub max_rounds: Option<u32>,
     #[serde(default)]
     pub tasks: Option<Vec<String>>,
+    /// Production automatic per-target delivery budget, not synthetic rounds.
+    #[serde(default)]
+    pub max_automatic_deliveries: Option<u32>,
 }
 
 /// `POST /api/v1/threads/{id}/superagent/dispatch` response.
@@ -223,7 +231,7 @@ pub struct SuperAgentDispatchResponse {
     pub max_rounds: u32,
     pub rounds_executed: u32,
     pub summary_message_id: String,
-    pub cards: Vec<ThreadKanbanCardView>,
+    pub cards: Vec<ChannelKanbanCardView>,
 }
 
 /// `GET/PATCH /api/v1/sessions/{id}/config` response.
@@ -590,6 +598,20 @@ pub trait SessionService: Send + Sync {
         true
     }
 
+    /// Fetch an external form URL only while its live provider request exists.
+    /// The URL can contain a one-time credential and must never be persisted.
+    async fn question_external_url(
+        &self,
+        _session_id: &str,
+        _request_id: &str,
+        _field_id: &str,
+    ) -> Result<String, PharosApiError> {
+        Err(unsupported_operation(
+            "question",
+            "external form links are unavailable",
+        ))
+    }
+
     /// Deliver a human answer to a live provider question on the real channel.
     ///
     /// Default: explicit unsupported error — a service without a provider
@@ -802,51 +824,51 @@ pub trait SessionService: Send + Sync {
         ))
     }
 
-    /// List durable Kanban board cards for one Thread.
-    async fn list_thread_kanban_cards(
+    /// List durable Kanban board cards for one Channel.
+    async fn list_channel_kanban_cards(
         &self,
-        _thread_id: &str,
-    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+        _channel_id: &str,
+    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
         Err(unsupported_operation(
             "kanban",
-            "the configured session service does not support thread kanban boards",
+            "the configured session service does not support channel kanban boards",
         ))
     }
 
-    /// Create a durable Kanban board card for one Thread.
-    async fn create_thread_kanban_card(
+    /// Create a durable Kanban board card for one Channel.
+    async fn create_channel_kanban_card(
         &self,
-        _thread_id: &str,
-        _request: CreateThreadKanbanCardRequest,
-    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        _channel_id: &str,
+        _request: CreateChannelKanbanCardRequest,
+    ) -> Result<ChannelKanbanCardView, PharosApiError> {
         Err(unsupported_operation(
             "kanban",
-            "the configured session service does not support thread kanban boards",
+            "the configured session service does not support channel kanban boards",
         ))
     }
 
-    /// Update a durable Kanban board card for one Thread.
-    async fn update_thread_kanban_card(
+    /// Update a durable Kanban board card for one Channel.
+    async fn update_channel_kanban_card(
         &self,
-        _thread_id: &str,
+        _channel_id: &str,
         _card_id: &str,
-        _request: UpdateThreadKanbanCardRequest,
-    ) -> Result<ThreadKanbanCardView, PharosApiError> {
+        _request: UpdateChannelKanbanCardRequest,
+    ) -> Result<ChannelKanbanCardView, PharosApiError> {
         Err(unsupported_operation(
             "kanban",
-            "the configured session service does not support thread kanban boards",
+            "the configured session service does not support channel kanban boards",
         ))
     }
 
-    /// Delete a durable Kanban board card from one Thread.
-    async fn delete_thread_kanban_card(
+    /// Delete a durable Kanban board card from one Channel.
+    async fn delete_channel_kanban_card(
         &self,
-        _thread_id: &str,
+        _channel_id: &str,
         _card_id: &str,
-    ) -> Result<ThreadKanbanBoardResponse, PharosApiError> {
+    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
         Err(unsupported_operation(
             "kanban",
-            "the configured session service does not support thread kanban boards",
+            "the configured session service does not support channel kanban boards",
         ))
     }
 }

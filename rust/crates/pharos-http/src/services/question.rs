@@ -37,6 +37,8 @@ fn store_error(error: QuestionStoreError) -> PharosApiError {
 pub struct QuestionView {
     pub request_id: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<pharos_api::ServerQuestionScope>,
     /// Exact native correlation so a reply can be retried after a restart.
     #[serde(default)]
     pub native: NativeRef,
@@ -101,6 +103,7 @@ impl From<StoredQuestion> for QuestionView {
         Self {
             request_id: record.request_id,
             session_id: record.session_id,
+            scope: record.scope,
             native: record.native,
             intent: record.intent,
             title: record.title,
@@ -493,6 +496,7 @@ mod tests {
         QuestionRequest {
             request_id: id.into(),
             session_id: session.into(),
+            scope: None,
             native: NativeRef::new(
                 Provider::Dsh,
                 Transport::EventWaterfall,
