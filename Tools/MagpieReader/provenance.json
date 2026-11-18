@@ -1,0 +1,10 @@
+{
+  "upstreamRepository": "https://github.com/yetone/magpie",
+  "upstreamRevision": "88b65d7584a542222dd6314298a467375c6823af",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 yetone",
+  "entryPoint": "cmd/pharos-magpie-reader (Pharos-owned overlay)",
+  "nativeReaders": "Upstream internal/sessions native parsers; Pharos overlay reuses OpenUntouched snapshots for app stores and bypasses provider alias/pricing resolution",
+  "scope": "Local metadata only, seven upstream agent ids representing six Pharos providers; no CLI startup, models, account discovery, migrations or vendor calls",
+  "completeness": "Explicitly unknown: upstream List does not report provider health"
+}
