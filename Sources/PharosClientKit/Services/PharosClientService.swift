@@ -141,7 +141,7 @@ public enum PharosBackendDiagnostics {
     }
 }
 
-/// Optional capability of a Host-backed client, separate from thread/project APIs.
+/// Optional capability of a Host-backed client, separate from chat/project APIs.
 public protocol HostSessionInventoryReporting: Sendable {
     func hostAgentInventory() async throws -> HostSessionInventoryStatus
 }
@@ -159,14 +159,40 @@ public protocol HostProjectCheckoutReporting: Sendable {
 /// The unified versioned client service contract powering the Pharos desktop UI.
 /// Pure presentation components communicate exclusively through this protocol.
 public protocol PharosClientService: Sendable {
+    func fetchChannels() async throws -> [ClientChannelSummary]
+    func fetchChannelRepositories(channelId: String) async throws -> [ClientChannelRepository]
+    func bindChannelRepository(channelId: String, githubHost: String, repoId: String, fullName: String, allowedEvents: [String]) async throws -> ClientChannelRepository
+    func unbindChannelRepository(channelId: String, githubHost: String, repoId: String) async throws
+    func reconcileChatDelivery(conversation: ClientConversationRef, messageId: String, memberId: String, state: String, error: String?) async throws
+    func fetchChannel(channelId: String) async throws -> ClientChannelSummary
+    func createChannel(title: String, projectIds: [String], memberIds: [String], idempotencyKey: String) async throws -> ClientChannelSummary
+    func updateChannel(channelId: String, title: String?, projectIds: [String]?) async throws -> ClientChannelSummary
+    func fetchThreads(channelId: String) async throws -> [ClientThreadSummary]
+    func fetchThread(conversation: ClientConversationRef) async throws -> ClientThreadSummary
+    func createThread(channelId: String, title: String, rootMessageId: String?, projectIds: [String], idempotencyKey: String) async throws -> ClientThreadSummary
+    func updateThread(conversation: ClientConversationRef, title: String?, projectIds: [String]?, status: ClientThreadStatus?) async throws -> ClientThreadSummary
+    func assignThread(conversation: ClientConversationRef, memberId: String?) async throws -> ClientThreadSummary
+    func fetchChatMessages(conversation: ClientConversationRef, since: String?, limit: Int?) async throws -> [ClientChatMessage]
+    func sendChatMessage(conversation: ClientConversationRef, text: String, targetMemberIds: [String], replyToMessageId: String?, idempotencyKey: String) async throws -> ClientChatMessage
+    func fetchChatMembers(conversation: ClientConversationRef) async throws -> [ClientMemberDetail]
+    func fetchChatBindings(conversation: ClientConversationRef) async throws -> [ClientChatBinding]
+    func bindChatSession(conversation: ClientConversationRef, memberId: String, sessionId: String) async throws -> ClientChatBinding
+    func unbindChatSession(conversation: ClientConversationRef, memberId: String) async throws
+    func acknowledgeChatRead(conversation: ClientConversationRef, upToMessageId: String?) async throws -> ClientChatReadResult
+    func fetchChatSuperAgent(conversation: ClientConversationRef) async throws -> ClientChatSuperAgent
+    func setChatSuperAgent(conversation: ClientConversationRef, mode: String, memberId: String?) async throws -> ClientChatSuperAgent
+    func dispatchChatSuperAgent(conversation: ClientConversationRef, objective: String, maxAutomaticDeliveries: Int, tasks: [String], idempotencyKey: String) async throws -> ClientChatDispatchResult
+    func fetchChatJoinPrompt(conversation: ClientConversationRef, memberId: String) async throws -> ClientChatJoinPrompt
     func fetchSessions() async throws -> [ClientSessionSummary]
     func fetchSessionInventoryIssues() async -> [ClientSessionInventoryIssue]
-    func fetchThreads() async throws -> [ClientThreadSummary]
-    func supportsThreadSessionBinding() async -> Bool
-    func threadSessionBindingCandidates() async -> [ClientSessionSummary]
-    func bindThreadSession(threadId: String, sessionId: String, nickname: String) async throws
     func fetchProjects() async throws -> [ClientProjectSummary]
     func fetchHosts() async throws -> [ClientHostDescriptor]
+    func fetchHostAgents(hostId: String) async throws -> [ClientAgentPresence]
+    func fetchAgentInstances() async throws -> [JSONValue]
+    func fetchHostDirectory(hostId: String, path: String?) async throws -> JSONValue
+    func createHostDirectory(hostId: String, parentPath: String, name: String) async throws -> String
+    func fetchHostWorktrees(hostId: String, repoPath: String) async throws -> [JSONValue]
+    func createSession(hostId: String, provider: String, providerInstanceId: String?, target: JSONValue, permissionPreset: String, model: String?) async throws -> ClientSessionSummary
     func fetchMachineUsage(machineId: String) async throws -> ClientMachineUsageSnapshot
     func fetchMachineUsage(machineId: String, refresh: Bool) async throws -> ClientMachineUsageSnapshot
     func fetchMachineSessions(machineId: String) async throws -> ClientMachineSessionsSnapshot
@@ -176,7 +202,14 @@ public protocol PharosClientService: Sendable {
     func setSessionConfiguration(sessionId: String, configId: String, value: String) async throws -> ClientSessionConfiguration
     func fetchSessionProgress(sessionId: String) async throws -> CanonicalSessionProgress?
     func fetchSessionApproval(sessionId: String) async throws -> CanonicalApprovalRequest?
-    func fetchThreadMessages(threadId: String) async throws -> [ClientThreadMessage]
+    func fetchSessionQuestion(sessionId: String) async throws -> JSONValue?
+    func resolveSessionQuestion(sessionId: String, requestId: String, choice: String, answers: [String: [String]]) async throws
+    func dismissSessionQuestion(sessionId: String, requestId: String) async throws
+    func fetchQuestionExternalURL(sessionId: String, requestId: String, fieldId: String) async throws -> String
+    func fetchServerQuestions() async throws -> [JSONValue]
+    func resolveServerQuestion(requestId: String, choice: String, answers: [String: [String]]) async throws
+    func dismissServerQuestion(requestId: String) async throws
+    func fetchServerQuestionExternalURL(requestId: String, fieldId: String) async throws -> String
     func fetchMemberDetail(name: String) async throws -> ClientMemberDetail
 
     // 1:1 Session actions (live streaming, steering, approvals)
@@ -203,17 +236,17 @@ public protocol PharosClientService: Sendable {
         event: String,
         note: String?
     ) async throws -> ClientProviderHookResult
-    func fetchThreadKanbanCards(threadId: String) async throws -> [ClientThreadKanbanCard]
-    func createThreadKanbanCard(
-        threadId: String,
+    func fetchChannelKanbanCards(channelId: String) async throws -> [ClientChannelKanbanCard]
+    func createChannelKanbanCard(
+        channelId: String,
         title: String,
         status: String?,
         assigneeMemberId: String?,
         sessionId: String?,
         blockerReason: String?
-    ) async throws -> ClientThreadKanbanCard
-    func updateThreadKanbanCard(
-        threadId: String,
+    ) async throws -> ClientChannelKanbanCard
+    func updateChannelKanbanCard(
+        channelId: String,
         cardId: String,
         title: String?,
         status: String?,
@@ -221,14 +254,8 @@ public protocol PharosClientService: Sendable {
         sessionId: String?,
         blockerReason: String?,
         position: Int?
-    ) async throws -> ClientThreadKanbanCard
-    func deleteThreadKanbanCard(threadId: String, cardId: String) async throws -> [ClientThreadKanbanCard]
-    func dispatchThreadSuperAgent(
-        threadId: String,
-        objective: String,
-        maxRounds: Int,
-        tasks: [String]?
-    ) async throws -> ClientSuperAgentDispatchResult
+    ) async throws -> ClientChannelKanbanCard
+    func deleteChannelKanbanCard(channelId: String, cardId: String) async throws -> [ClientChannelKanbanCard]
     func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus
     func commitSessionGit(sessionId: String, message: String, stageAll: Bool) async throws -> ClientSessionGitCommitResult
     func pushSessionGit(sessionId: String, remote: String?, setUpstream: Bool) async throws -> ClientSessionGitPushResult
@@ -249,11 +276,6 @@ public protocol PharosClientService: Sendable {
     func fetchAttachmentContent(attachmentId: String) async throws -> Data
     func resolveSessionApproval(sessionId: String, approvalId: String, decision: ApprovalDecision) async throws
 
-    // Thread Roster actions (reliable delivery, fanout, receipts)
-    func sendThreadMessage(threadId: String, text: String, idempotencyKey: String?) async throws -> ClientThreadMessage
-    func unbindThreadSession(threadId: String, member: String) async throws
-    func fetchThreadMembers(threadId: String) async throws -> [ClientMemberDetail]
-
     // Member administration
     func setMemberMode(name: String, mode: String) async throws
     func setMemberModel(name: String, model: String) async throws
@@ -266,23 +288,6 @@ public protocol PharosClientService: Sendable {
 }
 
 public extension PharosClientService {
-    func sendThreadMessage(threadId: String, text: String) async throws -> ClientThreadMessage {
-        try await sendThreadMessage(threadId: threadId, text: text, idempotencyKey: nil)
-    }
-}
-
-public extension PharosClientService {
-    func supportsThreadSessionBinding() async -> Bool { false }
-    func threadSessionBindingCandidates() async -> [ClientSessionSummary] { [] }
-    func bindThreadSession(threadId: String, sessionId: String, nickname: String) async throws {
-        throw PharosClientError.operationFailed("Adding a Session to this Thread is unavailable")
-    }
-    func unbindThreadSession(threadId: String, member: String) async throws {
-        throw PharosClientError.operationFailed("Unbinding a Session from this Thread is unavailable")
-    }
-    func fetchThreadMembers(threadId: String) async throws -> [ClientMemberDetail] {
-        throw PharosClientError.operationFailed("Thread members are unavailable")
-    }
     func supportsSessionTextAttachments(sessionId: String) async -> Bool { false }
     func sendSessionMessage(sessionId: String, text: String, files: [SessionFileUpload], requestId: String) async throws -> CanonicalTurn {
         guard files.isEmpty else { throw PharosClientError.operationFailed("Attachments are unavailable for this agent") }
@@ -327,19 +332,19 @@ public extension PharosClientService {
     ) async throws -> ClientProviderHookResult {
         throw PharosClientError.operationFailed("Provider hooks are unavailable")
     }
-    func fetchThreadKanbanCards(threadId: String) async throws -> [ClientThreadKanbanCard] { [] }
-    func createThreadKanbanCard(
-        threadId: String,
+    func fetchChannelKanbanCards(channelId: String) async throws -> [ClientChannelKanbanCard] { throw PharosClientError.operationFailed("Channel Kanban is unavailable") }
+    func createChannelKanbanCard(
+        channelId: String,
         title: String,
         status: String? = nil,
         assigneeMemberId: String? = nil,
         sessionId: String? = nil,
         blockerReason: String? = nil
-    ) async throws -> ClientThreadKanbanCard {
-        throw PharosClientError.operationFailed("Thread kanban board is unavailable")
+    ) async throws -> ClientChannelKanbanCard {
+        throw PharosClientError.operationFailed("Channel kanban board is unavailable")
     }
-    func updateThreadKanbanCard(
-        threadId: String,
+    func updateChannelKanbanCard(
+        channelId: String,
         cardId: String,
         title: String? = nil,
         status: String? = nil,
@@ -347,19 +352,11 @@ public extension PharosClientService {
         sessionId: String? = nil,
         blockerReason: String? = nil,
         position: Int? = nil
-    ) async throws -> ClientThreadKanbanCard {
-        throw PharosClientError.operationFailed("Thread kanban board is unavailable")
+    ) async throws -> ClientChannelKanbanCard {
+        throw PharosClientError.operationFailed("Channel kanban board is unavailable")
     }
-    func deleteThreadKanbanCard(threadId: String, cardId: String) async throws -> [ClientThreadKanbanCard] {
-        throw PharosClientError.operationFailed("Thread kanban board is unavailable")
-    }
-    func dispatchThreadSuperAgent(
-        threadId: String,
-        objective: String,
-        maxRounds: Int = 2,
-        tasks: [String]? = nil
-    ) async throws -> ClientSuperAgentDispatchResult {
-        throw PharosClientError.operationFailed("Thread SuperAgent dispatch is unavailable")
+    func deleteChannelKanbanCard(channelId: String, cardId: String) async throws -> [ClientChannelKanbanCard] {
+        throw PharosClientError.operationFailed("Channel kanban board is unavailable")
     }
     func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus {
         throw PharosClientError.operationFailed("Session git status is unavailable")
@@ -405,6 +402,24 @@ public extension PharosClientService {
     }
     func fetchSessionInventoryIssues() async -> [ClientSessionInventoryIssue] { [] }
     func fetchHosts() async throws -> [ClientHostDescriptor] { [] }
+    func fetchHostAgents(hostId: String) async throws -> [ClientAgentPresence] {
+        throw PharosClientError.operationFailed("Agent discovery is unavailable")
+    }
+    func fetchAgentInstances() async throws -> [JSONValue] {
+        throw PharosClientError.operationFailed("Agent instance discovery is unavailable")
+    }
+    func fetchHostDirectory(hostId: String, path: String?) async throws -> JSONValue {
+        throw PharosClientError.operationFailed("Directory browsing is unavailable")
+    }
+    func createHostDirectory(hostId: String, parentPath: String, name: String) async throws -> String {
+        throw PharosClientError.operationFailed("Directory creation is unavailable")
+    }
+    func fetchHostWorktrees(hostId: String, repoPath: String) async throws -> [JSONValue] {
+        throw PharosClientError.operationFailed("Worktree discovery is unavailable")
+    }
+    func createSession(hostId: String, provider: String, providerInstanceId: String? = nil, target: JSONValue, permissionPreset: String = "safe", model: String? = nil) async throws -> ClientSessionSummary {
+        throw PharosClientError.operationFailed("Session creation is unavailable")
+    }
     func fetchMachineUsage(machineId: String, refresh: Bool) async throws -> ClientMachineUsageSnapshot {
         try await fetchMachineUsage(machineId: machineId)
     }
@@ -433,4 +448,12 @@ public extension PharosClientService {
     }
     func fetchSessionProgress(sessionId: String) async throws -> CanonicalSessionProgress? { nil }
     func fetchSessionApproval(sessionId: String) async throws -> CanonicalApprovalRequest? { nil }
+    func fetchSessionQuestion(sessionId: String) async throws -> JSONValue? { nil }
+    func resolveSessionQuestion(sessionId: String, requestId: String, choice: String, answers: [String: [String]]) async throws { throw PharosClientError.operationFailed("Questions are unavailable") }
+    func dismissSessionQuestion(sessionId: String, requestId: String) async throws { throw PharosClientError.operationFailed("Questions are unavailable") }
+    func fetchQuestionExternalURL(sessionId: String, requestId: String, fieldId: String) async throws -> String { throw PharosClientError.operationFailed("External form links are unavailable") }
+    func fetchServerQuestions() async throws -> [JSONValue] { [] }
+    func resolveServerQuestion(requestId: String, choice: String, answers: [String: [String]]) async throws { throw PharosClientError.operationFailed("Server questions are unavailable") }
+    func dismissServerQuestion(requestId: String) async throws { throw PharosClientError.operationFailed("Server questions are unavailable") }
+    func fetchServerQuestionExternalURL(requestId: String, fieldId: String) async throws -> String { throw PharosClientError.operationFailed("External form links are unavailable") }
 }

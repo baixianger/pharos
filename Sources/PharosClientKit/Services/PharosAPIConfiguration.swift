@@ -23,7 +23,7 @@ public struct PharosAPIConfiguration: Sendable, Equatable {
     public static let backendDefaultsKey = "pharos.clientBackend"
     public static let baseURLDefaultsKey = "pharos.apiBaseURL"
     public static let defaultBaseURLString = "http://127.0.0.1:18790"
-    public static let contractsVersion = "0.1.0"
+    public static let contractsVersion = "0.2.0"
 
     public var baseURL: URL
     public var backendKind: PharosClientBackendKind

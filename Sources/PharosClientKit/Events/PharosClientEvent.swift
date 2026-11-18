@@ -2,6 +2,10 @@ import Foundation
 
 /// Asynchronous event emitted over the client event stream (`PharosClientService.events()`).
 public enum PharosClientEvent: Sendable, Codable, Equatable {
+    case channelUpdated(ClientChannelSummary)
+    case threadUpdated(ClientThreadSummary)
+    case chatMessageReceived(ClientChatMessage)
+    case chatReceiptUpdated(conversation: ClientConversationRef, messageId: String, receipt: DeliveryReceiptState)
     case sessionUpdated(ClientSessionSummary)
     /// The owning connection was replaced; observers should reload this Session.
     case sessionConnectionRestored(sessionId: String)
@@ -16,21 +20,24 @@ public enum PharosClientEvent: Sendable, Codable, Equatable {
     case approvalUpdated(CanonicalApprovalRequest)
     case approvalResolved(approvalId: String, decision: ApprovalDecision)
     case approvalWithdrawn(approvalId: String)
-    case threadMessageReceived(ClientThreadMessage)
-    case threadReceiptUpdated(threadId: String, messageId: String, receipt: DeliveryReceiptState)
+    case questionsChanged
     case memberStatusChanged(name: String, status: String)
     case backendError(PharosClientError)
 
     private enum CodingKeys: String, CodingKey {
-        case eventType, session, turn, delta, approval, approvalId, decision
+        case eventType, session, turn, delta, approval, approvalId, decision, channel, thread
         case sessionId, goal, todos
-        case threadMessage, threadId, messageId, receipt, memberName, status, error
+        case messageId, receipt, memberName, status, error, chatMessage, conversation
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let type = try container.decode(String.self, forKey: .eventType)
         switch type {
+        case "channelUpdated":
+            self = .channelUpdated(try container.decode(ClientChannelSummary.self, forKey: .channel))
+        case "threadUpdated":
+            self = .threadUpdated(try container.decode(ClientThreadSummary.self, forKey: .thread))
         case "sessionUpdated":
             let s = try container.decode(ClientSessionSummary.self, forKey: .session)
             self = .sessionUpdated(s)
@@ -64,14 +71,11 @@ public enum PharosClientEvent: Sendable, Codable, Equatable {
             self = .approvalResolved(approvalId: id, decision: dec)
         case "approvalWithdrawn":
             self = .approvalWithdrawn(approvalId: try container.decode(String.self, forKey: .approvalId))
-        case "threadMessageReceived":
-            let m = try container.decode(ClientThreadMessage.self, forKey: .threadMessage)
-            self = .threadMessageReceived(m)
-        case "threadReceiptUpdated":
-            let tid = try container.decode(String.self, forKey: .threadId)
-            let mid = try container.decode(String.self, forKey: .messageId)
-            let r = try container.decode(DeliveryReceiptState.self, forKey: .receipt)
-            self = .threadReceiptUpdated(threadId: tid, messageId: mid, receipt: r)
+        case "questionsChanged": self = .questionsChanged
+        case "chatMessageReceived":
+            self = .chatMessageReceived(try container.decode(ClientChatMessage.self, forKey: .chatMessage))
+        case "chatReceiptUpdated":
+            self = .chatReceiptUpdated(conversation: try container.decode(ClientConversationRef.self, forKey: .conversation), messageId: try container.decode(String.self, forKey: .messageId), receipt: try container.decode(DeliveryReceiptState.self, forKey: .receipt))
         case "memberStatusChanged":
             let name = try container.decode(String.self, forKey: .memberName)
             let st = try container.decode(String.self, forKey: .status)
@@ -91,6 +95,12 @@ public enum PharosClientEvent: Sendable, Codable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case .channelUpdated(let channel):
+            try container.encode("channelUpdated", forKey: .eventType)
+            try container.encode(channel, forKey: .channel)
+        case .threadUpdated(let thread):
+            try container.encode("threadUpdated", forKey: .eventType)
+            try container.encode(thread, forKey: .thread)
         case .sessionUpdated(let s):
             try container.encode("sessionUpdated", forKey: .eventType)
             try container.encode(s, forKey: .session)
@@ -130,14 +140,16 @@ public enum PharosClientEvent: Sendable, Codable, Equatable {
         case .approvalWithdrawn(let id):
             try container.encode("approvalWithdrawn", forKey: .eventType)
             try container.encode(id, forKey: .approvalId)
-        case .threadMessageReceived(let m):
-            try container.encode("threadMessageReceived", forKey: .eventType)
-            try container.encode(m, forKey: .threadMessage)
-        case .threadReceiptUpdated(let tid, let mid, let r):
-            try container.encode("threadReceiptUpdated", forKey: .eventType)
-            try container.encode(tid, forKey: .threadId)
-            try container.encode(mid, forKey: .messageId)
-            try container.encode(r, forKey: .receipt)
+        case .questionsChanged:
+            try container.encode("questionsChanged", forKey: .eventType)
+        case .chatMessageReceived(let message):
+            try container.encode("chatMessageReceived", forKey: .eventType)
+            try container.encode(message, forKey: .chatMessage)
+        case .chatReceiptUpdated(let scope, let id, let receipt):
+            try container.encode("chatReceiptUpdated", forKey: .eventType)
+            try container.encode(scope, forKey: .conversation)
+            try container.encode(id, forKey: .messageId)
+            try container.encode(receipt, forKey: .receipt)
         case .memberStatusChanged(let name, let st):
             try container.encode("memberStatusChanged", forKey: .eventType)
             try container.encode(name, forKey: .memberName)

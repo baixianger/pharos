@@ -5,11 +5,11 @@ import FoundationNetworking
 #endif
 
 /// HTTP/WS implementation of `PharosClientService` against the S4 Rust API
-/// (`pharos-api` CONTRACTS_VERSION 0.1.0, base URL `http://127.0.0.1:<port>/`).
+/// (`pharos-api` CONTRACTS_VERSION 0.2.0, base URL `http://127.0.0.1:<port>/`).
 ///
 /// Foundation-only — no MeshCore / Runtime imports (ArchitectureBoundary).
 public actor HttpPharosClientService: PharosClientService, BackendHealthReporting {
-    public let configuration: PharosAPIConfiguration
+    public nonisolated let configuration: PharosAPIConfiguration
     private let session: URLSession
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
@@ -50,24 +50,272 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
 
     // MARK: - PharosClientService
 
+    public func fetchChannels() async throws -> [ClientChannelSummary] {
+        struct Response: Decodable { let channels: [ClientChannelSummary] }
+        let response: Response = try await getJSON(path: "api/v1/channels")
+        return response.channels
+    }
+
+    public func fetchChannelRepositories(channelId: String) async throws -> [ClientChannelRepository] {
+        let repos: [ClientChannelRepository] = try await getJSON(path: chatPath(.channel(channelId: channelId)) + "/github-repos")
+        guard repos.allSatisfy({ $0.channelId == channelId }) else { throw wrongChatScope() }
+        return repos
+    }
+
+    public func bindChannelRepository(channelId: String, githubHost: String, repoId: String, fullName: String, allowedEvents: [String]) async throws -> ClientChannelRepository {
+        struct Body: Encodable { let githubHost: String; let repoId: String; let fullName: String; let allowedEvents: [String] }
+        let repo: ClientChannelRepository = try await postJSON(path: chatPath(.channel(channelId: channelId)) + "/github-repos", body: Body(githubHost: githubHost, repoId: repoId, fullName: fullName, allowedEvents: allowedEvents))
+        guard repo.channelId == channelId, repo.githubHost == githubHost, repo.repoId == repoId else { throw wrongChatScope() }
+        return repo
+    }
+
+    public func unbindChannelRepository(channelId: String, githubHost: String, repoId: String) async throws {
+        struct Response: Decodable { let removed: Bool }
+        let response: Response = try await deleteJSON(path: chatPath(.channel(channelId: channelId)) + "/github-repos/" + Self.encodeChatSegment(githubHost) + "/" + Self.encodeChatSegment(repoId))
+        guard response.removed else { throw PharosClientError.operationFailed("Repository subscription was not removed") }
+    }
+
+    public func reconcileChatDelivery(conversation: ClientConversationRef, messageId: String, memberId: String, state: String, error: String?) async throws {
+        struct Body: Encodable { let state: String; let error: String? }
+        struct Response: Decodable { let changed: Bool }
+        let response: Response = try await postJSON(path: chatPath(conversation) + "/deliveries/" + Self.encodeChatSegment(messageId) + "/" + chatMemberSegment(memberId) + "/reconcile", body: Body(state: state, error: error))
+        guard response.changed else { throw PharosClientError.operationFailed("Delivery was not reconciled") }
+    }
+
+    public func fetchChannel(channelId: String) async throws -> ClientChannelSummary {
+        let scope = ClientConversationRef.channel(channelId: channelId)
+        let channel: ClientChannelSummary = try await getJSON(path: chatPath(scope))
+        try requireScope(channel.conversation, scope)
+        return channel
+    }
+
+    public func createChannel(title: String, projectIds: [String], memberIds: [String], idempotencyKey: String) async throws -> ClientChannelSummary {
+        struct Body: Encodable { let title: String; let projectIds: [String]; let memberIds: [String]; let idempotencyKey: String }
+        try requireChatKey(idempotencyKey)
+        return try await postJSON(path: "api/v1/channels", body: Body(title: title, projectIds: projectIds, memberIds: memberIds, idempotencyKey: idempotencyKey))
+    }
+
+    public func updateChannel(channelId: String, title: String?, projectIds: [String]?) async throws -> ClientChannelSummary {
+        struct Body: Encodable { let title: String?; let projectIds: [String]? }
+        let scope = ClientConversationRef.channel(channelId: channelId)
+        let channel: ClientChannelSummary = try await patchJSON(path: chatPath(scope), body: Body(title: title, projectIds: projectIds))
+        try requireScope(channel.conversation, scope)
+        return channel
+    }
+
+    public func fetchThreads(channelId: String) async throws -> [ClientThreadSummary] {
+        struct Response: Decodable { let threads: [ClientThreadSummary] }
+        let response: Response = try await getJSON(path: chatPath(.channel(channelId: channelId)) + "/threads")
+        guard response.threads.allSatisfy({ $0.channelId == channelId }) else { throw wrongChatScope() }
+        return response.threads
+    }
+
+    public func fetchThread(conversation: ClientConversationRef) async throws -> ClientThreadSummary {
+        try requireChild(conversation)
+        let thread: ClientThreadSummary = try await getJSON(path: chatPath(conversation))
+        try requireScope(thread.conversation, conversation)
+        return thread
+    }
+
+    public func createThread(channelId: String, title: String, rootMessageId: String?, projectIds: [String], idempotencyKey: String) async throws -> ClientThreadSummary {
+        struct Body: Encodable { let title: String; let rootMessageId: String?; let projectIds: [String]; let idempotencyKey: String }
+        try requireChatKey(idempotencyKey)
+        let thread: ClientThreadSummary = try await postJSON(path: chatPath(.channel(channelId: channelId)) + "/threads", body: Body(title: title, rootMessageId: rootMessageId, projectIds: projectIds, idempotencyKey: idempotencyKey))
+        guard thread.channelId == channelId else { throw wrongChatScope() }
+        return thread
+    }
+
+    public func updateThread(conversation: ClientConversationRef, title: String?, projectIds: [String]?, status: ClientThreadStatus?) async throws -> ClientThreadSummary {
+        struct Body: Encodable { let title: String?; let projectIds: [String]?; let status: ClientThreadStatus? }
+        try requireChild(conversation)
+        let thread: ClientThreadSummary = try await patchJSON(path: chatPath(conversation), body: Body(title: title, projectIds: projectIds, status: status))
+        try requireScope(thread.conversation, conversation)
+        return thread
+    }
+
+    public func assignThread(conversation: ClientConversationRef, memberId: String?) async throws -> ClientThreadSummary {
+        try requireChild(conversation)
+        // Explicit null clears assignment; omission would leave it unchanged.
+        let body: [String: JSONValue] = ["defaultAssigneeMemberId": memberId.map(JSONValue.string) ?? .null]
+        let thread: ClientThreadSummary = try await patchJSON(path: chatPath(conversation), body: body)
+        try requireScope(thread.conversation, conversation)
+        return thread
+    }
+
+    public func fetchChatMessages(conversation: ClientConversationRef, since: String? = nil, limit: Int? = nil) async throws -> [ClientChatMessage] {
+        struct Response: Decodable { let messages: [ClientChatMessage] }
+        var query: [String] = []
+        if let since { query.append("since=" + Self.encodeQueryValue(since)) }
+        if let limit { query.append("limit=\(limit)") }
+        let suffix = query.isEmpty ? "" : "?" + query.joined(separator: "&")
+        let response: Response = try await getJSON(path: chatPath(conversation) + "/messages" + suffix)
+        guard response.messages.allSatisfy({ $0.conversation == conversation }) else { throw wrongChatScope() }
+        return response.messages
+    }
+
+    public func sendChatMessage(conversation: ClientConversationRef, text: String, targetMemberIds: [String], replyToMessageId: String? = nil, idempotencyKey: String) async throws -> ClientChatMessage {
+        struct Body: Encodable { let text: String; let targetMemberIds: [String]; let replyToMessageId: String?; let idempotencyKey: String }
+        try requireChatKey(idempotencyKey)
+        let message: ClientChatMessage = try await postJSON(path: chatPath(conversation) + "/messages", body: Body(text: text, targetMemberIds: targetMemberIds, replyToMessageId: replyToMessageId, idempotencyKey: idempotencyKey))
+        try requireScope(message.conversation, conversation)
+        return message
+    }
+
+    public func fetchChatMembers(conversation: ClientConversationRef) async throws -> [ClientMemberDetail] {
+        struct Response: Decodable { let conversation: ClientConversationRef; let members: [APIChatMember] }
+        let response: Response = try await getJSON(path: chatPath(conversation) + "/members")
+        try requireScope(response.conversation, conversation)
+        return response.members.map { $0.asClient() }
+    }
+
+    public func fetchChatBindings(conversation: ClientConversationRef) async throws -> [ClientChatBinding] {
+        struct Response: Decodable { let conversation: ClientConversationRef; let bindings: [ClientChatBinding] }
+        let response: Response = try await getJSON(path: chatPath(conversation) + "/bindings")
+        try requireScope(response.conversation, conversation)
+        for binding in response.bindings { try requireScope(binding.conversation, conversation) }
+        return response.bindings
+    }
+
+    public func bindChatSession(conversation: ClientConversationRef, memberId: String, sessionId: String) async throws -> ClientChatBinding {
+        struct Body: Encodable { let sessionId: String }
+        guard !sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PharosClientError.operationFailed("Choose a Session before binding") }
+        let binding: ClientChatBinding = try await putJSON(path: chatPath(conversation) + "/bindings/" + chatMemberSegment(memberId), body: Body(sessionId: sessionId))
+        try requireScope(binding.conversation, conversation)
+        guard binding.memberId == memberId, binding.sessionId == sessionId else { throw PharosClientError.operationFailed("Binding response changed the selected member or Session") }
+        return binding
+    }
+
+    public func unbindChatSession(conversation: ClientConversationRef, memberId: String) async throws {
+        struct Response: Decodable { let removed: Bool }
+        let response: Response = try await deleteJSON(path: chatPath(conversation) + "/bindings/" + chatMemberSegment(memberId))
+        guard response.removed else { throw PharosClientError.operationFailed("Binding was not removed") }
+    }
+
+    public func acknowledgeChatRead(conversation: ClientConversationRef, upToMessageId: String?) async throws -> ClientChatReadResult {
+        struct Body: Encodable { let upToMessageId: String? }
+        let result: ClientChatReadResult = try await postJSON(path: chatPath(conversation) + "/members/human/ack", body: Body(upToMessageId: upToMessageId))
+        try requireScope(result.conversation, conversation)
+        guard result.memberId == "human" else { throw PharosClientError.operationFailed("Read receipt belongs to another member") }
+        return result
+    }
+
+    public func fetchChatSuperAgent(conversation: ClientConversationRef) async throws -> ClientChatSuperAgent {
+        let config: ClientChatSuperAgent = try await getJSON(path: chatPath(conversation) + "/superagent")
+        try requireScope(config.conversation, conversation)
+        return config
+    }
+
+    public func setChatSuperAgent(conversation: ClientConversationRef, mode: String, memberId: String?) async throws -> ClientChatSuperAgent {
+        struct Body: Encodable { let mode: String; let memberId: String? }
+        guard ["none", "builtin", "grokbot"].contains(mode), (mode == "none") == (memberId == nil) else {
+            throw PharosClientError.operationFailed("Select an explicitly bound Agent, or none")
+        }
+        let config: ClientChatSuperAgent = try await putJSON(path: chatPath(conversation) + "/superagent", body: Body(mode: mode, memberId: memberId))
+        try requireScope(config.conversation, conversation)
+        guard config.mode == mode, config.memberId == memberId else { throw PharosClientError.operationFailed("SuperAgent response changed the selection") }
+        return config
+    }
+
+    public func dispatchChatSuperAgent(conversation: ClientConversationRef, objective: String, maxAutomaticDeliveries: Int, tasks: [String], idempotencyKey: String) async throws -> ClientChatDispatchResult {
+        struct Body: Encodable { let objective: String; let maxAutomaticDeliveries: Int; let tasks: [String]; let idempotencyKey: String }
+        try requireChatKey(idempotencyKey)
+        let result: ClientChatDispatchResult = try await postJSON(path: chatPath(conversation) + "/superagent/dispatch", body: Body(objective: objective, maxAutomaticDeliveries: maxAutomaticDeliveries, tasks: tasks, idempotencyKey: idempotencyKey))
+        try requireScope(result.conversation, conversation)
+        try requireScope(result.message.conversation, conversation)
+        guard result.messageId == result.message.id else { throw PharosClientError.operationFailed("Objective admission refers to another message") }
+        return result
+    }
+
+    public func fetchChatJoinPrompt(conversation: ClientConversationRef, memberId: String) async throws -> ClientChatJoinPrompt {
+        let result: ClientChatJoinPrompt = try await getJSON(path: chatPath(conversation) + "/join-prompt?memberId=" + Self.encodeQueryValue(memberId))
+        try requireScope(result.conversation, conversation)
+        guard result.memberId == memberId else { throw PharosClientError.operationFailed("Join prompt belongs to another member") }
+        return result
+    }
+
+    private func chatPath(_ conversation: ClientConversationRef) throws -> String {
+        try conversation.validate()
+        let parent = "api/v1/channels/" + Self.encodeChatSegment(conversation.channelId)
+        return conversation.threadId.map { parent + "/threads/" + Self.encodeChatSegment($0) } ?? parent
+    }
+    private static func encodeChatSegment(_ value: String) -> String {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: unreserved)!
+    }
+    private func chatMemberSegment(_ value: String) throws -> String {
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PharosClientError.operationFailed("A member ID is required") }
+        return Self.encodeChatSegment(value)
+    }
+    private func requireChild(_ conversation: ClientConversationRef) throws {
+        try conversation.validate()
+        guard conversation.threadId != nil else { throw PharosClientError.operationFailed("This operation requires a child Thread and its parent Channel") }
+    }
+    private func requireChatKey(_ value: String) throws {
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PharosClientError.operationFailed("A stable idempotency key is required") }
+    }
+    private func wrongChatScope() -> PharosClientError { .operationFailed("Backend response belongs to another conversation") }
+    private func requireScope(_ actual: ClientConversationRef, _ expected: ClientConversationRef) throws {
+        guard actual == expected else { throw wrongChatScope() }
+    }
+
     public func fetchSessions() async throws -> [ClientSessionSummary] {
         let wire: [APISessionSummary] = try await getJSON(path: "api/v1/sessions")
         return wire.map { $0.asClient() }
     }
 
-    public func fetchThreads() async throws -> [ClientThreadSummary] {
-        let wire: [APIThreadSummary] = try await getJSON(path: "api/v1/threads")
-        return wire.map { $0.asClient() }
-    }
-
     public func fetchProjects() async throws -> [ClientProjectSummary] {
-        let wire: [APIProjectSummary] = try await getJSON(path: "api/v1/projects")
-        return wire.map { $0.asClient() }
+        try await getJSON(path: "api/v1/projects")
     }
 
     public func fetchHosts() async throws -> [ClientHostDescriptor] {
         let wire: APIHostsResponse = try await getJSON(path: "api/v1/hosts")
         return wire.hosts.map { $0.asClient() }
+    }
+
+    public func fetchHostAgents(hostId: String) async throws -> [ClientAgentPresence] {
+        struct Response: Decodable { let agents: [APIAgentPresence] }
+        let wire: Response = try await getJSON(path: "api/v1/hosts/\(Self.encodePathComponent(hostId))/agents")
+        return wire.agents.map { $0.asClient() }
+    }
+
+    public func fetchAgentInstances() async throws -> [JSONValue] {
+        struct Response: Decodable { let instances: [JSONValue] }
+        let wire: Response = try await getJSON(path: "api/v1/agent-instances")
+        return wire.instances
+    }
+
+    public func fetchHostDirectory(hostId: String, path: String?) async throws -> JSONValue {
+        let query = path.map { "?path=\(Self.encodeQueryValue($0))" } ?? ""
+        return try await getJSON(path: "api/v1/hosts/\(Self.encodePathComponent(hostId))/fs\(query)")
+    }
+
+    public func createHostDirectory(hostId: String, parentPath: String, name: String) async throws -> String {
+        struct Body: Encodable { let parentPath: String; let name: String }
+        struct Response: Decodable {
+            struct Entry: Decodable { let path: String }
+            let entry: Entry
+        }
+        let wire: Response = try await postJSON(path: "api/v1/hosts/\(Self.encodePathComponent(hostId))/fs/mkdir", body: Body(parentPath: parentPath, name: name))
+        return wire.entry.path
+    }
+
+    public func fetchHostWorktrees(hostId: String, repoPath: String) async throws -> [JSONValue] {
+        struct Response: Decodable { let worktrees: [JSONValue] }
+        let wire: Response = try await getJSON(path: "api/v1/hosts/\(Self.encodePathComponent(hostId))/worktrees?repoPath=\(Self.encodeQueryValue(repoPath))")
+        return wire.worktrees
+    }
+
+    public func createSession(hostId: String, provider: String, providerInstanceId: String? = nil, target: JSONValue, permissionPreset: String = "safe", model: String? = nil) async throws -> ClientSessionSummary {
+        struct Body: Encodable {
+            let hostId: String
+            let provider: String
+            let providerInstanceId: String?
+            let target: JSONValue
+            let permissionPreset: String
+            let model: String?
+        }
+        let wire: APISessionSummary = try await postJSON(path: "api/v1/sessions", body: Body(hostId: hostId, provider: provider, providerInstanceId: providerInstanceId, target: target, permissionPreset: permissionPreset, model: model))
+        return wire.asClient()
     }
 
     public func fetchMachineUsage(machineId: String) async throws -> ClientMachineUsageSnapshot {
@@ -295,26 +543,25 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         return wire.asClient()
     }
 
-    public func fetchThreadKanbanCards(threadId: String) async throws -> [ClientThreadKanbanCard] {
-        let tid = Self.encodePathComponent(threadId)
-        let wire: APIThreadKanbanBoardResponse = try await getJSON(
-            path: "api/v1/threads/\(tid)/kanban"
+    public func fetchChannelKanbanCards(channelId: String) async throws -> [ClientChannelKanbanCard] {
+        let wire: APIChannelKanbanBoardResponse = try await getJSON(
+            path: chatPath(.channel(channelId: channelId)) + "/kanban"
         )
+        guard wire.channelId == channelId, wire.cards.allSatisfy({ $0.channelId == channelId }) else { throw wrongChatScope() }
         return wire.cards.map { $0.asClient() }
     }
 
-    public func createThreadKanbanCard(
-        threadId: String,
+    public func createChannelKanbanCard(
+        channelId: String,
         title: String,
         status: String? = nil,
         assigneeMemberId: String? = nil,
         sessionId: String? = nil,
         blockerReason: String? = nil
-    ) async throws -> ClientThreadKanbanCard {
-        let tid = Self.encodePathComponent(threadId)
-        let wire: APIThreadKanbanCard = try await postJSON(
-            path: "api/v1/threads/\(tid)/kanban",
-            body: APICreateThreadKanbanCardRequest(
+    ) async throws -> ClientChannelKanbanCard {
+        let wire: APIChannelKanbanCard = try await postJSON(
+            path: chatPath(.channel(channelId: channelId)) + "/kanban",
+            body: APICreateChannelKanbanCardRequest(
                 title: title,
                 status: status,
                 assigneeMemberId: assigneeMemberId,
@@ -322,11 +569,12 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
                 blockerReason: blockerReason
             )
         )
+        guard wire.channelId == channelId else { throw wrongChatScope() }
         return wire.asClient()
     }
 
-    public func updateThreadKanbanCard(
-        threadId: String,
+    public func updateChannelKanbanCard(
+        channelId: String,
         cardId: String,
         title: String? = nil,
         status: String? = nil,
@@ -334,12 +582,10 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         sessionId: String? = nil,
         blockerReason: String? = nil,
         position: Int? = nil
-    ) async throws -> ClientThreadKanbanCard {
-        let tid = Self.encodePathComponent(threadId)
-        let cid = Self.encodePathComponent(cardId)
-        let wire: APIThreadKanbanCard = try await patchJSON(
-            path: "api/v1/threads/\(tid)/kanban/\(cid)",
-            body: APIUpdateThreadKanbanCardRequest(
+    ) async throws -> ClientChannelKanbanCard {
+        let wire: APIChannelKanbanCard = try await patchJSON(
+            path: chatPath(.channel(channelId: channelId)) + "/kanban/" + Self.encodeChatSegment(cardId),
+            body: APIUpdateChannelKanbanCardRequest(
                 title: title,
                 status: status,
                 assigneeMemberId: assigneeMemberId,
@@ -348,34 +594,16 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
                 position: position
             )
         )
+        guard wire.channelId == channelId, wire.cardId == cardId else { throw wrongChatScope() }
         return wire.asClient()
     }
 
-    public func deleteThreadKanbanCard(threadId: String, cardId: String) async throws -> [ClientThreadKanbanCard] {
-        let tid = Self.encodePathComponent(threadId)
-        let cid = Self.encodePathComponent(cardId)
-        let wire: APIThreadKanbanBoardResponse = try await deleteJSON(
-            path: "api/v1/threads/\(tid)/kanban/\(cid)"
+    public func deleteChannelKanbanCard(channelId: String, cardId: String) async throws -> [ClientChannelKanbanCard] {
+        let wire: APIChannelKanbanBoardResponse = try await deleteJSON(
+            path: chatPath(.channel(channelId: channelId)) + "/kanban/" + Self.encodeChatSegment(cardId)
         )
+        guard wire.channelId == channelId, wire.cards.allSatisfy({ $0.channelId == channelId }) else { throw wrongChatScope() }
         return wire.cards.map { $0.asClient() }
-    }
-
-    public func dispatchThreadSuperAgent(
-        threadId: String,
-        objective: String,
-        maxRounds: Int = 2,
-        tasks: [String]? = nil
-    ) async throws -> ClientSuperAgentDispatchResult {
-        let tid = Self.encodePathComponent(threadId)
-        let wire: APISuperAgentDispatchResponse = try await postJSON(
-            path: "api/v1/threads/\(tid)/superagent/dispatch",
-            body: APISuperAgentDispatchRequest(
-                objective: objective,
-                maxRounds: maxRounds,
-                tasks: tasks
-            )
-        )
-        return wire.asClient()
     }
 
     public func fetchSessionGitStatus(sessionId: String) async throws -> ClientSessionGitStatus {
@@ -454,61 +682,6 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         }
     }
 
-    public func fetchThreadMessages(threadId: String) async throws -> [ClientThreadMessage] {
-        let encoded = Self.encodePathComponent(threadId)
-        let wire: [APIThreadMessage] = try await getJSON(path: "api/v1/threads/\(encoded)/messages")
-        return wire.map { $0.asClient() }
-    }
-
-    // MARK: - Thread ↔ session bindings
-
-    public func supportsThreadSessionBinding() async -> Bool {
-        do {
-            let threads = try await fetchThreads()
-            // Binding routes 404 for an unknown Thread; probing the first known
-            // Thread distinguishes "route exists" from "no threads to bind yet".
-            guard let first = threads.first else { return false }
-            let _: [String: JSONValue] = try await getJSON(
-                path: "api/v1/threads/\(Self.encodePathComponent(first.threadId))/bindings"
-            )
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    public func threadSessionBindingCandidates() async -> [ClientSessionSummary] {
-        (try? await fetchSessions()) ?? []
-    }
-
-    public func bindThreadSession(threadId: String, sessionId: String, nickname: String) async throws {
-        let member = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !member.isEmpty, !sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw PharosClientError.operationFailed("Choose a Session and a member name before binding")
-        }
-        let _: [String: JSONValue] = try await putJSON(
-            path: "api/v1/threads/\(Self.encodePathComponent(threadId))/bindings/\(Self.encodePathComponent(member))",
-            body: APIBindThreadSessionRequest(sessionId: sessionId)
-        )
-    }
-
-    public func unbindThreadSession(threadId: String, member: String) async throws {
-        guard !member.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw PharosClientError.operationFailed("Choose a Thread member to unbind")
-        }
-        let _: [String: JSONValue] = try await deleteJSON(
-            path: "api/v1/threads/\(Self.encodePathComponent(threadId))/bindings/\(Self.encodePathComponent(member))"
-        )
-    }
-
-    public func fetchThreadMembers(threadId: String) async throws -> [ClientMemberDetail] {
-        struct Response: Decodable { let members: [APIThreadMember] }
-        let response: Response = try await getJSON(
-            path: "api/v1/threads/\(Self.encodePathComponent(threadId))/members"
-        )
-        return response.members.map { $0.asClient() }
-    }
-
     // MARK: - Member settings
 
     /// Settings view -> member detail.
@@ -516,7 +689,7 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
     /// `GET /api/v1/members/{id}` intentionally exposes only settings (it is not
     /// a claim that the member exists and carries no live session state), so
     /// `agent`, `machine` and `status` are empty = unknown here. They are never
-    /// invented; Thread members get them from `GET /threads/{id}/members`.
+    /// invented; chat members get them from the exact scoped members route.
     public func fetchMemberDetail(name: String) async throws -> ClientMemberDetail {
         let settings: APIMemberSettingsView = try await getJSON(
             path: "api/v1/members/\(Self.encodePathComponent(name))"
@@ -566,6 +739,79 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         return approvals.first?.asClient()
     }
 
+    public func fetchSessionQuestion(sessionId: String) async throws -> JSONValue? {
+        var components = URLComponents(url: configuration.apiURL("api/v1/questions"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "state", value: "pending"), URLQueryItem(name: "sessionId", value: sessionId)]
+        guard let url = components?.url else { throw PharosClientError.operationFailed("Could not build question URL") }
+        struct Envelope: Decodable { let questions: [JSONValue] }
+        let envelope: Envelope = try await perform(URLRequest(url: url))
+        return envelope.questions.first
+    }
+
+    public func fetchServerQuestions() async throws -> [JSONValue] {
+        struct Envelope: Decodable { let questions: [JSONValue] }
+        let envelope: Envelope = try await getJSON(path: "api/v1/questions?state=pending")
+        return envelope.questions.filter { $0.objectValue?["scope"]?.objectValue?["kind"]?.stringValue == "server" }
+    }
+
+    public func resolveServerQuestion(requestId: String, choice: String, answers: [String: [String]]) async throws {
+        guard let request = try await fetchServerQuestions().first(where: { $0.objectValue?["requestId"]?.stringValue == requestId })?.objectValue else {
+            throw PharosClientError.operationFailed("Question is no longer active")
+        }
+        let mapped = Self.mapQuestionAnswers(request: request, answers: answers)
+        struct Body: Encodable { let outcome: String; let answers: [APIQuestionnaireAnswer] }
+        let outcome = choice == "skipped" ? "skipped" : (choice == "cancelled" || choice == "rejected" ? "cancelled" : "accepted")
+        let _: [String: JSONValue] = try await postJSON(path: "api/v1/server-questions/\(Self.encodePathComponent(requestId))/resolve", body: Body(outcome: outcome, answers: mapped))
+        broadcast(.questionsChanged)
+    }
+
+    public func dismissServerQuestion(requestId: String) async throws {
+        let _: [String: JSONValue] = try await postJSON(path: "api/v1/server-questions/\(Self.encodePathComponent(requestId))/dismiss", body: [String: String]())
+        broadcast(.questionsChanged)
+    }
+
+    public func fetchServerQuestionExternalURL(requestId: String, fieldId: String) async throws -> String {
+        struct Response: Decodable { let url: String }
+        let response: Response = try await getJSON(path: "api/v1/server-questions/\(Self.encodePathComponent(requestId))/external/\(Self.encodePathComponent(fieldId))")
+        return response.url
+    }
+
+    public func resolveSessionQuestion(sessionId: String, requestId: String, choice: String, answers: [String: [String]]) async throws {
+        let request = try await fetchSessionQuestion(sessionId: sessionId)?.objectValue
+        guard request?["requestId"]?.stringValue == requestId else { throw PharosClientError.operationFailed("Question is no longer active") }
+        let mapped = Self.mapQuestionAnswers(request: request ?? [:], answers: answers)
+        struct Body: Encodable { let outcome: String; let answers: [APIQuestionnaireAnswer] }
+        let outcome = choice == "skipped" ? "skipped" : (choice == "cancelled" || choice == "rejected" ? "cancelled" : "accepted")
+        let _: [String: JSONValue] = try await postJSON(path: "api/v1/sessions/\(Self.encodePathComponent(sessionId))/questions/\(Self.encodePathComponent(requestId))/resolve", body: Body(outcome:outcome, answers:mapped))
+        broadcast(.questionsChanged)
+    }
+
+    private static func mapQuestionAnswers(request: [String: JSONValue], answers: [String: [String]]) -> [APIQuestionnaireAnswer] {
+        let questions = request["questions"]?.arrayValue ?? []
+        let mapped: [APIQuestionnaireAnswer] = answers.compactMap { id, values in
+            guard let question = questions.compactMap(\.objectValue).first(where: { $0["id"]?.stringValue == id }) else { return nil }
+            let schemaType = question["valueSchema"]?.objectValue?["type"]?.stringValue
+            if values == [""] && schemaType == "array" { return APIQuestionnaireAnswer(questionId:id, selected:[], text:nil) }
+            if values == [""] && schemaType == "string" { return APIQuestionnaireAnswer(questionId:id, selected:[], text:"") }
+            let options = (question["options"]?.arrayValue ?? []).compactMap { $0.objectValue?["label"]?.stringValue }
+            let selected = values.filter { options.contains($0) }
+            let custom = values.first { !options.contains($0) }
+            return APIQuestionnaireAnswer(questionId: id, selected: selected, text: custom)
+        }
+        return mapped
+    }
+
+    public func dismissSessionQuestion(sessionId: String, requestId: String) async throws {
+        let _: [String: JSONValue] = try await postJSON(path: "api/v1/sessions/\(Self.encodePathComponent(sessionId))/questions/\(Self.encodePathComponent(requestId))/dismiss", body: [String:String]())
+        broadcast(.questionsChanged)
+    }
+
+    public func fetchQuestionExternalURL(sessionId: String, requestId: String, fieldId: String) async throws -> String {
+        struct Response: Decodable { let url: String }
+        let response: Response = try await getJSON(path: "api/v1/sessions/\(Self.encodePathComponent(sessionId))/questions/\(Self.encodePathComponent(requestId))/external/\(Self.encodePathComponent(fieldId))")
+        return response.url
+    }
+
     public func resolveSessionApproval(
         sessionId: String,
         approvalId: String,
@@ -593,21 +839,6 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
             body: body
         )
         broadcast(.approvalResolved(approvalId: approvalId, decision: decision))
-    }
-
-    public func sendThreadMessage(threadId: String, text: String, idempotencyKey: String? = nil) async throws -> ClientThreadMessage {
-        let encoded = Self.encodePathComponent(threadId)
-        var body: [String: String] = ["text": text]
-        if let key = idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-            body["idempotencyKey"] = key
-        }
-        let wire: APIThreadMessage = try await postJSON(
-            path: "api/v1/threads/\(encoded)/messages",
-            body: body
-        )
-        let message = wire.asClient()
-        broadcast(.threadMessageReceived(message))
-        return message
     }
 
     // MARK: - Member administration
@@ -785,14 +1016,14 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
                     break
                 }
             } catch {
-                if !Task.isCancelled {
-                    broadcast(
-                        .backendError(
-                            .connectionFailed("WebSocket events closed: \(error.localizedDescription)")
-                        )
-                    )
-                }
-                return
+                guard !Task.isCancelled else { return }
+                broadcast(.backendError(.connectionFailed("WebSocket events closed: \(error.localizedDescription)")))
+                task.cancel(with: .goingAway, reason: nil)
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, !eventContinuations.isEmpty else { return }
+                let replacement = session.webSocketTask(with: configuration.eventsWebSocketURL)
+                webSocketTask = replacement
+                replacement.resume()
             }
         }
     }
@@ -804,7 +1035,10 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
         else { return }
 
         // Ignore transport ready frames from FakeEventBus.
-        if eventType == "ready" { return }
+        if eventType == "ready" || (eventType == "memberStatusChanged" && object["memberName"] as? String == "pharos-http" && object["status"] as? String == "ws-ready") {
+            broadcast(.questionsChanged)
+            return
+        }
 
         if let event = mapWireEvent(eventType: eventType, data: data) {
             broadcast(event)
@@ -813,6 +1047,8 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
 
     func mapWireEvent(eventType: String, data: Data) -> PharosClientEvent? {
         switch eventType {
+        case "chatMessageReceived", "chatReceiptUpdated", "channelUpdated", "threadUpdated":
+            return try? decoder.decode(PharosClientEvent.self, from: data)
         case "sessionUpdated":
             struct Envelope: Decodable { let session: APISessionSummary }
             guard let env = try? decoder.decode(Envelope.self, from: data) else { return nil }
@@ -845,6 +1081,8 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
             struct Envelope: Decodable { let approvalId: String }
             guard let env = try? decoder.decode(Envelope.self, from: data) else { return nil }
             return .approvalWithdrawn(approvalId: env.approvalId)
+        case "question.requested", "question.resolved", "question.expired", "questionRequested", "questionResolved", "questionExpired":
+            return .questionsChanged
         case "approvalResolved":
             struct Envelope: Decodable {
                 let approvalId: String
@@ -860,22 +1098,6 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
             default: return nil
             }
             return .approvalResolved(approvalId: env.approvalId, decision: ApprovalDecision(choice: choice))
-        case "threadMessageReceived":
-            struct Envelope: Decodable { let threadMessage: APIThreadMessage }
-            guard let env = try? decoder.decode(Envelope.self, from: data) else { return nil }
-            return .threadMessageReceived(env.threadMessage.asClient())
-        case "threadReceiptUpdated":
-            struct Envelope: Decodable {
-                let threadId: String
-                let messageId: String
-                let receipt: String
-            }
-            guard let env = try? decoder.decode(Envelope.self, from: data) else { return nil }
-            return .threadReceiptUpdated(
-                threadId: env.threadId,
-                messageId: env.messageId,
-                receipt: DeliveryReceiptState(apiValue: env.receipt)
-            )
         case "memberStatusChanged":
             struct Envelope: Decodable {
                 let memberName: String
@@ -1043,6 +1265,10 @@ public actor HttpPharosClientService: PharosClientService, BackendHealthReportin
 
     private static func encodePathComponent(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
+    }
+
+    private static func encodeQueryValue(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value
     }
 
     /// Joins a path whose dynamic components are already percent-encoded

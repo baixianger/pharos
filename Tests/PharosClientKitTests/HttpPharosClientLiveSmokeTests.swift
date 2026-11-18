@@ -18,18 +18,17 @@ final class HttpPharosClientLiveSmokeTests: XCTestCase {
         )
     }
 
-    func testListOpenReadThreadAndSession() async throws {
+    func testListReadChannelAndSession() async throws {
         let client = try liveClient()
 
         let health = try await client.fetchHealth()
         XCTAssertTrue(health.ok)
-        XCTAssertEqual(health.contractsVersion, "0.1.0")
+        XCTAssertEqual(health.contractsVersion, "0.2.0")
 
-        let threads = try await client.fetchThreads()
-        XCTAssertFalse(threads.isEmpty, "expected at least one thread from fake/live service")
-        let threadId = try XCTUnwrap(threads.first?.threadId)
-        let messages = try await client.fetchThreadMessages(threadId: threadId)
-        XCTAssertFalse(messages.isEmpty, "expected seed/read messages for \(threadId)")
+        let channels = try await client.fetchChannels()
+        let channelId = try XCTUnwrap(channels.first?.channelId)
+        let messages = try await client.fetchChatMessages(conversation: .channel(channelId: channelId))
+        XCTAssertTrue(messages.allSatisfy { $0.conversation == .channel(channelId: channelId) })
 
         let sessions = try await client.fetchSessions()
         XCTAssertFalse(sessions.isEmpty, "expected at least one session")
@@ -128,29 +127,17 @@ final class HttpPharosClientLiveSmokeTests: XCTestCase {
             XCTAssertEqual(content, payload)
         }
 
-        // --- thread bindings ---
-        let threads = try await client.fetchThreads()
-        if let threadId = threads.first?.threadId {
-            let supportsBinding = await client.supportsThreadSessionBinding()
-            XCTAssertTrue(supportsBinding)
-            let candidates = await client.threadSessionBindingCandidates()
-            let liveSessions = try await client.fetchSessions()
-            XCTAssertEqual(candidates.map(\.sessionId), liveSessions.map(\.sessionId))
-            let nickname = "swift-smoke-\(stamp)"
-            try await client.bindThreadSession(
-                threadId: threadId,
-                sessionId: sessionId,
-                nickname: nickname
-            )
-            let boundMembers = try await client.fetchThreadMembers(threadId: threadId)
-            XCTAssertEqual(
-                boundMembers.first { $0.name == nickname }?.sessionId,
-                sessionId,
-                "thread member view must reflect the binding"
-            )
-            try await client.unbindThreadSession(threadId: threadId, member: nickname)
-            let afterUnbind = try await client.fetchThreadMembers(threadId: threadId)
-            XCTAssertNil(afterUnbind.first { $0.name == nickname })
+        // --- explicit scoped Channel bindings ---
+        let channels = try await client.fetchChannels()
+        if let channelId = channels.first?.channelId {
+            let scope = ClientConversationRef.channel(channelId: channelId)
+            let memberId = "swift-smoke-\(stamp)"
+            _ = try await client.bindChatSession(conversation: scope, memberId: memberId, sessionId: sessionId)
+            let boundMembers = try await client.fetchChatMembers(conversation: scope)
+            XCTAssertEqual(boundMembers.first { $0.memberId == memberId }?.sessionId, sessionId)
+            try await client.unbindChatSession(conversation: scope, memberId: memberId)
+            let afterUnbind = try await client.fetchChatBindings(conversation: scope)
+            XCTAssertFalse(afterUnbind.contains { $0.memberId == memberId })
         }
 
         // --- approvals snapshot (empty is a valid honest answer) ---

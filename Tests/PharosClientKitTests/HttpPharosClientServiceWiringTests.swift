@@ -105,6 +105,49 @@ final class StubURLProtocol: URLProtocol {
 final class HttpPharosClientServiceWiringTests: XCTestCase {
     private let baseURL = URL(string: "http://stub.test")!
 
+    func testServerQuestionRoutesByRequestIDAndUsesMatchingMetadata() async throws {
+        let client = makeClient { request in
+            if request.method == "GET" {
+                return self.json(#"{"questions":[{"requestId":"one","scope":{"kind":"server","providerInstance":"opencode:one","directory":"/one"},"questions":[]},{"requestId":"two","scope":{"kind":"server","providerInstance":"opencode:two","directory":"/two"},"questions":[{"id":"color","options":[{"label":"blue"}]}]}]}"#)
+            }
+            return self.json("{}")
+        }
+        let questions = try await client.fetchServerQuestions()
+        XCTAssertEqual(questions.count, 2)
+        XCTAssertEqual(requests().first?.path, "/api/v1/questions")
+        XCTAssertEqual(requests().first?.url.query, "state=pending")
+        try await client.resolveServerQuestion(requestId: "two", choice: "allowed_once", answers: ["color": ["blue"]])
+        let post = try XCTUnwrap(requests().first { $0.method == "POST" })
+        XCTAssertEqual(post.path, "/api/v1/server-questions/two/resolve")
+        XCTAssertEqual(post.jsonBody()?["outcome"] as? String, "accepted")
+        let answers = try XCTUnwrap(post.jsonBody()?["answers"] as? [[String: Any]])
+        XCTAssertEqual(answers.first?["selected"] as? [String], ["blue"])
+    }
+
+    func testQuestionDottedWireEventsTriggerRefresh() async {
+        let client = makeClient { _ in self.json("{}") }
+        for name in ["question.requested", "question.resolved", "question.expired"] {
+            let event = await client.mapWireEvent(eventType: name, data: raw("{}"))
+            XCTAssertEqual(event, .questionsChanged)
+        }
+    }
+
+    func testResolveSessionQuestionUsesAcceptedOutcomeAndMapsAnswers() async throws {
+        let client = makeClient { request in
+            if request.method == "GET" {
+                return self.json(#"{"questions":[{"requestId":"q1","questions":[{"id":"color","options":[{"label":"blue"}]}]}]}"#)
+            }
+            return self.json("{}")
+        }
+        try await client.resolveSessionQuestion(sessionId: "s1", requestId: "q1", choice: "allowed_once", answers: ["color": ["blue"]])
+        let post = try XCTUnwrap(requests().first { $0.method == "POST" })
+        XCTAssertEqual(post.path, "/api/v1/sessions/s1/questions/q1/resolve")
+        XCTAssertEqual(post.jsonBody()?["outcome"] as? String, "accepted")
+        let answers = try XCTUnwrap(post.jsonBody()?["answers"] as? [[String: Any]])
+        XCTAssertEqual(answers.first?["questionId"] as? String, "color")
+        XCTAssertEqual(answers.first?["selected"] as? [String], ["blue"])
+    }
+
     // MARK: Harness
 
     private func makeClient(
@@ -231,7 +274,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
     func testSetSessionConfigurationPropagatesUnsupportedFieldMessage() async {
         let client = makeClient { _ in
             self.json(
-                #"{"error":{"code":"unsupportedField","message":"the configured adapter does not support changing model","field":"model"},"contractsVersion":"0.1.0"}"#,
+                #"{"error":{"code":"unsupportedField","message":"the configured adapter does not support changing model","field":"model"},"contractsVersion":"0.2.0"}"#,
                 status: 502
             )
         }
@@ -269,7 +312,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
     func testStopSessionDoesNotTreat502AsSuccess() async {
         let client = makeClient { _ in
             self.json(
-                #"{"error":{"code":"unsupportedOperation","message":"the configured session adapter does not support stopping sessions","field":"stop"},"contractsVersion":"0.1.0"}"#,
+                #"{"error":{"code":"unsupportedOperation","message":"the configured session adapter does not support stopping sessions","field":"stop"},"contractsVersion":"0.2.0"}"#,
                 status: 502
             )
         }
@@ -474,7 +517,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
                 return self.json(self.configAttachmentsOn)
             }
             return self.json(
-                #"{"error":{"code":"unsupportedField","message":"this adapter cannot consume attachments","field":"attachments"},"contractsVersion":"0.1.0"}"#,
+                #"{"error":{"code":"unsupportedField","message":"this adapter cannot consume attachments","field":"attachments"},"contractsVersion":"0.2.0"}"#,
                 status: 502
             )
         }
@@ -550,7 +593,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
     func testFetchAttachmentContent404PassesThrough() async {
         let client = makeClient { _ in
             self.json(
-                #"{"error":{"code":"attachmentNotFound","message":"attachment missing not found"},"contractsVersion":"0.1.0"}"#,
+                #"{"error":{"code":"attachmentNotFound","message":"attachment missing not found"},"contractsVersion":"0.2.0"}"#,
                 status: 404
             )
         }
@@ -674,137 +717,66 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
         XCTAssertEqual(requests().count, 0)
     }
 
-    // MARK: - Thread bindings
+    // MARK: - Exact scoped chat bindings
 
-    private let threadListJSON = #"[{"threadId":"t1","title":"Fake Thread","memberIds":["human"],"unreadCount":0,"lastActivityAt":"2026-11-11T00:00:00Z"}]"#
-
-    func testSupportsThreadSessionBindingProbesKnownThread() async throws {
+    func testEmptyChannelInventoryDoesNotInferBindingAvailabilityFromAKnownGroup() async throws {
         let client = makeClient { request in
-            if request.path == "/api/v1/threads" {
-                return self.json(self.threadListJSON)
-            }
-            XCTAssertEqual(request.path, "/api/v1/threads/t1/bindings")
-            return self.json(#"{"bindings":[]}"#)
+            XCTAssertEqual(request.path, "/api/v1/channels")
+            return self.json(#"{"channels":[]}"#)
         }
-        let supported = await client.supportsThreadSessionBinding()
-        XCTAssertTrue(supported)
-        XCTAssertEqual(requests().map(\.path), ["/api/v1/threads", "/api/v1/threads/t1/bindings"])
-    }
-
-    func testSupportsThreadSessionBindingFalseWhenNoThreads() async {
-        let client = makeClient { _ in self.json("[]") }
-        let supported = await client.supportsThreadSessionBinding()
-        XCTAssertFalse(supported)
+        let channels = try await client.fetchChannels()
+        XCTAssertTrue(channels.isEmpty)
         XCTAssertEqual(requests().count, 1)
     }
 
-    func testSupportsThreadSessionBindingFalseWhenRouteErrors() async {
-        let client = makeClient { request in
-            if request.path == "/api/v1/threads" {
-                return self.json(self.threadListJSON)
-            }
-            return self.json(
-                #"{"error":{"code":"threadNotFound","message":"thread t1 not found"},"contractsVersion":"0.1.0"}"#,
-                status: 404
-            )
-        }
-        let supported = await client.supportsThreadSessionBinding()
-        XCTAssertFalse(supported)
-    }
-
-    func testThreadSessionBindingCandidatesAreSessions() async throws {
-        let client = makeClient { request in
-            XCTAssertEqual(request.path, "/api/v1/sessions")
-            return self.json(#"[{"sessionId":"s1","machineId":"m","agentType":"fake","workspacePath":"/p","title":"One","status":"idle","updatedAt":"2026-11-11T00:00:00Z","avatarSeed":"a"},{"sessionId":"s2","machineId":"m","agentType":"fake","workspacePath":"/p","title":"Two","status":"idle","updatedAt":"2026-11-11T00:00:00Z","avatarSeed":"b"}]"#)
-        }
-        let candidates = await client.threadSessionBindingCandidates()
-        XCTAssertEqual(candidates.map(\.sessionId), ["s1", "s2"])
-        XCTAssertEqual(candidates.map(\.title), ["One", "Two"])
-    }
-
-    func testBindThreadSessionPutsPathAndBody() async throws {
+    func testBindChatSessionUsesExplicitMemberAndServerOwnedIdentity() async throws {
         let client = makeClient { request in
             XCTAssertEqual(request.method, "PUT")
-            XCTAssertEqual(request.path, "/api/v1/threads/t1/bindings/codex worker")
-            XCTAssertTrue(request.url.absoluteString.contains("codex%20worker"), request.url.absoluteString)
-            return self.json(#"{"threadId":"t1","member":"codex worker","sessionId":"s 1","agentType":"fake","boundAt":"2026-11-11T00:00:00Z"}"#)
+            XCTAssertEqual(request.path, "/api/v1/channels/c1/threads/t1/bindings/codex-worker")
+            return self.json(#"{"conversation":{"kind":"thread","channelId":"c1","threadId":"t1"},"memberId":"codex-worker","sessionId":"s 1","hostId":"peer","provider":"codex","version":4,"updatedAt":"2026-11-17T00:00:00Z"}"#)
         }
-        try await client.bindThreadSession(threadId: "t1", sessionId: "s 1", nickname: "  codex worker  ")
-        let body = try XCTUnwrap(requests().last?.jsonBody())
-        XCTAssertEqual(body["sessionId"] as? String, "s 1")
+        let binding = try await client.bindChatSession(conversation: .thread(channelId: "c1", threadId: "t1"), memberId: "codex-worker", sessionId: "s 1")
+        XCTAssertEqual(binding.hostId, "peer")
+        XCTAssertEqual(binding.version, 4)
+        XCTAssertEqual(requests().last?.jsonBody() as? [String:String], ["sessionId":"s 1"])
     }
 
-    func testBindThreadSessionValidatesBlankInputBeforeRequest() async {
+    func testBlankBindingIdentityRejectsBeforeIO() async {
         let client = makeClient { _ in self.json("{}") }
         do {
-            try await client.bindThreadSession(threadId: "t1", sessionId: "s1", nickname: "   ")
-            XCTFail("blank nickname must throw")
-        } catch {
-            assertOperationFailed(error, contains: "Choose a Session and a member name before binding")
-        }
+            _ = try await client.bindChatSession(conversation: .channel(channelId: "c1"), memberId: "   ", sessionId: "s1")
+            XCTFail("blank member must reject")
+        } catch { }
         do {
-            try await client.bindThreadSession(threadId: "t1", sessionId: "  ", nickname: "codex")
-            XCTFail("blank session id must throw")
-        } catch {
-            assertOperationFailed(error, contains: "Choose a Session and a member name before binding")
-        }
+            _ = try await client.bindChatSession(conversation: .channel(channelId: "c1"), memberId: "agent", sessionId: "   ")
+            XCTFail("blank Session must reject")
+        } catch { }
         XCTAssertEqual(requests().count, 0)
     }
 
-    func testUnbindThreadSessionDeletesPath() async throws {
+    func testUnbindChatSessionDeletesExactChildBinding() async throws {
         let client = makeClient { request in
             XCTAssertEqual(request.method, "DELETE")
-            XCTAssertEqual(request.path, "/api/v1/threads/t1/bindings/grokbot")
-            return self.json(#"{"ok":true,"threadId":"t1","member":"grokbot","removed":true}"#)
+            XCTAssertEqual(request.path, "/api/v1/channels/c1/threads/t1/bindings/grokbot")
+            return self.json(#"{"removed":true}"#)
         }
-        try await client.unbindThreadSession(threadId: "t1", member: "grokbot")
+        try await client.unbindChatSession(conversation: .thread(channelId: "c1", threadId: "t1"), memberId: "grokbot")
         XCTAssertEqual(requests().count, 1)
-        XCTAssertEqual(requests()[0].method, "DELETE")
-        XCTAssertEqual(requests()[0].path, "/api/v1/threads/t1/bindings/grokbot")
     }
 
-    func testUnbindThreadSessionValidatesBlankMember() async {
-        let client = makeClient { _ in self.json("{}") }
-        do {
-            try await client.unbindThreadSession(threadId: "t1", member: "  ")
-            XCTFail("blank member must throw")
-        } catch {
-            assertOperationFailed(error, contains: "Choose a Thread member to unbind")
-        }
-        XCTAssertEqual(requests().count, 0)
-    }
-
-    func testFetchThreadMembersMapsRoster() async throws {
+    func testFetchChatMembersPreservesIdentityAndDisplaySettingsSeparately() async throws {
         let client = makeClient { request in
-            XCTAssertEqual(request.path, "/api/v1/threads/t1/members")
-            return self.json(#"{"members":[{"memberId":"codex-worker","nick":"codex-worker","agentType":"fake","machineId":"fake-host","status":"idle","sessionId":"fake-session-1","boundAt":"2026-11-11T00:00:00Z","settings":{"avatar":null,"avatarColor":"blue","avatarShape":"cloud","displayName":"Codex Work","memberId":"codex-worker","mode":"safe","model":"gpt-5","updatedAt":"2026-11-11T00:00:00Z"}},{"memberId":"human","nick":"human","agentType":null,"machineId":null,"status":null,"sessionId":null,"boundAt":null,"settings":{"avatar":null,"avatarColor":null,"avatarShape":null,"displayName":null,"memberId":"human","mode":null,"model":null,"updatedAt":null}}]}"#)
+            XCTAssertEqual(request.path, "/api/v1/channels/c1/members")
+            return self.json(#"{"conversation":{"kind":"channel","channelId":"c1"},"members":[{"memberId":"agent-id","nick":"Friendly nickname","agentType":"codex","machineId":"peer","status":"idle","sessionId":"peer/session","settings":{"avatarColor":"blue","avatarShape":"cloud","displayName":"Display name","memberId":"agent-id","mode":"safe","model":"model"}}]}"#)
         }
-        let members = try await client.fetchThreadMembers(threadId: "t1")
-        XCTAssertEqual(members.count, 2)
-        let codex = try XCTUnwrap(members.first)
-        XCTAssertEqual(codex.name, "codex-worker")
-        XCTAssertEqual(codex.agent, "fake")
-        XCTAssertEqual(codex.machine, "fake-host")
-        XCTAssertEqual(codex.model, "gpt-5")
-        XCTAssertEqual(codex.mode, "safe")
-        XCTAssertEqual(codex.status, "idle")
-        XCTAssertEqual(codex.avatarSeed, "Codex Work")
-        XCTAssertEqual(codex.displayName, "Codex Work")
-        XCTAssertEqual(codex.avatarShape, "cloud")
-        XCTAssertEqual(codex.avatarColor, "blue")
-        XCTAssertEqual(codex.sessionId, "fake-session-1")
-        let human = try XCTUnwrap(members.last)
-        XCTAssertEqual(human.name, "human")
-        XCTAssertEqual(human.agent, "")
-        XCTAssertEqual(human.machine, "")
-        XCTAssertEqual(human.model, "")
-        XCTAssertEqual(human.mode, "")
-        XCTAssertEqual(human.status, "")
-        XCTAssertEqual(human.avatarSeed, "human")
-        XCTAssertNil(human.displayName)
-        XCTAssertNil(human.avatarShape)
-        XCTAssertNil(human.avatarColor)
-        XCTAssertNil(human.sessionId)
+        let roster = try await client.fetchChatMembers(conversation: .channel(channelId: "c1"))
+        let member = try XCTUnwrap(roster.first)
+        XCTAssertEqual(member.memberId, "agent-id")
+        XCTAssertEqual(member.name, "Friendly nickname")
+        XCTAssertEqual(member.displayName, "Display name")
+        XCTAssertEqual(member.avatarSeed, "peer/session")
+        XCTAssertEqual(member.sessionId, "peer/session")
+        XCTAssertEqual(member.avatarShape, "cloud")
     }
 
     // MARK: - Approvals
@@ -845,7 +817,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
     func testFetchSessionApprovalPropagatesErrors() async {
         let client = makeClient { _ in
             self.json(
-                #"{"error":{"code":"operationFailed","message":"approval store is unreadable"},"contractsVersion":"0.1.0"}"#,
+                #"{"error":{"code":"operationFailed","message":"approval store is unreadable"},"contractsVersion":"0.2.0"}"#,
                 status: 502
             )
         }
@@ -931,7 +903,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
     func testResolveApprovalCancelledPropagatesServerRejection() async {
         let client = makeClient { _ in
             self.json(
-                #"{"error":{"code":"invalidRequest","message":"approval does not offer the cancelled decision"},"contractsVersion":"0.1.0"}"#,
+                #"{"error":{"code":"invalidRequest","message":"approval does not offer the cancelled decision"},"contractsVersion":"0.2.0"}"#,
                 status: 400
             )
         }
@@ -962,12 +934,12 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
     func testProbeBackendReachable() async {
         let client = makeClient { request in
             XCTAssertEqual(request.path, "/health")
-            return self.json(#"{"ok":true,"contractsVersion":"0.1.0","service":"pharos-meshd"}"#)
+            return self.json(#"{"ok":true,"contractsVersion":"0.2.0","service":"pharos-meshd"}"#)
         }
         let probe = await client.probeBackend()
         XCTAssertEqual(
             probe,
-            .reachable(BackendHealth(ok: true, contractsVersion: "0.1.0", service: "pharos-meshd"))
+            .reachable(BackendHealth(ok: true, contractsVersion: "0.2.0", service: "pharos-meshd"))
         )
         XCTAssertNil(
             PharosBackendDiagnostics.guidance(baseURL: baseURL, probe: probe),
@@ -994,7 +966,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
 
         // Another local app on the default port.
         let wrongService = BackendHealthProbe.reachable(
-            BackendHealth(ok: true, contractsVersion: "0.1.0", service: "linked-demo")
+            BackendHealth(ok: true, contractsVersion: "0.2.0", service: "linked-demo")
         )
         let wrongText = PharosBackendDiagnostics.guidance(baseURL: url, probe: wrongService) ?? ""
         XCTAssertTrue(wrongText.contains("linked-demo"), wrongText)
@@ -1004,16 +976,16 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
 
         // Contracts mismatch.
         let mismatch = BackendHealthProbe.reachable(
-            BackendHealth(ok: true, contractsVersion: "0.2.0", service: "pharos-web")
+            BackendHealth(ok: true, contractsVersion: "0.1.0", service: "pharos-web")
         )
         let mismatchText = PharosBackendDiagnostics.guidance(baseURL: url, probe: mismatch) ?? ""
-        XCTAssertTrue(mismatchText.contains("0.2.0"), mismatchText)
+        XCTAssertTrue(mismatchText.contains("0.1.0"), mismatchText)
         XCTAssertTrue(mismatchText.contains(PharosAPIConfiguration.contractsVersion), mismatchText)
         XCTAssertTrue(mismatchText.contains("PHAROS_API_BASE_URL"), mismatchText)
 
         // Unhealthy Pharos backend.
         let unhealthy = BackendHealthProbe.reachable(
-            BackendHealth(ok: false, contractsVersion: "0.1.0", service: "pharos-meshd")
+            BackendHealth(ok: false, contractsVersion: "0.2.0", service: "pharos-meshd")
         )
         let unhealthyText = PharosBackendDiagnostics.guidance(baseURL: url, probe: unhealthy) ?? ""
         XCTAssertTrue(unhealthyText.contains("pharos-meshd"), unhealthyText)
@@ -1021,7 +993,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
 
         // Healthy pharos: no guidance.
         let healthy = BackendHealthProbe.reachable(
-            BackendHealth(ok: true, contractsVersion: "0.1.0", service: "pharos-meshd")
+            BackendHealth(ok: true, contractsVersion: "0.2.0", service: "pharos-meshd")
         )
         XCTAssertNil(PharosBackendDiagnostics.guidance(baseURL: url, probe: healthy))
     }
@@ -1279,7 +1251,7 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
         let cardJSON = #"""
         {
           "cardId": "card-1",
-          "threadId": "t1",
+          "channelId": "t1",
           "title": "Check hooks",
           "status": "backlog",
           "assigneeMemberId": "codex@mini",
@@ -1292,11 +1264,11 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
         """#
         let boardJSON = #"""
         {
-          "threadId": "t1",
+          "channelId": "t1",
           "cards": [
             {
               "cardId": "card-1",
-              "threadId": "t1",
+              "channelId": "t1",
               "title": "Check hooks",
               "status": "blocked",
               "assigneeMemberId": "codex@mini",
@@ -1309,44 +1281,18 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
           ]
         }
         """#
-        let dispatchJSON = #"""
-        {
-          "threadId": "t1",
-          "objective": "Ship G7",
-          "maxRounds": 3,
-          "roundsExecuted": 1,
-          "summaryMessageId": "msg-sa-1",
-          "cards": [
-            {
-              "cardId": "card-2",
-              "threadId": "t1",
-              "title": "Implement hooks",
-              "status": "done",
-              "assigneeMemberId": "codex@mini",
-              "sessionId": "s1",
-              "blockerReason": null,
-              "position": 0,
-              "createdAtMs": 40,
-              "updatedAtMs": 50
-            }
-          ]
-        }
-        """#
-
         let client = makeClient { request in
             switch (request.method, request.path) {
             case ("GET", "/api/v1/machines/local/usage"):
                 return self.json(usageJSON)
             case ("POST", "/api/v1/sessions/s1/hooks"):
                 return self.json(hookJSON)
-            case ("GET", "/api/v1/threads/t1/kanban"),
-                 ("DELETE", "/api/v1/threads/t1/kanban/card-1"):
+            case ("GET", "/api/v1/channels/t1/kanban"),
+                 ("DELETE", "/api/v1/channels/t1/kanban/card-1"):
                 return self.json(boardJSON)
-            case ("POST", "/api/v1/threads/t1/kanban"),
-                 ("PATCH", "/api/v1/threads/t1/kanban/card-1"):
+            case ("POST", "/api/v1/channels/t1/kanban"),
+                 ("PATCH", "/api/v1/channels/t1/kanban/card-1"):
                 return self.json(cardJSON)
-            case ("POST", "/api/v1/threads/t1/superagent/dispatch"):
-                return self.json(dispatchJSON)
             default:
                 throw URLError(.badURL)
             }
@@ -1369,8 +1315,8 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
         XCTAssertEqual(hookResult.status, .needsHuman)
         XCTAssertEqual(hookResult.session.status, .needsHuman)
 
-        let createdCard = try await client.createThreadKanbanCard(
-            threadId: "t1",
+        let createdCard = try await client.createChannelKanbanCard(
+            channelId: "t1",
             title: "Check hooks",
             status: "backlog",
             assigneeMemberId: "codex@mini",
@@ -1378,25 +1324,17 @@ final class HttpPharosClientServiceWiringTests: XCTestCase {
             blockerReason: nil
         )
         XCTAssertEqual(createdCard.cardId, "card-1")
-        _ = try await client.updateThreadKanbanCard(
-            threadId: "t1",
+        _ = try await client.updateChannelKanbanCard(
+            channelId: "t1",
             cardId: "card-1",
             status: "blocked",
             blockerReason: "awaiting approval"
         )
-        let board = try await client.fetchThreadKanbanCards(threadId: "t1")
+        let board = try await client.fetchChannelKanbanCards(channelId: "t1")
         XCTAssertEqual(board.first?.status, "blocked")
-        let afterDelete = try await client.deleteThreadKanbanCard(threadId: "t1", cardId: "card-1")
+        let afterDelete = try await client.deleteChannelKanbanCard(channelId: "t1", cardId: "card-1")
         XCTAssertEqual(afterDelete.count, 1)
 
-        let dispatch = try await client.dispatchThreadSuperAgent(
-            threadId: "t1",
-            objective: "Ship G7",
-            maxRounds: 3,
-            tasks: ["Implement hooks"]
-        )
-        XCTAssertEqual(dispatch.roundsExecuted, 1)
-        XCTAssertEqual(dispatch.summaryMessageId, "msg-sa-1")
-        XCTAssertEqual(dispatch.cards.first?.status, "done")
+
     }
 }

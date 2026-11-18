@@ -237,41 +237,17 @@ final class PharosClientKitTests: XCTestCase {
         XCTAssertEqual(decodedDec.answers?["q1"], ["sonnet-3.7"])
     }
     
-    // MARK: - 5. Thread Message DTO Roundtrip
-    
-    func testClientThreadMessageRoundtrip() throws {
-        let threadMsg = ClientThreadMessage(
-            id: "msg_t1",
-            threadId: "room_core",
-            senderId: "member_codex",
-            senderName: "Codex Worker",
-            senderAvatarSeed: "codex_seed_123",
-            text: "Fixed the compiler warnings.",
-            timestamp: Date(timeIntervalSince1970: 1700001000),
-            receipt: .consumed,
-            attachments: [
-                CanonicalAttachment(
-                    id: "att_1",
-                    filename: "diff.patch",
-                    mimeType: "text/x-diff",
-                    sizeBytes: 1024,
-                    uri: "file:///tmp/diff.patch"
-                )
-            ]
-        )
-        
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-        let data = try encoder.encode(threadMsg)
-        let decoded = try decoder.decode(ClientThreadMessage.self, from: data)
-        
-        XCTAssertEqual(decoded.id, "msg_t1")
-        XCTAssertEqual(decoded.threadId, "room_core")
+    // MARK: - 5. Canonical scoped chat DTO
+
+    func testClientChatMessageRoundtrip() throws {
+        let scope = ClientConversationRef.thread(channelId: "channel", threadId: "child")
+        let message = ClientChatMessage(id: "message", conversation: scope, senderId: "member", senderName: "Worker", text: "Plain reply", receipt: .consumed, targetMemberIds: ["recipient"])
+        let decoded = try JSONDecoder().decode(ClientChatMessage.self, from: JSONEncoder().encode(message))
+        XCTAssertEqual(decoded.conversation, scope)
         XCTAssertEqual(decoded.receipt, .consumed)
-        XCTAssertEqual(decoded.attachments.count, 1)
-        XCTAssertEqual(decoded.attachments[0].filename, "diff.patch")
+        XCTAssertEqual(decoded.targetMemberIds, ["recipient"])
     }
-    
+
     // MARK: - 6. Client Event & Error Roundtrip
     
     func testClientEventAndExplicitErrorRoundtrip() throws {
@@ -304,9 +280,9 @@ final class PharosClientKitTests: XCTestCase {
                     avatarSeed: "avatar_1"
                 )
             ],
-            threads: [
-                ClientThreadSummary(
-                    threadId: "room_dev",
+            channels: [
+                ClientChannelSummary(
+                    channelId: "room_dev",
                     title: "Dev Group",
                     memberIds: ["codex", "agy"]
                 )
@@ -316,14 +292,15 @@ final class PharosClientKitTests: XCTestCase {
                     projectPath: "/Users/pai/pharos",
                     name: "Pharos",
                     trackedDevices: ["mini", "air"],
-                    activeSessionsCount: 1
+                    activeSessionsCount: 1,
+                    projectId: "project-pharos"
                 )
             ],
             sessionHistories: [
                 "ses_1": []
             ],
-            threadMessages: [
-                "room_dev": []
+            chatMessages: [
+                .channel(channelId: "room_dev"): []
             ],
             members: [
                 "codex_agent": ClientMemberDetail(
@@ -343,8 +320,8 @@ final class PharosClientKitTests: XCTestCase {
         XCTAssertEqual(sessions.count, 1)
         XCTAssertEqual(sessions[0].title, "Architecture Refactor")
         
-        let threads = try await service.fetchThreads()
-        XCTAssertEqual(threads.count, 1)
+        let channels = try await service.fetchChannels()
+        XCTAssertEqual(channels.count, 1)
         
         let projects = try await service.fetchProjects()
         XCTAssertEqual(projects.count, 1)
@@ -361,13 +338,13 @@ final class PharosClientKitTests: XCTestCase {
         XCTAssertEqual(history.count, 1)
         XCTAssertEqual(history[0].turnId, turn.turnId)
         
-        // 3. Sending Thread Message
-        let threadMsg = try await service.sendThreadMessage(threadId: "room_dev", text: "Hello team")
-        XCTAssertEqual(threadMsg.threadId, "room_dev")
+        // 3. Sending a Channel message
+        let threadMsg = try await service.sendChatMessage(conversation: .channel(channelId: "room_dev"), text: "Hello team", targetMemberIds: [], idempotencyKey: "mock-send")
+        XCTAssertEqual(threadMsg.conversation, .channel(channelId: "room_dev"))
         XCTAssertEqual(threadMsg.text, "Hello team")
-        XCTAssertEqual(threadMsg.receipt, .delivered)
+        XCTAssertEqual(threadMsg.receipt, .stored)
         
-        let threadMsgs = try await service.fetchThreadMessages(threadId: "room_dev")
+        let threadMsgs = try await service.fetchChatMessages(conversation: .channel(channelId: "room_dev"))
         XCTAssertEqual(threadMsgs.count, 1)
         XCTAssertEqual(threadMsgs[0].id, threadMsg.id)
         

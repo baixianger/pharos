@@ -9,7 +9,7 @@ final class WireSalvageTests: XCTestCase {
         XCTAssertEqual(mapped.inventoryStale, true)
         XCTAssertEqual(mapped.connectionRoute, "remote")
         let project = #"{"projectId":"p","projectPath":"/p","name":"P","trackedDevices":[],"activeSessionsCount":1,"relatedSessionIds":["s"]}"#.data(using: .utf8)!
-        let mappedProject = try JSONDecoder().decode(APIProjectSummary.self, from: project).asClient()
+        let mappedProject = try JSONDecoder().decode(ClientProjectSummary.self, from: project)
         XCTAssertEqual(mappedProject.id, "p")
         XCTAssertEqual(mappedProject.relatedSessionIds, ["s"])
     }
@@ -19,8 +19,8 @@ final class WireSalvageTests: XCTestCase {
         let decoded = try JSONDecoder().decode(CanonicalSessionProgress.self, from: progress)
         XCTAssertEqual(decoded.goal?.objective, "work")
         XCTAssertEqual(decoded.todos.first?.status, .inProgress)
-        let message = #"{"id":"1","threadId":"t","senderId":"human","senderName":"You","text":"x","timestamp":"2026-11-11T08:00:00Z","receipt":"delivered","replyTo":{"messageId":"0","senderName":"A","preview":"hello"}}"#.data(using: .utf8)!
-        XCTAssertEqual(try JSONDecoder().decode(APIThreadMessage.self, from: message).asClient().replyTo?.messageId, "0")
+        let message = #"{"id":"1","conversation":{"kind":"thread","channelId":"c","threadId":"t"},"senderId":"human","senderName":"You","text":"x","timestamp":"2026-11-11T08:00:00Z","receipt":"delivered","targetMemberIds":[],"replyTo":{"messageId":"0","senderName":"A","preview":"hello"}}"#.data(using: .utf8)!
+        XCTAssertEqual(try JSONDecoder().decode(ClientChatMessage.self, from: message).replyTo?.messageId, "0")
     }
     func testRustProgressAndApprovalEventsMap() async throws {
         let client = HttpPharosClientService()

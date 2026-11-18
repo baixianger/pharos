@@ -381,10 +381,10 @@ public struct ClientProviderHookResult: Sendable, Codable, Equatable {
     public let session: ClientSessionSummary
 }
 
-/// One durable Kanban card inside a Thread (`GET/POST/PATCH /api/v1/threads/{id}/kanban`).
-public struct ClientThreadKanbanCard: Sendable, Codable, Equatable, Identifiable {
+/// One durable Kanban card inside a Channel (`GET/POST/PATCH /api/v1/channels/{id}/kanban`).
+public struct ClientChannelKanbanCard: Sendable, Codable, Equatable, Identifiable {
     public let cardId: String
-    public let threadId: String
+    public let channelId: String
     public let title: String
     public let status: String
     public let assigneeMemberId: String?
@@ -395,14 +395,4 @@ public struct ClientThreadKanbanCard: Sendable, Codable, Equatable, Identifiable
     public let updatedAtMs: Int64
 
     public var id: String { cardId }
-}
-
-/// Response from `POST /api/v1/threads/{id}/superagent/dispatch`.
-public struct ClientSuperAgentDispatchResult: Sendable, Codable, Equatable {
-    public let threadId: String
-    public let objective: String
-    public let maxRounds: Int
-    public let roundsExecuted: Int
-    public let summaryMessageId: String
-    public let cards: [ClientThreadKanbanCard]
 }

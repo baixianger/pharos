@@ -143,34 +143,80 @@ public struct ClientSessionSummary: Sendable, Codable, Equatable, Identifiable {
     }
 }
 
-/// Summary item representing a multi-agent collaboration thread in the Threads tab.
+/// Stable Channel identity and its main-stream summary.
+public struct ClientChannelSummary: Sendable, Codable, Equatable, Identifiable {
+    public var id: String { channelId }
+    public let channelId: String
+    public let title: String
+    public let projectIds: [String]
+    public let memberIds: [String]
+    public let unreadCount: Int
+    public let lastActivityAt: Date?
+    public var conversation: ClientConversationRef { .channel(channelId: channelId) }
+    public init(channelId: String, title: String, projectIds: [String] = [], memberIds: [String] = [], unreadCount: Int = 0, lastActivityAt: Date? = nil) {
+        self.channelId = channelId; self.title = title; self.projectIds = projectIds; self.memberIds = memberIds
+        self.unreadCount = unreadCount; self.lastActivityAt = lastActivityAt
+    }
+    private enum CodingKeys: String, CodingKey { case channelId, title, projectIds, memberIds, unreadCount, lastActivityAt }
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        channelId = try fields.decode(String.self, forKey: .channelId); title = try fields.decode(String.self, forKey: .title)
+        projectIds = try fields.decode([String].self, forKey: .projectIds); memberIds = try fields.decode([String].self, forKey: .memberIds)
+        unreadCount = try fields.decode(Int.self, forKey: .unreadCount)
+        lastActivityAt = try fields.decodeIfPresent(String.self, forKey: .lastActivityAt).map { try ChatWireDate.parse($0, codingPath: fields.codingPath + [CodingKeys.lastActivityAt]) }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(channelId, forKey: .channelId); try fields.encode(title, forKey: .title)
+        try fields.encode(projectIds, forKey: .projectIds); try fields.encode(memberIds, forKey: .memberIds); try fields.encode(unreadCount, forKey: .unreadCount)
+        try fields.encodeIfPresent(lastActivityAt.map(ChatWireDate.string), forKey: .lastActivityAt)
+    }
+}
+
+public enum ClientThreadStatus: String, Sendable, Codable { case open, archived }
+
+/// A true child, with an immutable parent and independent stream/assignment.
 public struct ClientThreadSummary: Sendable, Codable, Equatable, Identifiable {
     public var id: String { threadId }
     public let threadId: String
+    public let channelId: String
     public let title: String
-    public let memberIds: [String]
+    public let rootMessageId: String?
+    public let projectIds: [String]
+    public let participantIds: [String]
+    public let defaultAssigneeMemberId: String?
+    public let status: ClientThreadStatus
     public let unreadCount: Int
-    public let lastActivityAt: Date
-
-    public init(
-        threadId: String,
-        title: String,
-        memberIds: [String] = [],
-        unreadCount: Int = 0,
-        lastActivityAt: Date = Date()
-    ) {
-        self.threadId = threadId
-        self.title = title
-        self.memberIds = memberIds
-        self.unreadCount = unreadCount
-        self.lastActivityAt = lastActivityAt
+    public let lastActivityAt: Date?
+    public var conversation: ClientConversationRef { .thread(channelId: channelId, threadId: threadId) }
+    public init(threadId: String, channelId: String, title: String, rootMessageId: String? = nil, projectIds: [String] = [], participantIds: [String] = [], defaultAssigneeMemberId: String? = nil, status: ClientThreadStatus = .open, unreadCount: Int = 0, lastActivityAt: Date? = nil) {
+        self.threadId = threadId; self.channelId = channelId; self.title = title; self.rootMessageId = rootMessageId
+        self.projectIds = projectIds; self.participantIds = participantIds; self.defaultAssigneeMemberId = defaultAssigneeMemberId
+        self.status = status; self.unreadCount = unreadCount; self.lastActivityAt = lastActivityAt
+    }
+    private enum CodingKeys: String, CodingKey { case threadId, channelId, title, rootMessageId, projectIds, participantIds, defaultAssigneeMemberId, status, unreadCount, lastActivityAt }
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        threadId = try fields.decode(String.self, forKey: .threadId); channelId = try fields.decode(String.self, forKey: .channelId); title = try fields.decode(String.self, forKey: .title)
+        rootMessageId = try fields.decodeIfPresent(String.self, forKey: .rootMessageId)
+        projectIds = try fields.decode([String].self, forKey: .projectIds); participantIds = try fields.decode([String].self, forKey: .participantIds)
+        defaultAssigneeMemberId = try fields.decodeIfPresent(String.self, forKey: .defaultAssigneeMemberId)
+        status = try fields.decode(ClientThreadStatus.self, forKey: .status); unreadCount = try fields.decode(Int.self, forKey: .unreadCount)
+        lastActivityAt = try fields.decodeIfPresent(String.self, forKey: .lastActivityAt).map { try ChatWireDate.parse($0, codingPath: fields.codingPath + [CodingKeys.lastActivityAt]) }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(threadId, forKey: .threadId); try fields.encode(channelId, forKey: .channelId); try fields.encode(title, forKey: .title)
+        try fields.encodeIfPresent(rootMessageId, forKey: .rootMessageId); try fields.encode(projectIds, forKey: .projectIds); try fields.encode(participantIds, forKey: .participantIds)
+        try fields.encodeIfPresent(defaultAssigneeMemberId, forKey: .defaultAssigneeMemberId); try fields.encode(status, forKey: .status); try fields.encode(unreadCount, forKey: .unreadCount)
+        try fields.encodeIfPresent(lastActivityAt.map(ChatWireDate.string), forKey: .lastActivityAt)
     }
 }
 
 /// Summary item representing a registered workspace repository in the Projects tab.
 public struct ClientProjectSummary: Sendable, Codable, Equatable, Identifiable {
-    public var id: String { projectId ?? projectPath }
-    public let projectId: String?
+    public var id: String { projectId }
+    public let projectId: String
     public let projectPath: String
     public let name: String
     public let trackedDevices: [String]
@@ -179,15 +225,19 @@ public struct ClientProjectSummary: Sendable, Codable, Equatable, Identifiable {
     public let relatedSessionIds: [String]?
     /// Hosts whose checkout mappings could not be read; their project membership is unknown.
     public let checkoutUnavailableHosts: [String]?
+    public let locations: [ClientProjectLocation]
+    public let repositoryUrl: String?
 
     public init(
         projectPath: String,
         name: String,
         trackedDevices: [String] = [],
         activeSessionsCount: Int = 0,
-        projectId: String? = nil,
+        projectId: String,
         relatedSessionIds: [String]? = nil,
-        checkoutUnavailableHosts: [String]? = nil
+        checkoutUnavailableHosts: [String]? = nil,
+        locations: [ClientProjectLocation] = [],
+        repositoryUrl: String? = nil
     ) {
         self.projectPath = projectPath
         self.name = name
@@ -196,12 +246,34 @@ public struct ClientProjectSummary: Sendable, Codable, Equatable, Identifiable {
         self.projectId = projectId
         self.relatedSessionIds = relatedSessionIds
         self.checkoutUnavailableHosts = checkoutUnavailableHosts
+        self.locations = locations; self.repositoryUrl = repositoryUrl
     }
+    private enum CodingKeys: String, CodingKey { case projectId, projectPath, name, trackedDevices, activeSessionsCount, relatedSessionIds, checkoutUnavailableHosts, locations, repositoryUrl }
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = try fields.decode(String.self, forKey: .projectId)
+        guard !projectId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .projectId, in: fields, debugDescription: "A registered Project requires its stable projectId")
+        }
+        projectPath = try fields.decode(String.self, forKey: .projectPath); name = try fields.decode(String.self, forKey: .name)
+        trackedDevices = try fields.decode([String].self, forKey: .trackedDevices); activeSessionsCount = try fields.decode(Int.self, forKey: .activeSessionsCount)
+        relatedSessionIds = try fields.decodeIfPresent([String].self, forKey: .relatedSessionIds)
+        checkoutUnavailableHosts = try fields.decodeIfPresent([String].self, forKey: .checkoutUnavailableHosts)
+        locations = try fields.decodeIfPresent([ClientProjectLocation].self, forKey: .locations) ?? []
+        repositoryUrl = try fields.decodeIfPresent(String.self, forKey: .repositoryUrl)
+    }
+    /// No bare-path fallback: an absent or ambiguous owner mapping stays unknown.
+    public func location(on hostId: String) -> ClientProjectLocation? {
+        let matching = locations.filter { $0.hostId == hostId }
+        return matching.count == 1 ? matching[0] : nil
+    }
+
 }
 
 /// Detailed operational attributes for a roster member.
 public struct ClientMemberDetail: Sendable, Codable, Equatable, Identifiable {
-    public var id: String { name }
+    public var id: String { memberId }
+    public let memberId: String
     public let name: String
     public let agent: String
     public let machine: String
@@ -231,9 +303,11 @@ public struct ClientMemberDetail: Sendable, Codable, Equatable, Identifiable {
         displayName: String? = nil,
         avatarShape: String? = nil,
         avatarColor: String? = nil,
-        sessionId: String? = nil
+        sessionId: String? = nil,
+        memberId: String? = nil
     ) {
         self.name = name
+        self.memberId = memberId ?? name
         self.agent = agent
         self.machine = machine
         self.model = model
@@ -301,4 +375,11 @@ public struct ClientAttachment: Sendable, Codable, Equatable, Identifiable {
         self.sha256 = sha256
         self.createdAt = createdAt
     }
+}
+
+/// Registration metadata only; it neither mounts nor grants execution on a host.
+public struct ClientProjectLocation: Sendable, Codable, Equatable {
+    public let hostId: String
+    public let path: String
+    public init(hostId: String, path: String) { self.hostId = hostId; self.path = path }
 }

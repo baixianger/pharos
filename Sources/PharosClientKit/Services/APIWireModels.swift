@@ -245,75 +245,6 @@ struct APIMachineSessionsResponse: Decodable, Sendable {
     }
 }
 
-struct APIThreadSummary: Decodable, Sendable {
-    let threadId: String
-    let title: String
-    let memberIds: [String]
-    let unreadCount: UInt32
-    let lastActivityAt: String
-
-    func asClient() -> ClientThreadSummary {
-        ClientThreadSummary(
-            threadId: threadId,
-            title: title,
-            memberIds: memberIds,
-            unreadCount: Int(unreadCount),
-            lastActivityAt: APIDate.parse(lastActivityAt)
-        )
-    }
-}
-
-struct APIProjectSummary: Decodable, Sendable {
-    let projectId: String?
-    let projectPath: String
-    let name: String
-    let trackedDevices: [String]
-    let activeSessionsCount: UInt32
-    let relatedSessionIds: [String]?
-
-    func asClient() -> ClientProjectSummary {
-        ClientProjectSummary(
-            projectPath: projectPath,
-            name: name,
-            trackedDevices: trackedDevices,
-            activeSessionsCount: Int(activeSessionsCount), projectId: projectId, relatedSessionIds: relatedSessionIds
-        )
-    }
-}
-
-struct APIThreadMessage: Decodable, Sendable {
-    let id: String
-    let threadId: String
-    let senderId: String
-    let senderName: String
-    let senderAvatarSeed: String?
-    let text: String
-    let timestamp: String
-    let receipt: String
-    let targetMemberIds: [String]?
-    let replyTo: APIThreadReply?
-
-    func asClient() -> ClientThreadMessage {
-        ClientThreadMessage(
-            id: id,
-            threadId: threadId,
-            senderId: senderId,
-            senderName: senderName,
-            senderAvatarSeed: senderAvatarSeed,
-            text: text,
-            timestamp: APIDate.parse(timestamp),
-            receipt: DeliveryReceiptState(apiValue: receipt),
-            replyTo: replyTo.map { ClientThreadReply(messageId: $0.messageId, senderName: $0.senderName, preview: $0.preview) }
-        )
-    }
-}
-
-struct APIThreadReply: Decodable, Sendable {
-    let messageId: String
-    let senderName: String
-    let preview: String
-}
-
 /// Compact turn DTO from pharos-api (assistantText[], no full block tree yet).
 struct APICanonicalTurn: Decodable, Sendable {
     let turnId: String
@@ -521,8 +452,8 @@ struct APIMemberSettingsView: Decodable, Sendable {
     let avatar: Avatar?
 }
 
-/// `GET /api/v1/threads/{id}/members` one member.
-struct APIThreadMember: Decodable, Sendable {
+/// One member from an exact Channel or child Thread members response.
+struct APIChatMember: Decodable, Sendable {
     let memberId: String
     let nick: String?
     let agentType: String?
@@ -542,11 +473,12 @@ struct APIThreadMember: Decodable, Sendable {
             mode: settings?.mode ?? "",
             status: status ?? "",
             tmuxSession: nil,
-            avatarSeed: displayName ?? nick ?? memberId,
+            avatarSeed: sessionId ?? memberId,
             displayName: displayName,
             avatarShape: settings?.avatarShape,
             avatarColor: settings?.avatarColor,
-            sessionId: sessionId
+            sessionId: sessionId,
+            memberId: memberId
         )
     }
 }
@@ -593,10 +525,7 @@ struct APISendSessionMessageWithAttachmentsRequest: Encodable, Sendable {
     let attachmentIds: [String]
 }
 
-/// `PUT /api/v1/threads/{id}/bindings/{member}` body.
-struct APIBindThreadSessionRequest: Encodable, Sendable {
-    let sessionId: String
-}
+
 
 /// `GET /api/v1/approvals?state=pending` snapshot response.
 struct APIApprovalListResponse: Decodable, Sendable {
@@ -679,9 +608,9 @@ struct APIProviderHookResponse: Decodable, Sendable {
     }
 }
 
-struct APIThreadKanbanCard: Decodable, Sendable {
+struct APIChannelKanbanCard: Decodable, Sendable {
     let cardId: String
-    let threadId: String
+    let channelId: String
     let title: String
     let status: String
     let assigneeMemberId: String?
@@ -691,10 +620,10 @@ struct APIThreadKanbanCard: Decodable, Sendable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
 
-    func asClient() -> ClientThreadKanbanCard {
-        ClientThreadKanbanCard(
+    func asClient() -> ClientChannelKanbanCard {
+        ClientChannelKanbanCard(
             cardId: cardId,
-            threadId: threadId,
+            channelId: channelId,
             title: title,
             status: status,
             assigneeMemberId: assigneeMemberId,
@@ -707,12 +636,12 @@ struct APIThreadKanbanCard: Decodable, Sendable {
     }
 }
 
-struct APIThreadKanbanBoardResponse: Decodable, Sendable {
-    let threadId: String
-    let cards: [APIThreadKanbanCard]
+struct APIChannelKanbanBoardResponse: Decodable, Sendable {
+    let channelId: String
+    let cards: [APIChannelKanbanCard]
 }
 
-struct APICreateThreadKanbanCardRequest: Encodable, Sendable {
+struct APICreateChannelKanbanCardRequest: Encodable, Sendable {
     let title: String
     let status: String?
     let assigneeMemberId: String?
@@ -720,39 +649,13 @@ struct APICreateThreadKanbanCardRequest: Encodable, Sendable {
     let blockerReason: String?
 }
 
-struct APIUpdateThreadKanbanCardRequest: Encodable, Sendable {
+struct APIUpdateChannelKanbanCardRequest: Encodable, Sendable {
     let title: String?
     let status: String?
     let assigneeMemberId: String?
     let sessionId: String?
     let blockerReason: String?
     let position: Int?
-}
-
-struct APISuperAgentDispatchRequest: Encodable, Sendable {
-    let objective: String
-    let maxRounds: Int
-    let tasks: [String]?
-}
-
-struct APISuperAgentDispatchResponse: Decodable, Sendable {
-    let threadId: String
-    let objective: String
-    let maxRounds: Int
-    let roundsExecuted: Int
-    let summaryMessageId: String
-    let cards: [APIThreadKanbanCard]
-
-    func asClient() -> ClientSuperAgentDispatchResult {
-        ClientSuperAgentDispatchResult(
-            threadId: threadId,
-            objective: objective,
-            maxRounds: maxRounds,
-            roundsExecuted: roundsExecuted,
-            summaryMessageId: summaryMessageId,
-            cards: cards.map { $0.asClient() }
-        )
-    }
 }
 
 struct APISessionGitStatus: Decodable, Sendable {
@@ -892,18 +795,6 @@ extension TurnStatus {
         case "cancelled": self = .cancelled
         case "needs_human": self = .needsHuman
         default: self = .completed
-        }
-    }
-}
-
-extension DeliveryReceiptState {
-    init(apiValue: String) {
-        switch apiValue {
-        case "pending": self = .pending
-        case "delivered": self = .delivered
-        case "consumed": self = .consumed
-        case "unverified_fallback": self = .unverifiedFallback
-        default: self = .pending
         }
     }
 }

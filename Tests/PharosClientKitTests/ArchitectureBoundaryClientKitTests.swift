@@ -33,7 +33,7 @@ final class ArchitectureBoundaryClientKitTests: XCTestCase {
     }
 
     func testHttpClientExistsAndOnlyRustAPIBackendRemains() {
-        XCTAssertEqual(PharosAPIConfiguration.contractsVersion, "0.1.0")
+        XCTAssertEqual(PharosAPIConfiguration.contractsVersion, "0.2.0")
         let suite = "pharos.clientkit.boundary.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
@@ -87,7 +87,8 @@ final class ArchitectureBoundaryClientKitTests: XCTestCase {
             "Sources/Pharos/UI/Shell/PharosMainShellView.swift",
             "Sources/Pharos/UI/Shell/WorkspaceStateMapping.swift",
             "Sources/Pharos/UI/Canvas/SessionConversationViewModel.swift",
-            "Sources/Pharos/UI/Canvas/ThreadConversationViewModel.swift",
+            "Sources/Pharos/UI/Canvas/ChatConversationViewModel.swift",
+            "Sources/Pharos/UI/Shell/ChannelWorkspaceViewModel.swift",
             "Sources/Pharos/ContentView.swift",
             "Sources/Pharos/PharosApp.swift",
         ]
