@@ -1,4 +1,11 @@
+---
+summary: 历史集成记录按原名保留；当前 Channel 加 Thread 的契约迁移以新设计、计划和交接为准。
+---
+
 # Wiring notes — stream S1 `cli-thread`
+
+**Historical integration record:** Group-level Thread names/contracts below describe the earlier implementation. For current work use [Channel + Thread design](2026-11-17_channel-thread-design.md) and [handoff](handoff-channels-threads.md); do not recreate older ownership/runtime wiring from this snapshot.
+
 
 Merge captain owns `rust/Cargo.toml` member list reconciliation, `agent-runtime`
 `main.rs`, Package.swift, packaging. This stream may only append its crates

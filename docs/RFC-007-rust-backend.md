@@ -1,12 +1,13 @@
 ---
-summary: Converge all Pharos backends into one Rust service; Swift keeps only Apple clients (SwiftUI + WebKit). Inventory + staged migration plan with parallel multi-agent workstreams — no code move in this RFC.
-status: draft-for-review
-date: 2026-11-10
-updated: 2026-11-10T18:02
-supersedes_partially: RFC-004 (Runtime-only Rust); complements RFC-005/006
+summary: Rust 单后端继续持有状态；Channel 和 Thread 共用 pharos-chat，schema v3 与 contract 0.2.0 的迁移由新专项计划执行。
 ---
 
 # RFC-007: Unified Rust Backend (inventory & plan)
+
+**2026-11-17 design amendment (target, not yet implemented):** Collaboration now means a Channel main stream plus real child Threads. `@` selects recipients independently of destination. The [Channel + Thread design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) govern this migration. Older group-level “Thread” examples below describe the v0.1 contract; they do not describe new child Threads or prove migration completion.
+Historical metadata: status: draft-for-review; date: 2026-11-10; updated: 2026-11-10T18:02; supersedes_partially: RFC-004 (Runtime-only Rust); complements RFC-005/006
+
+
 
 **STATUS: RUST-PLAN-DONE** (planning only; migration not started)
 

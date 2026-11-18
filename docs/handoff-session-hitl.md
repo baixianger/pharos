@@ -1,4 +1,10 @@
+---
+summary: Historical S2 integration handoff from 2026-11-10; current ownership, neutral adapter contracts and acceptance gaps are in docs/handoff.md.
+---
+
 # Handoff — S2 session-hitl (SESSION-HITL)
+
+This is the historical stream handoff. Its frozen-contract restrictions, machine inventory and Codex approval limitations describe that revision; they are not current instructions or acceptance evidence. Read [the current session handoff](handoff.md) and [the current integration plan](superpowers/plans/2026-11-15-pharos-three-module-plan.md) before continuing work.
 
 **Branch:** `rust/session-hitl`  
 **Worktree:** `~/personal/pharos-wt/session-hitl`  

@@ -1,4 +1,11 @@
+---
+summary: 历史集成记录按原名保留；当前 Channel 加 Thread 的契约迁移以新设计、计划和交接为准。
+---
+
 # Handoff — stream S1 `cli-thread` (CLI + Thread R/W + grokbot)
+
+**Historical integration record:** Group-level Thread names/contracts below describe the earlier implementation. For current work use [Channel + Thread design](2026-11-17_channel-thread-design.md) and [handoff](handoff-channels-threads.md); do not recreate older ownership/runtime wiring from this snapshot.
+
 
 Branch: `rust/cli-thread`  
 Contracts: CONTRACTS_VERSION=0.1.0 (`rust-contracts-0.1.0` / `88f4c22`) — **not edited**.

@@ -1,4 +1,11 @@
+---
+summary: 历史集成记录按原名保留；当前 Channel 加 Thread 的契约迁移以新设计、计划和交接为准。
+---
+
 # Wiring notes — Stream S4 web-api
+
+**Historical integration record:** Group-level Thread names/contracts below describe the earlier implementation. For current work use [Channel + Thread design](2026-11-17_channel-thread-design.md) and [handoff](handoff-channels-threads.md); do not recreate older ownership/runtime wiring from this snapshot.
+
 
 Merge captain owns `rust/crates/agent-runtime/src/main.rs` and final
 `rust/Cargo.toml` reconciliation. This stream appended only its own workspace

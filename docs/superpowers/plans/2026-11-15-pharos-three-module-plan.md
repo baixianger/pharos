@@ -1,8 +1,11 @@
 ---
-summary: Pharos 的整体执行计划以 Sessions、Threads、Machines 为三个并列模块，先统一原生接入和可靠状态，再完成各模块、群管理员及 GitHub 协作，并以真实环境验收。
+summary: 工作台三模块现为 Sessions、Channels（含真实 Threads）、Machines；当前执行以 Channel 加 Thread 专项计划为准，保留各模块既有验收限制。
 ---
 
 # Pharos 整体执行计划：Sessions、Threads、Machines
+
+**2026-11-17 当前任务更新：** 用户已从 Machines 后续讨论转回协作设计，确定 Channel 主流 + 真实子级 Thread，并要求先计划与文档、再串行 agent loop。范围包含更名波及的 core/API、CLI、Web 和 Swift。旧 Threads Goal 已退役；[新设计](../../2026-11-17_channel-thread-design.md)、[八阶段计划](2026-11-17-channel-thread-implementation.md) 和[当前交接](../../handoff-channels-threads.md) 覆盖下文旧的“当前任务”和群聊命名。Sessions / Machines 的验收未因此完成。
+
 
 **给接手 Agent：** 这是 Pharos 的总计划，三个模块都是主体。群聊唤醒与 GitHub 的具体工程步骤见[群聊专项计划](2026-11-15-thread-wake-github.md)；专项计划服从本文的产品范围和依赖顺序。不要只做群管理员，也不要把本文件当作“功能已经实现”的说明。直接完成已授权的开发和验证，除非遇到真实的外部操作审批或不可获得的信息。
 
@@ -12,7 +15,11 @@ summary: Pharos 的整体执行计划以 Sessions、Threads、Machines 为三个
 
 ## 0. 交接现状与全局要求
 
-- 当前工作区基线 `main` / `c67ef6e`，有多处未提交改动和未跟踪文档；接手先查看 `git status --short`、`git diff` 和实际代码。**保护并接续现有改动**，不要 reset、清理或覆盖。行号可能变化，用 `rg` 找符号。
+- **2026-11-17 当前任务：Machines core/API。** 用户已转到 Machines，本轮不改 Web、Swift、Widget 或 CLI 源码。首批修复与真实/模拟边界见 [Machines 交接](../../handoff-machines.md) 和 [API 契约](../../2026-11-17_machines-core-api.md)。远端 owner transport、真实账号额度仍开放；Threads 真实模型 gate 保持 blocked，不得写成已完成。
+
+- **2026-11-16 用户收敛要求：** 以 T3 Code 的成熟实现和已确认的 Session 协议为基线，只做 Pharos 必需的适配及已复现缺陷的最小修复；优先复用现成机制，避免自建调度框架、扩大复杂表单范围或穷举极端故障测试。核心接入、真实会话与问答/Queue 验收仍需保留，未测项明确记录。
+
+- 2026-11-17 工作区基线 `main` / `dad3d4a`，有多处未提交改动和未跟踪文档；接手先查看 `git status --short`、`git diff` 和实际代码。**保护并接续现有改动**，不要 reset、清理或覆盖。行号可能变化，用 `rg` 找符号。
 - 阅读仓库 `AGENTS.md`、[当前审计](../../2026-11-15_workspace-audit.md)、[原工作台目标](../../2026-11-14_pure-agent-workbench-goal.md)、[消息模型](../../MESSAGE-MODEL.md) 和[群聊专项计划](2026-11-15-thread-wake-github.md)。`DESIGN.md` 中部分项目管理描述属于旧设计，不能覆盖当前 Sessions / Threads / Machines 决策；源码与历史“DONE”不一致时以真实代码和验证为准。
 - 保留人的控制：审批和提问必须由人处理；人类可自然语言发言和 @成员，不强制建话题或任务。不要实现强制角色卡、专用交叉审阅或辩论模式；功能讨论、交叉审阅、QA 可以是普通群聊内容。
 - 测试允许适当启动真实 Agent 并消耗一定 token；记录真实 provider、版本、机器、Session 和脱敏证据。对外发消息、修改 GitHub 配置、推送、删除、历史改写等按仓库规则先获明确授权。凭据走 `credential-registry` skill，不在日志、参数、文件名或回复中输出密钥。
@@ -220,3 +227,10 @@ Machines 展示每台机器的可发现 Session、真实可获取的账号用量
 - [ ] GitHub 仓库事件去重、权限与群归属可验证，外部操作有明确授权。
 - [ ] 各机器指标/额度有真实来源和采样时间；本机 Widget 不展示虚构额度，不引入定时轮询。
 - [ ] 头像、Web/Swift 桥与界面状态释放经过实际交互回归；记录尚未验证的边界。
+
+
+## Sessions: HTTP agent process lifecycle decision (2026-11-16)
+
+DSH and OpenCode HTTP services are started and owned directly by Pharos, following T3 Code; tmux is not part of their hosting path. Start on demand, share per configured instance, and close an unused shared server after a 30-second idle period. Normal Pharos exit stops its servers. After an abnormal exit, verify the previous owner and recorded process identity before cleaning up a Pharos-owned orphan; never signal a foreign process. On next use start a new server and resume the persisted native session, with interrupted turns marked unknown and pending queue items preserved. Active turns and pending approvals keep a server in use.
+
+This is the target product decision, not a claim that migration or real-provider regression has already passed. Protocol versions, safety boundaries and evidence requirements are maintained in [the HTTP server design](../../2026-11-16_http-agent-server-design.md).

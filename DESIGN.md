@@ -1,4 +1,11 @@
+---
+summary: 原项目启动器设计保留为历史；当前协作目标为 Channel 主消息流加真实 Thread，具体实施由新设计与计划管理。
+---
+
 # Pharos — Design & Spec
+
+**Current collaboration design:** [Channel + Thread](docs/2026-11-17_channel-thread-design.md) governs the group-chat migration; [handoff](docs/handoff-channels-threads.md) records implementation status. The launcher-oriented sections below are historical and do not supersede the current Sessions/Channels/Machines workbench.
+
 
 Pharos is a macOS launcher/dashboard for dev projects: add repos, group them,
 see git state, and fire Claude Code / Codex into them. Think "mission control for

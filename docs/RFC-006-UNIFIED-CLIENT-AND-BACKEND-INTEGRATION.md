@@ -1,4 +1,11 @@
+---
+summary: 统一客户端与后端边界不变；协作模型更新为 Channel 主流及子级 Thread，旧群聊 Thread 术语由新设计取代。
+---
+
 # RFC-006: Unified Client and Backend Integration
+
+**2026-11-17 design amendment (target, not yet implemented):** Collaboration now means a Channel main stream plus real child Threads. `@` selects recipients independently of destination. The [Channel + Thread design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) govern this migration. Older group-level “Thread” examples below describe the v0.1 contract; they do not describe new child Threads or prove migration completion.
+
 
 - Status: Proposed
 - Date: 2026-11-05
@@ -17,11 +24,9 @@ Pharos becomes **one unified, native SwiftUI front end over many agent back ends
 ### 1. Two interaction modes, and only two
 
 1. **Session.** In the generic Session view the human talks directly to one agent session, over the mesh. The client sends to the Pharos node on the host that owns the session. That node drives the vendor's central service locally and streams events back over the mesh. Local and remote hosts use the same path.
-2. **Thread.** The human posts in a group conversation and addresses specific agents. Threads follow RFC-005: point-to-point deliveries over the mesh, reply inheritance, participants derived rather than stored.
-   - The human is an **implicit, invisible participant of every thread** by default. They are not listed in the roster, but they can always post, they receive every message and reply, and they are the default reply target. No join step is needed.
-   - Thread messages are plain messages with no tool calls. They render as simple chat bubbles: sender, avatar, text, timestamp, optional links or attachments, and a delivery receipt. An agent's thread reply is its final text only.
+2. **Collaboration.** Channel is a persistent group space with a main stream; Thread is a real child discussion with a separate stream. Durable Channel membership is stored, and child participation does not grant privileges beyond its parent. The human owner remains the personal application's administrator. Explicit `@` targets select recipients in either stream; ordinary Channel messages are transcript-only, while a Thread may have an explicitly assigned default Agent. CLI/API replies are explicit, never automatic publication of Session output.
 
-The same agent can have a 1:1 session and take part in threads. The two histories are separate resources and never mix.
+The [2026-11-17 design](2026-11-17_channel-thread-design.md) overrides old group-level Thread terminology below. Provider-owned Codex thread methods retain their native names. The [managed HTTP server design](2026-11-16_http-agent-server-design.md) supersedes historical tmux-host assumptions; neither amendment changes the single Sessions runtime boundary.
 
 ### 2. Every back end has a central service, and Pharos is another client of it
 

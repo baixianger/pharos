@@ -1,10 +1,22 @@
 ---
-summary: 先以可恢复的逐成员正文投递、CLI 发言和人类看板完成群聊，再接入 GitHub 多仓库事件和 SuperAgent 派活；所有结论以当前代码和实际验证为准。
+summary: 旧版群聊唤醒计划保留历史与验收证据；当前范围和 Channel 加真实 Thread 迁移以 2026-11-17 新计划为准。
 ---
 
 # 群聊唤醒与 GitHub 群协作执行计划
 
-**给接手 Agent：** 按阶段顺序执行；本计划是实际开发任务，不是要求重新做一次审计。先完成阶段 A 的群聊投递、管理员与验收，再开始阶段 B 的 GitHub，随后按阶段 C 补齐 Sessions 和 Machines 已有缺口。阶段 C 中与 A 必需的原生适配、消息映射和真实测试可以在 A 内完成，不要重复实现。遇到源码与本文不一致，以源码和新验证为准，修正文档。不要使用子 Agent，除非接手环境的用户或上级指令明确允许。
+**Superseded execution entry point:** Continue with the [Channel + Thread plan](2026-11-17-channel-thread-implementation.md) and [handoff](../../handoff-channels-threads.md). The old core/API-only restriction and group-level Thread name below belong to the earlier task; the new user request includes affected clients. Existing real-provider blockers remain open; this does not authorize new GitHub automation.
+
+
+**给接手 Agent：** 用户于 2026-11-17 在 Sessions API 收尾后明确启动 Threads 工作，本轮仅限 core 和 API endpoints，排除 Web/Swift。复用现有 CLI，不修改 CLI 源码，除非用户另行明确扩大范围。不接手或重开 Sessions 的 UI 和额外 Provider 验收。当前实现与真实/模拟边界见 [Threads 交接](../../handoff-threads.md) 和 [核心 API 契约](../../2026-11-17_threads-core-api.md)。下文保留完整产品计划，不表示其全部阶段都在本轮授权范围。不要使用子 Agent，除非用户或上级明确允许。
+
+## 当前队列与 review（更新于 2026-11-17）
+
+- **已交接：Sessions API。** [Sessions 交接](../../handoff.md) 和 [56 路由审计](../../2026-11-17_session-api-audit.md) 保留认证、Provider 和 UI 限制；不能将 API 收尾写成所有真实 Agent 全面验收。
+- **当前：Threads core/API。** 入群与绑定、同一 Agent 多群、可靠投递/恢复、成员 hooks、管理员与群看板的后端契约；不改 Web、Swift、CLI 源码或 GitHub 接入。
+- **review：** [2026-11-16 架构与研究记录](../../../internal/reviews/2026-11-16_threads-acp-native-cli-review.md) 是当日快照，失活唤醒与 hooks 已在本轮研究并实现核心 API。最新状态和剩余项以 Threads 交接为准，历史未完成项不得直接当作当前源码结论。
+- **验收边界：** 本地真实 HTTP/SQLite 与模拟适配器分别记录；用户已批准限定 OpenCode 探针，实际启动停在执行环境禁止进程身份检查，尚无真实 Agent 群回复。该阻塞单列，继续推进不依赖它的 core/API 工作；已补管理员 Session 切换的事务保护及入群提示的实际地址与 URL 校验。跨主机凭据通道仍不支持。
+
+以上当前范围覆盖下文历史阶段顺序和“先做群聊 UI/再补 Sessions”等安排；阶段 B GitHub 与 Web/Swift 接线仍留给后续明确任务。完整产品范围不因此缩减，但本轮不悄悄扩张。
 
 **目标：** 群消息先可靠保存，后台通过 ACP 或原生 Session 连接直接向目标 Agent 投递带来源的群消息正文，Agent 用 Pharos CLI 发言；正常空闲时走现有连接，连接失效或 CLI 退出后恢复原 Session；等待人类的事项进入该群看板，处理后自动继续。之后支持一个群绑定多个 GitHub 仓库，让事件进入该群 SuperAgent，由其派活，只有真正需要人的事项出现在人类看板。
 
@@ -113,6 +125,14 @@ flowchart TD
 - [ ] 记录 `git status --short`、当前 HEAD 和已有改动；阅读本计划第 1 节中的真实实现，以及 `docs/agents/{codex,dsh,antigravity}/threads/` 中历史证据，标明哪些引用已经删除的代码。
 - [ ] 找到本机真实 `codex`、`dsh`、`agy`、`cursor-agent` 的版本、可恢复入口、事件和非交互/权限边界；不可读取或打印凭据。逐个记录哪些测试能够在当前授权环境执行、哪些缺依赖/授权，不以 mock 代替真实结果。
 - [ ] 运行适用的现有回归：`cd rust && cargo test -p pharos-thread && cargo test -p pharos-http --lib`；在仓库根目录执行 `node --test Tests/WebCanvas/*.test.mjs` 和 `swift test`。记录真实失败及原因；以前运行结果不是本次通过证明。
+
+### A1a. 失活唤醒与 hooks 状态上报研究（Sessions 验收后）
+
+- [ ] 对照 Sessions 负责人交付与各 Provider 实际版本的官方文档、源码和真实行为，建立失活/恢复及 hooks 能力矩阵；区分空闲、忙碌、等待人类、断连、退出、过期和人工暂停，核实 Stop 等 hook 的实际含义。记录不支持与缺失信号，不把无输出或回合结束当作进程死亡。
+- [ ] 明确由所属 Host 复用连接、重连或恢复原 native Session 的触发与策略；复用现有生命周期/事件入口，合并多个群对同一 Session 的唤醒，遵守人工暂停与审批状态。原群绑定和待投递记录必须保留，结果未知先对账，不重复拉起、不新建空会话冒充恢复、不新增定时轮询。
+- [ ] 研究 hooks 状态上报的安装/兼容性、精确身份、认证、去重、时序、世代和新鲜度；制定 hooks、ACP/native、审批和 Host 进程观察的合并规则。旧退出事件不得覆盖新进程状态；SIGKILL 等无 hook 情况保持可观察，缺失信号显示 unknown；上报不等于消息已读或审批获准。
+- [ ] 分 Provider 实测“hook → 上报 → 状态持久化/展示 → 符合条件后恢复 → 群正文补投 → CLI 回复”；覆盖正常退出、SIGKILL、断连、Host 重启、上报失败/重复/乱序、两群同 Session、审批阻塞和人工暂停。保存原 native ID、事件、实际进程/连接和 SQLite 证据，避免 hook 递归或反复唤醒，保留用户现有配置。
+- [ ] 将研究结论、版本和官方来源写入项目文档，真实证据保存到 `internal/evidence/`；与现有 review 对照并区分已实现、模拟、真实和未支持。此研究等待 Sessions 验收，不改变其现有负责人的工作范围。
 
 ### A2. 事务化目标与投递状态
 
