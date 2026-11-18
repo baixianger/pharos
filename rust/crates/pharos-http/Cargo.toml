@@ -41,6 +41,9 @@ sha2 = "0.10"
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.7"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net"] }

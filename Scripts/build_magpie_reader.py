@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the private metadata adapter against an immutable Magpie checkout."""
+"""Build Pharos native Session/quota adapters against an immutable Magpie checkout."""
 import argparse
 import hashlib
 import json
@@ -56,13 +56,17 @@ def main():
     overlay = snapshot / "cmd/pharos-magpie-reader"
     overlay.mkdir(parents=True)
     hashes = {}
-    for name in ("main.go", "main_test.go"):
+    for name in ("main.go", "main_test.go", "quota.go", "quota_test.go"):
         origin = ROOT / "Tools/MagpieReader" / name
         shutil.copyfile(origin, overlay / name)
         hashes[name] = hashlib.sha256(origin.read_bytes()).hexdigest()
     for name in ("sessions_readonly.go", "sessions_readonly_test.go"):
         origin = ROOT / "Tools/MagpieReader" / name
         shutil.copyfile(origin, snapshot / "internal/sessions" / ("pharos_" + name))
+        hashes[name] = hashlib.sha256(origin.read_bytes()).hexdigest()
+    for name in ("provider_quota.go", "provider_quota_test.go"):
+        origin = ROOT / "Tools/MagpieReader" / name
+        shutil.copyfile(origin, snapshot / "internal/provider" / ("pharos_" + name))
         hashes[name] = hashlib.sha256(origin.read_bytes()).hexdigest()
     # Reuse OpenUntouched's existing snapshot implementation for AGY/app
     # stores too. Refuse a moved seam instead of silently patching new code.
@@ -93,7 +97,7 @@ def main():
     env = os.environ.copy()
     env.update(GOTOOLCHAIN="local", GOCACHE=str(ROOT / "internal/cache/go/build"), GOMODCACHE=str(ROOT / "internal/cache/go/mod"), MAGPIE_NO_ACCOUNTS="1")
     go = str(Path(args.go).resolve()) if "/" in args.go else args.go
-    run([go, "test", "-mod=readonly", "-tags", "nogui", "-count=1", "-v", "-run", "TestPharos|TestRequest|TestReadOnlyHistory|TestNativeResume|TestPrivatePortable|TestRejectShared", "./internal/sessions", "./cmd/pharos-magpie-reader"], cwd=snapshot, env=env)
+    run([go, "test", "-mod=readonly", "-tags", "nogui", "-count=1", "-v", "-run", "TestPharos|TestRequest|TestReadOnlyHistory|TestNativeResume|TestPrivatePortable|TestRejectShared", "./internal/sessions", "./internal/provider", "./cmd/pharos-magpie-reader"], cwd=snapshot, env=env)
     destination = args.output.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Build a fresh file, then atomically replace only this named build artifact.

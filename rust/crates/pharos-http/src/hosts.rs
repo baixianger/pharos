@@ -159,7 +159,13 @@ impl HostRegistry {
         }
         registry.local_host_id = identity.device_id;
         registry.hosts = RwLock::new(hosts);
-        registry.magpie = crate::magpie::MagpieQuotaClient::from_env()?.map(Arc::new);
+        registry.magpie = crate::magpie::MagpieQuotaClient::from_env(
+            mesh_dir
+                .parent()
+                .unwrap_or(mesh_dir)
+                .join("magpie-quota-reader"),
+        )?
+        .map(Arc::new);
         registry.magpie_sessions = crate::magpie_sessions::MagpieSessionReader::from_env(
             mesh_dir
                 .parent()

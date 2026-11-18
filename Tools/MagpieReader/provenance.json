@@ -5,6 +5,11 @@
   "copyright": "Copyright (c) 2026 yetone",
   "entryPoint": "cmd/pharos-magpie-reader (Pharos-owned overlay)",
   "nativeReaders": "Upstream internal/sessions native parsers; Pharos overlay reuses OpenUntouched snapshots for app stores and bypasses provider alias/pricing resolution",
-  "scope": "Local metadata only, seven upstream agent ids representing six Pharos providers; no CLI startup, models, account discovery, migrations or vendor calls",
-  "completeness": "Explicitly unknown: upstream List does not report provider health"
+  "scope": "Separate Pharos-owned Session metadata and native quota modes; no normal Magpie CLI startup, model requests, account migration or gateway daemon",
+  "completeness": "Explicitly unknown: upstream List does not report provider health",
+  "quotaSources": [
+    "claude: native CLI status/profile and noninteractive upstream /usage",
+    "codex: existing native sign-in as kept and upstream quota parser; no token renewal/write"
+  ],
+  "privacy": "Session mode disables account discovery. Quota passive reads use only the Pharos cache; explicit refresh enters only the named native sources."
 }

@@ -36,6 +36,10 @@ pub struct MagpieSessionReader {
 }
 
 impl MagpieSessionReader {
+    pub(crate) fn executable(&self) -> &Path {
+        &self.executable
+    }
+
     pub fn new(executable: PathBuf, profile: PathBuf) -> Result<Self, &'static str> {
         if !executable.is_absolute() || !executable.is_file() || !profile.is_absolute() {
             return Err("magpie_session_reader_requires_absolute_paths");
@@ -92,10 +96,28 @@ fn read_process(
     profile: &Path,
     timeout: Duration,
 ) -> Result<Vec<u8>, &'static str> {
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .arg("--profile")
         .arg(profile)
-        .env("MAGPIE_NO_ACCOUNTS", "1")
+        .env("MAGPIE_NO_ACCOUNTS", "1");
+    read_helper(command, b"{\"payloadVersion\":1,\"limit\":2000}", timeout)
+}
+
+/// Owned private helper process, including its native CLI descendants. On Unix
+/// the leader is observed without reaping before its process group is ended;
+/// its reserved PID therefore cannot be reused by an unrelated process.
+pub(crate) fn read_helper(
+    mut command: Command,
+    request: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>, &'static str> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -107,11 +129,11 @@ fn read_process(
         .ok_or("magpie_session_reader_pipe_failed")?;
     if {
         let mut input = input;
-        input.write_all(b"{\"payloadVersion\":1,\"limit\":2000}")
+        input.write_all(request)
     }
     .is_err()
     {
-        let _ = child.kill();
+        kill_owned_helper(&mut child);
         let _ = child.wait();
         return Err("magpie_session_reader_input_failed");
     }
@@ -128,19 +150,24 @@ fn read_process(
     });
     let started = Instant::now();
     let terminal = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
+        match helper_exited(&mut child) {
+            Ok(true) => {
+                kill_owned_helper(&mut child);
+                break child
+                    .wait()
+                    .map_err(|_| "magpie_session_reader_wait_failed");
+            }
             Err(_) => {
-                let _ = child.kill();
+                kill_owned_helper(&mut child);
                 let _ = child.wait();
                 break Err("magpie_session_reader_wait_failed");
             }
-            Ok(None) if started.elapsed() >= timeout => {
-                let _ = child.kill();
+            Ok(false) if started.elapsed() >= timeout => {
+                kill_owned_helper(&mut child);
                 let _ = child.wait();
                 break Err("magpie_session_reader_timed_out");
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(false) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
     let bytes = reader
@@ -154,6 +181,45 @@ fn read_process(
         return Err("magpie_session_reader_failed");
     }
     Ok(bytes)
+}
+
+#[cfg(unix)]
+fn helper_exited(child: &mut std::process::Child) -> std::io::Result<bool> {
+    // SAFETY: initialized OS siginfo storage, a PID from our unreaped Child,
+    // and WNOWAIT preserve ownership until kill_owned_helper + Child::wait.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info.si_signo != 0)
+}
+
+#[cfg(not(unix))]
+fn helper_exited(child: &mut std::process::Child) -> std::io::Result<bool> {
+    child.try_wait().map(|status| status.is_some())
+}
+
+fn kill_owned_helper(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // SAFETY: process_group(0) created this group for this unreaped child.
+        // It contains only the helper and descendants of that owned request.
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+    }
 }
 
 #[derive(Deserialize)]
@@ -473,6 +539,46 @@ mod tests {
             read_process(&script, &profile, Duration::from_secs(3)),
             Err("magpie_session_reader_payload_too_large")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_timeout_and_leader_exit_end_only_the_owned_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("escaped-child");
+        let child = format!(
+            "import time,pathlib;time.sleep(0.4);pathlib.Path({:?}).write_text('escaped')",
+            marker.to_string_lossy()
+        );
+        for early_exit in [false, true] {
+            let script = executable(
+                dir.path(),
+                &format!(
+                    "import subprocess,sys,time\nsubprocess.Popen([sys.executable,'-c',{:?}])\n{}",
+                    child,
+                    if early_exit {
+                        "raise SystemExit(0)"
+                    } else {
+                        "time.sleep(5)"
+                    }
+                ),
+            );
+            let result = read_process(
+                &script,
+                &dir.path().join("profile"),
+                Duration::from_millis(100),
+            );
+            if early_exit {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result, Err("magpie_session_reader_timed_out"));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(
+                !marker.exists(),
+                "an owned descendant survived request completion"
+            );
+        }
     }
 
     #[cfg(unix)]

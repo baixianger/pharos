@@ -1,10 +1,11 @@
-//! Direct reuse of Magpie's supported quota gateway; no vendor parsers or auth
-//! files are duplicated here. Ordinary reads request `kept=1`; only an explicit
-//! refresh asks Magpie for its normal on-demand report. Never call reset/spend,
-//! configuration, login or account-migration endpoints.
+//! Native Magpie library/plugin quota reuse, with an optional gateway adapter.
+//! Passive reads use Pharos-owned retained observations. Explicit refresh reads
+//! the native signed-in sources; no reset/spend, login or migration is called.
 //!
 //! Contract audited at yetone/magpie 88b65d7584a542222dd6314298a467375c6823af
 //! (`internal/provider/quotas.go`, `internal/gateway/gateway.go`, MIT).
+use std::path::PathBuf;
+use std::process::Command;
 use std::time::Duration;
 
 use pharos_api::{MachineObservation, MachineProviderUsage, MachineUsageWindow};
@@ -26,11 +27,23 @@ const MAX_BODY: usize = 512 * 1024;
 /// a configured URL cannot silently turn another machine's accounts into local
 /// readings. Credentials are deliberately absent from Debug and all errors.
 pub struct MagpieQuotaClient {
-    endpoint: Url,
-    http: Client,
+    transport: QuotaTransport,
     // Serialize reads and cache updates: a delayed earlier response must not
     // repopulate account cards after a later access-refused result.
     last_good: tokio::sync::Mutex<Vec<MachineProviderUsage>>,
+}
+
+enum QuotaTransport {
+    Gateway { endpoint: Url, http: Client },
+    Native(NativeQuota),
+}
+
+#[derive(Clone)]
+struct NativeQuota {
+    executable: PathBuf,
+    profile: PathBuf,
+    cursor: Option<PathBuf>,
+    node: PathBuf,
 }
 
 impl std::fmt::Debug for MagpieQuotaClient {
@@ -78,15 +91,63 @@ impl MagpieQuotaClient {
             .build()
             .map_err(|_| ApiError::backend_error("initialize Magpie quota reader"))?;
         Ok(Self {
-            endpoint: url.join("/v1/magpie/quotas").expect("fixed absolute path"),
-            http,
+            transport: QuotaTransport::Gateway {
+                endpoint: url.join("/v1/magpie/quotas").expect("fixed absolute path"),
+                http,
+            },
             last_good: tokio::sync::Mutex::new(Vec::new()),
         })
     }
 
-    pub(crate) fn from_env() -> Result<Option<Self>, ApiError> {
+    pub(crate) fn from_env(profile: PathBuf) -> Result<Option<Self>, ApiError> {
+        let profile = if profile.is_absolute() {
+            profile
+        } else {
+            std::env::current_dir()
+                .map_err(|_| ApiError::backend_error("resolve quota profile"))?
+                .join(profile)
+        };
         let Some(url) = std::env::var_os("PHAROS_MAGPIE_URL") else {
-            return Ok(None);
+            let privacy = std::env::var("MAGPIE_NO_ACCOUNTS").unwrap_or_default();
+            if !matches!(
+                privacy.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "false"
+            ) {
+                return Ok(None);
+            }
+            let reader = crate::magpie_sessions::MagpieSessionReader::from_env(profile.clone())
+                .map_err(ApiError::invalid_request)?;
+            return reader
+                .map(|reader| {
+                    let executable = reader.executable().to_path_buf();
+                    let cursor = executable
+                        .parent()
+                        .map(|path| path.join("pharos-magpie-cursor/reader.mjs"))
+                        .filter(|path| path.is_file());
+                    let node = std::env::var_os("PHAROS_NODE")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| {
+                            let mut candidates = vec![
+                                executable
+                                    .parent()
+                                    .expect("absolute executable")
+                                    .join("node"),
+                            ];
+                            if let Some(home) = std::env::var_os("HOME") {
+                                candidates.push(PathBuf::from(home).join(".local/bin/node"));
+                            }
+                            candidates.extend([
+                                PathBuf::from("/opt/homebrew/bin/node"),
+                                PathBuf::from("/usr/local/bin/node"),
+                            ]);
+                            candidates
+                                .into_iter()
+                                .find(|path| path.is_file())
+                                .unwrap_or_else(|| PathBuf::from("node"))
+                        });
+                    Self::native(executable, profile, cursor, node)
+                })
+                .transpose();
         };
         let url = url
             .to_str()
@@ -106,10 +167,46 @@ impl MagpieQuotaClient {
         Self::new(url, token.as_deref()).map(Some)
     }
 
+    /// Embedded readers shipped with Pharos; no Magpie installation or daemon.
+    /// Native tokens remain inside the owning helper/CLI and never cross IPC.
+    pub fn native(
+        executable: PathBuf,
+        profile: PathBuf,
+        cursor: Option<PathBuf>,
+        node: PathBuf,
+    ) -> Result<Self, ApiError> {
+        if !executable.is_absolute()
+            || !executable.is_file()
+            || !profile.is_absolute()
+            || cursor
+                .as_ref()
+                .is_some_and(|path| !path.is_absolute() || !path.is_file())
+            || (node != std::path::Path::new("node") && (!node.is_absolute() || !node.is_file()))
+        {
+            return Err(ApiError::invalid_request(
+                "native quota readers require valid absolute paths",
+            ));
+        }
+        Ok(Self {
+            transport: QuotaTransport::Native(NativeQuota {
+                executable,
+                profile,
+                cursor,
+                node,
+            }),
+            last_good: tokio::sync::Mutex::new(Vec::new()),
+        })
+    }
+
     /// Returns explicit unavailable/stale observations on gateway failure, so
     /// healthy hardware and other providers do not disappear with this source.
     pub async fn read(&self, refresh: bool) -> Vec<MachineProviderUsage> {
         let mut cached = self.last_good.lock().await;
+        if let QuotaTransport::Native(native) = &self.transport {
+            let rows = read_native(native.clone(), refresh, &cached).await;
+            *cached = rows.clone();
+            return rows;
+        }
         match self.fetch(refresh).await {
             Ok(cards) => {
                 let mut rows: Vec<_> = cards
@@ -158,12 +255,14 @@ impl MagpieQuotaClient {
     }
 
     async fn fetch(&self, refresh: bool) -> Result<Vec<Quota>, &'static str> {
-        let mut url = self.endpoint.clone();
+        let QuotaTransport::Gateway { endpoint, http } = &self.transport else {
+            return Err("magpie_invalid_quota_transport");
+        };
+        let mut url = endpoint.clone();
         if !refresh {
             url.set_query(Some("kept=1"));
         }
-        let mut response = self
-            .http
+        let mut response = http
             .get(url)
             .send()
             .await
@@ -198,6 +297,189 @@ impl MagpieQuotaClient {
         }
         Ok(report.data)
     }
+}
+
+const CURSOR_REVISION: &str = "62645eceb78daf84e95e41acb1ddaf02b403daae";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativeReport {
+    payload_version: u32,
+    upstream_revision: String,
+    object: String,
+    data: Vec<Quota>,
+    failures: std::collections::HashMap<String, String>,
+}
+
+fn parse_native(
+    bytes: &[u8],
+    revision: &str,
+    providers: &[&str],
+) -> Result<NativeReport, &'static str> {
+    if bytes.len() > MAX_BODY {
+        return Err("native_quota_response_too_large");
+    }
+    let report: NativeReport =
+        serde_json::from_slice(bytes).map_err(|_| "native_quota_invalid_response")?;
+    if report.payload_version != 1
+        || report.upstream_revision != revision
+        || report.object != "list"
+        || report.data.len() > 200
+        || report.data.iter().any(|q| {
+            !providers.contains(&q.provider.as_str())
+                || q.kind != "subscription"
+                || !q.from.is_empty()
+        })
+        || report.failures.iter().any(|(id, reason)| {
+            !providers.contains(&id.as_str())
+                || !matches!(
+                    reason.as_str(),
+                    "native_sign_in_unavailable"
+                        | "native_sign_in_changed"
+                        | "native_access_refused"
+                        | "native_quota_read_failed"
+                        | "native_quota_provider_unsupported"
+                )
+        })
+    {
+        return Err("native_quota_invalid_response");
+    }
+    Ok(report)
+}
+
+async fn read_native(
+    native: NativeQuota,
+    refresh: bool,
+    cached: &[MachineProviderUsage],
+) -> Vec<MachineProviderUsage> {
+    let input = serde_json::to_vec(&serde_json::json!({"payloadVersion":1,"refresh":refresh}))
+        .expect("fixed request");
+    let library = native.clone();
+    let library_input = input.clone();
+    let go = tokio::task::spawn_blocking(move || {
+        let mut command = Command::new(library.executable);
+        command
+            .arg("--quota-profile")
+            .arg(library.profile.join("native"));
+        crate::magpie_sessions::read_helper(command, &library_input, Duration::from_secs(25))
+            .map_err(|_| "native_quota_helper_unavailable")
+            .and_then(|bytes| {
+                parse_native(
+                    &bytes,
+                    crate::magpie_sessions::MAGPIE_REVISION,
+                    &["claude", "codex"],
+                )
+            })
+    });
+    let cursor = tokio::task::spawn_blocking(move || {
+        let script = native.cursor.ok_or("native_cursor_reader_not_installed")?;
+        let mut command = Command::new(native.node);
+        command
+            .arg(script)
+            .arg("--profile")
+            .arg(native.profile.join("cursor"));
+        crate::magpie_sessions::read_helper(command, &input, Duration::from_secs(35))
+            .map_err(|_| "native_cursor_reader_unavailable")
+            .and_then(|bytes| parse_native(&bytes, CURSOR_REVISION, &["cursor"]))
+    });
+    let (go, cursor) = tokio::join!(go, cursor);
+    let mut rows = Vec::new();
+    append_native(
+        &mut rows,
+        go.unwrap_or(Err("native_quota_helper_unavailable")),
+        &["claude", "codex"],
+        cached,
+    );
+    append_native(
+        &mut rows,
+        cursor.unwrap_or(Err("native_cursor_reader_unavailable")),
+        &["cursor"],
+        cached,
+    );
+    rows
+}
+
+fn append_native(
+    rows: &mut Vec<MachineProviderUsage>,
+    report: Result<NativeReport, &'static str>,
+    providers: &[&str],
+    cached: &[MachineProviderUsage],
+) {
+    match report {
+        Ok(report) => {
+            let mut mapped: Vec<_> = report.data.into_iter().map(map_quota).collect();
+            for row in &mut mapped {
+                if let Some(reason) = row.provider.as_ref().and_then(|id| report.failures.get(id)) {
+                    // Account revocation/change must clear even a contradictory
+                    // cache payload. A transient failure keeps dated values.
+                    if reason != "native_quota_read_failed" {
+                        *row =
+                            native_unavailable(row.provider.as_deref().unwrap_or_default(), reason);
+                    } else if let Some(observation) = &mut row.observation
+                        && observation.status != "unavailable"
+                    {
+                        observation.status = "stale".into();
+                        row.status = "stale".into();
+                        observation.reason = Some(reason.clone());
+                    }
+                }
+            }
+            for provider in providers {
+                if !mapped
+                    .iter()
+                    .any(|row| row.provider.as_deref() == Some(provider))
+                {
+                    mapped.push(native_unavailable(
+                        provider,
+                        report
+                            .failures
+                            .get(*provider)
+                            .map(String::as_str)
+                            .unwrap_or("native_quota_not_read"),
+                    ));
+                }
+            }
+            rows.extend(mapped);
+        }
+        Err(reason) => {
+            for provider in providers {
+                let mut retained: Vec<_> = cached
+                    .iter()
+                    .filter(|row| row.provider.as_deref() == Some(provider))
+                    .cloned()
+                    .collect();
+                if retained.is_empty() {
+                    retained.push(native_unavailable(provider, reason));
+                }
+                for row in &mut retained {
+                    if let Some(observation) = &mut row.observation {
+                        if observation.status != "unavailable" {
+                            observation.status = "stale".into();
+                            row.status = "stale".into();
+                        }
+                        observation.reason = Some(reason.into());
+                    }
+                }
+                rows.extend(retained);
+            }
+        }
+    }
+}
+
+fn native_unavailable(provider: &str, reason: &str) -> MachineProviderUsage {
+    let mut row = unavailable(reason);
+    row.id = format!("magpie:{provider}:unavailable");
+    row.name = match provider {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "cursor" => "Cursor",
+        _ => provider,
+    }
+    .into();
+    row.provider = Some(provider.into());
+    row.quota_kind = Some("subscription".into());
+    row.error = Some("No native account quota reading is available".into());
+    row
 }
 
 #[derive(Deserialize)]
@@ -332,17 +614,19 @@ fn map_quota(quota: Quota) -> MachineProviderUsage {
     let identity = serde_json::to_vec(&(&quota.provider, &quota.kind, &quota.user, &quota.name))
         .expect("strings serialize");
     let id = format!("magpie:{:x}", Sha256::digest(identity));
-    let sample_time = [quota.read_at.as_ref(), quota.as_of.as_ref()]
+    let sample_times = [quota.read_at.as_ref(), quota.as_of.as_ref()]
         .into_iter()
         .flatten()
         .map(|s| OffsetDateTime::parse(s, &Rfc3339).map(|at| (at, s)))
         .collect::<Result<Vec<_>, _>>()
-        .ok()
-        .filter(|times| {
-            times
-                .iter()
-                .all(|(at, _)| *at <= OffsetDateTime::now_utc() + time::Duration::seconds(5))
-        })
+        .ok();
+    let future_sample = sample_times.as_ref().is_some_and(|times| {
+        times
+            .iter()
+            .any(|(at, _)| *at > OffsetDateTime::now_utc() + time::Duration::seconds(5))
+    });
+    let sample_time = sample_times
+        .filter(|_| !future_sample)
         .and_then(|times| times.into_iter().min_by_key(|(at, _)| *at))
         .map(|(_, s)| s.clone());
     let source_windows = quota.windows.len();
@@ -369,6 +653,8 @@ fn map_quota(quota: Quota) -> MachineProviderUsage {
             }
             .into(),
         );
+    } else if future_sample {
+        observation.reason = Some("sample_time_in_future".into());
     } else if (quota.read_deferred || quota.as_of.is_some()) && observation.status != "unavailable"
     {
         observation.status = "stale".into();
@@ -434,5 +720,180 @@ fn unavailable(reason: &str) -> MachineProviderUsage {
         session_count: None,
         tokens_used: None,
         error: Some("No local account quota reading is available from Magpie".into()),
+    }
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn report() -> serde_json::Value {
+        json!({"payloadVersion":1,"upstreamRevision":crate::magpie_sessions::MAGPIE_REVISION,"object":"list","data":[{"provider":"codex","name":"Codex","kind":"subscription","user":"fixture","readAt":OffsetDateTime::now_utc().format(&Rfc3339).unwrap(),"windows":[{"name":"5 hours","used":23.0}]}],"failures":{"claude":"native_sign_in_unavailable"}})
+    }
+
+    #[test]
+    fn native_scope_revision_and_remote_origin_are_checked_before_mapping() {
+        let valid = report();
+        assert!(
+            parse_native(
+                &serde_json::to_vec(&valid).unwrap(),
+                crate::magpie_sessions::MAGPIE_REVISION,
+                &["claude", "codex"]
+            )
+            .is_ok()
+        );
+        for mutation in [
+            json!({"upstreamRevision":"different"}),
+            json!({"payloadVersion":2}),
+            json!({"object":"other"}),
+            json!({"failures":{"copilot":"native_quota_read_failed"}}),
+        ] {
+            let mut input = valid.clone();
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(mutation.as_object().unwrap().clone());
+            assert!(
+                parse_native(
+                    &serde_json::to_vec(&input).unwrap(),
+                    crate::magpie_sessions::MAGPIE_REVISION,
+                    &["claude", "codex"]
+                )
+                .is_err()
+            );
+        }
+        let mut foreign = valid;
+        foreign["data"][0]["from"] = json!("another-machine");
+        assert!(
+            parse_native(
+                &serde_json::to_vec(&foreign).unwrap(),
+                crate::magpie_sessions::MAGPIE_REVISION,
+                &["claude", "codex"]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn native_failed_refresh_retains_dated_values_but_refused_access_clears_them() {
+        let mut input = report();
+        input["failures"]["codex"] = json!("native_quota_read_failed");
+        let parsed = parse_native(
+            &serde_json::to_vec(&input).unwrap(),
+            crate::magpie_sessions::MAGPIE_REVISION,
+            &["claude", "codex"],
+        )
+        .unwrap();
+        let mut rows = vec![];
+        append_native(&mut rows, Ok(parsed), &["claude", "codex"], &[]);
+        let quota = rows
+            .iter()
+            .find(|row| row.provider.as_deref() == Some("codex"))
+            .unwrap();
+        assert_eq!(quota.status, "stale");
+        assert_eq!(quota.windows[0].used_percent, Some(23.0));
+        assert_eq!(
+            quota.observation.as_ref().unwrap().sampled_at.as_deref(),
+            input["data"][0]["readAt"].as_str()
+        );
+        input["data"][0]["readAt"] = json!("2099-01-01T00:00:00Z");
+        let parsed = parse_native(
+            &serde_json::to_vec(&input).unwrap(),
+            crate::magpie_sessions::MAGPIE_REVISION,
+            &["claude", "codex"],
+        )
+        .unwrap();
+        let mut invalid = vec![];
+        append_native(&mut invalid, Ok(parsed), &["claude", "codex"], &[]);
+        let invalid = invalid
+            .iter()
+            .find(|row| row.provider.as_deref() == Some("codex"))
+            .unwrap();
+        assert_eq!(invalid.status, "unavailable");
+        assert_eq!(
+            invalid.observation.as_ref().unwrap().reason.as_deref(),
+            Some("sample_time_in_future")
+        );
+        input["failures"]["codex"] = json!("native_access_refused");
+        let parsed = parse_native(
+            &serde_json::to_vec(&input).unwrap(),
+            crate::magpie_sessions::MAGPIE_REVISION,
+            &["claude", "codex"],
+        )
+        .unwrap();
+        rows.clear();
+        append_native(&mut rows, Ok(parsed), &["claude", "codex"], &[]);
+        let quota = rows
+            .iter()
+            .find(|row| row.provider.as_deref() == Some("codex"))
+            .unwrap();
+        assert_eq!(quota.status, "unavailable");
+        assert!(quota.windows.is_empty());
+        assert!(quota.account_label.is_none());
+        assert!(quota.logged_in.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn actual_native_process_preserves_passive_time_refresh_scope_and_healthy_sources() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("native-fixture.py");
+        std::fs::write(&executable, format!(r#"#!/usr/bin/env python3
+import sys,json,datetime,pathlib
+assert sys.argv[1]=='--quota-profile'
+r=json.load(sys.stdin)
+assert set(r)=={{'payloadVersion','refresh'}} and r['payloadVersion']==1
+p=pathlib.Path(sys.argv[2]);p.mkdir(parents=True,exist_ok=True)
+with (p/'requests').open('a') as f:f.write(str(r['refresh'])+'\n')
+if (p/'fail').exists():raise SystemExit(17)
+at=datetime.datetime.now(datetime.timezone.utc).isoformat() if r['refresh'] else '2000-01-01T00:00:00Z'
+q={{'provider':'codex','name':'Codex','kind':'subscription','readAt':at,'windows':[{{'name':'5 hours','used':17.0}}]}}
+if not r['refresh']:q['asOf']=at
+print(json.dumps({{'payloadVersion':1,'upstreamRevision':'{}','object':'list','data':[q],'failures':{{'claude':'native_sign_in_unavailable'}}}}))
+"#, crate::magpie_sessions::MAGPIE_REVISION)).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let profile = root.path().join("profile");
+        let client =
+            MagpieQuotaClient::native(executable, profile.clone(), None, PathBuf::from("node"))
+                .unwrap();
+        let passive = client.read(false).await;
+        let codex = passive
+            .iter()
+            .find(|row| row.provider.as_deref() == Some("codex"))
+            .unwrap();
+        assert_eq!(
+            codex.observation.as_ref().unwrap().sampled_at.as_deref(),
+            Some("2000-01-01T00:00:00Z")
+        );
+        assert_eq!(codex.status, "stale");
+        let fresh = client.read(true).await;
+        let codex = fresh
+            .iter()
+            .find(|row| row.provider.as_deref() == Some("codex"))
+            .unwrap();
+        assert_eq!(codex.status, "connected");
+        let time = codex.observation.as_ref().unwrap().sampled_at.clone();
+        assert_eq!(
+            fresh
+                .iter()
+                .find(|row| row.provider.as_deref() == Some("cursor"))
+                .unwrap()
+                .status,
+            "unavailable"
+        );
+        std::fs::write(profile.join("native/fail"), b"fixture").unwrap();
+        let retained = client.read(false).await;
+        let codex = retained
+            .iter()
+            .find(|row| row.provider.as_deref() == Some("codex"))
+            .unwrap();
+        assert_eq!(codex.status, "stale");
+        assert_eq!(codex.observation.as_ref().unwrap().sampled_at, time);
+        assert_eq!(
+            std::fs::read_to_string(profile.join("native/requests")).unwrap(),
+            "False\nTrue\nFalse\n"
+        );
     }
 }

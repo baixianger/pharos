@@ -53,6 +53,12 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) == 3 && os.Args[1] == "--quota-profile" {
+		return quotaBootstrap(os.Args[2])
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--quota-worker" {
+		return quotaWorker()
+	}
 	if err := os.Setenv("MAGPIE_NO_ACCOUNTS", "1"); err != nil {
 		return err
 	}
@@ -211,6 +217,10 @@ func digest(path string) (string, error) {
 }
 
 func prepare(profile, source string) (string, error) {
+	return prepareWithPolicy(profile, source, policyBytes())
+}
+
+func prepareWithPolicy(profile, source string, expected []byte) (string, error) {
 	if !filepath.IsAbs(profile) {
 		return "", errors.New("absolute profile required")
 	}
@@ -230,7 +240,6 @@ func prepare(profile, source string) (string, error) {
 		return "", err
 	}
 	policy := filepath.Join(data, "settings.json")
-	expected := policyBytes()
 	if info, err := os.Lstat(policy); err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0) {
 		return "", errors.New("invalid policy file")
 	}

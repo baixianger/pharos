@@ -3028,6 +3028,7 @@ dependencies = [
  "axum",
  "futures-util",
  "http-body-util",
+ "libc",
  "mach2",
  "pharos-adapter-agy",
  "pharos-adapter-cursor",
