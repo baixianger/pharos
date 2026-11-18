@@ -1,22 +1,24 @@
 // Private Pharos quota entry point. Vendor auth/usage parsing is the pinned
 // current Magpie community plugin. None of its model/agent hooks are called.
-import { readFile, lstat, mkdir, writeFile, rename, unlink } from 'node:fs/promises'
+import { readFile, lstat, mkdir, writeFile, rename, unlink, realpath } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { resolve, join, isAbsolute } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { nativeAGYQuota } from './agy.mjs'
 import { CursorAuthPlugin, pharosNativeToken, pharosNativeIdentity, pharosExpiry } from './index.mjs'
 
 export const revision = '62645eceb78daf84e95e41acb1ddaf02b403daae'
 const maxBytes = 512 * 1024
 const empty = () => ({ payloadVersion: 1, upstreamRevision: revision, object: 'list', data: [], failures: {} })
 
-export async function collect(old, source) {
+export async function collect(old, source, provider = 'cursor') {
   try {
     const card = await source()
     return { ...empty(), data: [card] }
   } catch (error) {
-    const reason = ['native_sign_in_unavailable', 'native_sign_in_changed', 'native_access_refused'].includes(error?.code) ? error.code : 'native_quota_read_failed'
-    const data = reason === 'native_quota_read_failed' ? old.data.map(card => ({ ...card, ...(card.readAt ? { asOf: card.readAt } : {}) })) : []
-    return { ...empty(), data, failures: { cursor: reason } }
+    const reason = ['native_sign_in_unavailable', 'native_sign_in_changed', 'native_access_refused', 'native_quota_provider_unsupported'].includes(error?.code) ? error.code : 'native_quota_read_failed'
+    const data = reason === 'native_quota_read_failed' ? old.data.filter(card => card.provider === provider).map(card => ({ ...card, ...(card.readAt ? { asOf: card.readAt } : {}) })) : []
+    return { ...empty(), data, failures: { [provider]: reason } }
   }
 }
 
@@ -65,11 +67,16 @@ async function main() {
     const info = await lstat(path)
     if (!info.isFile() || info.mode & 0o077 || info.size > maxBytes) throw new Error('invalid cache')
     old = JSON.parse(await readFile(path, 'utf8'))
-    if (old.payloadVersion !== 1 || old.upstreamRevision !== revision || old.object !== 'list' || !Array.isArray(old.data) || old.data.some(c => c.provider !== 'cursor')) throw new Error('invalid cache')
+    if (old.payloadVersion !== 1 || old.upstreamRevision !== revision || old.object !== 'list' || !Array.isArray(old.data) || old.data.some(c => !['cursor','antigravity'].includes(c.provider))) throw new Error('invalid cache')
   } catch (e) { if (e.code !== 'ENOENT') throw e }
   let report
   if (request.refresh) {
-    report = await collect(old, nativeQuota)
+    const temporary = join(profile,'tmp')
+    await mkdir(temporary,{recursive:true,mode:0o700})
+    const tmpInfo = await lstat(temporary)
+    if (!tmpInfo.isDirectory() || tmpInfo.mode & 0o077) throw new Error('invalid temporary profile')
+    const readings = await Promise.all([collect(old,nativeQuota),collect(old,() => nativeAGYQuota(temporary),'antigravity')])
+    report = {...empty(),data:readings.flatMap(r => r.data),failures:Object.assign({},...readings.map(r => r.failures))}
     const data = JSON.stringify(report)
     if (Buffer.byteLength(data) > maxBytes) throw new Error('cache too large')
     const tmp = join(profile, '.quota-' + randomUUID())
@@ -82,7 +89,7 @@ async function main() {
   process.stdout.write(JSON.stringify(report))
 }
 
-if (process.argv[1] && import.meta.url === new URL('file://' + resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(await realpath(resolve(process.argv[1]))).href) {
   // Only a static error reaches stderr. No token, path or vendor error text.
-  main().catch(() => { process.stderr.write('pharos cursor quota: unavailable\n'); process.exitCode = 1 })
+  main().catch(() => { process.stderr.write('pharos native quota: unavailable\n'); process.exitCode = 1 })
 }

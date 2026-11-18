@@ -42,7 +42,7 @@ enum QuotaTransport {
 struct NativeQuota {
     executable: PathBuf,
     profile: PathBuf,
-    cursor: Option<PathBuf>,
+    javascript: Option<PathBuf>,
     node: PathBuf,
     work: std::sync::Arc<std::sync::Mutex<()>>,
     snapshot: std::sync::Arc<std::sync::RwLock<Vec<MachineProviderUsage>>>,
@@ -122,9 +122,9 @@ impl MagpieQuotaClient {
             return reader
                 .map(|reader| {
                     let executable = reader.executable().to_path_buf();
-                    let cursor = executable
+                    let javascript = executable
                         .parent()
-                        .map(|path| path.join("pharos-magpie-cursor/reader.mjs"))
+                        .map(|path| path.join("pharos-magpie-quota-js/reader.mjs"))
                         .filter(|path| path.is_file());
                     let node = std::env::var_os("PHAROS_NODE")
                         .map(PathBuf::from)
@@ -147,7 +147,7 @@ impl MagpieQuotaClient {
                                 .find(|path| path.is_file())
                                 .unwrap_or_else(|| PathBuf::from("node"))
                         });
-                    Self::native(executable, profile, cursor, node)
+                    Self::native(executable, profile, javascript, node)
                 })
                 .transpose();
         };
@@ -174,13 +174,13 @@ impl MagpieQuotaClient {
     pub fn native(
         executable: PathBuf,
         profile: PathBuf,
-        cursor: Option<PathBuf>,
+        javascript: Option<PathBuf>,
         node: PathBuf,
     ) -> Result<Self, ApiError> {
         if !executable.is_absolute()
             || !executable.is_file()
             || !profile.is_absolute()
-            || cursor
+            || javascript
                 .as_ref()
                 .is_some_and(|path| !path.is_absolute() || !path.is_file())
             || (node != std::path::Path::new("node") && (!node.is_absolute() || !node.is_file()))
@@ -193,7 +193,7 @@ impl MagpieQuotaClient {
             transport: QuotaTransport::Native(NativeQuota {
                 executable,
                 profile,
-                cursor,
+                javascript,
                 node,
                 work: std::sync::Arc::new(std::sync::Mutex::new(())),
                 snapshot: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
@@ -303,7 +303,7 @@ impl MagpieQuotaClient {
     }
 }
 
-const CURSOR_REVISION: &str = "62645eceb78daf84e95e41acb1ddaf02b403daae";
+const COMMUNITY_REVISION: &str = "62645eceb78daf84e95e41acb1ddaf02b403daae";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -365,7 +365,7 @@ async fn read_native(native: NativeQuota, refresh: bool) -> Vec<MachineProviderU
             append_native(
                 &mut rows,
                 Err("native_quota_reader_busy"),
-                &["claude", "codex", "cursor"],
+                &["claude", "codex", "cursor", "antigravity"],
                 &cached,
             );
             return rows;
@@ -393,19 +393,22 @@ async fn read_native(native: NativeQuota, refresh: bool) -> Vec<MachineProviderU
                         )
                     })
             });
-            let cursor = scope.spawn(|| {
+            let javascript = scope.spawn(|| {
                 let script = native
-                    .cursor
+                    .javascript
                     .as_ref()
-                    .ok_or("native_cursor_reader_not_installed")?;
+                    .ok_or("native_quota_js_reader_not_installed")?;
                 let mut command = Command::new(&native.node);
                 command
                     .arg(script)
                     .arg("--profile")
+                    // Preserve the established private JS cache across the bundle rename.
                     .arg(native.profile.join("cursor"));
                 crate::magpie_sessions::read_helper(command, &input, Duration::from_secs(35))
-                    .map_err(|_| "native_cursor_reader_unavailable")
-                    .and_then(|bytes| parse_native(&bytes, CURSOR_REVISION, &["cursor"]))
+                    .map_err(|_| "native_quota_js_reader_unavailable")
+                    .and_then(|bytes| {
+                        parse_native(&bytes, COMMUNITY_REVISION, &["cursor", "antigravity"])
+                    })
             });
             let mut rows = Vec::new();
             append_native(
@@ -416,10 +419,10 @@ async fn read_native(native: NativeQuota, refresh: bool) -> Vec<MachineProviderU
             );
             append_native(
                 &mut rows,
-                cursor
+                javascript
                     .join()
-                    .unwrap_or(Err("native_cursor_reader_unavailable")),
-                &["cursor"],
+                    .unwrap_or(Err("native_quota_js_reader_unavailable")),
+                &["cursor", "antigravity"],
                 &cached,
             );
             rows
@@ -434,7 +437,8 @@ async fn read_native(native: NativeQuota, refresh: bool) -> Vec<MachineProviderU
         vec![
             native_unavailable("claude", "native_quota_helper_unavailable"),
             native_unavailable("codex", "native_quota_helper_unavailable"),
-            native_unavailable("cursor", "native_cursor_reader_unavailable"),
+            native_unavailable("cursor", "native_quota_js_reader_unavailable"),
+            native_unavailable("antigravity", "native_quota_js_reader_unavailable"),
         ]
     })
 }
@@ -513,6 +517,7 @@ fn native_unavailable(provider: &str, reason: &str) -> MachineProviderUsage {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "cursor" => "Cursor",
+        "antigravity" => "Antigravity",
         _ => provider,
     }
     .into();
@@ -994,5 +999,29 @@ print(json.dumps(value))
             std::fs::read_to_string(profile.join("native/requests")).unwrap(),
             "True\nFalse\n"
         );
+    }
+
+    #[test]
+    fn agy_quota_preserves_pool_windows_without_inventing_account_identity_or_plan() {
+        let input = json!({"payloadVersion":1,"upstreamRevision":COMMUNITY_REVISION,"object":"list","data":[{"provider":"antigravity","name":"Antigravity","kind":"subscription","readAt":OffsetDateTime::now_utc().format(&Rfc3339).unwrap(),"windows":[{"name":"5 hours","used":12.0,"pool":"Gemini"}]}],"failures":{}});
+        let parsed = parse_native(
+            &serde_json::to_vec(&input).unwrap(),
+            COMMUNITY_REVISION,
+            &["cursor", "antigravity"],
+        )
+        .unwrap();
+        let mut rows = Vec::new();
+        append_native(&mut rows, Ok(parsed), &["cursor", "antigravity"], &[]);
+        let row = rows
+            .iter()
+            .find(|row| row.provider.as_deref() == Some("antigravity"))
+            .unwrap();
+        assert!(row.account_label.is_none());
+        assert!(row.plan.is_none());
+        assert!(row.session_count.is_none());
+        assert!(row.tokens_used.is_none());
+        assert_eq!(row.windows[0].used_percent, Some(12.0));
+        assert_eq!(row.windows[0].shared_pool.as_deref(), Some("Gemini"));
+        assert_eq!(row.observation.as_ref().unwrap().status, "available");
     }
 }

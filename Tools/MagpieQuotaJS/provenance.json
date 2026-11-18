@@ -1,0 +1,12 @@
+{
+  "upstreamRepository": "https://github.com/magpie-community/plugins",
+  "upstreamRevision": "62645eceb78daf84e95e41acb1ddaf02b403daae",
+  "license": "MIT",
+  "scope": "Cursor native token/identity and auth.usage; current AGY CLI direct quota/usage parser with no prompt or sign-in path; no Magpie installation or migration",
+  "runtime": "Node.js; no npm dependencies",
+  "build": "Scripts/build_magpie_quota_js.py; immutable Git source, MIT licenses/notices, direct-source tests",
+  "packages": {
+    "@magpie-community/opencode-cursor-auth": "0.2.48",
+    "@magpie-community/opencode-agy-cli-auth": "0.1.96"
+  }
+}

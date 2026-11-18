@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile, chmod, symlink, readFile } from 'node:fs/promises'
+import { mkdtemp, writeFile, chmod, symlink, readFile, cp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -36,4 +36,15 @@ test('passive process reads only its private cache and preserves original sample
   assert.notEqual(run('{"payloadVersion":1,"refresh":false}',linked).status,0)
   await chmod(cache,0o644)
   assert.notEqual(run('{"payloadVersion":1,"refresh":false}').status,0)
+})
+
+
+test('bundled reader runs from a path containing spaces and a hash', async () => {
+  const directory=await mkdtemp(join(tmpdir(),'pharos quota #'))
+  const bundle=join(directory,'bundle # with spaces')
+  await cp(new URL('.',import.meta.url),bundle,{recursive:true})
+  const profile=join(directory,'profile')
+  const result=spawnSync(process.execPath,[join(bundle,'reader.mjs'),'--profile',profile],{input:JSON.stringify({payloadVersion:1,refresh:false}),encoding:'utf8',env:{...process.env,PATH:'/pharos-no-executables'}})
+  assert.equal(result.status,0)
+  assert.equal(JSON.parse(result.stdout).object,'list')
 })
