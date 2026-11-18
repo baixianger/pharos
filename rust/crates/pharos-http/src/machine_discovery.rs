@@ -567,11 +567,10 @@ pub fn build_machine_usage(
                         {
                             provider.windows.clear();
                             provider.tokens_used = None;
+                            provider.balance = None;
+                            provider.logged_in = None;
                         }
-                        provider.windows.retain(|window| {
-                            window.used_percent.is_finite()
-                                && (0.0..=100.0).contains(&window.used_percent)
-                        });
+                        provider.windows.retain(valid_imported_quota_window);
                         provider
                     })
                     .collect(),
@@ -650,13 +649,16 @@ pub fn build_machine_usage(
             }),
             id: id.to_string(),
             name: name.to_string(),
+            provider: Some(id.to_string()),
+            quota_kind: None,
+            balance: None,
             account_label: None,
             plan: None,
             installed,
-            logged_in,
+            logged_in: Some(logged_in),
             status: status.to_string(),
             windows,
-            session_count,
+            session_count: Some(session_count),
             tokens_used,
             error: match status {
                 "unreachable" => Some(format!("{} is offline", descriptor.display_name)),
@@ -676,6 +678,33 @@ pub fn build_machine_usage(
         providers,
         system_metrics,
     }
+}
+
+fn valid_imported_quota_window(window: &pharos_api::MachineUsageWindow) -> bool {
+    let has_unit = window.unit.as_ref().is_some_and(|s| !s.trim().is_empty());
+    if window
+        .used_percent
+        .is_some_and(|n| !n.is_finite() || !(0.0..=100.0).contains(&n))
+        || [window.used_amount, window.limit_amount, window.balance]
+            .into_iter()
+            .flatten()
+            .any(|n| !has_unit || !n.is_finite() || n < 0.0)
+        || window.limit_amount == Some(0.0)
+        || (window.unlimited == Some(true) && window.used_percent.is_some())
+        || window
+            .resets_at
+            .as_ref()
+            .is_some_and(|s| OffsetDateTime::parse(s, &Rfc3339).is_err())
+    {
+        return false;
+    }
+    window.used_percent.is_some()
+        || window.used_amount.is_some()
+        || window.limit_amount.is_some()
+        || window.balance.is_some()
+        || window.unlimited == Some(true)
+        || window.display.as_ref().is_some_and(|s| !s.is_empty())
+        || window.resets_at.is_some()
 }
 
 fn default_home_dir() -> PathBuf {
@@ -1184,7 +1213,7 @@ fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-fn sample_observation(
+pub(crate) fn sample_observation(
     source: &str,
     sampled_at: Option<&str>,
     any: bool,

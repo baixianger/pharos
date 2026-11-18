@@ -59,6 +59,7 @@ pub struct HostRegistry {
     system_metrics_cache: RwLock<HashMap<String, MachineSystemMetrics>>,
     discovery_root: RwLock<Option<PathBuf>>,
     lifecycle: Arc<LifecycleStore>,
+    magpie: Option<Arc<crate::magpie::MagpieQuotaClient>>,
 }
 
 impl std::fmt::Debug for HostRegistry {
@@ -105,6 +106,7 @@ impl HostRegistry {
             lifecycle: Arc::new(
                 LifecycleStore::open_in_memory().expect("in-memory lifecycle store"),
             ),
+            magpie: None,
         }
     }
 
@@ -151,7 +153,15 @@ impl HostRegistry {
         }
         registry.local_host_id = identity.device_id;
         registry.hosts = RwLock::new(hosts);
+        registry.magpie = crate::magpie::MagpieQuotaClient::from_env()?.map(Arc::new);
         Ok(registry)
+    }
+
+    /// Configure this owner's local Magpie gateway without changing vendor or
+    /// Magpie settings. Remote requests cannot use this reader.
+    pub fn with_magpie(mut self, client: crate::magpie::MagpieQuotaClient) -> Self {
+        self.magpie = Some(Arc::new(client));
+        self
     }
 
     /// Share the durable `LifecycleStore` so `discovered_sessions` and delete
@@ -624,7 +634,7 @@ pub async fn get_machine_usage(
         None
     };
 
-    let snapshot = build_machine_usage(
+    let mut snapshot = build_machine_usage(
         &descriptor,
         &agents,
         &machine_sessions,
@@ -633,6 +643,32 @@ pub async fn get_machine_usage(
         usage_override,
         system_metrics,
     );
+    if descriptor.is_this_host
+        && descriptor.reachable
+        && let Some(client) = &state.hosts.magpie
+    {
+        let mut accounts = client.read(refresh).await;
+        for account in &mut accounts {
+            let provider = match account.provider.as_deref() {
+                Some("cursor") => "cursor-acp",
+                Some("antigravity") => "agy",
+                Some(other) => other,
+                None => "",
+            };
+            account.installed = snapshot
+                .providers
+                .iter()
+                .any(|p| p.id == provider && p.installed);
+        }
+        if accounts
+            .iter()
+            .any(|p| p.observation.as_ref().is_some_and(|o| o.status == "stale"))
+            && let Some(observation) = &mut snapshot.observation
+        {
+            observation.status = "stale".into();
+        }
+        snapshot.providers.extend(accounts);
+    }
     Ok(Json(snapshot))
 }
 

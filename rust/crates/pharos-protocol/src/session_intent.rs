@@ -132,13 +132,28 @@ pub struct NewSessionResult {
 }
 
 /// One time-window quota bucket (e.g. `"5h"` or `"Week"`) on a machine for an agent platform.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineUsageWindow {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
-    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlimited: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
 }
@@ -165,17 +180,27 @@ pub struct MachineProviderUsage {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Upstream account allowance kind: subscription, plan or balance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     pub installed: bool,
-    pub logged_in: bool,
+    /// Account authentication at the observation time; absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logged_in: Option<bool>,
     /// `"connected" | "not_logged_in" | "not_installed" | "stale" | "unreachable" | "unavailable"`
     pub status: String,
     #[serde(default)]
     pub windows: Vec<MachineUsageWindow>,
-    #[serde(default)]
-    pub session_count: u32,
+    /// Absent when Sessions cannot be attributed to this particular account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_used: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

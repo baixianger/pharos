@@ -109,6 +109,30 @@ async fn telemetry_keeps_actual_sample_time_and_rejects_invalid_or_undated_value
 }
 
 #[tokio::test]
+async fn quota_units_survive_import_and_undated_balances_remain_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".pharos")).unwrap();
+    let path = dir.path().join(".pharos/usage.json");
+    let mut data = json!({"sampledAt":"2000-01-01T00:00:00Z", "providers":[{
+        "id":"account","name":"Account","installed":false,"loggedIn":true,"status":"stale","balance":"$10.00",
+        "windows":[{"label":"credits","usedAmount":5.0,"limitAmount":100.0,"unit":"credits"},
+            {"label":"unlimited","unlimited":true}]
+    }]});
+    std::fs::write(&path, data.to_string()).unwrap();
+    let app = fixture(dir.path());
+    let body = get(&app, "/api/v1/machines/local/usage").await;
+    assert_eq!(body["providers"][0]["windows"][0]["usedAmount"], 5.0);
+    assert_eq!(body["providers"][0]["windows"][1]["unlimited"], true);
+    assert_eq!(body["providers"][0]["balance"], "$10.00");
+    assert!(body["providers"][0].get("sessionCount").is_none());
+    data.as_object_mut().unwrap().remove("sampledAt");
+    std::fs::write(&path, data.to_string()).unwrap();
+    let unknown = get(&app, "/api/v1/machines/local/usage").await;
+    assert!(unknown["providers"][0].get("balance").is_none());
+    assert_eq!(unknown["providers"][0]["windows"], json!([]));
+}
+
+#[tokio::test]
 async fn unreadable_provider_retains_cached_sessions_without_staling_other_providers() {
     let dir = tempfile::tempdir().unwrap();
     for (folder, text) in [
