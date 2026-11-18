@@ -396,6 +396,9 @@ struct Shared {
 
 /// Long-lived `agent acp` child process.
 struct AcpStdio {
+    /// Opaque identity of this stdio connection, never a provider RPC id.
+    connection_id: String,
+    retired_connections: Vec<String>,
     child: Child,
     stdin: ChildStdin,
     shared: Arc<Mutex<Shared>>,
@@ -449,6 +452,8 @@ impl AcpStdio {
             .spawn(move || read_loop(stdout, reader_shared, reader_cv, reader_closed))
             .map_err(|error| AdapterError::new(format!("spawn cursor acp reader: {error}")))?;
         let mut transport = Self {
+            connection_id: format!("acp-connection:{}", uuid::Uuid::new_v4()),
+            retired_connections: Vec::new(),
             child,
             stdin,
             shared,
@@ -1048,7 +1053,16 @@ impl SessionAdapter for CursorAcpSessionAdapter {
                 || lower.contains("not running"))
                 && !self.executable.as_os_str().is_empty()
             {
-                self.transport = Some(AcpStdio::spawn(&self.executable, &self.args)?);
+                let mut replacement = AcpStdio::spawn(&self.executable, &self.args)?;
+                if let Some(previous) = self.transport.as_mut() {
+                    replacement
+                        .retired_connections
+                        .append(&mut previous.retired_connections);
+                    replacement
+                        .retired_connections
+                        .push(previous.connection_id.clone());
+                }
+                self.transport = Some(replacement);
                 load_res = self.transport()?.request("session/load", params.clone());
             }
         }
@@ -1286,7 +1300,15 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         };
         let mut frames = Vec::new();
         for message in transport.take_notifications() {
-            if let Some(frame) = native_frame(&message, &session_id) {
+            if let Some(mut frame) = native_frame(&message, &session_id) {
+                // Adapter-owned correlation, overwrite any vendor-supplied value.
+                let Some(params) = frame.payload.as_object_mut() else {
+                    continue;
+                };
+                params.insert(
+                    "_pharosAcpConnectionId".into(),
+                    json!(transport.connection_id),
+                );
                 if frame.method == "elicitation/create"
                     && !supported_elicitation_form(&frame.payload)
                 {
@@ -1300,18 +1322,40 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         frames
     }
 
+    fn take_withdrawn_native(&mut self) -> Vec<String> {
+        self.transport
+            .as_mut()
+            .map(|transport| std::mem::take(&mut transport.retired_connections))
+            .unwrap_or_default()
+    }
+
     fn respond_native_question(
         &mut self,
         request: &NativeQuestionRequest,
         reply: serde_json::Value,
     ) -> Result<(), AdapterError> {
+        // Check at the write boundary: a resolve may race the withdrawal poll.
+        // Never correlate an old card with a new connection's reused RPC id.
+        let transport = self.transport()?;
+        if request
+            .payload
+            .get("_pharosAcpConnectionId")
+            .and_then(Value::as_str)
+            != Some(transport.connection_id.as_str())
+        {
+            return Err(AdapterError::new(
+                "ACP interaction belongs to a retired or unknown connection",
+            )
+            .with_code("staleInteraction")
+            .with_pre_send(true));
+        }
         // The mapper normally embeds the original JSON-RPC id; strip that
         // wrapper and pass the provider id explicitly.
         let result = match reply.get("result") {
             Some(result) => result.clone(),
             None => reply,
         };
-        self.transport()?.respond(request.native_id.clone(), result)
+        transport.respond(request.native_id.clone(), result)
     }
 
     fn close(&mut self) {
@@ -1710,6 +1754,105 @@ mod tests {
             }
             other => panic!("expected one interrupted bash call, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn reconnect_rejects_old_permission_without_writing_to_new_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("acp-reconnect-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("replies.jsonl");
+        let executable = root.join("agent");
+        std::fs::write(&executable, format!(r#"#!/usr/bin/env python3
+import json, sys
+log = open({:?}, 'a', buffering=1)
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get('method')
+    if not method:
+        log.write(json.dumps(m) + '\n')
+        continue
+    if method == 'initialize':
+        result = {{'protocolVersion':1,'agentCapabilities':{{'loadSession':True}}}}
+    elif method == 'session/load':
+        # Reuse numeric RPC0 on each distinct process, including after an
+        # unanswered permission on the previous connection.
+        print(json.dumps({{'jsonrpc':'2.0','id':0,'method':'session/request_permission','params':{{'sessionId':'same-native','toolCall':{{'toolCallId':'tool','title':'different process tool'}},'options':[{{'optionId':'once','kind':'allow_once'}}]}}}}), flush=True)
+        result = {{'sessionId':'same-native'}}
+    else:
+        result = {{}}
+    print(json.dumps({{'jsonrpc':'2.0','id':m.get('id'),'result':result}}), flush=True)
+"#, log.display().to_string())).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut adapter = CursorAcpSessionAdapter::connect_executable(&executable).unwrap();
+        let load = || StartSessionRequest {
+            workspace_path: root.display().to_string(),
+            model: None,
+            mode: None,
+        };
+        adapter.resume_session(load(), "same-native").unwrap();
+        let old = adapter.take_native_questions().pop().unwrap();
+        // Kill/wait only the process this adapter owns; preserve old unanswered frame.
+        adapter.transport.as_mut().unwrap().close();
+        adapter.resume_session(load(), "same-native").unwrap();
+        let new = adapter.take_native_questions().pop().unwrap();
+        assert_eq!(old.native_id, json!(0));
+        assert_eq!(new.native_id, json!(0));
+        let rejected = adapter.respond_native_question(
+            &old,
+            json!({"result":{"outcome":{"outcome":"selected","optionId":"once"}}}),
+        );
+        assert!(
+            rejected.is_err(),
+            "old approval was sent to replacement ACP process"
+        );
+        // Missing connection identity must fail closed too.
+        let mut unscoped = new.clone();
+        unscoped
+            .payload
+            .as_object_mut()
+            .unwrap()
+            .remove("_pharosAcpConnectionId");
+        assert!(
+            adapter
+                .respond_native_question(&unscoped, json!({"result":{}}))
+                .is_err()
+        );
+        let retired = adapter.take_withdrawn_native();
+        assert_eq!(retired.len(), 1);
+        assert_eq!(
+            old.payload["_pharosAcpConnectionId"].as_str(),
+            Some(retired[0].as_str())
+        );
+        assert_ne!(
+            old.payload["_pharosAcpConnectionId"],
+            new.payload["_pharosAcpConnectionId"]
+        );
+        adapter
+            .respond_native_question(
+                &new,
+                json!({"result":{"outcome":{"outcome":"selected","optionId":"once"}}}),
+            )
+            .unwrap();
+        // Ordered barrier proves the mock consumed the response before inspecting its log.
+        adapter
+            .transport()
+            .unwrap()
+            .request("test/barrier", json!({}))
+            .unwrap();
+        adapter.close();
+        let replies: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            replies,
+            vec![
+                json!({"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"once"}}})
+            ]
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

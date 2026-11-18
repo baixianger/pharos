@@ -73,6 +73,12 @@ pub struct RealSessionService {
     native_pending: Mutex<HashMap<String, PendingNative>>,
     /// Approval ids already announced, so the poller never duplicates cards.
     native_seen: Mutex<HashSet<String>>,
+    /// Retired ACP connections cannot reannounce buffered frames or regain a
+    /// pending card when a failed native reply returns after the retirement poll.
+    retired_native_connections: Mutex<HashSet<String>>,
+    /// Public interaction IDs must not collide with durable records after a
+    /// backend restart; provider RPC IDs remain unchanged for native replies.
+    native_request_namespace: uuid::Uuid,
     /// Current permission mode per live session (`safe`/`yolo`), recorded from
     /// `start_session` and updated on a successful config PATCH. `SessionSummary`
     /// has no `mode` field, so this stays a side map and never changes the wire.
@@ -130,6 +136,7 @@ fn map_native_frame(
     let mut public_payload = native.payload.clone();
     if let Some(payload) = public_payload.as_object_mut() {
         payload.remove("_pharosExternalUrls");
+        payload.remove("_pharosAcpConnectionId");
     }
     let message = if matches!(provider, QuestionProvider::Dsh) {
         serde_json::json!({
@@ -190,6 +197,8 @@ impl RealSessionService {
             events: EventBus::new(16),
             native_pending: Mutex::new(HashMap::new()),
             native_seen: Mutex::new(HashSet::new()),
+            retired_native_connections: Mutex::new(HashSet::new()),
+            native_request_namespace: uuid::Uuid::new_v4(),
             modes: Mutex::new(HashMap::new()),
             surfaces: None,
             lifecycle: None,
@@ -221,6 +230,8 @@ impl RealSessionService {
             events,
             native_pending: Mutex::new(HashMap::new()),
             native_seen: Mutex::new(HashSet::new()),
+            retired_native_connections: Mutex::new(HashSet::new()),
+            native_request_namespace: uuid::Uuid::new_v4(),
             modes: Mutex::new(HashMap::new()),
             surfaces: None,
             lifecycle: Some(lifecycle),
@@ -542,6 +553,11 @@ impl RealSessionService {
         };
         let natives = service.take_native_questions().map_err(map_session_error)?;
         let withdrawn = service.take_withdrawn_native().map_err(map_session_error)?;
+        // Retire old connections before announcing their replacements. The
+        // native adapter also rejects stale replies at its write boundary.
+        for native_id in withdrawn {
+            self.withdraw_native_interaction(&native_id)?;
+        }
         let progress_updates = service.take_progress_updates().map_err(map_session_error)?;
         for (session_id, progress) in progress_updates {
             service
@@ -582,15 +598,33 @@ impl RealSessionService {
             else {
                 continue;
             };
-            if self.agent_type == "auto" {
-                match &mut family {
-                    PendingFamily::Approval { request } => {
-                        request.approval_id =
-                            format!("{}:{}", native.session_id, request.approval_id)
-                    }
-                    PendingFamily::Question { request } => {
-                        request.request_id = format!("{}:{}", native.session_id, request.request_id)
-                    }
+            // RPC IDs are scoped to their provider connection, not to the
+            // durable approval/question store. A fresh service must never hide
+            // a new request behind an old resolved record with the same ID.
+            let connection_id = native
+                .payload
+                .get("_pharosAcpConnectionId")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unscoped");
+            // Hold through announcement so retirement cannot publish a
+            // withdrawal before a delayed old ApprovalRequired event.
+            let retired = self
+                .retired_native_connections
+                .lock()
+                .map_err(|_| Self::lock_error())?;
+            if retired.contains(connection_id) {
+                continue;
+            }
+            let prefix = format!(
+                "native:{}:{}:{}",
+                self.native_request_namespace, native.session_id, connection_id
+            );
+            match &mut family {
+                PendingFamily::Approval { request } => {
+                    request.approval_id = format!("{prefix}:{}", request.approval_id);
+                }
+                PendingFamily::Question { request } => {
+                    request.request_id = format!("{prefix}:{}", request.request_id);
                 }
             }
             let mut key = family.key();
@@ -641,28 +675,71 @@ impl RealSessionService {
                     },
                 );
             self.events.publish(event);
+            drop(retired);
             announced += 1;
         }
-        // A Host can withdraw an interaction it already asked for (dsh forwards
-        // `$events` `cancel` when the turn moves on) without any human decision:
-        // hide the card and drop the answerable native frame. Never synthesize a
-        // resolution. The provider's own id is matched against the raw native
-        // correlation (`native_id` or the `eventId` in the payload).
-        for native_id in withdrawn {
-            self.withdraw_native_interaction(&native_id)?;
-        }
         Ok(announced)
+    }
+
+    /// A failed write may return after the poll retired its connection. Retry
+    /// only live requests; withdrawing an in-flight card must not resurrect it.
+    fn restore_native_pending(
+        &self,
+        id: &str,
+        pending: PendingNative,
+    ) -> Result<(), PharosApiError> {
+        let retired = self
+            .retired_native_connections
+            .lock()
+            .map_err(|_| Self::lock_error())?;
+        if pending
+            .native
+            .payload
+            .get("_pharosAcpConnectionId")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| retired.contains(id))
+        {
+            self.events.publish(match pending.family {
+                PendingFamily::Approval { .. } => ClientEvent::ApprovalWithdrawn {
+                    approval_id: id.to_owned(),
+                },
+                PendingFamily::Question { .. } => ClientEvent::QuestionExpired {
+                    request_id: id.to_owned(),
+                    reason: "the native connection was replaced".to_owned(),
+                },
+            });
+        } else {
+            self.native_pending
+                .lock()
+                .map_err(|_| Self::lock_error())?
+                .insert(id.to_owned(), pending);
+        }
+        Ok(())
     }
 
     /// Remove withdrawn native interactions from the answerable set and tell the
     /// UI to hide them. Never synthesizes a resolution.
     fn withdraw_native_interaction(&self, native_id: &str) -> Result<(), PharosApiError> {
+        // Same lock order as announcement/restoration: retirement then pending.
+        let mut retired = self
+            .retired_native_connections
+            .lock()
+            .map_err(|_| Self::lock_error())?;
+        if native_id.starts_with("acp-connection:") {
+            retired.insert(native_id.to_owned());
+        }
         let removed: Vec<(String, PendingNative)> = {
             let mut pending = self.native_pending.lock().map_err(|_| Self::lock_error())?;
             let keys: Vec<String> = pending
                 .iter()
                 .filter(|(_, entry)| {
-                    entry.native.native_id.as_str() == Some(native_id)
+                    entry
+                        .native
+                        .payload
+                        .get("_pharosAcpConnectionId")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(native_id)
+                        || entry.native.native_id.as_str() == Some(native_id)
                         || entry
                             .native
                             .payload
@@ -676,6 +753,7 @@ impl RealSessionService {
                 .filter_map(|id| pending.remove(&id).map(|entry| (id, entry)))
                 .collect()
         };
+        drop(retired);
         for (id, entry) in removed {
             let event = match entry.family {
                 PendingFamily::Approval { .. } => {
@@ -1103,10 +1181,7 @@ impl SessionService for RealSessionService {
         if let Some(pending) = pending {
             let PendingFamily::Approval { request } = &pending.family else {
                 // Questions have their own endpoint and their own vocabulary.
-                self.native_pending
-                    .lock()
-                    .map_err(|_| Self::lock_error())?
-                    .insert(approval_id.to_string(), pending);
+                self.restore_native_pending(approval_id, pending)?;
                 return Err(PharosApiError::InvalidRequest {
                     message: format!(
                         "{approval_id} is a question; use POST .../questions/{{requestId}}/resolve"
@@ -1121,10 +1196,7 @@ impl SessionService for RealSessionService {
                 match acp_permission_reply(&pending.native.payload, decision) {
                     Ok(reply) => reply,
                     Err(error) => {
-                        self.native_pending
-                            .lock()
-                            .map_err(|_| Self::lock_error())?
-                            .insert(approval_id.to_string(), pending);
+                        self.restore_native_pending(approval_id, pending)?;
                         return Err(error);
                     }
                 }
@@ -1147,10 +1219,7 @@ impl SessionService for RealSessionService {
             };
             if let Err(error) = self.respond_native(pending.native.clone(), reply).await {
                 // Keep it pending so a retry can still deliver.
-                self.native_pending
-                    .lock()
-                    .map_err(|_| Self::lock_error())?
-                    .insert(approval_id.to_string(), pending);
+                self.restore_native_pending(approval_id, pending)?;
                 return Err(error);
             }
             if let Some(api_decision) = decision.to_api() {
@@ -1388,10 +1457,7 @@ impl SessionService for RealSessionService {
             });
         };
         let PendingFamily::Question { request } = &pending.family else {
-            self.native_pending
-                .lock()
-                .map_err(|_| Self::lock_error())?
-                .insert(request_id.to_string(), pending);
+            self.restore_native_pending(request_id, pending)?;
             return Err(PharosApiError::InvalidRequest {
                 message: format!("{request_id} is an approval; use POST .../approval"),
             });
@@ -1405,10 +1471,7 @@ impl SessionService for RealSessionService {
         );
         if let Err(error) = self.respond_native(pending.native.clone(), reply).await {
             // Keep it pending so a retry can still deliver.
-            self.native_pending
-                .lock()
-                .map_err(|_| Self::lock_error())?
-                .insert(request_id.to_string(), pending);
+            self.restore_native_pending(request_id, pending)?;
             return Err(error);
         }
         self.events.publish(ClientEvent::QuestionResolved {
@@ -2525,6 +2588,420 @@ mod tests {
         ));
     }
 
+    /// ACP process request IDs restart at zero; durable permission identity must not.
+    struct ReusedAcpPermissionAdapter(QuestionAdapter);
+    impl SessionAdapter for ReusedAcpPermissionAdapter {
+        fn kind(&self) -> AdapterKind {
+            AdapterKind::CursorAcp
+        }
+        fn manifest(&self) -> AdapterManifest {
+            self.0.manifest()
+        }
+        fn start_session(
+            &mut self,
+            r: StartSessionRequest,
+        ) -> Result<StartedSession, AdapterError> {
+            self.0.start_session(r)
+        }
+        fn send_prompt(
+            &mut self,
+            s: &str,
+            p: &str,
+            m: PromptMode,
+        ) -> Result<StartedTurn, AdapterError> {
+            self.0.send_prompt(s, p, m)
+        }
+        fn interrupt(&mut self, s: &str) -> Result<InterruptOutcome, AdapterError> {
+            self.0.interrupt(s)
+        }
+        fn wait_turn(
+            &mut self,
+            s: &str,
+            t: &str,
+            d: Duration,
+        ) -> Result<TurnOutcome, AdapterError> {
+            self.0.wait_turn(s, t, d)
+        }
+        fn read_turns(&mut self, s: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+            self.0.read_turns(s)
+        }
+        fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+            vec![NativeQuestionRequest {
+                native_id: serde_json::json!(0),
+                method: "session/request_permission".into(),
+                session_id: "live-session-1".into(),
+                payload: serde_json::json!({"sessionId":"live-session-1","toolCall":{"toolCallId":"owned-cli-read","title":"pharos thread recent","kind":"execute"},"options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject-once","kind":"reject_once"}]}),
+            }]
+        }
+        fn respond_native_question(
+            &mut self,
+            r: &NativeQuestionRequest,
+            v: serde_json::Value,
+        ) -> Result<(), AdapterError> {
+            self.0
+                .replies
+                .lock()
+                .unwrap()
+                .push(serde_json::json!({"nativeId":r.native_id,"reply":v}));
+            Ok(())
+        }
+        fn close(&mut self) {
+            self.0.close()
+        }
+    }
+
+    struct ReconnectingAcpPermissionAdapter {
+        inner: ReusedAcpPermissionAdapter,
+        generation: Arc<std::sync::atomic::AtomicUsize>,
+        last_generation: usize,
+        reply_gate: Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
+    }
+    impl SessionAdapter for ReconnectingAcpPermissionAdapter {
+        fn kind(&self) -> AdapterKind {
+            self.inner.kind()
+        }
+        fn manifest(&self) -> AdapterManifest {
+            self.inner.manifest()
+        }
+        fn start_session(
+            &mut self,
+            r: StartSessionRequest,
+        ) -> Result<StartedSession, AdapterError> {
+            self.inner.start_session(r)
+        }
+        fn send_prompt(
+            &mut self,
+            s: &str,
+            p: &str,
+            m: PromptMode,
+        ) -> Result<StartedTurn, AdapterError> {
+            self.inner.send_prompt(s, p, m)
+        }
+        fn interrupt(&mut self, s: &str) -> Result<InterruptOutcome, AdapterError> {
+            self.inner.interrupt(s)
+        }
+        fn wait_turn(
+            &mut self,
+            s: &str,
+            t: &str,
+            d: Duration,
+        ) -> Result<TurnOutcome, AdapterError> {
+            self.inner.wait_turn(s, t, d)
+        }
+        fn read_turns(&mut self, s: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
+            self.inner.read_turns(s)
+        }
+        fn take_native_questions(&mut self) -> Vec<NativeQuestionRequest> {
+            let mut frames = self.inner.take_native_questions();
+            let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
+            for frame in &mut frames {
+                frame.payload["_pharosAcpConnectionId"] =
+                    serde_json::json!(format!("acp-connection:{generation}"));
+            }
+            if generation > 0 {
+                // A batch captured just before reconnect may still contain an
+                // old frame, even after retirement was drained by another poll.
+                let mut buffered = frames[0].clone();
+                buffered.payload["_pharosAcpConnectionId"] = serde_json::json!("acp-connection:0");
+                frames.insert(0, buffered);
+            }
+            frames
+        }
+        fn take_withdrawn_native(&mut self) -> Vec<String> {
+            let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
+            if generation == self.last_generation {
+                return vec![];
+            }
+            let old = std::mem::replace(&mut self.last_generation, generation);
+            vec![format!("acp-connection:{old}")]
+        }
+        fn respond_native_question(
+            &mut self,
+            r: &NativeQuestionRequest,
+            v: serde_json::Value,
+        ) -> Result<(), AdapterError> {
+            if let Some((started, release)) = self.reply_gate.take() {
+                started.notify_one();
+                release.recv_timeout(Duration::from_secs(5)).unwrap();
+                return Err(AdapterError::new("connection was replaced before reply"));
+            }
+            self.inner.respond_native_question(r, v)
+        }
+        fn close(&mut self) {
+            self.inner.close()
+        }
+    }
+
+    #[tokio::test]
+    async fn acp_reconnect_withdraws_unanswered_permission_and_announces_reused_rpc_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(32);
+        let mut received = events.subscribe();
+        let generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let service = RealSessionService::with_live_adapter(
+            Box::new(ReconnectingAcpPermissionAdapter {
+                inner: ReusedAcpPermissionAdapter(QuestionAdapter {
+                    replies: Arc::clone(&replies),
+                }),
+                generation: Arc::clone(&generation),
+                last_generation: 0,
+                reply_gate: None,
+            }),
+            goals(dir.path()),
+            events,
+            "cursor-acp",
+        );
+        service
+            .start_session("/tmp/pharos-owned-permission-reconnect", Some("safe"))
+            .unwrap();
+        assert_eq!(service.drain_native_questions().unwrap(), 1);
+        let old = loop {
+            if let ClientEvent::ApprovalRequired { approval } = received.recv().await.unwrap() {
+                break approval;
+            }
+        };
+        // Leave old permission unanswered while replacing only the native connection.
+        generation.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            service.drain_native_questions().unwrap(),
+            1,
+            "new RPC0 was hidden by unanswered old RPC0"
+        );
+        let mut withdrawn = false;
+        let mut new = None;
+        while let Ok(Ok(event)) =
+            tokio::time::timeout(Duration::from_millis(20), received.recv()).await
+        {
+            match event {
+                ClientEvent::ApprovalWithdrawn { approval_id } => {
+                    assert_eq!(approval_id, old.approval_id);
+                    withdrawn = true;
+                }
+                ClientEvent::ApprovalRequired { approval } => new = Some(approval),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            service.drain_native_questions().unwrap(),
+            0,
+            "a delayed retired frame was reannounced on a later poll"
+        );
+        assert!(
+            withdrawn,
+            "old pending approval remains addressable after replacement"
+        );
+        let new = new.unwrap();
+        assert_ne!(old.approval_id, new.approval_id);
+        assert_eq!(new.native.native_id, Some(serde_json::json!(0)));
+        assert!(
+            !service
+                .native_pending
+                .lock()
+                .unwrap()
+                .contains_key(&old.approval_id)
+        );
+        assert!(
+            service
+                .resolve_approval_decision(
+                    "live-session-1",
+                    &old.approval_id,
+                    pharos_hitl::StoredDecision::AllowedOnce,
+                    None
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            replies.lock().unwrap().is_empty(),
+            "old approval wrote to replacement connection"
+        );
+        service
+            .resolve_approval_decision(
+                "live-session-1",
+                &new.approval_id,
+                pharos_hitl::StoredDecision::AllowedOnce,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replies.lock().unwrap().len(), 1);
+        assert_eq!(replies.lock().unwrap()[0]["nativeId"], serde_json::json!(0));
+    }
+
+    #[tokio::test]
+    async fn acp_failed_reply_cannot_restore_permission_after_connection_retirement() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(32);
+        let mut received = events.subscribe();
+        let generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (release, wait) = std::sync::mpsc::channel();
+        let service = Arc::new(RealSessionService::with_live_adapter(
+            Box::new(ReconnectingAcpPermissionAdapter {
+                inner: ReusedAcpPermissionAdapter(QuestionAdapter {
+                    replies: Arc::clone(&replies),
+                }),
+                generation: Arc::clone(&generation),
+                last_generation: 0,
+                reply_gate: Some((Arc::clone(&started), wait)),
+            }),
+            goals(dir.path()),
+            events,
+            "cursor-acp",
+        ));
+        service
+            .start_session("/tmp/pharos-owned-retirement-race", Some("safe"))
+            .unwrap();
+        assert_eq!(service.drain_native_questions().unwrap(), 1);
+        let old = loop {
+            if let ClientEvent::ApprovalRequired { approval } = received.recv().await.unwrap() {
+                break approval;
+            }
+        };
+        let task = tokio::spawn({
+            let service = Arc::clone(&service);
+            let id = old.approval_id.clone();
+            async move {
+                service
+                    .resolve_approval_decision(
+                        "live-session-1",
+                        &id,
+                        pharos_hitl::StoredDecision::AllowedOnce,
+                        None,
+                    )
+                    .await
+            }
+        });
+        started.notified().await;
+        // The response has removed old from native_pending and is blocked in
+        // the adapter. Keep this current-thread runtime synchronous until the
+        // retirement poll completes, so restoration must happen afterwards.
+        assert!(
+            !service
+                .native_pending
+                .lock()
+                .unwrap()
+                .contains_key(&old.approval_id)
+        );
+        generation.store(1, std::sync::atomic::Ordering::SeqCst);
+        release.send(()).unwrap();
+        service.drain_native_questions().unwrap();
+        assert!(task.await.unwrap().is_err());
+        assert!(
+            !service
+                .native_pending
+                .lock()
+                .unwrap()
+                .contains_key(&old.approval_id),
+            "failed native reply restored an approval from a retired connection"
+        );
+        let mut old_withdrawn = false;
+        let mut new = None;
+        while let Ok(Ok(event)) =
+            tokio::time::timeout(Duration::from_millis(20), received.recv()).await
+        {
+            match event {
+                ClientEvent::ApprovalWithdrawn { approval_id }
+                    if approval_id == old.approval_id =>
+                {
+                    old_withdrawn = true
+                }
+                ClientEvent::ApprovalRequired { approval } => new = Some(approval),
+                _ => {}
+            }
+        }
+        assert!(old_withdrawn, "in-flight old card was not withdrawn");
+        let new = new.unwrap();
+        assert_ne!(new.approval_id, old.approval_id);
+        service
+            .resolve_approval_decision(
+                "live-session-1",
+                &new.approval_id,
+                pharos_hitl::StoredDecision::AllowedOnce,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replies.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn acp_permission_reusing_rpc_id_after_backend_restart_stays_answerable() {
+        use crate::services::{ApprovalService, FileApprovalService};
+        let dir = tempfile::tempdir().unwrap();
+        let approvals_path = dir.path().join("pending-approvals.json");
+        let mut previous = None;
+        for _generation in 0..2 {
+            let events = EventBus::new(16);
+            let mut received = events.subscribe();
+            let replies = Arc::new(Mutex::new(Vec::new()));
+            let service = RealSessionService::with_live_adapter(
+                Box::new(ReusedAcpPermissionAdapter(QuestionAdapter {
+                    replies: Arc::clone(&replies),
+                })),
+                goals(dir.path()),
+                events,
+                "cursor-acp",
+            );
+            service
+                .start_session("/tmp/pharos-owned-permission-restart", Some("safe"))
+                .unwrap();
+            assert_eq!(service.drain_native_questions().unwrap(), 1);
+            assert_eq!(
+                service.drain_native_questions().unwrap(),
+                0,
+                "same live request must not duplicate"
+            );
+            let request = loop {
+                if let ClientEvent::ApprovalRequired { approval } = received.recv().await.unwrap() {
+                    break approval;
+                }
+            };
+            let store = FileApprovalService::open(&approvals_path).unwrap();
+            store.record(request.clone()).await.unwrap();
+            let pending = store
+                .list_pending(Some("live-session-1".into()))
+                .await
+                .unwrap();
+            assert_eq!(
+                pending.len(),
+                1,
+                "new ACP request was hidden behind the previous resolved approval"
+            );
+            assert_eq!(pending[0].native.native_id, Some(serde_json::json!(0)));
+            if let Some(old) = previous {
+                assert_ne!(
+                    request.approval_id, old,
+                    "durable ID must survive process-local RPC ID reuse"
+                );
+            }
+            service
+                .resolve_approval_decision(
+                    "live-session-1",
+                    &request.approval_id,
+                    pharos_hitl::StoredDecision::AllowedOnce,
+                    None,
+                )
+                .await
+                .unwrap();
+            store
+                .resolve(
+                    &request.approval_id,
+                    pharos_api::ApprovalDecision::AllowedOnce,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                replies.lock().unwrap()[0]["nativeId"],
+                serde_json::json!(0),
+                "native reply still uses original typed RPC ID"
+            );
+            previous = Some(request.approval_id);
+        }
+    }
+
     #[tokio::test]
     async fn provider_question_is_announced_and_answered_on_the_real_channel() {
         let dir = tempfile::tempdir().unwrap();
@@ -2555,16 +3032,18 @@ mod tests {
                 other => panic!("expected QuestionRequested, got {other:?}"),
             }
         };
-        assert_eq!(question.request_id, "rpc-9");
+        assert_ne!(question.request_id, "rpc-9");
+        assert!(!question.request_id.is_empty());
+        assert_eq!(question.native.native_id, Some(serde_json::json!("rpc-9")));
         assert_eq!(question.questions[0].prompt, "Which env?");
         assert_eq!(question.native.method, "item/tool/requestUserInput");
 
         service
             .resolve_question_answer(
                 "live-session-1",
-                "rpc-9",
+                &question.request_id,
                 &QuestionResponse {
-                    request_id: "rpc-9".into(),
+                    request_id: question.request_id.clone(),
                     outcome: QuestionAnswerDisposition::Answered,
                     answers: vec![QuestionnaireAnswer {
                         question_id: "env".into(),
@@ -2590,9 +3069,9 @@ mod tests {
         let second = service
             .resolve_question_answer(
                 "live-session-1",
-                "rpc-9",
+                &question.request_id,
                 &QuestionResponse {
-                    request_id: "rpc-9".into(),
+                    request_id: question.request_id.clone(),
                     outcome: QuestionAnswerDisposition::Cancelled,
                     answers: Vec::new(),
                     notes: None,

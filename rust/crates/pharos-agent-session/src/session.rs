@@ -206,6 +206,8 @@ pub trait SessionAdapter: Send {
 
     /// Provider-native interactions the Host **withdrew** since the last poll
     /// (e.g. a dsh `$events` `cancel`), as the provider's own correlation ids.
+    /// ACP also returns adapter-owned `_pharosAcpConnectionId` values to retire
+    /// every interaction belonging to a replaced stdio connection.
     ///
     /// The web layer hides the corresponding pending card; a withdrawal is never
     /// mapped onto an answer or a decision. Default: the provider cannot
