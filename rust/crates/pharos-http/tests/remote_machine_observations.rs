@@ -97,7 +97,46 @@ impl RemoteMachineSource for Source {
                 .unwrap()
                 .remove("observation");
         }
+        if (8..=10).contains(&mode) && value["data"]["type"] == "sessions" {
+            let at = match mode {
+                9 => SAMPLE.to_string(),
+                10 => "2999-01-01T00:00:00Z".into(),
+                _ => time::OffsetDateTime::now_utc()
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap(),
+            };
+            value["data"]["observation"] = json!({"status":"partial","source":"magpie_session_library","sampledAt":at,"reason":"upstream_listing_does_not_report_provider_health"});
+            value["data"]["inventoryStale"] = json!(true);
+            value["data"]["staleProviders"] = json!(["cursor-acp"]);
+        }
         Ok(serde_json::from_value(value).unwrap())
+    }
+}
+
+#[tokio::test]
+async fn partial_inventory_keeps_owner_reason_without_hiding_aged_or_invalid_source_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Arc::new(Source::new("owner-b", "endpoint-b", 1));
+    let (app, _) = fixture(
+        &dir.path().join("cache.sqlite3"),
+        dir.path(),
+        vec![source.clone()],
+    );
+    for (mode, status, reason) in [
+        (
+            8,
+            "partial",
+            "upstream_listing_does_not_report_provider_health",
+        ),
+        (9, "stale", "sample_older_than_60_seconds"),
+        (10, "unavailable", "sample_time_in_future"),
+    ] {
+        source.mode.store(mode, Ordering::SeqCst);
+        let (code, value) = get(&app, "/api/v1/machines/owner-b/sessions").await;
+        assert_eq!(code, 200);
+        assert_eq!(value["observation"]["status"], status);
+        assert_eq!(value["observation"]["reason"], reason);
+        assert!(value["inventoryStale"].as_bool().unwrap());
     }
 }
 

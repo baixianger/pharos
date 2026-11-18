@@ -407,7 +407,8 @@ fn preserve_status(observation: &mut MachineObservation, original: Option<&Machi
     if observation.status != "unavailable"
         && let Some(original) = original
         && (original.status == "stale"
-            || (original.status == "partial" && observation.status == "available"))
+            || (original.status == "partial"
+                && matches!(observation.status.as_str(), "available" | "partial")))
     {
         observation.status.clone_from(&original.status);
         observation.reason.clone_from(&original.reason);
