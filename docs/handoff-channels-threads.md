@@ -1,7 +1,11 @@
 ---
-summary: Real Cursor Thread context/reply and same-native restart recovery pass on backend fix76b7161;867 Rust tests pass, Web/Swift unchanged; real summaries and cross-host remain separate.
+summary: Local Cursor ACP, Claude and agy child Thread context/reply with same-native backend restart verified; real OpenCode Go summary passes; cross-host and UI remain separate.
 ---
 # Channel + Thread handoff — 2026-11-18
+
+## Latest provider acceptance — 2026-11-19
+
+Claude 2.1.328 and agy 1.5.12 (`gemini-3.8-flash-low`) now also pass local on-demand child Thread context/reply twice across a whole owned backend restart, keeping native Session IDs. Each run independently verifies six messages, two reply receipts and two consumed wakes. Claude additionally has four inspected completed native CLI tools; agy has four exact allowedOnce requests, without separate native ToolResult capture. OpenCode Go real `deepseek-v4.1-flash` CLI summary passes on three synthetic messages. See [Provider handoff](handoff-provider-support.md) and the generated [support table](providers/SUPPORT-AUDIT.md) for artifacts and narrower per-provider limits. This supersedes the older open-summary/other-provider statements below; cross-host and deferred UI remain open. Cursor argv's initial probe exposed active cancellation on short poll deadlines; fix `c002d45` now passes a real exact-marker Session reply and persisted history. Its Thread/recovery acceptance remains separate.
 
 ## Completed Task11 — real local Agent round trip, 2026-11-18
 
@@ -23,7 +27,7 @@ The audit found one evidence-identity gap: source hashes matched, but the curren
 
 **Approved 2026-11-18:** the user approved the explicit read-only child-capability amendment. Task 9 is implemented and locally verified: owner or same-Channel member issuance, exact child metadata/history only, no participation or execution authority. Do not ask again.
 
-**Question for later:** which supported endpoint/model should supply the real overview? The existing registry-injected OpenCode credential reached the explicitly configured Console Chat Completions endpoint, but the synthetic summary returned HTTP402. This does not prove an invalid key or a particular account/balance cause. Official current [Console models](https://opencode.ai/docs/console/models/) and [Go](https://opencode.ai/docs/console/go/) docs distinguish pay-as-you-go and Go endpoints; Go also specifies client/session headers. No account changes or unchanged402 retry were made. Local feature verification continues independently; choosing a new provider integration is separate scope.
+**Historical question — resolved by the 2026-11-19 Go summary above:** which supported endpoint/model should supply the real overview? The existing registry-injected OpenCode credential reached the explicitly configured Console Chat Completions endpoint, but the synthetic summary returned HTTP402. This does not prove an invalid key or a particular account/balance cause. Official current [Console models](https://opencode.ai/docs/console/models/) and [Go](https://opencode.ai/docs/console/go/) docs distinguish pay-as-you-go and Go endpoints; Go also specifies client/session headers. No account changes or unchanged402 retry were made. Local feature verification continues independently; choosing a new provider integration is separate scope.
 
 **Approved Task10, 2026-11-18:** explicit CLI AI overview, recent/ranged messages with offset/start, and complete reading are implemented. Agent decides whether to fetch history; no automatic injection or skill usage-policy implementation. `start` is an inclusive message-ID anchor, offset is zero-based; recent windows return chronological order. Independent configured model calls avoid recursive bound-Session execution. @ routing remains unchanged; Web/Swift frozen. Feature commit `3a65193` is local; review found no Critical/Important issues.
 

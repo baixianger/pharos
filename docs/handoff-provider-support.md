@@ -1,10 +1,42 @@
 ---
-summary: 逐格证据审计、离线适配器契约回归与可运行 Provider 回归框架已完成并分批本地提交；AGY 1.5.12 与 Cursor ACP 2026.11.13 实时 Session 探针通过，Codex 0.169.0（嵌套 sandbox）、Claude（OAuth 过期）、OpenCode（ps EPERM）、DSH（未安装）等阻塞与未验项已如实记录。
+summary: Claude and agy local Thread/backend restart and OpenCode Go summary pass; Cursor argv polling cancellation fixed and real Session verified; cross-host and environment gaps remain.
 ---
 
 # Provider 支持交接 — 2026-11-19
 
-## 2026-11-19 审计与回归框架交付进度
+## Current closeout / next starting point
+
+Completed local commits: `ebc3323` inherited formatting, `107e04f` stable Go summary Session header, `560f251` Claude native error descriptions, `c002d45` Cursor argv polling, `cf51b58` regression runner/evidence audit and generated support table. No push or deployment.
+
+Verified current targeted checks: Python runner 12 tests; Rust matrix 4 tests without blessing; Cursor adapter 34 tests and strict Clippy; Claude adapter 9 tests and HTTP strict Clippy; CLI summary 4 tests and CLI/HITL strict Clippy. The broad final offline run started before the Cursor polling fix; its startup source identity is historical, so use the separate committed-source Cursor proof for that fix rather than treating the broad run as an atomic source freeze. Current detection proof is 3/3 in `internal/evidence/2026-11-19_provider-detection-final/detection-proof.json`. Strict artifact audit records 70 available references, zero missing local references and 3 unreachable historical external paths (`2026-11-19_provider-evidence-final-v2.json`); exit 2 is expected and is not a green acceptance result. CI configuration was updated; remote CI has not been observed.
+
+Final broad offline result: **38 checks passed, 0 failed** (`internal/evidence/2026-11-19_provider-regression-final/report.json`); live checks were excluded by offline selection. Final Python contracts: 12 passed; generated-table gate: 4 passed without blessing; mutation/detection proofs: 3/3 passed.
+
+Remaining: Codex nested sandbox, absent DSH executable, managed OpenCode process-identity permission, Claude native quota, cross-host child Threads and scenario-specific question/recovery combinations. Cursor argv Thread/recovery remains unverified. Preserve failed/unknown attempts; no automatic replay. Web/Swift UI remains deferred. Smallest next step is one targeted provider/environment gap from the support table, using a new evidence output directory.
+
+## Codex 接手后的独立复核
+
+用户要求结束交接代理并由 Codex 接手。原 agy CLI 句柄已正常退出；未杀其他会话。复核发现原运行器会在历史读取失败、空历史、历史内容不匹配或服务异常退出时仍标通过，空筛选也可返回成功。已补出旧实现失败、新实现通过的运行器测试；增加报告保护、源码身份和证据内容哈希。
+
+58 条 `internal/` 本机产物引用已从 `repo_file` 改为 `local_artifact`，默认契约门禁不再要求新检出仓库带有这些未跟踪的运行日志。独立 `evidence --strict` 检查实际文件：新证据引用可达，3 条历史外部路径不可达，因此严格审计仍失败。运行器测试已加入 CI 配置；未宣称远端 CI 已运行。
+
+新实测：原生登录恢复后，Claude **2.1.328** 完成真实 Session 回复，持久历史匹配，专属后端退出 0。精确工具允许/拒绝及其 Queue 自动回复也通过，实际文件效果由独立检查确认（`internal/evidence/2026-11-17_claude-approval-4e065502/independent-inspection.json`）。原生文件访问权限下，空闲及等待问题期间的 CLI kill 恢复保留同 native ID、隔离另一会话、撤回失效问题，将中断回合留为 unknown 且不重放，并在新输入后完成 Queue；父句柄观察到所有专属 CLI 及后端退出（`internal/evidence/2026-11-17_claude-exit-d7488d80/independent-inspection.json`）。较早受限运行的恢复失败及原生 `No conversation found` 诊断另行保留，不能抹去；随后独立本机子 Thread/整体后端重启也通过（见下），但所有问题回答组合尚未覆盖。普通 Session 证据：`internal/evidence/2026-11-19_provider-claude-2.1.328/live-claude/probe.json`。
+
+新增本机真实 Thread 验收：
+
+- **Claude 2.1.328**：原生 warmup 后，按需 CLI 取上下文并回复两次；第二次经历整个专属后端重启，native ID 不变，仅读最近 2 条仍记得第一次上下文。独立检查 4 次原生 CLI 完成调用、6 条子 Thread 消息、2 个 reply receipt、2 个 consumed wake、两代后端退出及冻结源码/二进制哈希。证据：`internal/evidence/2026-11-19_claude-thread-native-env/roundtrip/independent-inspection.json`。初次精简原生环境的 OAuth 失败保留；正常原生环境重跑通过。
+- **agy 1.5.12 / gemini-3.8-flash-low**：同样完成两次子 Thread 上下文/回复及整个后端重启，native ID 不变。4 次精确 CLI 请求逐次 allowedOnce，6 条消息、2 个 receipt/wake 和两代后端退出均独立检查；未另行捕获原生 ToolResult 全文。证据：`internal/evidence/2026-11-19_agy-thread-case/run/roundtrip/independent-inspection.json`。问题 elicitation 仍 gated off，拒绝及任意中断组合仍未重验。
+- **Cursor argv**: Initial cancelled/no-reply probe retained at `internal/evidence/2026-11-19_cursor-argv-live/live-cursor/probe.json`. RED test reproduced the 250ms SessionService poll deadline actively interrupting the CLI. Fix `c002d45` passes 34 Cursor unit tests and strict Clippy; the real reply now completes in ~51s. Exact marker, completed SQLite history, native ID, committed source, current backend hash and exit 0 independently checked in `internal/evidence/2026-11-19_cursor-argv-fixed/live-cursor/independent-inspection.json`. Thread/recovery remain unverified.
+
+以上仅本机验收，不证明跨机器或任意崩溃恢复。
+
+OpenCode **Go** 的独立 CLI 概要完成 1 次真实 `deepseek-v4.1-flash` 调用，3 条合成消息和快照吻合，概要保留决策、待办和未决状态。此前 pay-as-you-go 返回 402，Go 缺少稳定 Session header 返回 400；新增 Go endpoint 的 `x-opencode-session` 兼容及测试后通过。证据：`internal/evidence/2026-11-19_real-summary-go-session/acceptance.json`、同目录源码/二进制 manifest 和父进程观察的退出记录。此例使用 owned fixture backend，不证明 OpenCode Agent 的 Thread 往返或跨机恢复。
+
+本次曾错误地在已自行注入凭据的探针外再次套用 registry `local run`，因锁重入超时；保留 `2026-11-19_real-summary-recheck.log` 和其 backend-exit 记录，没有把它算作 Provider 结果。随后单层注入的各次尝试分别保留，不覆盖失败。
+
+离线复跑：`internal/evidence/2026-11-19_provider-regression-codex-review/report.json` 为 38 pass / 5 live not_run。误报 RED 对照、Python 测试、Rust matrix、Go summary 与变异证明日志均在 `internal/evidence/2026-11-19_provider-*` / `2026-11-19_go-summary-*`。剩余 Codex sandbox、DSH 缺失、OpenCode 托管进程权限、各新版本 HITL/恢复/子 Thread 与跨机验收仍分别开放。没有推送或部署。
+
+## 先前 Antigravity 交付检查点（以上方接手复核为准）
 
 - **离线契约回归补齐（commit `7324d73`）**：补齐 OpenCode HTTP v1/v2 版本门禁/Steer 拒绝/断流 unknown、Claude `control_cancel_request` 撤回与 EOF 诚实失败、AGY 活动回合 Steer 拒绝/`configId: "model"`/`session/resume` 回退、Cursor argv Steer 拒绝测试；相关 crate 测试与严格 Clippy 全绿。
 - **全维度审计矩阵与定向回归框架（commit `c32c4cb` + 本批文档同步）**：
