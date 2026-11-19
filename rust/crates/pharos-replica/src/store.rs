@@ -200,8 +200,27 @@ impl ReplicaStore {
     }
     /// Open `{data_dir}/mesh/replica.sqlite3`, creating dirs and applying migrations.
     pub fn open(data_dir: &Path) -> Result<Self, ReplicaStoreError> {
-        let mesh_dir = data_dir.join(paths::MESH_DIR);
-        std::fs::create_dir_all(&mesh_dir)?;
+        Self::open_mesh_dir(&data_dir.join(paths::MESH_DIR))
+    }
+
+    /// Open the replica directly beside the persisted mesh identity/endpoint.
+    /// Transport callers already have a mesh directory; do not append it again.
+    pub fn open_mesh_dir(mesh_dir: &Path) -> Result<Self, ReplicaStoreError> {
+        let legacy = mesh_dir.join(paths::MESH_DIR).join(paths::REPLICA_DB);
+        if legacy.try_exists()? {
+            let old =
+                Connection::open_with_flags(&legacy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let has_conversations: bool = old.query_row(
+                "SELECT EXISTS(SELECT 1 FROM channels) OR EXISTS(SELECT 1 FROM chat_threads) OR EXISTS(SELECT 1 FROM chat_messages)",
+                [], |row| row.get(0),
+            )?;
+            if has_conversations {
+                return Err(ReplicaStoreError::Schema(
+                    "populated legacy nested replica requires explicit reconciliation; original data preserved".into(),
+                ));
+            }
+        }
+        std::fs::create_dir_all(mesh_dir)?;
         let path = mesh_dir.join(paths::REPLICA_DB);
         let conn = Connection::open(&path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;

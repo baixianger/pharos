@@ -14,7 +14,7 @@ Existing signed pairing, trust/epoch checks, owner-qualified identity and transp
 
 ## Execution and acceptance queue
 
-1. **[in progress] Establish regressions and diagnose physical Thread transfer.** Preserve case `73a71191`; inspect the actual source/destination stores and RPC response before changing implementation. Confirm parent-main and sibling isolation and valid read authority.
+1. **[done at explicit Core-sync boundary] Establish regressions and diagnose physical Thread transfer.** Preserve case `73a71191`; inspect the actual source/destination stores and RPC response before changing implementation. Confirm parent-main and sibling isolation and valid read authority.
 2. **[pending] Complete ordinary startup routing.** Install the existing Session owner/caller bridges on the paired transport, using local owner services at the callee and owner-qualified routing at the caller. Ensure unrelated/offline peers cannot redirect an operation to a local Session.
 3. **[pending] Expose product CLI entry points.** Add pairing through private files and Session discovery/get/history/send/recovery through the shared API/Core contracts. Reuse machine inventory. Validate inputs before accessing files or sending requests; expose unsupported capabilities explicitly.
 4. **[pending] Complete Channel/Thread cross-device paths.** Exercise ordinary CLI/API and paired Core for main streams, at least two child Threads, context windows/full reads, replies, isolation and duplicate handling. A fixture invoking transport directly establishes only the Core layer it exercises.
@@ -34,3 +34,9 @@ Existing signed pairing, trust/epoch checks, owner-qualified identity and transp
 ## Completion rule
 
 The goal closes when the normal CLI/API/Core paths above are implemented and independently verified on physical paired machines, including at least one real remote Provider Session and recovery. Tests/helpers, network reachability, inventory alone and HTTP acknowledgements cannot substitute for the observed action and stored result. Report exact Provider/version/scenario boundaries and any remaining unsupported cases; do not generalize one Provider to all Providers.
+
+## Step 1 verified checkpoint
+
+Transport opened `mesh/mesh/replica.sqlite3` while HTTP chat used `mesh/replica.sqlite3`. Explicit mesh-directory opening fixes identity/transport callers; populated legacy nested conversations now refuse silent cutover and require reconciliation. The regression failed before the fix. Mesh/replica/identity checks pass24 cases; strict all-target Clippy and fmt pass. Physical case `71267319` passes19 checks for child-only sync, reverse reply, CLI context windows, main/sibling isolation, duplicate idempotence, offline preservation, paired restart, SQLite integrity and remote WIP preservation. All277 source/binary/driver hashes match the frozen manifest, and final owned backends exit0. Evidence: `internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261119-194003-71267319/independent-inspection.json`.
+
+This case uses fixture pairing and one-shot Core sync while its owning backend releases the endpoint. Normal CLI pairing, live startup sync and real Agent execution are still pending. Earlier case637a0016 transferred one child but its read-only WAL inspector failed; it remains preserved.

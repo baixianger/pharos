@@ -111,7 +111,7 @@ async fn run() -> Result<(), String> {
                 },
             )
             .map_err(err)?;
-            let store = pharos_replica::ReplicaStore::open(&data_dir).map_err(err)?;
+            let store = pharos_replica::ReplicaStore::open_mesh_dir(&data_dir).map_err(err)?;
             store
                 .upsert_trust_group(
                     &identity.trust_group_id,

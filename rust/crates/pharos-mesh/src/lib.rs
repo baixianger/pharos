@@ -161,7 +161,7 @@ fn init_node_locked(
         &data_dir.join("node-identity.json"),
         &serde_json::to_vec_pretty(&identity)?,
     )?;
-    let store = pharos_replica::ReplicaStore::open(data_dir)
+    let store = pharos_replica::ReplicaStore::open_mesh_dir(data_dir)
         .map_err(|e| MeshError::Replica(e.to_string()))?;
     store
         .upsert_trust_group(&trust_group_id, 1, "{}")

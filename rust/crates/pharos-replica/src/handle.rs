@@ -35,6 +35,7 @@ const ACTION_REPLAY_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 pub struct ReplicaHandleConfig {
+    /// Mesh directory containing node identity, endpoint key and replica.sqlite3.
     pub data_dir: PathBuf,
     pub device_id: String,
     pub trust_group_id: String,
@@ -84,7 +85,7 @@ pub struct ReplicaHandle {
 
 impl ReplicaHandle {
     pub async fn open(config: ReplicaHandleConfig) -> Result<Arc<Self>, ReplicaRpcError> {
-        let store = ReplicaStore::open(&config.data_dir)
+        let store = ReplicaStore::open_mesh_dir(&config.data_dir)
             .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
         store
             .upsert_trust_group(&config.trust_group_id, config.membership_epoch as i64, "{}")

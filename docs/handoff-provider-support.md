@@ -12,6 +12,8 @@ Queue: `internal/evidence/2026-11-19_cross-machine-core/queue.md`. The signed-pa
 
 **Active approved goal:** production startup currently sets `host_session_handler: None`; `MeshRemoteHostSessionSource`/`RemoteSessionMergedService` exist but are only composed in tests. The current `pharos` CLI exposes channel/thread, without pairing or Session commands. User approved adding these gaps. Discussion concluded: reuse Machines Session discovery, route to the owning online backend and expose truthful offline metadata; all presentation stays outside Core/CLI. The user requested and activated the cross-device CLI/API/Core goal. See [execution plan](2026-11-19_cross-device-core-plan.md). Signed-pair physical two-host machine checks pass 37/37 (case e3de6dd8). Physical child Thread pull case 73a71191 fails expected-transfer assertions and remote CLI context404; both owned backends closed. Preserve failure and diagnose after discussion; no cross-machine Thread acceptance. Do not count helper-only pairing as product CLI integration.
 
+Step1 update: database-directory split fixed; physical Core-sync/CLI case71267319 passes19 checks,277 frozen artifact hashes match, both final owned backends exit0. Earlier failed cases retained. Product pairing/startup routing, sync authorization negative controls and real remote Agent work remain open. See [cross-device plan](2026-11-19_cross-device-core-plan.md).
+
 ## Current closeout / next starting point
 
 Completed local commits: `ebc3323` inherited formatting, `107e04f` stable Go summary Session header, `560f251` Claude native error descriptions, `c002d45` Cursor argv polling, `cf51b58` regression runner/evidence audit and generated support table. No push or deployment.
