@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use pharos_api::{QuestionAnswerDisposition, hitl_capabilities_for};
 use pharos_hitl::{QuestionProvider, map_outbound, map_question_inbound};
@@ -78,6 +78,47 @@ fn load_matrix() -> Value {
     value
 }
 
+fn validate_evidence_path(root: &Path, reach: &str, path: &str) -> Result<(), String> {
+    if reach == "external_unreachable" {
+        return if path.is_empty() {
+            Err("historical path must not be empty".into())
+        } else {
+            Ok(())
+        };
+    }
+    let relative = Path::new(path);
+    if path.is_empty()
+        || !relative
+            .components()
+            .all(|p| matches!(p, Component::Normal(_)))
+    {
+        return Err(format!(
+            "evidence must be a repository-relative path: {path}"
+        ));
+    }
+    match reach {
+        "repo_file" if relative.starts_with("internal") => Err(format!(
+            "ignored internal evidence must be local_artifact, not repo_file: {path}"
+        )),
+        "repo_file" if !root.join(path).is_file() => {
+            Err(format!("repo_file evidence does not exist: {path}"))
+        }
+        "repo_file" => Ok(()),
+        "local_artifact" if relative.starts_with("internal") => Ok(()),
+        "local_artifact" => Err(format!("local_artifact must live under internal/: {path}")),
+        _ => Err(format!("invalid reachability {reach:?}")),
+    }
+}
+
+#[test]
+fn local_artifacts_do_not_break_portable_contract_gates() {
+    let empty = Path::new("not-a-real-evidence-root");
+    assert!(validate_evidence_path(empty, "local_artifact", "internal/evidence/run.json").is_ok());
+    assert!(validate_evidence_path(empty, "repo_file", "internal/evidence/run.json").is_err());
+    assert!(validate_evidence_path(empty, "repo_file", "missing.json").is_err());
+    assert!(validate_evidence_path(empty, "local_artifact", "../other.json").is_err());
+}
+
 fn short_status(offline: &str, live: &str, recorded_version: Option<&str>) -> String {
     let live_tag = match live {
         "live_verified" => match recorded_version {
@@ -126,7 +167,9 @@ fn render_audit_doc(matrix: &Value) -> String {
         "Audited date: **{audited_date}**. Source of truth: [`docs/providers/regression-matrix.json`](regression-matrix.json).\n\
          This document is verified by `rust/crates/pharos-hitl/tests/provider_matrix_doc.rs` in the default\n\
          `cargo test --workspace` gate: every declared source path, `repo_file` evidence path, status classification,\n\
-         and markdown table must stay in sync with the repository.\n"
+         and markdown table must stay in sync with the repository. Local run artifacts under\n\
+         `internal/` are recorded as `local_artifact`, not checkout requirements. Inspect their\n\
+         availability and content hashes with `python3 Scripts/provider-regression.py evidence --strict`.\n"
     )
     .expect("write header");
 
@@ -136,7 +179,7 @@ fn render_audit_doc(matrix: &Value) -> String {
          - `offline:pass` — Offline unit/contract/golden tests cover the implemented contract.\n\
          - `offline:rejected` — Transport explicitly rejects the capability by design (verified by offline test).\n\
          - `offline:n/a` — Capability does not apply to this transport/component.\n\
-         - `live (<ver>)` — Real provider end-to-end evidence observed on `<ver>` matching current audited baseline.\n\
+         - `live (<ver>)` — Recorded real provider evidence on `<ver>` for the stated scenario; not acceptance of other versions.\n\
          - `live-old (<ver>)` — Real provider evidence exists only for an older CLI/protocol version (`<ver>`); NOT extrapolated to newer installed versions.\n\
          - `simulated` — Verified only with mocks/test doubles/protocol probes; NOT real provider acceptance.\n\
          - `blocked` — Live verification blocked by environment, auth/OAuth, account quota, HTTP 402, or OS permissions.\n\
@@ -162,8 +205,11 @@ fn render_audit_doc(matrix: &Value) -> String {
         let id = provider["id"].as_str().unwrap();
         let transport = provider["transport"].as_str().unwrap();
         let baseline = provider["baselineVersion"].as_str().unwrap_or("—");
-        write!(out, "| **{display}** (`{id}`) | `{transport}` | `{baseline}` |")
-            .expect("provider row");
+        write!(
+            out,
+            "| **{display}** (`{id}`) | `{transport}` | `{baseline}` |"
+        )
+        .expect("provider row");
         for cap in capabilities {
             let cap_id = cap["id"].as_str().unwrap();
             let cell = &provider["cells"][cap_id];
@@ -254,11 +300,12 @@ fn render_audit_doc(matrix: &Value) -> String {
     if unreachable_entries.is_empty() {
         out.push_str("- None.\n\n");
     } else {
-        out.push_str("| Provider | Capability | Historical path | Audit note |\n|---|---|---|---|\n");
+        out.push_str(
+            "| Provider | Capability | Historical path | Audit note |\n|---|---|---|---|\n",
+        );
         for (pid, cap, path, note) in &unreachable_entries {
             let escaped = note.replace('|', "\\|");
-            writeln!(out, "| `{pid}` | `{cap}` | `{path}` | {escaped} |")
-                .expect("unreachable row");
+            writeln!(out, "| `{pid}` | `{cap}` | `{path}` | {escaped} |").expect("unreachable row");
         }
         out.push('\n');
     }
@@ -404,21 +451,8 @@ fn regression_matrix_is_complete_and_honest() {
                     !note.trim().is_empty(),
                     "{pid}.{cap_id}: evidence {path} must have a note"
                 );
-                match reach {
-                    "repo_file" => {
-                        assert!(
-                            root.join(path).exists(),
-                            "{pid}.{cap_id}: repo_file evidence does not exist: {path}"
-                        );
-                    }
-                    "external_unreachable" => {
-                        assert!(
-                            !path.is_empty(),
-                            "{pid}.{cap_id}: external_unreachable must preserve historical path"
-                        );
-                    }
-                    other => panic!("{pid}.{cap_id}: invalid reachability {other:?}"),
-                }
+                validate_evidence_path(&root, reach, path)
+                    .unwrap_or_else(|error| panic!("{pid}.{cap_id}: {error}"));
                 if kind == "real_provider" {
                     has_real_evidence = true;
                 }
@@ -487,8 +521,7 @@ fn support_audit_doc_matches_regression_matrix() {
     let path = audit_doc_path();
 
     if env::var("PHAROS_BLESS_PROVIDER_MATRIX").as_deref() == Ok("1") {
-        fs::write(&path, &expected)
-            .unwrap_or_else(|err| panic!("write {}: {err}", path.display()));
+        fs::write(&path, &expected).unwrap_or_else(|err| panic!("write {}: {err}", path.display()));
         eprintln!("blessed {}", path.display());
         return;
     }

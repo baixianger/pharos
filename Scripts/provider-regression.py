@@ -5,7 +5,7 @@ Targeted offline & opt-in live regression runner driven by
 `docs/providers/regression-matrix.json` and `docs/providers/live-evidence.json`.
 
 Design rules:
-- Default mode is strictly `offline` (zero live model calls, zero side effects).
+- Default mode is strictly `offline` (no live model calls; owned test/build artifacts only).
 - Live probes require explicit `--mode live --confirm-live` (or
   `PHAROS_LIVE_REGRESSION=1`), run against isolated owned temporary directories,
   inspect actual assistant text, terminal status, native session identity, and
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import platform
@@ -69,6 +70,27 @@ def git_head() -> str:
         ).strip()
     except Exception:
         return "unknown"
+
+
+def source_identity() -> dict[str, Any]:
+    """Keep dirty-tree runs distinguishable from the same committed baseline."""
+    identity = {"runnerSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                "matrixSha256": hashlib.sha256(MATRIX_PATH.read_bytes()).hexdigest()}
+    try:
+        identity["commit"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, stderr=subprocess.DEVNULL,
+            text=True).strip()
+        diff = subprocess.check_output(["git", "diff", "--binary", "HEAD"], cwd=REPO_ROOT)
+        identity["trackedDiffSha256"] = hashlib.sha256(diff).hexdigest()
+        untracked = subprocess.check_output(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=REPO_ROOT)
+        identity["untrackedFiles"] = {
+            name: hashlib.sha256((REPO_ROOT / name).read_bytes()).hexdigest()
+            for name in untracked.decode().split("\0") if name
+            and (REPO_ROOT / name).is_file() and not (REPO_ROOT / name).is_symlink()}
+    except (OSError, subprocess.CalledProcessError) as exc:
+        identity["error"] = type(exc).__name__
+    return identity
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -498,14 +520,17 @@ def run_live_session_probe(
         "createHttp": None,
         "sessionId": None,
         "nativeId": None,
+        "createNativeId": None,
         "sendHttp": None,
         "turnStatus": None,
         "assistantText": None,
         "markerMatched": False,
         "historyCount": None,
+        "historyMatched": False,
         "sessionAfterGetNativeId": None,
         "nativeIdConsistent": False,
         "serverExitCode": None,
+        "serverBinarySha256": hashlib.sha256(web_bin.read_bytes()).hexdigest(),
         "error": None,
     }
 
@@ -557,6 +582,7 @@ def run_live_session_probe(
                     sid = create_resp["sessionId"]
                     probe_record["sessionId"] = sid
                     probe_record["nativeId"] = create_resp.get("nativeId")
+                    probe_record["createNativeId"] = create_resp.get("nativeId")
 
                     prompt = (
                         f"Reply with the exact token {marker} and nothing else. "
@@ -592,7 +618,7 @@ def run_live_session_probe(
                         after_native = get_resp.get("nativeId")
                         probe_record["sessionAfterGetNativeId"] = after_native
                         initial_native = probe_record["nativeId"]
-                        if not initial_native:
+                        if not initial_native or initial_native == sid:
                             probe_record["nativeId"] = after_native
                         probe_record["nativeIdConsistent"] = bool(
                             after_native
@@ -607,6 +633,14 @@ def run_live_session_probe(
                     )
                     if hist_code == 200 and isinstance(hist_resp, list):
                         probe_record["historyCount"] = len(hist_resp)
+                        probe_record["historyMatched"] = any(
+                            isinstance(turn, dict)
+                            and turn.get("sessionId") == sid
+                            and turn.get("status") == "completed"
+                            and isinstance(turn.get("assistantText"), list)
+                            and marker in turn["assistantText"]
+                            for turn in hist_resp
+                        )
         except Exception as exc:
             probe_record["error"] = f"{type(exc).__name__}: {exc}"
         finally:
@@ -634,6 +668,8 @@ def run_live_session_probe(
         and probe_record["turnStatus"] == "completed"
         and probe_record["markerMatched"]
         and probe_record["nativeIdConsistent"]
+        and probe_record["historyMatched"]
+        and probe_record["serverExitCode"] == 0
     ):
         status = "passed"
         reason = None
@@ -664,7 +700,11 @@ def run_live_session_probe(
         )
     else:
         status = "failed"
-        reason = probe_record.get("error") or "live session probe failed"
+        reason = probe_record.get("error") or (
+            f"live session verification failed: historyMatched={probe_record['historyMatched']}, "
+            f"serverExitCode={probe_record['serverExitCode']}, "
+            f"nativeIdConsistent={probe_record['nativeIdConsistent']}"
+        )
 
     return {
         **base_result,
@@ -683,6 +723,7 @@ def run_live_session_probe(
             "turnStatus": probe_record["turnStatus"],
             "markerMatched": probe_record["markerMatched"],
             "historyCount": probe_record["historyCount"],
+            "historyMatched": probe_record["historyMatched"],
             "serverExitCode": probe_record["serverExitCode"],
         },
     }
@@ -710,6 +751,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         args.version,
         args.mode,
     )
+
     if args.json:
         print(json.dumps({"count": len(selected), "checks": selected}, indent=2))
         return 0
@@ -762,6 +804,7 @@ def cmd_versions(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     matrix = load_json(MATRIX_PATH)
+    identity = source_identity()
     sidecar = load_json(LIVE_EVIDENCE_PATH)
     detected = detect_versions(matrix, sidecar)
     prov_map = {p["id"]: p for p in matrix["providers"]}
@@ -776,11 +819,28 @@ def cmd_run(args: argparse.Namespace) -> int:
         args.mode,
     )
 
+    selection_error = None
+    for option, known in (
+        ("provider", set(prov_map) | {"all"}),
+        ("transport", {p["transport"] for p in matrix["providers"]} | {"all"}),
+        ("capability", {c["id"] for c in matrix["capabilities"]}),
+    ):
+        unknown = split_csv(getattr(args, option)) - known
+        if unknown:
+            selection_error = f"unknown {option}: {', '.join(sorted(unknown))}"
+            selected = []
+            break
+    if not selected and not selection_error:
+        selection_error = "no regression checks matched the requested filters"
+
     run_id = args.run_id or (
         datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + f"-{args.mode}"
     )
     out_dir = Path(args.output_dir) if args.output_dir else (DEFAULT_OUTPUT_ROOT / run_id)
+    if out_dir.exists() and any(out_dir.iterdir()):
+        print(f"Refusing to overwrite prior evidence in {out_dir}; choose a new output directory", file=sys.stderr)
+        return 2
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cargo_bin = resolve_cargo()
@@ -853,6 +913,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "runId": run_id,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "gitCommit": git_head(),
+        "sourceIdentity": identity,
         "host": platform.node(),
         "mode": args.mode,
         "filters": {
@@ -865,6 +926,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         "summary": summary,
         "checks": all_checks,
     }
+    if selection_error:
+        report["selectionError"] = selection_error
 
     report_path = out_dir / "report.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -873,6 +936,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"passed={summary['passed']} failed={summary['failed']} blocked={summary['blocked']} "
         f"skipped={summary['skipped']} not_run={summary['not_run']} unknown={summary['unknown']}"
     )
+    if selection_error:
+        print(selection_error, file=sys.stderr)
+        return 2
     if summary["failed"] > 0:
         return 1
     if args.strict_blocked and summary["blocked"] > 0:
@@ -986,6 +1052,14 @@ def cmd_compare(args: argparse.Namespace) -> int:
     matrix = load_json(MATRIX_PATH)
     baseline = load_json(Path(args.baseline))
     candidate = load_json(Path(args.candidate))
+    for label, report in (("baseline", baseline), ("candidate", candidate)):
+        checks = report.get("checks", [])
+        ids = [c.get("id") for c in checks]
+        if (report.get("schemaVersion") != 1 or not checks
+            or report.get("selectionError") or len(ids) != len(set(ids))
+            or any(not c.get("id") or c.get("status") not in STATUS_VALUES for c in checks)):
+            print(f"Invalid {label} report: missing/duplicate checks, selection error or invalid schema/status", file=sys.stderr)
+            return 2
     diff = compare_reports(baseline, candidate, matrix)
 
     if args.json_out:
@@ -1043,6 +1117,45 @@ def validate_matrix_honesty(matrix: dict[str, Any], repo_root: Path) -> list[str
     return errors
 
 
+def audit_evidence(matrix: dict[str, Any], repo_root: Path) -> list[dict[str, Any]]:
+    """Inspect recorded artifacts; metadata alone never proves local availability."""
+    rows = []
+    for provider in matrix["providers"]:
+        for capability, cell in provider.get("cells", {}).items():
+            for evidence in cell.get("evidence", []):
+                row = {**evidence, "provider": provider["id"], "capability": capability}
+                path = repo_root / evidence["path"]
+                if evidence["reachability"] == "external_unreachable":
+                    row["status"] = "external_unreachable"
+                elif path.is_file():
+                    row["status"] = "available"
+                    digest = hashlib.sha256()
+                    with path.open("rb") as stream:
+                        for block in iter(lambda: stream.read(65536), b""):
+                            digest.update(block)
+                    row["sha256"] = digest.hexdigest()
+                else:
+                    row["status"] = "missing"
+                rows.append(row)
+    return rows
+
+
+def cmd_evidence(args: argparse.Namespace) -> int:
+    rows = audit_evidence(load_json(MATRIX_PATH), REPO_ROOT)
+    summary = {status: sum(row["status"] == status for row in rows)
+               for status in ("available", "missing", "external_unreachable")}
+    report = {"schemaVersion": 1, "gitCommit": git_head(),
+              "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "summary": summary, "evidence": rows}
+    if args.json_out:
+        path = Path(args.json_out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report if args.json else summary, indent=2))
+    return 2 if args.strict and any(row["status"] != "available" for row in rows) else 0
+
+
 def cmd_verify_detection(args: argparse.Namespace) -> int:
     """Prove regression detection catches protocol, matrix, and version-upgrade failures."""
     matrix = load_json(MATRIX_PATH)
@@ -1073,7 +1186,7 @@ def cmd_verify_detection(args: argparse.Namespace) -> int:
     proofs.append(
         {
             "id": "proof1_rust_protocol_upgrade_mutations",
-            "detected": p1.returncode == 0,
+            "detected": p1.returncode == 0 and parse_cargo_test_counts(p1.stdout)["passedTests"] > 0,
             "command": " ".join(cmd1),
             "exitCode": p1.returncode,
             "description": "Mutated Codex/DSH/Claude/Cursor-ACP/AGY upgrade frames are deterministically rejected by Pharos mappers.",
@@ -1227,6 +1340,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--fail-on-bump", action="store_true", help="Exit 3 if any CLI bumped")
     p_ver.set_defaults(func=cmd_versions)
 
+    p_ev = sub.add_parser("evidence", help="Inspect local evidence availability and content hashes")
+    p_ev.add_argument("--json-out", help="Write a new evidence report (refuses overwrite)")
+    p_ev.add_argument("--strict", action="store_true", help="Fail if any recorded artifact is unavailable")
+    p_ev.set_defaults(func=cmd_evidence)
+
     p_run = sub.add_parser("run", help="Run targeted regression checks and write machine-readable report")
     add_filters(p_run)
     p_run.add_argument("--run-id", help="Custom run identifier")
@@ -1250,6 +1368,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--live-timeout", type=int, default=90, help="Seconds per live turn (default: 90)")
     p_run.add_argument("--strict-blocked", action="store_true", help="Exit 2 if any check is blocked")
     p_run.set_defaults(func=cmd_run)
+
+    p_evidence = sub.add_parser("evidence", help="Inspect local artifact availability and SHA-256")
+    p_evidence.add_argument("--json", action="store_true")
+    p_evidence.add_argument("--json-out", help="Write a new evidence audit file; never overwrite")
+    p_evidence.add_argument("--strict", action="store_true", help="Exit 2 if any recorded artifact is unavailable")
+    p_evidence.set_defaults(func=cmd_evidence)
 
     p_cmp = sub.add_parser("compare", help="Compare two machine-readable regression reports")
     p_cmp.add_argument("baseline", help="Path to baseline report.json")

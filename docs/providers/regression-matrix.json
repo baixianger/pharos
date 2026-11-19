@@ -76,13 +76,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_sessions_independent_codex_reconnect.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Observed real completed turns (SLOW_FINISHED, QUEUE_FINISHED, STEER_SEEN, RESUMED_INDEPENDENTLY) on nativeId 01a1e1c3-4f16-7740-8dde-89d78a09762b; initial turn 1 was cancelled."
             },
             {
               "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-codex/probe.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "blocked_probe",
               "note": "2026-11-19 live probe on codex 0.169.0 failed inside nested sandbox during thread/start (`fs sandbox helper failed with status exit status: 71: sandbox-exec: sandbox_apply: Operation not permitted`); 0.169.0 live verification remains blocked in this environment."
             }
@@ -131,7 +131,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_sessions_independent_codex_reconnect.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real busy queue auto-drain, active turn/steer changing output to STEER_SEEN, and CLI-kill reconnect preserving nativeId 01a1e1c3-4f16-7740-8dde-89d78a09762b on 0.167.0; whole-server restart and 0.169.0 not yet verified."
             }
@@ -156,7 +156,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_gate_g_providers_e2e.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "blocked_probe",
               "note": "Historical v0.1 Gate G probe on 0.167.0 stayed in_flight without autonomous CLI reply; current contract 0.2.0 child-Thread round trip has not been run for Codex."
             }
@@ -195,19 +195,19 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/native-quota-api/owned-d9e95a9c5c66/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Local embedded native Codex quota (1 window) refreshed, cached across restart, and matched private source cache."
             },
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/discovery-api/owned-native-6c9c2107b7be/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Local embedded discovery returned 319 Codex native records."
             },
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261118-223704-a193ff2d/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Two-Mac replay observed Codex native quota on mac-mini (49/49 checks)."
             }
@@ -257,7 +257,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_dsh_direct_final5_lifecycle.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Managed direct Host created session-3ebf8525-f73e-45ae-8fd2-ce511612b624 and completed real turns; dsh CLI is not installed on this Mac for fresh live re-run."
             }
@@ -288,7 +288,7 @@
             },
             {
               "path": "internal/evidence/2026-11-16_dsh_approval_final6.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real managed-Host approval allowedOnce executed tool only after decision and drained queue."
             },
@@ -317,13 +317,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_dsh_direct_final5_lifecycle.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Pharos restart and dedicated managed-Host kill both recovered same nativeId session-3ebf8525-f73e-45ae-8fd2-ce511612b624; managed-path in-flight steer remains unverified."
             },
             {
               "path": "internal/evidence/2026-11-16_dsh_approval_final6.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Queue item enqueued during approval drained automatically after allowedOnce."
             }
@@ -346,7 +346,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_gate_f_dsh_e2e.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Historical v0.1 group Thread CLI reply passed on 0.2.2-rc.3 (does NOT verify current 0.2.0 child-Thread contract or managed-Host recovery)."
             }
@@ -379,7 +379,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/discovery-api/owned-native-6c9c2107b7be/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Embedded native discovery read 3 local DSH records; DSH has no embedded Magpie account-quota reader (quota not applicable)."
             }
@@ -403,7 +403,9 @@
           "~/.local/bin/agy",
           "agy"
         ],
-        "versionArgs": ["--version"]
+        "versionArgs": [
+          "--version"
+        ]
       },
       "implementationPaths": [
         "rust/crates/pharos-adapter-agy/src/agy.rs",
@@ -418,7 +420,11 @@
             "rust/crates/pharos-adapter-agy/src/surface_ingest.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-adapter-agy", "target": "lib", "filter": "" }
+            {
+              "package": "pharos-adapter-agy",
+              "target": "lib",
+              "filter": ""
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "live_verified",
@@ -427,18 +433,18 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-agy/probe.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "2026-11-19 isolated pharos-web probe on agy 1.5.12 (model gemini-3.8-flash-low) completed with exact marker PHAROS_REG_AGY_35250565, consistent nativeId 13bfb805-e9ac-4e1a-a092-2007f40fecac, historyCount 1, and clean server exit 0. Default model remains quota-bounded."
             },
             {
               "path": "internal/evidence/2026-11-16_agy_cli_restart_final.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Prior 2026-11-16 gemini-3.8-flash-low turns and CLI restart on recorded 1.5.x version."
             }
           ],
-          "summary": "Offline unit/config/resume tests pass; real Session reply verified on current agy 1.5.12 with gemini-3.8-flash-low (HITL/recovery/Thread remain unverified on 1.5.12)."
+          "summary": "Real 1.5.12 Session reply verified with gemini-3.8-flash-low. Separate scoped permission/Thread/backend-restart evidence is recorded below; default model remains quota-bounded."
         },
         "hitl": {
           "implementationPaths": [
@@ -446,23 +452,41 @@
             "rust/crates/pharos-hitl/src/provider_questions.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-adapter-agy", "target": "lib", "filter": "permission_request_becomes_a_native_frame" },
-            { "package": "pharos-adapter-agy", "target": "lib", "filter": "elicitation_is_gated_until_a_real_frame_is_captured" },
-            { "package": "pharos-hitl", "target": "lib", "filter": "agy_question_elicitation_is_gated_not_shipped" }
+            {
+              "package": "pharos-adapter-agy",
+              "target": "lib",
+              "filter": "permission_request_becomes_a_native_frame"
+            },
+            {
+              "package": "pharos-adapter-agy",
+              "target": "lib",
+              "filter": "elicitation_is_gated_until_a_real_frame_is_captured"
+            },
+            {
+              "package": "pharos-hitl",
+              "target": "lib",
+              "filter": "agy_question_elicitation_is_gated_not_shipped"
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "live_verified_older_version",
-          "recordedVersion": "1.5.5",
-          "liveDate": "2026-11-16",
+          "liveStatus": "live_verified",
+          "recordedVersion": "1.5.12",
+          "liveDate": "2026-11-19",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_agy_flash_approval.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real session/request_permission allowedOnce succeeded with gemini-3.8-flash-low; question elicitation remains gated off by design (no captured frame; live-evidence.json still false)."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_agy-thread-case/run/roundtrip/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four exact scoped CLI permissions allowedOnce; native ToolResult transcript not separately captured. Model gemini-3.8-flash-low. No cross-host acceptance."
             }
           ],
-          "summary": "Permission approval verified on recorded 1.5.x flash model; question elicitation is gated off (rejected_by_design); 1.5.12 re-verification pending."
+          "summary": "Four exact scoped CLI permission requests allowedOnce on 1.5.12 with gemini-3.8-flash-low; rejection and exhaustive approval recovery not revalidated. Question elicitation stays gated off (no captured native frame)."
         },
         "queue_steer_recovery": {
           "implementationPaths": [
@@ -470,35 +494,53 @@
             "rust/crates/pharos-adapter-agy/src/transport.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-adapter-agy", "target": "lib", "filter": "active_turn_rejects_steer_with_unsupported_pre_send" },
-            { "package": "pharos-adapter-agy", "target": "lib", "filter": "resume_session_calls_session_load_and_serves_prompts" },
-            { "package": "pharos-adapter-agy", "target": "lib", "filter": "start_session_uses_config_id_model_and_resume_falls_back_to_session_resume" }
+            {
+              "package": "pharos-adapter-agy",
+              "target": "lib",
+              "filter": "active_turn_rejects_steer_with_unsupported_pre_send"
+            },
+            {
+              "package": "pharos-adapter-agy",
+              "target": "lib",
+              "filter": "resume_session_calls_session_load_and_serves_prompts"
+            },
+            {
+              "package": "pharos-adapter-agy",
+              "target": "lib",
+              "filter": "start_session_uses_config_id_model_and_resume_falls_back_to_session_resume"
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "live_verified_older_version",
-          "recordedVersion": "1.5.5",
-          "liveDate": "2026-11-16",
+          "liveStatus": "live_verified",
+          "recordedVersion": "1.5.12",
+          "liveDate": "2026-11-19",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_agy_cli_restart_final.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "CLI kill recovery preserved nativeId."
             },
             {
               "path": "internal/evidence/2026-11-16_agy_inflight_recovery.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "In-flight kill marked interrupted turn unknown and resumed same nativeId."
             },
             {
               "path": "internal/evidence/2026-11-16_agy_service_restart.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Service restart preserved nativeId."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_agy-thread-case/run/roundtrip/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four exact scoped CLI permissions allowedOnce; native ToolResult transcript not separately captured. Model gemini-3.8-flash-low. No cross-host acceptance."
             }
           ],
-          "summary": "Active-turn Steer is explicitly rejected; queue drain and CLI/in-flight/service recovery passed on recorded 1.5.x (host now 1.5.12)."
+          "summary": "Real 1.5.12 completed-turn whole-backend Thread restart retains native Session and context with gemini-3.8-flash-low. CLI/in-flight kill and queue evidence remains older 1.5.x; active-turn Steer is rejected; arbitrary crashes/cross-host unverified."
         },
         "channel_thread": {
           "implementationPaths": [
@@ -506,21 +548,31 @@
             "rust/crates/pharos-http/src/services/thread_delivery.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-chat", "target": "test:chat_routing", "filter": "" }
+            {
+              "package": "pharos-chat",
+              "target": "test:chat_routing",
+              "filter": ""
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "unverified",
-          "recordedVersion": null,
-          "liveDate": null,
+          "liveStatus": "live_verified",
+          "recordedVersion": "1.5.12",
+          "liveDate": "2026-11-19",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_gate_g_providers_e2e.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "blocked_probe",
               "note": "Historical Gate G AGY thread probe hit Individual quota reached; current 0.2.0 child-Thread round trip unverified."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_agy-thread-case/run/roundtrip/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four exact scoped CLI permissions allowedOnce; native ToolResult transcript not separately captured. Model gemini-3.8-flash-low. No cross-host acceptance."
             }
           ],
-          "summary": "Shared Channel/Thread offline tests pass; current 0.2.0 child-Thread real-agent round trip is unverified for AGY."
+          "summary": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four exact scoped CLI permissions allowedOnce; native ToolResult transcript not separately captured. Model gemini-3.8-flash-low. No cross-host acceptance."
         },
         "context_summary": {
           "implementationPaths": [
@@ -540,8 +592,16 @@
             "rust/crates/pharos-http/src/magpie.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "agy_quota_preserves_pool_windows" },
-            { "package": "pharos-http", "target": "lib", "filter": "scan_local_sessions_discovers_agy_sqlite" }
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "agy_quota_preserves_pool_windows"
+            },
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "scan_local_sessions_discovers_agy_sqlite"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "live_verified",
@@ -550,13 +610,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/native-quota-api/owned-d9e95a9c5c66/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Local embedded AGY quota returned 5 real pool windows (account name/plan kept honestly unknown); remote mac-mini/mac-air AGY quota remained unavailable."
             },
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/discovery-api/owned-native-6c9c2107b7be/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Local embedded discovery read 7 AGY native records."
             }
@@ -604,19 +664,19 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-cursor-acp/probe.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "2026-11-19 isolated pharos-web probe on cursor-agent 2026.11.13-eacade1 completed with exact marker PHAROS_REG_CURSOR_ACP_8221a3f9, consistent nativeId e9a66510-d9d8-4151-85c9-413f85151c19, historyCount 1, and clean server exit 0."
             },
             {
               "path": "internal/evidence/2026-11-18_real-agent-thread-roundtrip/cursor-acp-live-3/roundtrip/independent-inspection.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Two completed real Cursor ACP turns on 2026.11.13-eacade1 across owned backend/ACP restart keeping nativeId cdd0c896-bbcb-4be8-8c0a-fcd93fb6cb89."
             },
             {
               "path": "internal/evidence/2026-11-16_cursor_long_turn.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Historical >190s long turn completed on earlier Cursor version."
             }
@@ -642,19 +702,19 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_real-agent-thread-roundtrip/cursor-acp-live-3/roundtrip/independent-inspection.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Four real session/request_permission approvals (native IDs 0,1,0,1 mapped to 4 distinct app IDs, allowedOnce) verified on 2026.11.13-eacade1; cursor/ask_question live capture remains pending."
             },
             {
               "path": "internal/evidence/2026-11-16_sessions_cursor_approval.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Historical allowedOnce + queue drain on earlier version."
             },
             {
               "path": "internal/evidence/2026-11-16_sessions_cursor_reject_retry.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Historical rejected decision + queue drain on earlier version."
             },
@@ -685,25 +745,25 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_real-agent-thread-roundtrip/cursor-acp-live-3/roundtrip/independent-inspection.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Whole backend/ACP restart preserved nativeId cdd0c896-bbcb-4be8-8c0a-fcd93fb6cb89 on 2026.11.13-eacade1; empty native Session load failure and arbitrary crash modes stay separate."
             },
             {
               "path": "internal/evidence/2026-11-16_cursor_inflight_recovery_v2.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Historical in-flight kill recovery preserving nativeId."
             },
             {
               "path": "internal/evidence/2026-11-16_cursor_queue_reconcile.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Historical uncertain queue explicit removal."
             },
             {
               "path": "internal/evidence/2026-11-16_cursor_queue_retry.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Historical uncertain queue explicit retry + approval completion."
             }
@@ -727,7 +787,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_real-agent-thread-roundtrip/cursor-acp-live-3/roundtrip/independent-inspection.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real local Cursor ACP fetched on-demand child Thread context via CLI and replied twice across whole backend/ACP restart with same nativeId; cross-host delivery remains unverified."
             }
@@ -762,13 +822,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/native-quota-api/owned-d9e95a9c5c66/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Local embedded Cursor quota returned 3 windows and survived cache/restart."
             },
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261118-223704-a193ff2d/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Two-Mac replay verified Cursor native quota on both mac-mini and mac-air."
             }
@@ -792,7 +852,9 @@
           "cursor-agent",
           "agent"
         ],
-        "versionArgs": ["--version"]
+        "versionArgs": [
+          "--version"
+        ]
       },
       "implementationPaths": [
         "rust/crates/pharos-adapter-cursor/src/cursor.rs",
@@ -805,16 +867,41 @@
             "rust/crates/pharos-adapter-cursor/src/cli.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-adapter-cursor", "target": "lib", "filter": "cursor::tests" },
-            { "package": "pharos-adapter-cursor", "target": "lib", "filter": "cli::tests" },
-            { "package": "pharos-adapter-cursor", "target": "test:product_roundtrip", "filter": "list_chats_is_explicit_unsupported" }
+            {
+              "package": "pharos-adapter-cursor",
+              "target": "lib",
+              "filter": "cursor::tests"
+            },
+            {
+              "package": "pharos-adapter-cursor",
+              "target": "lib",
+              "filter": "cli::tests"
+            },
+            {
+              "package": "pharos-adapter-cursor",
+              "target": "test:product_roundtrip",
+              "filter": "list_chats_is_explicit_unsupported"
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "unverified",
-          "recordedVersion": null,
-          "liveDate": null,
-          "evidence": [],
-          "summary": "Offline CLI parser/manifest/resume-rebind tests pass; real current-version argv Session round trip is unverified (ACP evidence does not apply to argv)."
+          "liveStatus": "live_verified",
+          "recordedVersion": "2026.11.13-eacade1",
+          "liveDate": "2026-11-19",
+          "evidence": [
+            {
+              "path": "internal/evidence/2026-11-19_cursor-argv-live/live-cursor/probe.json",
+              "reachability": "local_artifact",
+              "kind": "blocked_probe",
+              "note": "Before fix: HTTP 200 but turn cancelled without reply. Reproduced: 250ms SessionService poll deadline actively interrupted the argv CLI. Retained failed probe; not an auth conclusion."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cursor-argv-fixed/live-cursor/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "After fix c002d45: one exact-marker completed turn independently inspected in SQLite; native ID matches, tested backend binary hash matches, owned backend exit 0. Real call took about 51 seconds."
+            }
+          ],
+          "summary": "Real argv exact-marker Session reply and matching persisted completed history pass after fixing polling deadlines that interrupted the CLI. Owned backend exits 0. Earlier cancelled probe preserved; no argv Thread/recovery acceptance."
         },
         "hitl": {
           "implementationPaths": [
@@ -822,8 +909,16 @@
             "rust/crates/pharos-api/src/lib.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-adapter-cursor", "target": "lib", "filter": "no_native_question_or_approval_channel" },
-            { "package": "pharos-hitl", "target": "lib", "filter": "cursor_argv" }
+            {
+              "package": "pharos-adapter-cursor",
+              "target": "lib",
+              "filter": "no_native_question_or_approval_channel"
+            },
+            {
+              "package": "pharos-hitl",
+              "target": "lib",
+              "filter": "cursor_argv"
+            }
           ],
           "offlineStatus": "rejected_by_design",
           "liveStatus": "not_applicable",
@@ -837,8 +932,16 @@
             "rust/crates/pharos-adapter-cursor/src/cursor.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-adapter-cursor", "target": "lib", "filter": "steer_is_explicitly_rejected_by_argv_adapter" },
-            { "package": "pharos-adapter-cursor", "target": "lib", "filter": "resume_session_rebinds_chat_id_without_creating_new_chat" }
+            {
+              "package": "pharos-adapter-cursor",
+              "target": "lib",
+              "filter": "steer_is_explicitly_rejected_by_argv_adapter"
+            },
+            {
+              "package": "pharos-adapter-cursor",
+              "target": "lib",
+              "filter": "resume_session_rebinds_chat_id_without_creating_new_chat"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "unverified",
@@ -902,7 +1005,9 @@
           "/opt/homebrew/bin/claude",
           "claude"
         ],
-        "versionArgs": ["--version"]
+        "versionArgs": [
+          "--version"
+        ]
       },
       "implementationPaths": [
         "rust/crates/pharos-http/src/services/claude_adapter.rs",
@@ -914,27 +1019,37 @@
             "rust/crates/pharos-http/src/services/claude_adapter.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "services::claude_adapter" }
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "services::claude_adapter"
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "blocked",
-          "recordedVersion": "2.1.319",
-          "liveDate": "2026-11-16",
+          "liveStatus": "live_verified",
+          "recordedVersion": "2.1.328",
+          "liveDate": "2026-11-19",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_continuation/claude-live-instrumented.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
-              "note": "Prior real dual-session turns passed on 2.1.319 (2026-11-16); later Session API audit hit expired OAuth and local native sign-in is currently unavailable."
+              "note": "Historical real dual-session turns passed on 2.1.319; native CLI login was subsequently restored on 2026-11-19."
             },
             {
               "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-claude/probe.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "blocked_probe",
               "note": "2026-11-19 live probe on claude 2.1.319 returned HTTP 200 with turnStatus=failed and `Failed to authenticate: OAuth session expired and could not be refreshed`; classified as blocked."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_provider-claude-2.1.328/live-claude/probe.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Native login restored; completed exact-marker reply, matching completed Session history, resolved native metadata and owned backend exit 0. Earlier failed OAuth probe remains preserved."
             }
           ],
-          "summary": "Offline control-protocol tests pass; prior 2.1.319 live turns passed on 2026-11-16, and 2026-11-19 live probe confirmed local Claude OAuth remains expired (blocked)."
+          "summary": "Real 2.1.328 exact-marker Session reply matches persisted completed history; owned backend exits 0. Separate current-version HITL/recovery/Thread scenarios are recorded in their own cells."
         },
         "hitl": {
           "implementationPaths": [
@@ -942,28 +1057,42 @@
             "rust/crates/pharos-hitl/src/provider_questions.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "services::claude_adapter::tests::control_" },
-            { "package": "pharos-hitl", "target": "lib", "filter": "provider_questions::tests::claude" }
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "services::claude_adapter::tests::control_"
+            },
+            {
+              "package": "pharos-hitl",
+              "target": "lib",
+              "filter": "provider_questions::tests::claude"
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "blocked",
-          "recordedVersion": "2.1.319",
-          "liveDate": "2026-11-17",
+          "liveStatus": "live_verified",
+          "recordedVersion": "2.1.328",
+          "liveDate": "2026-11-19",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-17_claude-approval-live.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
-              "note": "Prior 2026-11-17 real allow/reject tool approvals passed on 2.1.319 (driver-submitted); golden fixture remains PENDING and current OAuth is blocked."
+              "note": "Prior 2026-11-17 real allow/reject tool approvals passed on 2.1.319 (driver-submitted); golden fixture remains PENDING and not revalidated on 2.1.328."
             },
             {
               "path": "internal/evidence/2026-11-16_continuation/claude-queue-fair-mutex.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Prior 2026-11-16 concurrent reverse-order question answers passed on 2.1.319."
+            },
+            {
+              "path": "internal/evidence/2026-11-17_claude-approval-4e065502/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Real 2.1.328 exact tool allow/reject and queue completion verified by independent file effects. Interrupted-question presence/withdrawal also observed in the recovery run; fresh answered-question coverage remains separate."
             }
           ],
-          "summary": "Unit/mapper/cancel tests pass; prior 2.1.319 approvals & questions passed (2026-11-16/17), but live-evidence.json/golden remain pending and current OAuth is blocked."
+          "summary": "Real 2.1.328 exact tool allow/reject and queue completion verified by independent file effects. Interrupted-question presence/withdrawal also observed in the recovery run; fresh answered-question coverage remains separate."
         },
         "queue_steer_recovery": {
           "implementationPaths": [
@@ -971,23 +1100,47 @@
             "rust/crates/pharos-session/src/service.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "services::claude_adapter::tests::yolo_mode_passes_bypass_permissions" },
-            { "package": "pharos-http", "target": "lib", "filter": "services::claude_adapter::tests::control_cancel_request_withdraws_pending_and_eof_fails_honestly" },
-            { "package": "pharos-session", "target": "lib", "filter": "concurrent_waiting_turns_do_not_starve_human_question_polling" }
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "services::claude_adapter::tests::yolo_mode_passes_bypass_permissions"
+            },
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "services::claude_adapter::tests::control_cancel_request_withdraws_pending_and_eof_fails_honestly"
+            },
+            {
+              "package": "pharos-session",
+              "target": "lib",
+              "filter": "concurrent_waiting_turns_do_not_starve_human_question_polling"
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "blocked",
-          "recordedVersion": "2.1.319",
-          "liveDate": "2026-11-17",
+          "liveStatus": "live_verified",
+          "recordedVersion": "2.1.328",
+          "liveDate": "2026-11-19",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-17_claude-exit-live-v2.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
-              "note": "Prior 2026-11-17 idle & active-question CLI kill recovery preserved nativeId on 2.1.319; Steer is explicitly rejected; current OAuth is blocked."
+              "note": "Prior 2026-11-17 idle & active-question CLI kill recovery preserved nativeId on 2.1.319; Steer is explicitly rejected; not revalidated on 2.1.328."
+            },
+            {
+              "path": "internal/evidence/2026-11-17_claude-exit-d7488d80/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Real 2.1.328 idle and active-question CLI kill recovery passed with native filesystem access; same native IDs and peer isolation retained, interrupted turn remained unknown without replay and queue completed after new input. Earlier restricted-run failure retained; whole-backend restart and child Threads remain separate."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_claude-thread-native-env/roundtrip/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four completed native CLI tool calls inspected; one separate native warmup turn. No cross-host acceptance."
             }
           ],
-          "summary": "Steer explicitly rejected; prior 2.1.319 queue and CLI-exit recovery passed (2026-11-17), currently blocked by expired OAuth for fresh re-run."
+          "summary": "Real 2.1.328 idle/question-interrupted CLI kill recovery and local completed-turn whole-backend Thread restart preserve native Session IDs. Interrupted turn stays unknown without replay; arbitrary crashes, complete question-answer combinations and cross-host remain separate."
         },
         "channel_thread": {
           "implementationPaths": [
@@ -995,14 +1148,25 @@
             "rust/crates/pharos-http/src/services/thread_delivery.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-chat", "target": "test:chat_routing", "filter": "" }
+            {
+              "package": "pharos-chat",
+              "target": "test:chat_routing",
+              "filter": ""
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "unverified",
-          "recordedVersion": null,
-          "liveDate": null,
-          "evidence": [],
-          "summary": "Shared Channel/Thread offline tests pass; current 0.2.0 child-Thread real-agent round trip is unverified for Claude."
+          "liveStatus": "live_verified",
+          "recordedVersion": "2.1.328",
+          "liveDate": "2026-11-19",
+          "evidence": [
+            {
+              "path": "internal/evidence/2026-11-19_claude-thread-native-env/roundtrip/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four completed native CLI tool calls inspected; one separate native warmup turn. No cross-host acceptance."
+            }
+          ],
+          "summary": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four completed native CLI tool calls inspected; one separate native warmup turn. No cross-host acceptance."
         },
         "context_summary": {
           "implementationPaths": [
@@ -1022,8 +1186,16 @@
             "rust/crates/pharos-http/src/magpie.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "test:magpie_quota", "filter": "" },
-            { "package": "pharos-http", "target": "lib", "filter": "magpie::tests" }
+            {
+              "package": "pharos-http",
+              "target": "test:magpie_quota",
+              "filter": ""
+            },
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "magpie::tests"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "blocked",
@@ -1032,13 +1204,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/discovery-api/owned-native-6c9c2107b7be/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Embedded native discovery read 87 local Claude Session records."
             },
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/native-quota-api/owned-d9e95a9c5c66/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "blocked_probe",
               "note": "Native Claude quota returned unavailable (native_sign_in_unavailable) on 2026-11-18; subscription sign-in remains unverified."
             }
@@ -1063,7 +1235,9 @@
           "/usr/local/bin/opencode",
           "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
         ],
-        "versionArgs": ["--version"]
+        "versionArgs": [
+          "--version"
+        ]
       },
       "implementationPaths": [
         "rust/crates/pharos-http/src/services/opencode_http_adapter.rs",
@@ -1077,7 +1251,11 @@
             "rust/crates/pharos-agent-session/src/http_worker.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "services::opencode_http_adapter" }
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "services::opencode_http_adapter"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "blocked",
@@ -1086,7 +1264,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_managed_opencode_live.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Prior 2026-11-16 real turns & restart passed on recorded 1.14.19/2.2.4; current host has v2.2.6 and managed-worker process-identity check is blocked by ps EPERM in restricted environment."
             }
@@ -1099,8 +1277,16 @@
             "rust/crates/pharos-http/src/services/real_session.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "stream_loss_withdraws_both_permission_and_form_without_claiming_a_decision" },
-            { "package": "pharos-http", "target": "lib", "filter": "opencode_http_interactions_record_the_real_transport" }
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "stream_loss_withdraws_both_permission_and_form_without_claiming_a_decision"
+            },
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "opencode_http_interactions_record_the_real_transport"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
@@ -1109,13 +1295,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_opencode_http_approval.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real HTTP approval allowedOnce passed on 2026-11-16."
             },
             {
               "path": "internal/evidence/2026-11-16_opencode_http_question_v2.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real HTTP form question answer passed on 2026-11-16; not yet registered in hitl_capabilities_for/CAPABILITIES.md."
             }
@@ -1128,8 +1314,16 @@
             "rust/crates/pharos-http/src/services/multi_provider.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "services::opencode_http_adapter::tests::steer_is_explicitly_rejected_pre_send" },
-            { "package": "pharos-http", "target": "lib", "filter": "services::opencode_http_adapter::tests::stream_disconnect_during_active_turn_fails_as_unknown_never_completed" }
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "services::opencode_http_adapter::tests::steer_is_explicitly_rejected_pre_send"
+            },
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "services::opencode_http_adapter::tests::stream_disconnect_during_active_turn_fails_as_unknown_never_completed"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
@@ -1138,13 +1332,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_managed_opencode_live.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real Pharos restart & server kill recovered nativeId ses_e1a8bda7effeLJeq6w45RE2bmm on 2026-11-16."
             },
             {
               "path": "internal/evidence/2026-11-16_opencode_http_instances_direct.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Two named OpenCode HTTP instances recovered across restart on 2026-11-16."
             }
@@ -1157,7 +1351,11 @@
             "rust/crates/pharos-http/src/services/thread_delivery.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-chat", "target": "test:chat_routing", "filter": "" }
+            {
+              "package": "pharos-chat",
+              "target": "test:chat_routing",
+              "filter": ""
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "blocked",
@@ -1171,34 +1369,48 @@
             "rust/crates/pharos-cli/src/thread_summary_cli.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-cli", "target": "test:chat_commands", "filter": "summary" }
+            {
+              "package": "pharos-cli",
+              "target": "test:chat_commands",
+              "filter": "summary"
+            }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "blocked",
-          "recordedVersion": "opencode-console-endpoint",
-          "liveDate": "2026-11-18",
+          "liveStatus": "live_verified",
+          "recordedVersion": "opencode-go/deepseek-v4.1-flash",
+          "liveDate": "2026-11-19",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-17_channel-thread-implementation/task10-context-owned/independent-inspection.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "simulated",
               "note": "Owned mock model proved 226-message / 90-call rolling summary protocol and zero write side effects (simulated only)."
             },
             {
               "path": "internal/evidence/2026-11-17_channel-thread-implementation/task10-real-summary-owned/independent-inspection.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "blocked_probe",
               "note": "Direct real OpenCode Console Chat Completions attempt returned HTTP 402; no summary produced (does not prove invalid key or balance cause)."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_real-summary-go-session/acceptance.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Real independent Go summary completed; messageCount=3, modelCalls=1, snapshot matched. Owned fixture backend stopped via parent handle. Earlier pay-as-you-go HTTP 402 and Go-without-session-header HTTP 400 retained separately."
             }
           ],
-          "summary": "CLI rolling summary protocol verified against owned mock (90 calls); direct real OpenCode Console endpoint returned HTTP 402 (blocked; endpoint/model choice pending user)."
+          "summary": "Independent CLI summary completed one real Go model call over a synthetic three-message Thread, preserving decisions and uncertainty; correct Go endpoint and stable x-opencode-session header required. This is not managed OpenCode Agent or Thread-delivery acceptance."
         },
         "machines_inventory_quota": {
           "implementationPaths": [
             "rust/crates/pharos-http/src/magpie_sessions.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "magpie_sessions" }
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "magpie_sessions"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "live_verified",
@@ -1207,7 +1419,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-18_machines-core-api/discovery-api/owned-native-6c9c2107b7be/result.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Embedded native discovery read 1 local OpenCode SQLite Session record; native account quota is not applicable for OpenCode."
             }
@@ -1255,7 +1467,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_acp_instances_final.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "OpenCode named ACP instance (open-two) replied and recovered across restart on 2026-11-16 (v2.2.6 not yet re-verified)."
             }
@@ -1278,13 +1490,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_opencode_acp_approval_final2.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real OpenCode ACP approval allowedOnce executed tool after decision and drained queue on 2026-11-16."
             },
             {
               "path": "internal/evidence/2026-11-16_opencode_question_answer.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real OpenCode ACP choice question answered on 2026-11-16."
             }
@@ -1305,7 +1517,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_opencode_question_cli_kill_final.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "CLI kill during question withdrew stale card and resumed same nativeId on 2026-11-16."
             }
@@ -1475,7 +1687,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_acp_instances_final.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Two named ACP instances (cursor-one, open-two) replied and recovered across restart on 2026-11-16; does not guarantee arbitrary ACP agents or ACP v2."
             }
@@ -1498,13 +1710,13 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_acp_typed_http_probe_final.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "simulated",
               "note": "Protocol-level HTTP probe exercised typed bool/number/enum/multi forms against a test agent; not universal live acceptance."
             },
             {
               "path": "internal/evidence/2026-11-16_sessions_multi_acp_final.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Two real ACP processes both emitting RPC ID 0 routed approvals independently without cross-talk."
             }
@@ -1526,7 +1738,7 @@
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_acp_instances_final.json",
-              "reachability": "repo_file",
+              "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Named instances resumed same native IDs across restart on 2026-11-16; active-turn Steer is explicitly rejected."
             }
@@ -2070,6 +2282,14 @@
       "cargoPackage": "pharos-http",
       "cargoTarget": "test:machines_core_api",
       "testFilter": ""
+    },
+    {
+      "id": "cursor.live.session_probe",
+      "provider": "cursor",
+      "transport": "argv",
+      "capability": "session",
+      "tier": "live_probe",
+      "probeKind": "pharos_web_session_roundtrip"
     }
   ]
 }

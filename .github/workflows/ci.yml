@@ -15,6 +15,9 @@ jobs:
       - name: Toolchain
         run: swift --version
 
+      - name: Provider regression runner contracts
+        run: python3 -m unittest discover -s Tests/ProviderRegression -v
+
       - name: Build
         run: swift build
 

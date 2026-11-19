@@ -17,7 +17,7 @@ one machine-readable registry and CLI runner.
 | [`docs/providers/CAPABILITIES.md`](CAPABILITIES.md) & [`live-evidence.json`](live-evidence.json) | Existing HITL capability flags & live-evidence sidecar (`rust/crates/pharos-hitl/tests/capabilities_doc.rs`). |
 | [`docs/providers/SURFACE-CAPABILITIES.md`](SURFACE-CAPABILITIES.md) | Existing right-panel capability matrix (`rust/crates/pharos-protocol/tests/surface_capabilities_doc.rs`). |
 | `rust/crates/pharos-hitl/tests/provider_fixtures.rs` | Golden real-frame replay suite (`tests/fixtures/providers/<provider>/<version>/`). |
-| [`scripts/provider-regression.py`](../../scripts/provider-regression.py) | Targeted CLI runner (`list`, `versions`, `run`, `compare`, `verify-detection`). |
+| [`Scripts/provider-regression.py`](../../Scripts/provider-regression.py) | Targeted CLI runner (`list`, `versions`, `run`, `compare`, `verify-detection`). |
 | [`scripts/provider-live-regression.sh`](../../scripts/provider-live-regression.sh) | Existing opt-in live HITL dialog induction suite (`PHAROS_LIVE_REGRESSION=1`). |
 
 ## Status taxonomy (strict separation)
@@ -37,39 +37,64 @@ than extrapolated onto newer installed CLIs.
 
 ## Common workflows
 
+Before interpreting live results, inspect the recorded local artifacts:
+
+```bash
+python3 Scripts/provider-regression.py evidence --strict \
+  --json-out internal/evidence/provider-artifact-audit.json
+python3 -m unittest discover -s Tests/ProviderRegression -v
+```
+
+`repo_file` means a versioned fixture required in a fresh checkout;
+`local_artifact` means an owned run under ignored `internal/`. Default Rust
+contract gates validate its metadata without requiring another machine's private
+run files. The explicit evidence audit hashes available files and exits 2 in
+strict mode when any referenced artifact is unavailable. Existence alone does
+not verify its conclusions. Run reports preserve source identity and refuse
+nonempty output directories, including partial runs, so retries cannot erase
+earlier evidence. Empty selections and invalid comparison inputs are errors.
+
+For independent Thread summaries through OpenCode Go, configure the exact
+`https://opencode.ai/inference/go/openai/v1/chat/completions` URL. The CLI sends
+a stable `x-opencode-session` derived from the canonical Channel/Thread identity
+on that host/path only. Go and pay-as-you-go have separate URLs, as documented by
+[OpenCode](https://opencode.ai/docs/console/harnesses). This compatibility was
+verified with one real `deepseek-v4.1-flash` summary of synthetic messages;
+it does not establish managed OpenCode Agent acceptance.
+
 ### 1. Check installed CLI versions & detect version drift
 
 ```bash
-python3 scripts/provider-regression.py versions
+python3 Scripts/provider-regression.py versions
 # Fail with exit code 3 if any installed CLI differs from baselineVersion:
-python3 scripts/provider-regression.py versions --fail-on-bump
+python3 Scripts/provider-regression.py versions --fail-on-bump
 ```
 
 ### 2. List checks by provider, transport, capability, or version
 
 ```bash
 # List all offline checks for bumped CLIs:
-python3 scripts/provider-regression.py list --version bumped --mode offline
+python3 Scripts/provider-regression.py list --version bumped --mode offline
 
 # List checks for a specific provider & capability:
-python3 scripts/provider-regression.py list --provider codex,agy --capability session,hitl
+python3 Scripts/provider-regression.py list --provider codex,agy --capability session,hitl
 
 # List opt-in live probes:
-python3 scripts/provider-regression.py list --mode live
+python3 Scripts/provider-regression.py list --mode live
 ```
 
 ### 3. Run offline regression suite (default, safe, zero live calls)
 
 ```bash
 # Full offline regression across all providers and shared contracts:
-python3 scripts/provider-regression.py run \
+python3 Scripts/provider-regression.py run \
   --mode offline \
   --include-unselected \
   --output-dir internal/evidence/provider-regression/baseline
 
 # Targeted offline run for one transport or bumped CLIs only:
-python3 scripts/provider-regression.py run --transport acp-stdio
-python3 scripts/provider-regression.py run --version bumped
+python3 Scripts/provider-regression.py run --transport acp-stdio
+python3 Scripts/provider-regression.py run --version bumped
 ```
 
 ### 4. Run explicit opt-in live session probes
@@ -84,7 +109,7 @@ and isolated temporary directories (never touching default user data or ports
 cargo build --manifest-path rust/Cargo.toml -p pharos-web
 
 # Probe one provider on a newly upgraded CLI (explicit version bump opt-in):
-python3 scripts/provider-regression.py run \
+python3 Scripts/provider-regression.py run \
   --mode live \
   --confirm-live \
   --allow-version-bump \
@@ -102,7 +127,7 @@ PHAROS_LIVE_REGRESSION=1 ./scripts/provider-live-regression.sh --provider <id> -
 ### 5. Compare before/after upgrade reports to locate update scope
 
 ```bash
-python3 scripts/provider-regression.py compare \
+python3 Scripts/provider-regression.py compare \
   internal/evidence/provider-regression/before/report.json \
   internal/evidence/provider-regression/after/report.json \
   --json-out internal/evidence/provider-regression/upgrade-diff.json
@@ -112,10 +137,38 @@ python3 scripts/provider-regression.py compare \
 version changes and failing capabilities, and maps each regression to the exact
 `impactedImplementationPaths` declared in `regression-matrix.json`.
 
+Empty selections and invalid comparison reports exit **2**, rather than reporting
+success without checks. Run output directories containing an existing report are
+refused so that a retry cannot overwrite that evidence. Use a new directory for
+each attempt.
+
+### 6. Inspect evidence availability separately from code gates
+
+```bash
+python3 Scripts/provider-regression.py evidence --strict \
+  --json-out internal/evidence/provider-regression/evidence-audit.json
+python3 -m unittest discover -s Tests/ProviderRegression -v
+```
+
+Tracked fixtures use `repo_file`; private run artifacts under `internal/` use
+`local_artifact`. Portable Rust contract gates require tracked fixtures, without
+assuming another machine has this Mac's private logs. The explicit evidence audit
+records availability and SHA-256 of files actually present; `--strict` exits **2**
+for missing or historically unreachable evidence. Availability is distinct from
+validating a file's contents or repeating its real-provider scenario.
+
+New live Session probes require the stored history to contain the same completed
+response marker for the target Session, as well as a clean server exit. Older
+probe JSONs recording only `historyCount` remain historical observations; they
+are not retroactively upgraded to this stronger persistence assertion. The
+Python runner contract tests use controlled fake HTTP/process boundaries and
+make no real model calls. A CI step runs them; CI execution on this branch has
+not been observed locally.
+
 ### 6. Prove regression detection catches incompatibilities
 
 ```bash
-python3 scripts/provider-regression.py verify-detection
+python3 Scripts/provider-regression.py verify-detection
 ```
 
 This runs three deterministic self-proofs:
