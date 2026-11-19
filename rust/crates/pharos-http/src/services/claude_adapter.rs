@@ -1312,7 +1312,11 @@ for line in sys.stdin:
             })
             .unwrap();
         let turn = adapter
-            .send_prompt(&started.session_id, "trigger cancel and exit", PromptMode::Queue)
+            .send_prompt(
+                &started.session_id,
+                "trigger cancel and exit",
+                PromptMode::Queue,
+            )
             .unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(5);

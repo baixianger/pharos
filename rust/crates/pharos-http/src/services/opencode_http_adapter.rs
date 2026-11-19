@@ -80,8 +80,7 @@ fn parse_supported_opencode_version(raw: &str) -> Result<bool, AdapterError> {
         .and_then(|n| n.parse::<u64>().ok());
     let components: Vec<u64> = version.split('.').filter_map(|v| v.parse().ok()).collect();
     if components.len() != 3
-        || !(major == Some(2)
-            || (major == Some(1) && (components[1], components[2]) >= (14, 19)))
+        || !(major == Some(2) || (major == Some(1) && (components[1], components[2]) >= (14, 19)))
     {
         return Err(
             AdapterError::new("OpenCode HTTP requires 1.14.19 or newer, or 2.x")
@@ -1311,6 +1310,9 @@ mod tests {
         );
         let (_s2, e2) = mpsc::channel();
         let v2 = unit_adapter(false, e2);
-        assert_eq!(v2.scoped_path("/api/session", "/tmp/work dir").unwrap(), "/api/session");
+        assert_eq!(
+            v2.scoped_path("/api/session", "/tmp/work dir").unwrap(),
+            "/api/session"
+        );
     }
 }

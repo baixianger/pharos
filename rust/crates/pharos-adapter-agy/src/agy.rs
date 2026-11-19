@@ -808,7 +808,9 @@ for line in sys.stdin:
 
     #[test]
     fn active_turn_rejects_steer_with_unsupported_pre_send() {
-        use super::{AgySessionAdapter, PromptMode, SessionAdapter, StartSessionRequest, TurnStatus};
+        use super::{
+            AgySessionAdapter, PromptMode, SessionAdapter, StartSessionRequest, TurnStatus,
+        };
         use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
