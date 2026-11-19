@@ -1,8 +1,6 @@
 //! Cursor `agent` CLI [`SessionAdapter`] + [`DeliveryWorker`].
 
-use crate::cli::{
-    ActiveCliTurn, CliTurnResult, SpawnPromptOpts, agent_version, create_chat, spawn_prompt,
-};
+use crate::cli::{ActiveCliTurn, SpawnPromptOpts, agent_version, create_chat, spawn_prompt};
 use crate::resolve::{home_dir, resolve_agent_executable};
 use pharos_agent_session::{
     AdapterError, DeliveryDispatchResult, DeliveryJob, DeliveryWorker, InterruptOutcome,
@@ -56,14 +54,6 @@ impl CursorSessionAdapter {
         self.sessions
             .get_mut(session_id)
             .ok_or_else(|| AdapterError::new(format!("unknown session: {session_id}")))
-    }
-
-    fn take_active(&mut self, session_id: &str) -> Result<ActiveCliTurn, AdapterError> {
-        let session = self.session_mut(session_id)?;
-        session
-            .active
-            .take()
-            .ok_or_else(|| AdapterError::new(format!("no active turn for session {session_id}")))
     }
 
     fn record_outcome(&mut self, session_id: &str, outcome: TurnOutcome) {
@@ -252,16 +242,23 @@ impl SessionAdapter for CursorSessionAdapter {
             return Ok(found.clone());
         }
 
-        let active = self.take_active(session_id)?;
+        let active = self
+            .session_mut(session_id)?
+            .active
+            .as_mut()
+            .ok_or_else(|| AdapterError::new("no active Cursor turn"))?;
         if active.turn_id != turn_id {
-            // Put it back — wrong id.
-            let unexpected = active.turn_id.clone();
-            self.session_mut(session_id)?.active = Some(active);
             return Err(AdapterError::new(format!(
-                "active turn {unexpected} does not match requested {turn_id}"
+                "active turn {} does not match requested {turn_id}",
+                active.turn_id
             )));
         }
-        let result: CliTurnResult = active.wait(timeout)?;
+        // SessionService uses short polling slices so other sessions can progress.
+        // A slice deadline must leave this CLI and its turn available for later polls.
+        let result = active.poll(timeout)?.ok_or_else(|| {
+            AdapterError::new(format!("timed out waiting for Cursor turn {turn_id}"))
+        })?;
+        self.session_mut(session_id)?.active = None;
         let outcome = result.outcome;
         self.record_outcome(session_id, outcome.clone());
         Ok(outcome)
@@ -382,6 +379,88 @@ pub fn unsupported_list_chats() -> AdapterError {
 mod tests {
     use super::*;
     use pharos_protocol::DeliveryState;
+
+    #[test]
+    fn polling_timeout_keeps_cli_alive_until_completion_or_explicit_interrupt() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("pharos-cursor-poll-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let shim = root.join("cursor.py");
+        std::fs::write(
+            &shim,
+            r#"#!/usr/bin/env python3
+import json, pathlib, sys, time
+if '--version' in sys.argv:
+    print('fixture'); sys.exit(0)
+while not pathlib.Path('release').exists():
+    time.sleep(0.01)
+print(json.dumps({'type':'result','subtype':'success','result':'POLL_COMPLETED'}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut adapter = CursorSessionAdapter::connect_executable(&shim).unwrap();
+        let session = adapter
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: root.display().to_string(),
+                    mode: None,
+                    model: None,
+                },
+                "fixture-native",
+            )
+            .unwrap();
+        let first = adapter
+            .send_prompt(&session.session_id, "wait", PromptMode::Queue)
+            .unwrap();
+        let polled = adapter.wait_turn(
+            &session.session_id,
+            &first.turn_id,
+            Duration::from_millis(250),
+        );
+        // Always stop the owned process before asserting the RED result.
+        if polled.is_ok() {
+            adapter.close();
+            let _ = std::fs::remove_dir_all(&root);
+            panic!("polling ended the active turn: {polled:?}");
+        }
+        assert!(polled.unwrap_err().message.contains("timed out"));
+        assert!(adapter.read_turns(&session.session_id).unwrap().is_empty());
+        assert!(
+            adapter
+                .wait_turn(&session.session_id, "wrong-turn", Duration::ZERO)
+                .is_err()
+        );
+        std::fs::write(root.join("release"), "ready").unwrap();
+        let completed = adapter
+            .wait_turn(&session.session_id, &first.turn_id, Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(completed.status, TurnStatus::Completed);
+        assert_eq!(completed.assistant_text, "POLL_COMPLETED");
+        assert_eq!(adapter.read_turns(&session.session_id).unwrap().len(), 1);
+        std::fs::remove_file(root.join("release")).unwrap();
+        let second = adapter
+            .send_prompt(&session.session_id, "wait again", PromptMode::Queue)
+            .unwrap();
+        assert!(
+            adapter
+                .wait_turn(
+                    &session.session_id,
+                    &second.turn_id,
+                    Duration::from_millis(250)
+                )
+                .is_err()
+        );
+        let interrupted = adapter.interrupt(&session.session_id).unwrap();
+        assert_eq!(interrupted.turn_status, Some(TurnStatus::Interrupted));
+        let recorded = adapter
+            .wait_turn(&session.session_id, &second.turn_id, Duration::ZERO)
+            .unwrap();
+        assert_eq!(recorded.status, TurnStatus::Interrupted);
+        adapter.close();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn manifest_is_cursor() {

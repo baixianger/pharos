@@ -174,6 +174,19 @@ pub fn spawn_prompt(opts: SpawnPromptOpts<'_>) -> Result<ActiveCliTurn, AdapterE
 }
 
 impl ActiveCliTurn {
+    /// Observe a bounded slice without interrupting or consuming the live turn.
+    pub fn poll(&mut self, timeout: Duration) -> Result<Option<CliTurnResult>, AdapterError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return self.finish(status.code(), false).map(Some),
+                Ok(None) if Instant::now() >= deadline => return Ok(None),
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Err(error) => return Err(AdapterError::new(format!("poll agent: {error}"))),
+            }
+        }
+    }
+
     pub fn wait(mut self, timeout: Duration) -> Result<CliTurnResult, AdapterError> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -253,7 +266,7 @@ impl ActiveCliTurn {
     }
 
     fn finish(
-        mut self,
+        &mut self,
         exit_code: Option<i32>,
         interrupted: bool,
     ) -> Result<CliTurnResult, AdapterError> {
@@ -274,8 +287,8 @@ impl ActiveCliTurn {
             interrupted,
         );
         Ok(CliTurnResult {
-            turn_id: self.turn_id,
-            chat_id: self.chat_id,
+            turn_id: self.turn_id.clone(),
+            chat_id: self.chat_id.clone(),
             outcome,
             exit_code,
             interrupted,
