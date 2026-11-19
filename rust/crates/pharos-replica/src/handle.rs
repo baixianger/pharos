@@ -478,6 +478,12 @@ impl ReplicaHandle {
                 ),
             ));
         }
+        // Group/epoch values are public routing metadata, not proof of pairing.
+        // Enforce the endpoint allowlist before every operation, including sync.
+        if let Err(fault) = self.authorize_host_session(remote) {
+            self.audit_host_session(&header, remote, None, fault.code().as_str());
+            return Ok(error_exchange_with_body(&header, fault.body()));
+        }
         match header.operation {
             ReplicaRpcOperation::HostMachineQuery => {
                 let query: HostMachineQueryRequest =
@@ -674,9 +680,9 @@ impl ReplicaHandle {
         }
     }
 
-    /// Enforcement point for the paired-peer allowlist. Legacy operations keep
-    /// their trust-group/epoch check only; host session operations additionally
-    /// require the peer to be paired when the host has a peer list.
+    /// Enforce the configured paired-peer allowlist for every RPC operation.
+    /// Standalone legacy handles with no configured list retain their explicit
+    /// trust-group-only contract; normal backend startup always supplies a list.
     fn authorize_host_session(&self, remote: EndpointId) -> Result<(), HostSessionFault> {
         let Some(allowed) = self.config.allowed_peer_endpoint_ids.as_ref() else {
             return Ok(());

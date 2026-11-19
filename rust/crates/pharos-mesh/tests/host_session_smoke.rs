@@ -487,6 +487,79 @@ async fn peer_outside_allowlist_is_rejected() {
         other => panic!("expected unauthorized, got {other:?}"),
     }
 
+    // The paired identity applies to replica operations too, not just Sessions.
+    let channel = pharos_replica::SyncedChannel {
+        channel_id: "owned-authorization".into(),
+        title: "Owned".into(),
+        created_at: 1.0,
+        deleted: false,
+    };
+    host.store().await.upsert_channel(&channel).unwrap();
+    let good_pull = allowed
+        .peer_sync_pull(
+            dial(&host),
+            pharos_replica::ReplicaSyncPullRequest {
+                conversation: None,
+                cursor: None,
+                limit: 20,
+            },
+            Duration::from_secs(15),
+        )
+        .await
+        .unwrap();
+    assert_eq!(good_pull.channels.len(), 1);
+    let pull = stranger
+        .peer_sync_pull(
+            dial(&host),
+            pharos_replica::ReplicaSyncPullRequest {
+                conversation: None,
+                cursor: None,
+                limit: 20,
+            },
+            Duration::from_secs(15),
+        )
+        .await
+        .expect_err("unpaired replica pull must be refused");
+    assert!(
+        matches!(
+            pull,
+            ReplicaRpcError::HostSession {
+                code: HostSessionErrorCode::Unauthorized,
+                ..
+            }
+        ),
+        "{pull:?}"
+    );
+    let push = stranger
+        .peer_sync_push(
+            dial(&host),
+            pharos_replica::ReplicaSyncPushRequest {
+                channels: vec![pharos_replica::SyncedChannel {
+                    channel_id: "must-not-appear".into(),
+                    ..channel
+                }],
+                threads: vec![],
+                root_messages: vec![],
+                messages: vec![],
+            },
+            Duration::from_secs(15),
+        )
+        .await
+        .expect_err("unpaired replica push must be refused");
+    assert!(
+        matches!(
+            push,
+            ReplicaRpcError::HostSession {
+                code: HostSessionErrorCode::Unauthorized,
+                ..
+            }
+        ),
+        "{push:?}"
+    );
+    let (channels, _) = host.store().await.conversation_snapshots().unwrap();
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].channel_id, "owned-authorization");
+
     // A peer in another trust group is rejected as unauthorized too.
     let foreign_error = foreign
         .peer_host_session_query(
