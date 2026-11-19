@@ -346,7 +346,7 @@ fn private_options() -> OpenOptions {
     }
     options
 }
-fn token_file(path: &str) -> Result<String, String> {
+pub(crate) fn token_file(path: &str) -> Result<String, String> {
     let mut options = private_options();
     let file = options
         .read(true)
@@ -374,28 +374,7 @@ fn token_file(path: &str) -> Result<String, String> {
     Ok(token.into())
 }
 fn endpoint(options: &Options, request: &Request) -> Result<Url, String> {
-    let data = options
-        .get("--data-dir")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("PHAROS_WEB_DATA_DIR").map(PathBuf::from))
-        .or_else(|| std::env::var_os("PHAROS_DATA_DIR").map(PathBuf::from))
-        .unwrap_or_else(super::default_data_dir);
-    let base = options
-        .get("--base-url")
-        .map(str::to_owned)
-        .or_else(|| std::env::var("PHAROS_BASE_URL").ok())
-        .or_else(|| fs::read_to_string(data.join("public-base-url")).ok())
-        .unwrap_or_else(|| "http://127.0.0.1:18790".into());
-    let mut url = Url::parse(base.trim()).map_err(|_| "invalid base URL")?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("base URL must be HTTP(S) without credentials, query or fragment".into());
-    }
+    let mut url = base_url(options.get("--data-dir"), options.get("--base-url"))?;
     {
         let mut parts = url.path_segments_mut().map_err(|_| "invalid base URL")?;
         parts.pop_if_empty().extend(["api", "v1", "channels"]);
@@ -412,6 +391,29 @@ fn endpoint(options: &Options, request: &Request) -> Result<Url, String> {
     if !request.query.is_empty() {
         url.query_pairs_mut()
             .extend_pairs(request.query.iter().map(|(k, v)| (k, v)));
+    }
+    Ok(url)
+}
+pub(crate) fn base_url(data_dir: Option<&str>, base_url: Option<&str>) -> Result<Url, String> {
+    let data = data_dir
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("PHAROS_WEB_DATA_DIR").map(PathBuf::from))
+        .or_else(|| std::env::var_os("PHAROS_DATA_DIR").map(PathBuf::from))
+        .unwrap_or_else(super::default_data_dir);
+    let base = base_url
+        .map(str::to_owned)
+        .or_else(|| std::env::var("PHAROS_BASE_URL").ok())
+        .or_else(|| fs::read_to_string(data.join("public-base-url")).ok())
+        .unwrap_or_else(|| "http://127.0.0.1:18790".into());
+    let url = Url::parse(base.trim()).map_err(|_| "invalid base URL")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("base URL must be HTTP(S) without credentials, query or fragment".into());
     }
     Ok(url)
 }
