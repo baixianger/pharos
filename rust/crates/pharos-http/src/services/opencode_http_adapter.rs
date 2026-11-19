@@ -68,6 +68,29 @@ pub struct OpenCodeHttpAdapter {
     server_form_seen: HashSet<(String, String)>,
     server_form_order: std::collections::VecDeque<(String, String)>,
 }
+fn parse_supported_opencode_version(raw: &str) -> Result<bool, AdapterError> {
+    let version = raw
+        .split_whitespace()
+        .last()
+        .unwrap_or("")
+        .trim_start_matches('v');
+    let major = version
+        .split('.')
+        .next()
+        .and_then(|n| n.parse::<u64>().ok());
+    let components: Vec<u64> = version.split('.').filter_map(|v| v.parse().ok()).collect();
+    if components.len() != 3
+        || !(major == Some(2)
+            || (major == Some(1) && (components[1], components[2]) >= (14, 19)))
+    {
+        return Err(
+            AdapterError::new("OpenCode HTTP requires 1.14.19 or newer, or 2.x")
+                .with_code("unsupportedOperation"),
+        );
+    }
+    Ok(major == Some(1))
+}
+
 impl OpenCodeHttpAdapter {
     fn scoped_path(&self, path: &str, directory: &str) -> Result<String, AdapterError> {
         if !self.v1 {
@@ -90,26 +113,7 @@ impl OpenCodeHttpAdapter {
             .output()
             .map_err(|_| AdapterError::new("cannot inspect OpenCode version"))?;
         let version = String::from_utf8_lossy(&version.stdout);
-        let version = version
-            .split_whitespace()
-            .last()
-            .unwrap_or("")
-            .trim_start_matches('v');
-        let major = version
-            .split('.')
-            .next()
-            .and_then(|n| n.parse::<u64>().ok());
-        let components: Vec<u64> = version.split('.').filter_map(|v| v.parse().ok()).collect();
-        if components.len() != 3
-            || !(major == Some(2)
-                || (major == Some(1) && (components[1], components[2]) >= (14, 19)))
-        {
-            return Err(
-                AdapterError::new("OpenCode HTTP requires 1.14.19 or newer, or 2.x")
-                    .with_code("unsupportedOperation"),
-            );
-        }
-        let v1 = major == Some(1);
+        let v1 = parse_supported_opencode_version(&version)?;
         let root = runtime_state_dir(data_dir, "opencode", instance)
             .map_err(|_| AdapterError::new("cannot create private OpenCode runtime"))?;
         let backend = ManagedBackend::new(WorkerSpec {
@@ -1184,5 +1188,129 @@ mod tests {
             assert!(withdrawn.contains(&q.native_id.as_str().unwrap().to_owned()));
         }
         assert!(adapter.take_withdrawn_native().is_empty());
+    }
+
+    fn unit_adapter(v1: bool, events: Receiver<Value>) -> OpenCodeHttpAdapter {
+        let root = PathBuf::from("/tmp/pharos-opencode-adapter-unit-only");
+        OpenCodeHttpAdapter {
+            v1,
+            backend: ManagedBackend::new(WorkerSpec {
+                instance: "test".into(),
+                state_dir: root.clone(),
+                executable: root.clone(),
+                arguments: vec![],
+                working_dir: root.clone(),
+                isolated_home: None,
+                env_aliases: vec![],
+                protocol: HealthProtocol::JsonBasic {
+                    path: if v1 { "/global/health" } else { "/api/info" }.into(),
+                    password_env: if v1 {
+                        "OPENCODE_SERVER_PASSWORD"
+                    } else {
+                        "OPENCODE_PASSWORD"
+                    }
+                    .into(),
+                    username: "opencode".into(),
+                },
+            }),
+            manager: HttpServerManager::new(&root),
+            connection: Some(Connection {
+                endpoint: PrivateEndpoint {
+                    identity: ServerIdentity {
+                        instance: "test".into(),
+                        worker_pid: 1,
+                        worker_started: "test".into(),
+                        server_pid: 2,
+                        server_started: "test".into(),
+                        port: 40000,
+                        control_socket: root.clone(),
+                    },
+                    credential: String::new(),
+                },
+                client: BlockingClient(Some(Client::new())),
+                events,
+                stream_dead: false,
+            }),
+            sessions: HashMap::from([("s".into(), "/work".into())]),
+            active: HashMap::new(),
+            finished: HashMap::new(),
+            pending: vec![],
+            seen_permissions: HashSet::new(),
+            withdrawn: vec![],
+            models: HashMap::new(),
+            v1_questions: HashMap::new(),
+            server_forms: HashMap::new(),
+            server_form_seen: HashSet::new(),
+            server_form_order: std::collections::VecDeque::new(),
+        }
+    }
+
+    #[test]
+    fn version_gate_distinguishes_v1_v2_and_rejects_unsupported_upgrades() {
+        assert!(parse_supported_opencode_version("opencode 1.14.19").unwrap());
+        assert!(parse_supported_opencode_version("1.15.0").unwrap());
+        assert!(!parse_supported_opencode_version("opencode v2.2.4").unwrap());
+        assert!(!parse_supported_opencode_version("opencode v2.2.6").unwrap());
+        for unsupported in [
+            "opencode 1.14.18",
+            "0.9.0",
+            "opencode v3.0.0",
+            "opencode 2.2",
+            "opencode dev",
+            "",
+        ] {
+            match parse_supported_opencode_version(unsupported) {
+                Err(err) => assert_eq!(err.code, Some("unsupportedOperation")),
+                Ok(v1) => panic!("{unsupported:?} must be rejected, got v1={v1}"),
+            }
+        }
+    }
+
+    #[test]
+    fn steer_is_explicitly_rejected_pre_send() {
+        let (_sender, events) = mpsc::channel();
+        let mut adapter = unit_adapter(false, events);
+        let err = adapter
+            .send_prompt("s", "interrupt with steer", PromptMode::Steer)
+            .expect_err("OpenCode HTTP steer must be explicitly rejected");
+        assert_eq!(err.code, Some("unsupportedOperation"));
+        assert!(err.pre_send);
+    }
+
+    #[test]
+    fn stream_disconnect_during_active_turn_fails_as_unknown_never_completed() {
+        let (sender, events) = mpsc::channel();
+        drop(sender);
+        let mut adapter = unit_adapter(false, events);
+        adapter.active.insert(
+            "s".into(),
+            Active {
+                turn_id: "t1".into(),
+                inbox_id: "in1".into(),
+                delivered: true,
+                text: "partial".into(),
+                status: TurnStatus::InProgress,
+                assistant_ids: HashSet::new(),
+                parts: std::collections::BTreeMap::new(),
+                error: None,
+            },
+        );
+        let err = adapter
+            .wait_turn("s", "t1", Duration::from_millis(200))
+            .expect_err("dropped event stream must not fabricate completion");
+        assert!(err.message.contains("unknown"), "{err}");
+    }
+
+    #[test]
+    fn v1_and_v2_scoped_paths_match_protocol_versions() {
+        let (_s1, e1) = mpsc::channel();
+        let v1 = unit_adapter(true, e1);
+        assert_eq!(
+            v1.scoped_path("/session", "/tmp/work dir").unwrap(),
+            "/session?directory=%2Ftmp%2Fwork+dir"
+        );
+        let (_s2, e2) = mpsc::channel();
+        let v2 = unit_adapter(false, e2);
+        assert_eq!(v2.scoped_path("/api/session", "/tmp/work dir").unwrap(), "/api/session");
     }
 }

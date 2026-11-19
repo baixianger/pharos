@@ -1278,4 +1278,79 @@ for line in sys.stdin:
             "unexpected argv log: {argv_dump}"
         );
     }
+
+    #[test]
+    fn control_cancel_request_withdraws_pending_and_eof_fails_honestly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let release_flag = dir.path().join("release-cancel");
+        let shim = dir.path().join("fake-claude-cancel-eof.sh");
+        let script = format!(
+            "#!/bin/sh\n\
+             IFS= read -r line\n\
+             echo '{{\"type\":\"system\",\"session_id\":\"claude-cancel-1\"}}'\n\
+             echo '{{\"type\":\"control_request\",\"request_id\":\"req-cancel-9\",\"request\":{{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{{\"command\":\"echo hi\"}}}}}}'\n\
+             while [ ! -f \"{}\" ]; do sleep 0.02; done\n\
+             echo '{{\"type\":\"control_cancel_request\",\"request_id\":\"req-cancel-9\"}}'\n\
+             exit 1\n",
+            release_flag.display()
+        );
+        std::fs::write(&shim, script).unwrap();
+        let mut perms = std::fs::metadata(&shim).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&shim, perms).unwrap();
+
+        let mut adapter = ClaudeCliAdapter::connect_executable(&shim).unwrap();
+        let started = adapter
+            .start_session(StartSessionRequest {
+                workspace_path: workspace.display().to_string(),
+                mode: Some("safe".into()),
+                model: None,
+            })
+            .unwrap();
+        let turn = adapter
+            .send_prompt(&started.session_id, "trigger cancel and exit", PromptMode::Queue)
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let surfaced = loop {
+            let frames = adapter.take_native_questions();
+            if let Some(frame) = frames.into_iter().next() {
+                break frame;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for control_request"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let correlation = surfaced
+            .native_id
+            .as_str()
+            .expect("correlation string")
+            .to_owned();
+
+        std::fs::write(&release_flag, b"go").unwrap();
+        let err = adapter
+            .wait_turn(&started.session_id, &turn.turn_id, Duration::from_secs(5))
+            .expect_err("CLI EOF before result must never fabricate completion");
+        assert!(
+            err.message.contains("exited before the turn completed"),
+            "{err}"
+        );
+        assert!(
+            adapter
+                .respond_native_question(&surfaced, json!({"behavior": "allow"}))
+                .is_err(),
+            "late reply to a cancelled/exited control request must be rejected"
+        );
+        let withdrawn = adapter.take_withdrawn_native();
+        assert!(
+            withdrawn.iter().any(|id| id == &correlation),
+            "expected surfaced correlation {correlation} in withdrawn list, got {withdrawn:?}"
+        );
+    }
 }

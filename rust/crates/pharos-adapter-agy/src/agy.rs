@@ -805,4 +805,153 @@ for line in sys.stdin:
         assert!(log.contains("\"conv-agy-native-42\""));
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn active_turn_rejects_steer_with_unsupported_pre_send() {
+        use super::{AgySessionAdapter, PromptMode, SessionAdapter, StartSessionRequest, TurnStatus};
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("agy-steer-test-{stamp}"));
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let bin_path = root.join("mock-agy-slow");
+        let script = r#"#!/usr/bin/env python3
+import json, sys, time
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    if msg_id is None:
+        continue
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+    elif method == "session/new":
+        resp = {"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": "agy-steer-1"}}
+    elif method == "session/prompt":
+        time.sleep(0.5)
+        resp = {"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "end_turn"}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        std::fs::write(&bin_path, script).unwrap();
+        let mut perms = std::fs::metadata(&bin_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin_path, perms).unwrap();
+
+        let mut adapter = AgySessionAdapter::connect_executable(&bin_path, None, false).unwrap();
+        let started = adapter
+            .start_session(StartSessionRequest {
+                workspace_path: work.display().to_string(),
+                model: None,
+                mode: None,
+            })
+            .unwrap();
+        let turn = adapter
+            .send_prompt(&started.session_id, "first", PromptMode::Queue)
+            .unwrap();
+        let steer_err = adapter
+            .send_prompt(&started.session_id, "steer", PromptMode::Steer)
+            .expect_err("AGY active-turn steer must be rejected");
+        assert_eq!(steer_err.code, Some("unsupportedOperation"));
+        assert!(steer_err.pre_send);
+        let outcome = adapter
+            .wait_turn(&started.session_id, &turn.turn_id, Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(outcome.status, TurnStatus::Completed);
+        adapter.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn start_session_uses_config_id_model_and_resume_falls_back_to_session_resume() {
+        use super::{AgySessionAdapter, SessionAdapter, StartSessionRequest};
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("agy-config-fallback-test-{stamp}"));
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let log_path = root.join("rpc.jsonl");
+        let bin_path = root.join("mock-agy-cfg");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+log_file = open({:?}, "a", encoding="utf-8")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    log_file.write(json.dumps({{"method": method, "params": params}}) + "\n")
+    log_file.flush()
+    if msg_id is None:
+        continue
+    if method == "initialize":
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
+    elif method == "session/new":
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"sessionId": "agy-cfg-1"}}}}
+    elif method == "session/set_config_option":
+        assert params.get("configId") == "model", f"expected configId=model, got {{params}}"
+        assert params.get("value") == "gemini-3.8-flash-low"
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
+    elif method == "session/load":
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "error": {{"code": -32601, "message": "Method not found"}}}}
+    elif method == "session/resume":
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"sessionId": params.get("sessionId")}}}}
+    else:
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+            log_path.display().to_string()
+        );
+        std::fs::write(&bin_path, script).unwrap();
+        let mut perms = std::fs::metadata(&bin_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin_path, perms).unwrap();
+
+        let mut adapter = AgySessionAdapter::connect_executable(&bin_path, None, false).unwrap();
+        let started = adapter
+            .start_session(StartSessionRequest {
+                workspace_path: work.display().to_string(),
+                model: Some("gemini-3.8-flash-low".into()),
+                mode: None,
+            })
+            .unwrap();
+        assert_eq!(started.session_id, "agy-cfg-1");
+        let resumed = adapter
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: work.display().to_string(),
+                    model: Some("gemini-3.8-flash-low".into()),
+                    mode: None,
+                },
+                "agy-cfg-1",
+            )
+            .unwrap();
+        assert_eq!(resumed.session_id, "agy-cfg-1");
+        adapter.close();
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(log.contains("\"session/set_config_option\""));
+        assert!(log.contains("\"configId\": \"model\""));
+        assert!(log.contains("\"session/resume\""));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

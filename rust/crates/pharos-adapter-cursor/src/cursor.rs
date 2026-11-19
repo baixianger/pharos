@@ -464,4 +464,16 @@ mod tests {
         assert!(state.yolo);
         let _ = std::fs::remove_dir_all(&work);
     }
+
+    #[test]
+    fn steer_is_explicitly_rejected_by_argv_adapter() {
+        let mut adapter = CursorSessionAdapter {
+            executable: PathBuf::from("/dev/null"),
+            sessions: HashMap::new(),
+        };
+        let err = adapter
+            .send_prompt("cursor-chat-77", "steer now", PromptMode::Steer)
+            .expect_err("Cursor argv has no mid-turn steer");
+        assert!(err.message.contains("unsupported"), "{err}");
+    }
 }
