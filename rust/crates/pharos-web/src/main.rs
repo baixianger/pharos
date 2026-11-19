@@ -95,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let session_adapter = SessionAdapterChoice::parse(&args.session_adapter)?;
 
-    let state = if args.fake {
+    let mut state = if args.fake {
         if args.session_adapter != "none" {
             tracing::warn!(
                 session_adapter = %args.session_adapter,
@@ -121,7 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let machine_mesh = if args.fake {
         None
     } else {
-        pharos_http::machine_mesh::start_machine_mesh(&state, &data_dir.join("mesh"))
+        pharos_http::machine_mesh::start_machine_mesh(&mut state, &data_dir.join("mesh"))
             .await
             .map_err(|error| {
                 pharos_agent_session::http_worker::shutdown_owned_servers();

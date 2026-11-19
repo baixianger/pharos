@@ -136,7 +136,7 @@ impl RemoteMachineSource for MeshMachineSource {
 /// Real backend async startup. No paired peers means no listener/cache. No
 /// daemon is replaced: duplicate ownership or bind failure fails startup.
 pub async fn start_machine_mesh(
-    state: &AppState,
+    state: &mut AppState,
     mesh_dir: &Path,
 ) -> ApiResult<Option<Arc<ReplicaHandle>>> {
     let identity = pharos_mesh::load_identity(mesh_dir)
@@ -186,7 +186,10 @@ pub async fn start_machine_mesh(
         membership_epoch: identity.membership_epoch,
         runtime_socket: None,
         relay_disabled: false,
-        host_session_handler: None,
+        host_session_handler: Some(Arc::new(crate::session_mesh::SessionOwnerHandler::new(
+            state.hosts.get_host(LOCAL_HOST_ID)?,
+            state.sessions.clone(),
+        ))),
         host_machine_handler: Some(handler),
         allowed_peer_endpoint_ids: Some(peers.iter().map(|p| p.endpoint_id.clone()).collect()),
     })
@@ -205,6 +208,22 @@ pub async fn start_machine_mesh(
                 "machine identity or pairing changed during startup; restart to reconcile",
             ));
         }
+        let session_sources = peers
+            .iter()
+            .zip(dials.iter())
+            .map(|(peer, dial)| {
+                Arc::new(
+                    pharos_session::MeshRemoteHostSessionSource::new(
+                        handle.clone(),
+                        dial.clone(),
+                        peer.device_id.clone(),
+                        Duration::from_secs(10),
+                    )
+                    .with_action_timeout(Duration::from_secs(300)),
+                ) as Arc<dyn pharos_session::RemoteSessionSource>
+            })
+            .collect();
+        let local = state.sessions.clone();
         let sources = peers
             .into_iter()
             .zip(dials)
@@ -225,7 +244,12 @@ pub async fn start_machine_mesh(
             &mesh_dir.join("machine-observations.sqlite3"),
             sources,
         )?);
-        state.hosts.set_remote_observations(hub)
+        state.hosts.set_remote_observations(hub)?;
+        state.sessions = Arc::new(crate::services::RemoteSessionMergedService::new(
+            local,
+            session_sources,
+        ));
+        Ok(())
     })();
     if let Err(error) = install {
         handle.shutdown().await.ok();

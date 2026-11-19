@@ -181,9 +181,9 @@ async fn owner_hook_rejects_foreign_targets_and_does_not_keep_registry_alive() {
 #[tokio::test]
 async fn an_unpaired_backend_starts_without_a_mesh_bind_or_remote_cache() {
     let dir = tempfile::tempdir().unwrap();
-    let state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
+    let mut state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
     assert!(
-        start_machine_mesh(&state, &dir.path().join("mesh"))
+        start_machine_mesh(&mut state, &dir.path().join("mesh"))
             .await
             .unwrap()
             .is_none()
@@ -200,7 +200,7 @@ async fn an_unpaired_backend_starts_without_a_mesh_bind_or_remote_cache() {
 async fn an_invalid_registered_endpoint_fails_before_trying_to_bind() {
     let dir = tempfile::tempdir().unwrap();
     let mesh = dir.path().join("mesh");
-    let state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
+    let mut state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
     pharos_mesh::save_peer(
         &mesh,
         &MeshPeerRecord {
@@ -224,6 +224,6 @@ async fn an_invalid_registered_endpoint_fails_before_trying_to_bind() {
         is_this_host: false,
         agents: vec![],
     });
-    assert!(start_machine_mesh(&state, &mesh).await.is_err());
+    assert!(start_machine_mesh(&mut state, &mesh).await.is_err());
     assert!(!mesh.join("iroh-endpoint.lock").exists());
 }

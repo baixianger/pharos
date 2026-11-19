@@ -1,0 +1,146 @@
+//! Exercise ordinary startup with real paired transport and controlled local Sessions.
+//! Native bind environment required; no real provider or user profile is used.
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use pharos_http::{
+    AppState, EventBus, FakeSessionService, RealOptions, SessionService, api_router,
+    build_real_app_state,
+};
+use pharos_mesh::{MeshNodeIdentity, MeshPeerRecord};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+async fn prepare(root: &std::path::Path, name: &str) -> (MeshNodeIdentity, String) {
+    let mesh = root.join("mesh");
+    let (identity, _) = pharos_mesh::init_node(&mesh, name).unwrap();
+    let endpoint = pharos_mesh::open_handle(mesh, None, true).await.unwrap();
+    let id = endpoint.endpoint_id_string();
+    endpoint.shutdown().await.unwrap();
+    drop(endpoint);
+    (identity, id)
+}
+fn peer(mesh: &std::path::Path, other: &MeshNodeIdentity, endpoint: &str) {
+    pharos_mesh::save_peer(
+        mesh,
+        &MeshPeerRecord {
+            device_id: other.device_id.clone(),
+            endpoint_id: endpoint.into(),
+            display_name: "controlled paired owner".into(),
+            roles: vec!["host".into(), "replica".into()],
+            endpoint_addr_json: None,
+        },
+    )
+    .unwrap();
+}
+async fn call(state: &AppState, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    let response = api_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    (status, value)
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_startup_routes_to_paired_owner_without_local_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    let (ia, ea) = prepare(&a, "A").await;
+    let (mut ib, eb) = prepare(&b, "B").await;
+    // Controlled pre-authorized roster, matching the existing peer bridge tests.
+    // End-user signature/file pairing is verified separately.
+    ib.trust_group_id = ia.trust_group_id.clone();
+    std::fs::write(
+        b.join("mesh/node-identity.json"),
+        serde_json::to_vec_pretty(&ib).unwrap(),
+    )
+    .unwrap();
+    peer(&a.join("mesh"), &ib, &eb);
+    peer(&b.join("mesh"), &ia, &ea);
+    let mut sa = build_real_app_state(RealOptions::new(&a)).unwrap();
+    let mut sb = build_real_app_state(RealOptions::new(&b)).unwrap();
+    let local_a = Arc::new(FakeSessionService::new(EventBus::new(32)));
+    let local_b = Arc::new(FakeSessionService::new(EventBus::new(32)));
+    let session = local_b
+        .create_session(
+            serde_json::from_value(
+                json!({"workspacePath":b.to_str().unwrap(),"hostId":ib.device_id}),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    sa.sessions = local_a.clone();
+    sb.sessions = local_b.clone();
+    let hb = pharos_http::machine_mesh::start_machine_mesh(&mut sb, &b.join("mesh"))
+        .await
+        .unwrap()
+        .unwrap();
+    let ha = pharos_http::machine_mesh::start_machine_mesh(&mut sa, &a.join("mesh"))
+        .await
+        .unwrap()
+        .unwrap();
+    let id = format!("peer:{}:{}", ib.device_id, session.session_id);
+    let path = format!("/api/v1/sessions/{id}");
+    let (status, summary) = call(&sa, "GET", &path, Value::Null).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "normal startup must route to the paired Session owner: {summary}"
+    );
+    assert_eq!(summary["sessionId"], id);
+    assert_eq!(summary["machineId"], ib.device_id);
+    let (status, turn) = call(
+        &sa,
+        "POST",
+        &format!("{path}/messages"),
+        json!({"text":"PAIRED_ROUTING_MARKER","requestId":"paired-routing-1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    assert_eq!(turn["sessionId"], id);
+    assert!(
+        turn["assistantText"]
+            .to_string()
+            .contains("PAIRED_ROUTING_MARKER")
+    );
+    let (status, history) = call(&sa, "GET", &format!("{path}/history"), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(
+        local_b
+            .list_history(&session.session_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(local_a.get_session(&session.session_id).await.is_err());
+    let (status, _) = call(
+        &sa,
+        "GET",
+        "/api/v1/sessions/peer:unknown-owner:fake-session-1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    hb.shutdown().await.unwrap();
+    let (status, error) = call(&sa, "GET", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{error}");
+    assert_eq!(error["error"]["code"], "backendUnreachable");
+    assert!(local_a.get_session(&session.session_id).await.is_err());
+    ha.shutdown().await.unwrap();
+}

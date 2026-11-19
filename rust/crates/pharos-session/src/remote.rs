@@ -293,6 +293,7 @@ pub struct MeshRemoteHostSessionSource {
     peer: PeerDial,
     host_device_id: String,
     timeout: Duration,
+    action_timeout: Duration,
 }
 
 impl MeshRemoteHostSessionSource {
@@ -308,7 +309,14 @@ impl MeshRemoteHostSessionSource {
             peer,
             host_device_id: host_device_id.into(),
             timeout,
+            action_timeout: timeout,
         }
+    }
+
+    /// Provider turns may outlast quick reachability/metadata queries.
+    pub fn with_action_timeout(mut self, timeout: Duration) -> Self {
+        self.action_timeout = timeout;
+        self
     }
 
     pub fn replica(&self) -> &Arc<ReplicaHandle> {
@@ -344,7 +352,7 @@ impl MeshRemoteHostSessionSource {
         prefixed_session_id: &str,
     ) -> Result<HostSessionActionResponse, PharosApiError> {
         self.replica
-            .peer_host_session_action(self.peer.clone(), request, self.timeout)
+            .peer_host_session_action(self.peer.clone(), request, self.action_timeout)
             .await
             .map_err(|error| map_rpc_error(error, &self.host_device_id, Some(prefixed_session_id)))
     }

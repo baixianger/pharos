@@ -8,7 +8,7 @@
 //! the daemon adapter thin: no Thread closed loop is implemented in this crate.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
 use pharos_protocol::host_session::{
     HostSessionActionRequest, HostSessionActionResponse, HostSessionErrorBody,
@@ -202,8 +202,72 @@ fn replay_key(scope: &str, idempotency_key: &str) -> String {
     format!("{scope}\u{1f}{idempotency_key}")
 }
 
-/// Process-wide replay cache guarded for the async dispatch loop.
-pub(crate) type SharedActionReplayCache = Mutex<ActionReplayCache>;
+/// Execute the replay contract independently of transport/Session implementations.
+/// The callback can wait on a provider; unrelated actions must remain available.
+pub(crate) struct ActionDispatcher {
+    replay: Mutex<ActionReplayCache>,
+    gates: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    capacity: usize,
+}
+impl ActionDispatcher {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            replay: Mutex::new(ActionReplayCache::new(capacity)),
+            gates: Mutex::new(HashMap::new()),
+            capacity: capacity.max(1),
+        }
+    }
+    pub(crate) fn execute(
+        &self,
+        scope: &str,
+        request: HostSessionActionRequest,
+        call: impl FnOnce(
+            &HostSessionActionRequest,
+        ) -> Result<HostSessionActionResponse, HostSessionFault>,
+    ) -> Result<HostSessionActionResponse, HostSessionFault> {
+        // Hold only this peer/key while the callback runs. A global lock would
+        // prevent answers/interrupts from reaching another waiting action.
+        let key = replay_key(scope, &request.idempotency_key);
+        let gate = {
+            let mut gates = self
+                .gates
+                .lock()
+                .map_err(|_| HostSessionFault::Internal("action gates are poisoned".into()))?;
+            if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+                gate
+            } else {
+                gates.retain(|_, value| value.strong_count() > 0);
+                if gates.len() >= self.capacity {
+                    return Err(HostSessionFault::AdapterUnavailable(
+                        "remote action capacity reached".into(),
+                    ));
+                }
+                let gate = Arc::new(Mutex::new(()));
+                gates.insert(key, Arc::downgrade(&gate));
+                gate
+            }
+        };
+        let _guard = gate.lock().map_err(|_| {
+            HostSessionFault::Internal("prior remote action did not finish safely".into())
+        })?;
+        match self
+            .replay
+            .lock()
+            .map_err(|_| HostSessionFault::Internal("action replay cache is poisoned".into()))?
+            .check(scope, &request)
+        {
+            ReplayCheck::Fresh => {}
+            ReplayCheck::Replayed(response) => return Ok(response),
+            ReplayCheck::Conflict(fault) => return Err(fault),
+        }
+        let response = call(&request)?;
+        self.replay
+            .lock()
+            .map_err(|_| HostSessionFault::Internal("action replay cache is poisoned".into()))?
+            .record(scope, request, response.clone());
+        Ok(response)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -221,6 +285,88 @@ mod tests {
                 request_id: None,
             },
         )
+    }
+
+    #[test]
+    fn concurrent_duplicate_actions_execute_once() {
+        use std::sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let dispatcher = Arc::new(ActionDispatcher::new(16));
+        let barrier = Arc::new(Barrier::new(8));
+        let calls = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            let mut workers = vec![];
+            for _ in 0..8 {
+                let dispatcher = dispatcher.clone();
+                let barrier = barrier.clone();
+                let calls = calls.clone();
+                workers.push(scope.spawn(move || {
+                    barrier.wait();
+                    dispatcher
+                        .execute("peer", request("same-key", "same-effect"), |r| {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            // Controlled slow provider exposes the check/execute race.
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            Ok(HostSessionActionResponse::new(
+                                &r.action_id,
+                                &r.host_device_id,
+                                &r.session_id,
+                            ))
+                        })
+                        .unwrap()
+                }));
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "duplicate remote actions executed more than once"
+        );
+    }
+
+    #[test]
+    fn a_waiting_action_does_not_block_a_different_key() {
+        use std::sync::{Arc, mpsc};
+        let dispatcher = Arc::new(ActionDispatcher::new(16));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let slow = dispatcher.clone();
+            let worker = scope.spawn(move || {
+                slow.execute("peer", request("slow", "waiting"), |r| {
+                    entered_tx.send(()).unwrap();
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(2))
+                        .map_err(|_| {
+                            HostSessionFault::Internal("unrelated action was blocked".into())
+                        })?;
+                    Ok(HostSessionActionResponse::new(
+                        &r.action_id,
+                        &r.host_device_id,
+                        &r.session_id,
+                    ))
+                })
+            });
+            entered_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            dispatcher
+                .execute("peer", request("different-key", "answer"), |r| {
+                    Ok(HostSessionActionResponse::new(
+                        &r.action_id,
+                        &r.host_device_id,
+                        &r.session_id,
+                    ))
+                })
+                .unwrap();
+            release_tx.send(()).unwrap();
+            worker.join().unwrap().unwrap();
+        });
     }
 
     #[test]

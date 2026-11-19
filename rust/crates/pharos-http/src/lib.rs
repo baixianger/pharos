@@ -24,6 +24,7 @@ pub mod magpie_sessions;
 pub mod questions;
 pub mod router;
 pub mod services;
+mod session_mesh;
 pub mod state;
 pub mod surface;
 pub mod web_routes;

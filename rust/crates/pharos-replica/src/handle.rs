@@ -19,8 +19,7 @@ use tracing::{info, warn};
 
 use crate::host_machine::{HostMachineHandler, HostMachineService};
 use crate::host_session::{
-    ActionReplayCache, HostSessionAudit, HostSessionFault, HostSessionHandler, ReplayCheck,
-    SharedActionReplayCache,
+    ActionDispatcher, HostSessionAudit, HostSessionFault, HostSessionHandler,
 };
 use crate::rpc::{
     HostRuntimeCallRequest, HostRuntimeCallResponse, HostRuntimeHello, ReplicaRpcError,
@@ -80,7 +79,7 @@ pub struct ReplicaHandle {
     runtime: Option<RuntimeClient>,
     host_sessions: Option<Arc<dyn HostSessionHandler>>,
     host_machines: HostMachineService,
-    replay: SharedActionReplayCache,
+    actions: ActionDispatcher,
 }
 
 impl ReplicaHandle {
@@ -112,7 +111,7 @@ impl ReplicaHandle {
             runtime,
             host_sessions,
             host_machines,
-            replay: std::sync::Mutex::new(ActionReplayCache::new(ACTION_REPLAY_CAPACITY)),
+            actions: ActionDispatcher::new(ACTION_REPLAY_CAPACITY),
         });
         let serve = Arc::downgrade(&handle);
         handle
@@ -431,7 +430,7 @@ impl ReplicaHandle {
     }
 
     async fn handle_incoming(
-        &self,
+        self: &Arc<Self>,
         request: MeshTransportExchange,
         remote: EndpointId,
     ) -> MeshTransportExchange {
@@ -457,7 +456,7 @@ impl ReplicaHandle {
     }
 
     async fn dispatch(
-        &self,
+        self: &Arc<Self>,
         request: MeshTransportExchange,
         remote: EndpointId,
     ) -> Result<MeshTransportExchange, ReplicaRpcError> {
@@ -571,7 +570,12 @@ impl ReplicaHandle {
                             ));
                         }
                     };
-                self.dispatch_host_session_query(&header, request, remote)
+                let handle = Arc::clone(self);
+                tokio::task::spawn_blocking(move || {
+                    handle.dispatch_host_session_query(&header, request, remote)
+                })
+                .await
+                .map_err(|_| ReplicaRpcError::Runtime("host Session callback failed".into()))?
             }
             ReplicaRpcOperation::HostSessionAction => {
                 let request: HostSessionActionRequest =
@@ -584,7 +588,12 @@ impl ReplicaHandle {
                             ));
                         }
                     };
-                self.dispatch_host_session_action(&header, request, remote)
+                let handle = Arc::clone(self);
+                tokio::task::spawn_blocking(move || {
+                    handle.dispatch_host_session_action(&header, request, remote)
+                })
+                .await
+                .map_err(|_| ReplicaRpcError::Runtime("host Session callback failed".into()))?
             }
         }
     }
@@ -644,24 +653,10 @@ impl ReplicaHandle {
             request
                 .validate()
                 .map_err(|body| HostSessionFault::InvalidRequest(body.message))?;
-            // Replay protection: a retried action must not run twice.
-            let scope = remote.to_string();
-            {
-                let replay = self.replay.lock().map_err(|_| {
-                    HostSessionFault::Internal("action replay cache is poisoned".into())
-                })?;
-                match replay.check(&scope, &request) {
-                    ReplayCheck::Fresh => {}
-                    ReplayCheck::Replayed(response) => return Ok(response),
-                    ReplayCheck::Conflict(fault) => return Err(fault),
-                }
-            }
-            let response = handler.action(request.clone())?;
-            let mut replay = self.replay.lock().map_err(|_| {
-                HostSessionFault::Internal("action replay cache is poisoned".into())
-            })?;
-            replay.record(&scope, request, response.clone());
-            Ok(response)
+            self.actions
+                .execute(&remote.to_string(), request, |request| {
+                    handler.action(request.clone())
+                })
         })();
         match outcome {
             Ok(response) => {
