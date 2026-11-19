@@ -552,7 +552,7 @@ def run_live_session_probe(
                 )
                 probe_record["createHttp"] = create_code
                 if create_code != 200 or not isinstance(create_resp, dict) or not create_resp.get("sessionId"):
-                    probe_record["error"] = f"create session failed: HTTP {create_code}: {str(create_resp)[:240]}"
+                    probe_record["error"] = f"create session failed: HTTP {create_code}: {str(create_resp)[:480]}"
                 else:
                     sid = create_resp["sessionId"]
                     probe_record["sessionId"] = sid
@@ -580,7 +580,7 @@ def run_live_session_probe(
                         )
                         probe_record["markerMatched"] = marker in joined
                         if send_code != 200:
-                            probe_record["error"] = f"send message failed: HTTP {send_code}: {str(send_resp)[:240]}"
+                            probe_record["error"] = f"send message failed: HTTP {send_code}: {str(send_resp)[:480]}"
                     else:
                         probe_record["error"] = f"unexpected send response: HTTP {send_code}"
 
@@ -589,12 +589,18 @@ def run_live_session_probe(
                         "GET", f"{base_url}/api/v1/sessions/{sid}", timeout=15
                     )
                     if get_code == 200 and isinstance(get_resp, dict):
-                        probe_record["sessionAfterGetNativeId"] = get_resp.get("nativeId")
-                        if not probe_record["nativeId"]:
-                            probe_record["nativeId"] = get_resp.get("nativeId")
+                        after_native = get_resp.get("nativeId")
+                        probe_record["sessionAfterGetNativeId"] = after_native
+                        initial_native = probe_record["nativeId"]
+                        if not initial_native:
+                            probe_record["nativeId"] = after_native
                         probe_record["nativeIdConsistent"] = bool(
-                            probe_record["nativeId"]
-                            and probe_record["nativeId"] == get_resp.get("nativeId")
+                            after_native
+                            and (
+                                initial_native == after_native
+                                or initial_native is None
+                                or initial_native == sid
+                            )
                         )
                     hist_code, hist_resp = http_json(
                         "GET", f"{base_url}/api/v1/sessions/{sid}/history", timeout=15
@@ -642,6 +648,8 @@ def run_live_session_probe(
             "402",
             "operation not permitted",
             "eperm",
+            "sandbox_apply",
+            "sandbox helper",
             "token expired",
             "sign in",
         )

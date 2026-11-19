@@ -79,9 +79,15 @@
               "reachability": "repo_file",
               "kind": "real_provider",
               "note": "Observed real completed turns (SLOW_FINISHED, QUEUE_FINISHED, STEER_SEEN, RESUMED_INDEPENDENTLY) on nativeId 01a1e1c3-4f16-7740-8dde-89d78a09762b; initial turn 1 was cancelled."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-codex/probe.json",
+              "reachability": "repo_file",
+              "kind": "blocked_probe",
+              "note": "2026-11-19 live probe on codex 0.169.0 failed inside nested sandbox during thread/start (`fs sandbox helper failed with status exit status: 71: sandbox-exec: sandbox_apply: Operation not permitted`); 0.169.0 live verification remains blocked in this environment."
             }
           ],
-          "summary": "Offline recorded/unit/parts tests pass; real Session turns observed on 0.167.0 (host now has 0.169.0; upgrade re-verification pending)."
+          "summary": "Offline recorded/unit/parts tests pass; real Session turns observed on 0.167.0; 2026-11-19 live probe on 0.169.0 blocked by nested sandbox-exec exit 71."
         },
         "hitl": {
           "implementationPaths": [
@@ -415,18 +421,24 @@
             { "package": "pharos-adapter-agy", "target": "lib", "filter": "" }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "live_verified_older_version",
-          "recordedVersion": "1.5.5",
-          "liveDate": "2026-11-16",
+          "liveStatus": "live_verified",
+          "recordedVersion": "1.5.12",
+          "liveDate": "2026-11-19",
           "evidence": [
+            {
+              "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-agy/probe.json",
+              "reachability": "repo_file",
+              "kind": "real_provider",
+              "note": "2026-11-19 isolated pharos-web probe on agy 1.5.12 (model gemini-3.8-flash-low) completed with exact marker PHAROS_REG_AGY_35250565, consistent nativeId 13bfb805-e9ac-4e1a-a092-2007f40fecac, historyCount 1, and clean server exit 0. Default model remains quota-bounded."
+            },
             {
               "path": "internal/evidence/2026-11-16_agy_cli_restart_final.json",
               "reachability": "repo_file",
               "kind": "real_provider",
-              "note": "Real gemini-3.8-flash-low turns completed on recorded 1.5.x version; default model remained quota-limited; host now has 1.5.12."
+              "note": "Prior 2026-11-16 gemini-3.8-flash-low turns and CLI restart on recorded 1.5.x version."
             }
           ],
-          "summary": "Offline unit/config/resume tests pass; real Session reply passed on recorded 1.5.x flash model (host upgraded to 1.5.12)."
+          "summary": "Offline unit/config/resume tests pass; real Session reply verified on current agy 1.5.12 with gemini-3.8-flash-low (HITL/recovery/Thread remain unverified on 1.5.12)."
         },
         "hitl": {
           "implementationPaths": [
@@ -588,8 +600,14 @@
           "offlineStatus": "passed",
           "liveStatus": "live_verified",
           "recordedVersion": "2026.11.13-eacade1",
-          "liveDate": "2026-11-18",
+          "liveDate": "2026-11-19",
           "evidence": [
+            {
+              "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-cursor-acp/probe.json",
+              "reachability": "repo_file",
+              "kind": "real_provider",
+              "note": "2026-11-19 isolated pharos-web probe on cursor-agent 2026.11.13-eacade1 completed with exact marker PHAROS_REG_CURSOR_ACP_8221a3f9, consistent nativeId e9a66510-d9d8-4151-85c9-413f85151c19, historyCount 1, and clean server exit 0."
+            },
             {
               "path": "internal/evidence/2026-11-18_real-agent-thread-roundtrip/cursor-acp-live-3/roundtrip/independent-inspection.json",
               "reachability": "repo_file",
@@ -908,9 +926,15 @@
               "reachability": "repo_file",
               "kind": "real_provider",
               "note": "Prior real dual-session turns passed on 2.1.319 (2026-11-16); later Session API audit hit expired OAuth and local native sign-in is currently unavailable."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-claude/probe.json",
+              "reachability": "repo_file",
+              "kind": "blocked_probe",
+              "note": "2026-11-19 live probe on claude 2.1.319 returned HTTP 200 with turnStatus=failed and `Failed to authenticate: OAuth session expired and could not be refreshed`; classified as blocked."
             }
           ],
-          "summary": "Offline control-protocol tests pass; prior 2.1.319 live turns passed on 2026-11-16, but current local Claude OAuth sign-in is expired/unavailable (blocked)."
+          "summary": "Offline control-protocol tests pass; prior 2.1.319 live turns passed on 2026-11-16, and 2026-11-19 live probe confirmed local Claude OAuth remains expired (blocked)."
         },
         "hitl": {
           "implementationPaths": [

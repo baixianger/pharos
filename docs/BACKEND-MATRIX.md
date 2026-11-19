@@ -4,24 +4,33 @@ summary: Provider 能力以分项证据为准；协作命名迁移不改变原�
 
 # Pharos Backend Integration Matrix
 
-## Provider support snapshot — 2026-11-18
+## Provider support snapshot — 2026-11-19
 
 This snapshot describes the backend on the current branch. “Live” below means the
-specific real-provider scenario recorded in the linked handoff, not every feature
-or every version of that provider. Older tables below are dated historical
-records. Session delivery, model completion, Thread collaboration and machine
-quota are separate checks.
+specific real-provider scenario and CLI version recorded in the linked evidence,
+not every feature or every newer version of that provider. Older tables below
+are dated historical records. Session delivery, HITL, Queue/Steer/recovery,
+Channel/child-Thread collaboration, context summaries and machine inventory/quota
+are tracked separately.
+
+For the full cell-by-cell provenance audit (11 Provider/Transport entries × 6
+capability dimensions, exact source paths, offline tests, installed CLI version
+drift, and unreachable historical evidence paths), see the generated
+[Provider Support & Evidence Audit](providers/SUPPORT-AUDIT.md) driven by
+[regression-matrix.json](providers/regression-matrix.json) and the
+[Provider Regression Framework](providers/REGRESSION-FRAMEWORK.md)
+(`Scripts/provider-regression.py`).
 
 | Provider and transport | Implementation | Verified scope and remaining boundaries |
 | --- | --- | --- |
-| Codex app-server | [JSON-RPC adapter](../rust/crates/adapter-codex/src/codex.rs) | Real local Session input, queue, steer and same-native-ID CLI recovery were observed. Current child-Thread agent round trip has not been verified for Codex. Native quota was read locally and on mac-mini. |
-| DSH | [Managed direct Host and HTTP adapter](../rust/crates/pharos-adapter-dsh/src/managed_host.rs), with event mux | Real Session approval, queue and same-native-ID Host recovery were observed. A historical group Thread reply passed; this does not verify the current child-Thread contract. New managed-path steer remains unverified. |
-| Antigravity (AGY) | [ACP adapter](../rust/crates/pharos-adapter-agy/src/agy.rs) | Real Session reply, approval/queue and recovery were observed for the recorded model. Current child-Thread round trip remains unverified. Native quota passed locally; remote AGY quota was unavailable on both tested Macs. |
-| Cursor ACP | [ACP adapter](../rust/crates/pharos-adapter-cursor/src/acp.rs) | Real local child-Thread context fetch and CLI reply passed twice across backend/ACP restart with the same native Session. Active-turn steer is rejected. This does not establish cross-host or arbitrary-crash recovery. Native quota passed locally and on both tested Macs. |
-| Cursor argv | [Separate CLI adapter](../rust/crates/pharos-adapter-cursor/src/cursor.rs) | Separate transport from ACP; no native interactive approval/question channel. Current child-Thread end-to-end and same-session exit recovery remain unverified. |
-| Claude Code | [Native streaming CLI control adapter](../rust/crates/pharos-http/src/services/claude_adapter.rs) | Prior real Sessions, approvals, queue and same-ID recovery passed on mac-pro; the later Session API audit hit expired OAuth. Current child-Thread round trip and native subscription quota remain unverified. |
-| OpenCode | [Managed HTTP adapter](../rust/crates/pharos-http/src/services/opencode_http_adapter.rs); [optional ACP adapter](../rust/crates/pharos-http/src/services/opencode_adapter.rs) | Real Sessions, questions, approvals, queue and recovery passed for recorded versions. Current child-Thread real-provider acceptance remains open: the process-identity check was denied in the test environment. A separate real summary attempt returned HTTP 402; it did not prove a summary. |
-| Configured ACP v1 | [Instance routing](../rust/crates/pharos-http/src/services/multi_provider.rs) | Real Cursor and OpenCode named instances were exercised; this is not a guarantee for arbitrary ACP implementations or versions. |
+| Codex app-server | [JSON-RPC adapter](../rust/crates/adapter-codex/src/codex.rs) | Offline recorded/unit/parts tests pass. Real local Session input, queue, steer and same-native-ID CLI recovery were observed on `0.167.0` (2026-11-16). Host CLI bumped to `0.169.0`; 2026-11-19 live probe was blocked by nested macOS `sandbox-exec` exit 71 during `thread/start`. Current child-Thread round trip remains unverified. Native discovery and quota passed locally and on mac-mini. |
+| DSH | [Managed direct Host and HTTP adapter](../rust/crates/pharos-adapter-dsh/src/managed_host.rs), with event mux | Offline unit/mock/golden (`0.2.2-rc.1`) tests pass. Real Session approval, queue and same-native-ID Host recovery were observed on `0.2.2-rc.3` (2026-11-16). `dsh` CLI is not installed on this Mac for fresh live runs. Historical v0.1 group Thread reply passed; current 0.2.0 child-Thread contract and managed-path steer remain unverified. Native discovery read 3 local records; account quota not applicable. |
+| Antigravity (AGY) | [ACP adapter](../rust/crates/pharos-adapter-agy/src/agy.rs) | Offline unit/steer-reject/config-option/resume tests pass. Real Session turn verified on current `1.5.12` (2026-11-19) with `gemini-3.8-flash-low` (default model remains quota-bounded). Approvals/queue/recovery passed on earlier `1.5.x` (not yet re-verified on `1.5.12`); question elicitation stays gated off. Current child-Thread round trip remains unverified. Native quota passed locally; remote AGY quota was unavailable on both tested Macs. |
+| Cursor ACP | [ACP adapter](../rust/crates/pharos-adapter-cursor/src/acp.rs) | Offline unit/reconnect/HITL tests pass. Real local Session turn (`2026-11-19`) and child-Thread context fetch + CLI reply across whole backend/ACP restart (`2026-11-18`) passed on `2026.11.13-eacade1` keeping native Session ID. Active-turn steer is rejected. Cross-host and arbitrary-crash recovery remain separate. Native quota passed locally and on both tested Macs. |
+| Cursor argv | [Separate CLI adapter](../rust/crates/pharos-adapter-cursor/src/cursor.rs) | Separate transport from ACP; offline manifest/steer-reject/rebind tests pass; no native interactive approval/question channel (all HITL flags false). Current `2026.11.13-eacade1` argv Session, child-Thread and same-session exit recovery remain unverified. |
+| Claude Code | [Native streaming CLI control adapter](../rust/crates/pharos-http/src/services/claude_adapter.rs) | Offline control-protocol/cancel/EOF tests pass. Prior real Sessions, approvals, queue and same-ID recovery passed on `2.1.319` (2026-11-16/17); 2026-11-19 live probe confirmed local OAuth remains expired (`blocked`, HTTP 200 with `turnStatus=failed`). Current child-Thread round trip is unverified; native discovery read 87 records while native subscription quota remains blocked (`native_sign_in_unavailable`). |
+| OpenCode | [Managed HTTP adapter](../rust/crates/pharos-http/src/services/opencode_http_adapter.rs); [optional ACP wiring](../rust/crates/pharos-http/src/services/real.rs) (`opencode-acp`); [library-only CLI adapter](../rust/crates/pharos-http/src/services/opencode_adapter.rs) | Offline v1/v2 version-gate, steer-reject, disconnect-unknown and stream-loss tests pass. Real HTTP/ACP Sessions, questions, approvals, queue and recovery passed on `1.14.19`/`2.2.4` (2026-11-16). Host CLI bumped to `v2.2.6` (`/Applications/OpenCode.app/Contents/Resources/opencode-cli`); managed HTTP server path remains blocked by process-identity `ps` EPERM in this environment. Real OpenCode Console summary returned HTTP 402 (`blocked`). Native discovery read 1 local SQLite record; account quota not applicable. |
+| Configured ACP v1 | [Instance routing](../rust/crates/pharos-http/src/services/multi_provider.rs) | Offline multi-instance isolation and typed-form tests pass. Real Cursor and OpenCode named instances were exercised (2026-11-16); this is not a guarantee for arbitrary ACP implementations or versions. |
 
 The [Channel + Thread handoff](handoff-channels-threads.md) records the current
 Cursor evidence and its exact scope. Thread history is fetched on demand via CLI;
@@ -34,7 +43,9 @@ inventory does not by itself prove a provider can resume or complete a turn.
 For exact question and approval flags, see the generated
 [HITL capabilities](providers/CAPABILITIES.md). Its live-evidence sidecar is a
 specific older test suite, not a comprehensive current-provider acceptance list;
-it does not include all newer Session evidence or OpenCode's managed path.
+its three 2026-11-12 external `pharos-msg-test` evidence paths are unreachable on
+this Mac (explicitly audited in [SUPPORT-AUDIT.md](providers/SUPPORT-AUDIT.md)),
+and it does not include newer Session evidence or OpenCode's managed path.
 
 **2026-11-18 backend checkpoint:** The current WIP implements contract **0.2.0** with a Channel main stream and real child Threads, sharing one typed store and delivery engine. Canonical wire shapes are defined in [Rust chat DTOs](../rust/crates/pharos-api/src/chat.rs) and [ConversationRef](../rust/crates/pharos-protocol/src/chat.rs); the [design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) remain authoritative. Root `/api/v1/threads` is retired with HTTP 410. The retired Rust group services, DTOs, events and title-routing adapters have been removed; this WIP is not an authorized live-data cutover. Older group-level Thread examples are historical v0.1 material, not the new child contract. Web and Swift UI work/acceptance are deferred tonight; provider and cross-host acceptance remain separate. Current artifacts and exact limits are in the [handoff](handoff-channels-threads.md).
 
