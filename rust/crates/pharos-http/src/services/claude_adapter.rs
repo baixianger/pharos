@@ -642,14 +642,27 @@ impl SessionAdapter for ClaudeCliAdapter {
         } else {
             (TurnStatus::Completed, "completed")
         };
-        let vendor_error = (status == TurnStatus::Failed)
-            .then(|| {
-                result
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .flatten();
+        // Error-result variants carry descriptions in `errors`, rather than
+        // the success-oriented `result` string. Preserve either wire shape.
+        let vendor_error = (status == TurnStatus::Failed).then(|| {
+            result
+                .get("result")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    let text = result
+                        .get("errors")?
+                        .as_array()?
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|text| !text.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (!text.is_empty()).then_some(text)
+                })
+                .unwrap_or_else(|| format!("Claude result failed ({subtype})"))
+        });
         let outcome = TurnOutcome {
             turn_id: turn_id.to_owned(),
             status,
@@ -658,6 +671,7 @@ impl SessionAdapter for ClaudeCliAdapter {
                 result
                     .get("result")
                     .and_then(Value::as_str)
+                    .or(vendor_error.as_deref())
                     .unwrap_or("")
                     .to_owned()
             } else {
@@ -901,6 +915,43 @@ mod tests {
             output.status.success(),
             "resolver probe failed: {}",
             String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
+    fn error_result_preserves_descriptions_from_errors_array() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("claude-error.py");
+        std::fs::write(&shim, r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,
+                      'errors':['No conversation found with session ID: fixture-native']}), flush=True)
+"#).unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut adapter = ClaudeCliAdapter::connect_executable(&shim).unwrap();
+        let session = adapter
+            .start_session(StartSessionRequest {
+                workspace_path: root.path().display().to_string(),
+                mode: None,
+                model: None,
+            })
+            .unwrap();
+        let turn = adapter
+            .send_prompt(&session.session_id, "fixture error", PromptMode::Queue)
+            .unwrap();
+        let result = adapter
+            .wait_turn(&session.session_id, &turn.turn_id, Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(result.status, TurnStatus::Failed);
+        assert_eq!(
+            result.vendor_error.as_deref(),
+            Some("No conversation found with session ID: fixture-native")
+        );
+        assert_eq!(
+            result.assistant_text,
+            "No conversation found with session ID: fixture-native"
         );
     }
 
