@@ -1,0 +1,36 @@
+---
+summary: Active goal to complete and prove paired cross-device Session and Channel/Thread paths through CLI, API and Core; all UI work is excluded.
+---
+
+# Cross-device interoperability — CLI / API / Core
+
+## Agreed scope
+
+Reuse Machines discovery as the Session directory. Each machine owns the truth about its Sessions, Provider/native identity and execution capability; clients aggregate paired-owner observations. Cached discovery is not proof of current connectivity or permission to control a Session. Historical discovery, attach/resume capability and live execution remain distinct.
+
+The owning Pharos backend must be online to accept send/recovery requests. Recover the same native Session where supported; never disguise a new Session as recovery or automatically repeat an operation whose outcome is unknown. Offline owners return explicit errors for actions and truthful stale snapshot metadata for supported reads. Colours, hiding and all other visual presentation belong to later UI work.
+
+Existing signed pairing, trust/epoch checks, owner-qualified identity and transport are authoritative. No second registry, implicit credential transfer, default-profile cutover or new remote desktop/worker system is included. Channel/Thread access remains scoped separately from machine discovery; history is fetched on demand.
+
+## Execution and acceptance queue
+
+1. **[in progress] Establish regressions and diagnose physical Thread transfer.** Preserve case `73a71191`; inspect the actual source/destination stores and RPC response before changing implementation. Confirm parent-main and sibling isolation and valid read authority.
+2. **[pending] Complete ordinary startup routing.** Install the existing Session owner/caller bridges on the paired transport, using local owner services at the callee and owner-qualified routing at the caller. Ensure unrelated/offline peers cannot redirect an operation to a local Session.
+3. **[pending] Expose product CLI entry points.** Add pairing through private files and Session discovery/get/history/send/recovery through the shared API/Core contracts. Reuse machine inventory. Validate inputs before accessing files or sending requests; expose unsupported capabilities explicitly.
+4. **[pending] Complete Channel/Thread cross-device paths.** Exercise ordinary CLI/API and paired Core for main streams, at least two child Threads, context windows/full reads, replies, isolation and duplicate handling. A fixture invoking transport directly establishes only the Core layer it exercises.
+5. **[pending] Prove real remote Session execution and recovery.** From another paired client, complete a synthetic real-provider turn, inspect owner/native identity and persisted history, stop only the owned Agent, recover and complete a new turn without replaying uncertain work. Provider-specific unsupported/blocked paths remain explicit in the support matrix.
+6. **[pending] Verify offline/restart/reconnect and close out.** Confirm action refusal while unreachable, preserved stale observation timestamps, stable pairing and native Session identity, idempotency and owned process cleanup. Run affected regressions after each step, freeze tested source/binary identities, update support docs and commit verified work locally.
+
+## Starting evidence and boundaries
+
+- Starting committed source: `514cdfc`; existing local handoff edits belong to this task. Do not alter remote checkout WIP.
+- Tailscale SSH aliases reach mac-mini and mac-air. Real paired physical Machines transport passes **37/37** checks, including owner inventory, hardware, disconnect/cache/restart/reconnect, outsider refusal and worktree preservation. Evidence: `internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261119-184217-e3de6dd8/result.json`. This does not establish Session execution or Thread completion.
+- The physical Channel/Thread case failed expected-transfer assertions and returned remote CLI context HTTP 404. Evidence: `internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261119-184500-73a71191/result.json`. Both owned backends closed; no success or root cause is inferred.
+- Existing remote Session HTTP contract tests pass **16/16** with test sources, not real remote providers: `internal/evidence/2026-11-19_cross-host-session-baseline.log`.
+- Production startup currently supplies no host Session handler; caller composition exists in tests. The current product CLI exposes Channel/Thread commands, without pairing/Session commands. These gaps are approved implementation scope.
+- Remote Cursor consumers report locked login keychains on both Macs; Air Claude reports logged out. Mini has agy 1.5.9 and dsh 0.2.2-rc.3. Do not change credentials or claim local login is remote login. Continue independent work when a provider is blocked.
+- Excluded: Web/Swift/Widget UI, visual offline treatment, public release/push and live user-data migration. Existing raw evidence remains under ignored `internal/`.
+
+## Completion rule
+
+The goal closes when the normal CLI/API/Core paths above are implemented and independently verified on physical paired machines, including at least one real remote Provider Session and recovery. Tests/helpers, network reachability, inventory alone and HTTP acknowledgements cannot substitute for the observed action and stored result. Report exact Provider/version/scenario boundaries and any remaining unsupported cases; do not generalize one Provider to all Providers.

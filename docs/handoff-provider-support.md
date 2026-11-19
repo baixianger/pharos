@@ -4,6 +4,14 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Active cross-machine verification - 2026-11-19
+
+User authorized real Tailscale multi-machine integration for **CLI/API/Core only**; Web and Swift UI remain deferred. mac-pro is the caller; registered SSH aliases mac-mini (`100.123.131.117`) and mac-air (`100.91.91.43`) are reachable. Remote revisions are `dad3d4a` and `ab0b16d`; mini has existing tracked WIP, air has untracked internal files. Preserve both checkouts and default runtime profiles. Use new owned remote evidence roots and stop only owned processes.
+
+Queue: `internal/evidence/2026-11-19_cross-machine-core/queue.md`. The signed-pair two-host transport harness was rebuilt against current sources and exercised with explicit Tailscale SSH selection. Actual Channel/child Thread sync and real remote-provider Session completion are not yet accepted.
+
+**Active approved goal:** production startup currently sets `host_session_handler: None`; `MeshRemoteHostSessionSource`/`RemoteSessionMergedService` exist but are only composed in tests. The current `pharos` CLI exposes channel/thread, without pairing or Session commands. User approved adding these gaps. Discussion concluded: reuse Machines Session discovery, route to the owning online backend and expose truthful offline metadata; all presentation stays outside Core/CLI. The user requested and activated the cross-device CLI/API/Core goal. See [execution plan](2026-11-19_cross-device-core-plan.md). Signed-pair physical two-host machine checks pass 37/37 (case e3de6dd8). Physical child Thread pull case 73a71191 fails expected-transfer assertions and remote CLI context404; both owned backends closed. Preserve failure and diagnose after discussion; no cross-machine Thread acceptance. Do not count helper-only pairing as product CLI integration.
+
 ## Current closeout / next starting point
 
 Completed local commits: `ebc3323` inherited formatting, `107e04f` stable Go summary Session header, `560f251` Claude native error descriptions, `c002d45` Cursor argv polling, `cf51b58` regression runner/evidence audit and generated support table. No push or deployment.
