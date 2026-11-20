@@ -28,3 +28,14 @@ CREATE TABLE IF NOT EXISTS pairing_joins (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pairing_join_pending
     ON pairing_joins(local_device_id) WHERE state='pending';
+
+-- Issuer-side public configuration redo, atomic with single-use redemption.
+CREATE TABLE IF NOT EXISTS pairing_publications (
+    issuer_device_id TEXT NOT NULL REFERENCES device_identity(device_id),
+    invitation_sha256 BLOB NOT NULL CHECK(length(invitation_sha256)=32),
+    plan_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','complete')),
+    PRIMARY KEY(issuer_device_id,invitation_sha256)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pairing_publication_pending
+    ON pairing_publications(issuer_device_id) WHERE state='pending';

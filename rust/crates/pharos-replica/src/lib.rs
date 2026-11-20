@@ -19,7 +19,7 @@ pub use host_session::{
     ActionReplayCache, HostSessionAudit, HostSessionFault, HostSessionHandler, ReplayCheck,
 };
 pub use pairing_joins::{PairingJoinRecord, PairingJoinRegistration};
-pub use pairing_receipts::{PairingReceipt, PairingRegistration};
+pub use pairing_receipts::{PairingPublication, PairingReceipt, PairingRegistration};
 pub use pharos_iroh::{EndpointAddr, EndpointId, PeerDial};
 pub use rpc::{
     HostRuntimeCallRequest, HostRuntimeCallResponse, HostRuntimeHello, ReplicaMessageCursor,

@@ -240,7 +240,40 @@ impl ReplicaStore {
         registration: &crate::PairingRegistration,
         observed_at_ms: i64,
     ) -> Result<crate::PairingReceipt, ReplicaStoreError> {
-        crate::pairing_receipts::record(&self.conn, registration, observed_at_ms)
+        crate::pairing_receipts::record(&self.conn, registration, observed_at_ms, None)
+    }
+
+    pub fn pairing_receipt_for_invitation(
+        &self,
+        issuer: &str,
+        digest: &[u8; 32],
+    ) -> Result<Option<crate::PairingReceipt>, ReplicaStoreError> {
+        crate::pairing_receipts::for_invitation(&self.conn, issuer, digest)
+    }
+
+    /// Mesh-verified public configuration plan, atomic with a fresh receipt/key pin.
+    pub fn record_pairing_publication(
+        &self,
+        registration: &crate::PairingRegistration,
+        observed_at_ms: i64,
+        plan_json: &str,
+    ) -> Result<crate::PairingReceipt, ReplicaStoreError> {
+        crate::pairing_receipts::record(&self.conn, registration, observed_at_ms, Some(plan_json))
+    }
+
+    pub fn pairing_publications(
+        &self,
+        pending_only: bool,
+    ) -> Result<Vec<crate::PairingPublication>, ReplicaStoreError> {
+        crate::pairing_receipts::publications(&self.conn, pending_only)
+    }
+
+    pub fn complete_pairing_publication(
+        &self,
+        issuer: &str,
+        digest: &[u8; 32],
+    ) -> Result<(), ReplicaStoreError> {
+        crate::pairing_receipts::complete_publication(&self.conn, issuer, digest)
     }
 
     fn migrate(&mut self) -> Result<(), ReplicaStoreError> {

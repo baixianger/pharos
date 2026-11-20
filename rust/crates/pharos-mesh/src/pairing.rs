@@ -218,6 +218,18 @@ fn redeem_acceptance_at(
     acceptance: &TrustAcceptance,
     observed_at_ms: i64,
 ) -> Result<pharos_replica::PairingReceipt, crate::MeshError> {
+    let claim = verified_registration(identity, local_endpoint_id, invitation, acceptance)?;
+    store
+        .record_pairing(&claim, observed_at_ms)
+        .map_err(|error| crate::MeshError::Replica(error.to_string()))
+}
+
+pub(super) fn verified_registration(
+    identity: &crate::MeshNodeIdentity,
+    local_endpoint_id: &str,
+    invitation: &TrustInvitation,
+    acceptance: &TrustAcceptance,
+) -> Result<pharos_replica::PairingRegistration, crate::MeshError> {
     if invitation.inviter_device_id != identity.device_id
         || invitation.trust_group_id != identity.trust_group_id
         || invitation.membership_epoch != identity.membership_epoch
@@ -258,31 +270,25 @@ fn redeem_acceptance_at(
     }
     let epoch = i64::try_from(identity.membership_epoch)
         .map_err(|_| PairingError::Invalid("membership epoch range".into()))?;
-    store
-        .record_pairing(
-            &pharos_replica::PairingRegistration {
-                issuer_device_id: identity.device_id.clone(),
-                issuer_public_key_b64: identity.signing_public_key_b64.clone(),
-                trust_group_id: identity.trust_group_id.clone(),
-                membership_epoch: epoch,
-                nonce_sha256: Sha256::digest(decode_b64(&invitation.nonce_b64)?).into(),
-                invitation_sha256: invitation_digest(invitation)?,
-                acceptance_sha256: Sha256::digest(serde_json::to_vec(acceptance)?).into(),
-                peer: pharos_replica::DeviceIdentityRow {
-                    device_id: peer.device_id,
-                    public_key_pem: acceptance.accepter_signing_public_key_b64.clone(),
-                    meta_json:
-                        serde_json::json!({"roles": peer.roles, "endpointId": peer.endpoint_id})
-                            .to_string(),
-                },
-                peer_endpoint_id: canonical,
-                issued_at_ms: invitation.issued_at_ms,
-                expires_at_ms: invitation.expires_at_ms,
-                accepted_at_ms: acceptance.accepted_at_ms,
-            },
-            observed_at_ms,
-        )
-        .map_err(|error| crate::MeshError::Replica(error.to_string()))
+    Ok(pharos_replica::PairingRegistration {
+        issuer_device_id: identity.device_id.clone(),
+        issuer_public_key_b64: identity.signing_public_key_b64.clone(),
+        trust_group_id: identity.trust_group_id.clone(),
+        membership_epoch: epoch,
+        nonce_sha256: Sha256::digest(decode_b64(&invitation.nonce_b64)?).into(),
+        invitation_sha256: invitation_digest(invitation)?,
+        acceptance_sha256: Sha256::digest(serde_json::to_vec(acceptance)?).into(),
+        peer: pharos_replica::DeviceIdentityRow {
+            device_id: peer.device_id,
+            public_key_pem: acceptance.accepter_signing_public_key_b64.clone(),
+            meta_json: serde_json::json!({"roles": peer.roles, "endpointId": peer.endpoint_id})
+                .to_string(),
+        },
+        peer_endpoint_id: canonical,
+        issued_at_ms: invitation.issued_at_ms,
+        expires_at_ms: invitation.expires_at_ms,
+        accepted_at_ms: acceptance.accepted_at_ms,
+    })
 }
 
 fn verify_acceptance_at(
@@ -481,7 +487,7 @@ pub(super) fn unsigned_acceptance_bytes(
     Ok(serde_json::to_vec(&unsigned)?)
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)

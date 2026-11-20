@@ -36,7 +36,7 @@ fn invalid(reason: &str) -> MeshError {
 fn storage(error: pharos_replica::ReplicaStoreError) -> MeshError {
     MeshError::Replica(error.to_string())
 }
-fn snapshot(data_dir: &Path, name: &str) -> Result<Option<String>, MeshError> {
+pub(super) fn snapshot(data_dir: &Path, name: &str) -> Result<Option<String>, MeshError> {
     // A dangling link is lost material, never an absent configuration.
     match std::fs::symlink_metadata(data_dir.join(name)) {
         Ok(_) => Ok(Some(std::fs::read_to_string(data_dir.join(name))?)),
@@ -44,7 +44,7 @@ fn snapshot(data_dir: &Path, name: &str) -> Result<Option<String>, MeshError> {
         Err(error) => Err(error.into()),
     }
 }
-fn local_endpoint(data_dir: &Path) -> Result<String, MeshError> {
+pub(super) fn local_endpoint(data_dir: &Path) -> Result<String, MeshError> {
     let key: [u8; 32] = std::fs::read(data_dir.join("iroh-secret.key"))?
         .try_into()
         .map_err(|_| invalid("invalid persisted transport identity"))?;
@@ -72,6 +72,7 @@ fn join_with_checkpoint(
 ) -> Result<PairingJoinOutcome, MeshError> {
     let _lock = crate::lock_identity(data_dir)?;
     recover_locked(data_dir)?;
+    crate::pairing_publish::recover_locked(data_dir)?;
     let previous_identity = snapshot(data_dir, "node-identity.json")?
         .ok_or_else(|| invalid("pairing requires an existing registered node"))?;
     let mut identity: MeshNodeIdentity = serde_json::from_str(&previous_identity)?;
@@ -337,7 +338,11 @@ fn verify_pins(
     Ok(())
 }
 
-fn replace_snapshot(data_dir: &Path, name: &str, contents: &str) -> Result<(), MeshError> {
+pub(super) fn replace_snapshot(
+    data_dir: &Path,
+    name: &str,
+    contents: &str,
+) -> Result<(), MeshError> {
     let temporary = data_dir.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     crate::write_new_identity_file(&temporary, contents.as_bytes())?;
     if let Err(error) = std::fs::rename(&temporary, data_dir.join(name)) {

@@ -73,6 +73,88 @@ async fn ordinary_backend_recovers_committed_join_before_publishing_machine_inve
     );
 }
 
+#[tokio::test]
+async fn ordinary_backend_recovers_issuer_publication_before_exposing_peer_inventory() {
+    let root = tempfile::tempdir().unwrap();
+    let mesh = root.path().join("mesh");
+    let (issuer, signing) = init_node(&mesh, "Permanent issuer").unwrap();
+    // Persist a synthetic transport identity; this test starts no network listener.
+    std::fs::write(mesh.join("iroh-secret.key"), signing.to_bytes()).unwrap();
+    let endpoint = pharos_mesh::EndpointId::from_bytes(signing.verifying_key().as_bytes())
+        .unwrap()
+        .to_string();
+    let invitation = pharos_mesh::issue_invitation(
+        &signing,
+        pharos_mesh::IssueInvitationArgs {
+            trust_group_id: &issuer.trust_group_id,
+            membership_epoch: issuer.membership_epoch,
+            inviter_device_id: &issuer.device_id,
+            inviter_endpoint_id: &endpoint,
+            inviter_address_ticket: "",
+            inviter_roles: issuer.roles.clone(),
+            requested_roles: vec!["host".into()],
+            lifetime_ms: 60_000,
+        },
+    )
+    .unwrap();
+    let peer_dir = root.path().join("acceptor");
+    let (peer, peer_signing) = init_node(&peer_dir, "Peer").unwrap();
+    std::fs::write(peer_dir.join("iroh-secret.key"), peer_signing.to_bytes()).unwrap();
+    let acceptance = pharos_mesh::join_invitation(&peer_dir, &invitation, vec!["host".into()])
+        .unwrap()
+        .acceptance;
+    let receipt = pharos_mesh::publish_acceptance(&mesh, &invitation, &acceptance).unwrap();
+    let identity = std::fs::read(mesh.join("node-identity.json")).unwrap();
+    let db = rusqlite::Connection::open(mesh.join("replica.sqlite3")).unwrap();
+    assert_eq!(
+        db.execute("UPDATE pairing_publications SET state='pending'", [])
+            .unwrap(),
+        1
+    );
+    drop(db);
+    std::fs::remove_file(mesh.join("peers.json")).unwrap();
+    let state = build_real_app_state(RealOptions::new(root.path())).unwrap();
+    state
+        .hosts
+        .set_discovery_root(root.path().join("empty-home"));
+    assert_eq!(
+        state.hosts.get_host("local").unwrap().host_id,
+        issuer.device_id
+    );
+    assert!(!state.hosts.get_host(&peer.device_id).unwrap().reachable);
+    assert_eq!(
+        std::fs::read(mesh.join("node-identity.json")).unwrap(),
+        identity
+    );
+    let inventory = get(&api_router(state), "/api/v1/hosts").await;
+    assert!(inventory.to_string().contains(&peer.device_id));
+    let replay = pharos_mesh::publish_acceptance(&mesh, &invitation, &acceptance).unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.recorded_at_ms, receipt.recorded_at_ms);
+    // A damaged completed journal must not manufacture a new receipt through
+    // the primitive replay path or restore a subsequently revoked peer role.
+    let db = rusqlite::Connection::open(mesh.join("replica.sqlite3")).unwrap();
+    db.execute("DELETE FROM pairing_receipts", []).unwrap();
+    db.execute(
+        "UPDATE device_identity SET meta_json='{\"roles\":[]}' WHERE device_id=?1",
+        [&peer.device_id],
+    )
+    .unwrap();
+    assert!(pharos_mesh::publish_acceptance(&mesh, &invitation, &acceptance).is_err());
+    let remaining: i64 = db
+        .query_row("SELECT COUNT(*) FROM pairing_receipts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let meta: String = db
+        .query_row(
+            "SELECT meta_json FROM device_identity WHERE device_id=?1",
+            [&peer.device_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(meta, "{\"roles\":[]}");
+}
+
 #[test]
 fn ordinary_backend_refuses_lost_identity_instead_of_reassigning_existing_sessions() {
     let root = tempfile::tempdir().unwrap();
