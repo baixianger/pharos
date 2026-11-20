@@ -12,9 +12,9 @@ Three real process exits (prepared, peer file, completion) recover through ordin
 
 Still required: ordinary pairing CLI/API, live in-memory transport/authorization activation, original physical full main/two-child and per-route duplicate/offline/reconnect gates, Bonjour diagnostics and stable identity migration/fencing. This Core result does not activate an already running daemon. The user daemon's pinned6c4880b binary hash is unchanged. Linux remains frozen at d3984b9; no new deployment or physical/provider/Iroh success is claimed.
 
-## Outbound Grok ACK awaiting approval - 2026-11-20
+## Outbound Grok ACK approved and submitted - 2026-11-20
 
-Core checkpoint is locally committed as db0f2a2. Automatic approval review rejected the prepared follow-up webhook acknowledgement before execution, citing disclosure of project status, exact thread ID, cwd and commit without approval of this concrete payload. Nothing was sent and no indirect retry was attempted. The readable payload is `internal/evidence/2026-11-20_edge-node/2026-11-20_grok-ack-review.md`; a concise approval question is pending. Keep the previous incoming reply and refusal observations unchanged. Continue ordinary pairing CLI/API and online activation independently; this outbound acknowledgement does not block Core work.
+Core checkpoint is locally committed as db0f2a2. Automatic approval review initially rejected the follow-up webhook acknowledgement before execution, citing the concrete thread/cwd/project disclosure. The owner then explicitly approved the prepared payload. It was submitted exactly once through the registered Mini credential, with actual sender/reply destination mac-pro and relay mac-mini. Request `grok-chat-ack-20261120-150422-f6cb9416`, runUuid `1940f31c-dcfd-4c5a-9db5-775b87039416`, HTTP200. This proves submission only; original CLI queue receipt and Grok execution remain unobserved. The task requests sanitized original evidence, with no queue resend/build/deployment. Evidence pointer: `internal/evidence/2026-11-20_edge-node/current-chat-skill-ack.json`. Keep the original rejection and approval resolution; continue ordinary pairing CLI/API and online activation independently.
 
 ## Grok conversation machine identity - 2026-11-20
 
