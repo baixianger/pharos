@@ -248,6 +248,30 @@ impl ReplicaStore {
         Ok(())
     }
 
+    pub fn pairing_join(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<crate::PairingJoinRecord>, ReplicaStoreError> {
+        crate::pairing_joins::get(&self.conn, digest)
+    }
+
+    pub fn pending_pairing_join(
+        &self,
+    ) -> Result<Option<crate::PairingJoinRecord>, ReplicaStoreError> {
+        crate::pairing_joins::pending(&self.conn)
+    }
+
+    pub fn prepare_pairing_join(
+        &self,
+        claim: &crate::PairingJoinRegistration,
+    ) -> Result<(), ReplicaStoreError> {
+        crate::pairing_joins::prepare(&self.conn, claim)
+    }
+
+    pub fn complete_pairing_join(&self, digest: &[u8; 32]) -> Result<(), ReplicaStoreError> {
+        crate::pairing_joins::complete(&self.conn, digest)
+    }
+
     pub fn upsert_trust_group(
         &self,
         id: &str,

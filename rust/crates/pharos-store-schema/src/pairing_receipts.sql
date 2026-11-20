@@ -15,3 +15,16 @@ CREATE TABLE IF NOT EXISTS pairing_receipts (
 );
 CREATE INDEX IF NOT EXISTS idx_pairing_receipts_peer ON pairing_receipts(peer_device_id);
 CREATE INDEX IF NOT EXISTS idx_pairing_receipts_endpoint ON pairing_receipts(peer_endpoint_id);
+
+-- Acceptor-side redo record, atomic with group admission and key pins. Public
+-- configuration snapshots and signed acceptance only: no invitation nonce,
+-- ticket, signing secret or transport secret. Existing JSON stays authoritative
+-- after publication; completed rows must never republish revoked authority.
+CREATE TABLE IF NOT EXISTS pairing_joins (
+    invitation_sha256 BLOB PRIMARY KEY CHECK(length(invitation_sha256) = 32),
+    local_device_id TEXT NOT NULL REFERENCES device_identity(device_id),
+    plan_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','complete'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pairing_join_pending
+    ON pairing_joins(local_device_id) WHERE state='pending';

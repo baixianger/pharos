@@ -4,7 +4,9 @@
 
 mod daemon_lease;
 mod pairing;
+mod pairing_join;
 pub use daemon_lease::HostDaemonLease;
+pub use pairing_join::{PairingJoinOutcome, join_invitation};
 
 pub use pairing::{
     IssueInvitationArgs, PairingError, TrustAcceptance, TrustInvitation, accept_invitation,
@@ -102,6 +104,7 @@ pub fn load_or_init_node(
     display_name: &str,
 ) -> Result<MeshNodeIdentity, MeshError> {
     let _lock = lock_identity(data_dir)?;
+    pairing_join::recover_locked(data_dir)?;
     if !data_dir.join("node-identity.json").try_exists()?
         && !data_dir.join("signing.key").try_exists()?
     {
@@ -256,6 +259,7 @@ pub fn load_signing_key(
 pub fn save_peer(data_dir: &std::path::Path, peer: &MeshPeerRecord) -> Result<(), MeshError> {
     let canonical = validate_peer_record(peer)?;
     let _lock = lock_identity(data_dir)?;
+    pairing_join::recover_locked(data_dir)?;
     if data_dir.join("node-identity.json").exists()
         && load_identity(data_dir)?.device_id == peer.device_id
     {

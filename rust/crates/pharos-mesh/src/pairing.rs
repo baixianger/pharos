@@ -464,7 +464,9 @@ fn unsigned_invitation_bytes(invitation: &TrustInvitation) -> Result<Vec<u8>, Pa
     Ok(serde_json::to_vec(&unsigned)?)
 }
 
-fn unsigned_acceptance_bytes(acceptance: &TrustAcceptance) -> Result<Vec<u8>, PairingError> {
+pub(super) fn unsigned_acceptance_bytes(
+    acceptance: &TrustAcceptance,
+) -> Result<Vec<u8>, PairingError> {
     let unsigned = UnsignedAcceptance {
         protocol_version: acceptance.protocol_version,
         trust_group_id: &acceptance.trust_group_id,

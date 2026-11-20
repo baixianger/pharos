@@ -6,6 +6,73 @@ use pharos_mesh::{MeshPeerRecord, init_node, load_identity, save_peer};
 use serde_json::Value;
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn ordinary_backend_recovers_committed_join_before_publishing_machine_inventory() {
+    let root = tempfile::tempdir().unwrap();
+    let mesh = root.path().join("mesh");
+    let (original, local_key) = init_node(&mesh, "Existing registered owner").unwrap();
+    // Synthetic test-only transport key; no listener or provider is started.
+    std::fs::write(mesh.join("iroh-secret.key"), local_key.to_bytes()).unwrap();
+    let original_file = std::fs::read(mesh.join("node-identity.json")).unwrap();
+    let (issuer, issuer_key) = init_node(&root.path().join("issuer"), "Issuer").unwrap();
+    let endpoint = pharos_mesh::EndpointId::from_bytes(issuer_key.verifying_key().as_bytes())
+        .unwrap()
+        .to_string();
+    let invitation = pharos_mesh::issue_invitation(
+        &issuer_key,
+        pharos_mesh::IssueInvitationArgs {
+            trust_group_id: &issuer.trust_group_id,
+            membership_epoch: issuer.membership_epoch,
+            inviter_device_id: &issuer.device_id,
+            inviter_endpoint_id: &endpoint,
+            inviter_address_ticket: "",
+            inviter_roles: issuer.roles.clone(),
+            requested_roles: vec!["host".into(), "replica".into()],
+            lifetime_ms: 60_000,
+        },
+    )
+    .unwrap();
+    pharos_mesh::join_invitation(&mesh, &invitation, vec!["host".into(), "replica".into()])
+        .unwrap();
+    // Materialize the same durable state as a crash after prepare: committed
+    // admission/redo record, original identity, no published peer snapshot.
+    let db = rusqlite::Connection::open(mesh.join("replica.sqlite3")).unwrap();
+    assert_eq!(
+        db.execute("UPDATE pairing_joins SET state='pending'", [])
+            .unwrap(),
+        1
+    );
+    drop(db);
+    std::fs::write(mesh.join("node-identity.json"), original_file).unwrap();
+    std::fs::remove_file(mesh.join("peers.json")).unwrap();
+    let state = build_real_app_state(RealOptions::new(root.path())).unwrap();
+    state
+        .hosts
+        .set_discovery_root(root.path().join("empty-home"));
+    assert_eq!(
+        state.hosts.get_host("local").unwrap().host_id,
+        original.device_id
+    );
+    assert!(!state.hosts.get_host(&issuer.device_id).unwrap().reachable);
+    let saved = load_identity(&mesh).unwrap();
+    assert_eq!(saved.trust_group_id, issuer.trust_group_id);
+    assert_eq!(
+        saved.signing_public_key_b64,
+        original.signing_public_key_b64
+    );
+    assert_eq!(
+        std::fs::read(mesh.join("signing.key")).unwrap(),
+        local_key.to_bytes()
+    );
+    let inventory = get(&api_router(state), "/api/v1/hosts").await;
+    assert!(inventory.to_string().contains(&issuer.device_id));
+    assert!(
+        pharos_mesh::join_invitation(&mesh, &invitation, vec!["host".into(), "replica".into()])
+            .unwrap()
+            .replayed
+    );
+}
+
 #[test]
 fn ordinary_backend_refuses_lost_identity_instead_of_reassigning_existing_sessions() {
     let root = tempfile::tempdir().unwrap();

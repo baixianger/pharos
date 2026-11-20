@@ -7,6 +7,7 @@ mod action_receipts;
 mod handle;
 mod host_machine;
 mod host_session;
+mod pairing_joins;
 mod pairing_receipts;
 mod rpc;
 mod runtime_client;
@@ -17,6 +18,7 @@ pub use host_machine::{HostMachineFuture, HostMachineHandler, HostMachineService
 pub use host_session::{
     ActionReplayCache, HostSessionAudit, HostSessionFault, HostSessionHandler, ReplayCheck,
 };
+pub use pairing_joins::{PairingJoinRecord, PairingJoinRegistration};
 pub use pairing_receipts::{PairingReceipt, PairingRegistration};
 pub use pharos_iroh::{EndpointAddr, EndpointId, PeerDial};
 pub use rpc::{
