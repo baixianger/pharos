@@ -19,7 +19,7 @@ use pharos_http::{
 };
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 struct ObservedSession {
@@ -29,11 +29,17 @@ struct ObservedSession {
     rebind_on_resume: bool,
     scoped_resume_mutation: Option<(pharos_chat::ConversationRef, bool)>,
     prompts: Mutex<Vec<(String, String)>>,
+    lookups: AtomicUsize,
+    simulate_busy_local: bool,
 }
 
 #[async_trait]
 impl SessionService for ObservedSession {
     async fn get_session(&self, session_id: &str) -> Result<SessionSummary, PharosApiError> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        if self.simulate_busy_local {
+            return Ok(serde_json::from_value(serde_json::json!({"sessionId":session_id,"machineId":"local","agentType":"simulation","workspacePath":"/owned","title":"Busy local collision","status":"working","updatedAt":"2026-11-20T00:00:00Z","avatarSeed":"local"})).unwrap());
+        }
         Err(PharosApiError::SessionNotFound {
             id: session_id.into(),
         })
@@ -169,6 +175,8 @@ async fn rebind_during_resume_prevents_capability_publication_and_body_send() {
     let service = Arc::new(ObservedSession {
         store: store.clone(),
         resumed: AtomicBool::new(false),
+        lookups: AtomicUsize::new(0),
+        simulate_busy_local: false,
         sent: AtomicBool::new(false),
         rebind_on_resume: true,
         scoped_resume_mutation: None,
@@ -319,6 +327,8 @@ fn restarted_fixture() -> (tempfile::TempDir, AppState, Arc<ObservedSession>) {
     let service = Arc::new(ObservedSession {
         store: state.chat_store.as_ref().unwrap().clone(),
         resumed: AtomicBool::new(false),
+        lookups: AtomicUsize::new(0),
+        simulate_busy_local: false,
         sent: AtomicBool::new(false),
         rebind_on_resume: false,
         scoped_resume_mutation: None,
@@ -374,6 +384,8 @@ async fn child_revive_guard(leave_parent: bool) {
     let service = Arc::new(ObservedSession {
         store: store.clone(),
         resumed: AtomicBool::new(false),
+        lookups: AtomicUsize::new(0),
+        simulate_busy_local: false,
         sent: AtomicBool::new(false),
         rebind_on_resume: false,
         scoped_resume_mutation: Some((
@@ -435,6 +447,8 @@ async fn child_delivery_captures_scope_and_uses_a_private_file_per_attempt() {
     let service = Arc::new(ObservedSession {
         store: store.clone(),
         resumed: AtomicBool::new(false),
+        lookups: AtomicUsize::new(0),
+        simulate_busy_local: false,
         sent: AtomicBool::new(false),
         rebind_on_resume: false,
         scoped_resume_mutation: None,
@@ -526,6 +540,8 @@ async fn missing_private_capability_transport_prevents_submission() {
     let service = Arc::new(ObservedSession {
         store: store.clone(),
         resumed: AtomicBool::new(false),
+        lookups: AtomicUsize::new(0),
+        simulate_busy_local: false,
         sent: AtomicBool::new(false),
         rebind_on_resume: false,
         scoped_resume_mutation: None,
@@ -615,4 +631,114 @@ async fn startup_replays_pending_fifo_and_retains_unknown_and_its_later_work() {
         "startup must drain eligible pending work without a new event"
     );
     assert_replayed(&state, &service);
+}
+
+fn host_scope_fixture(
+    persistent_self: bool,
+) -> (
+    tempfile::TempDir,
+    AppState,
+    pharos_chat::WakeDeliveryRecord,
+    Arc<ObservedSession>,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = build_real_app_state(RealOptions::new(root.path())).unwrap();
+    let store = state.chat_store.as_ref().unwrap().clone();
+    chat_fixture::enroll_scenario(&store, "room", "human", "Human").unwrap();
+    chat_fixture::enroll_scenario(&store, "room", "agent", "Agent").unwrap();
+    let local = state.hosts.get_host("local").unwrap();
+    assert_ne!(
+        local.host_id, "local",
+        "fixture must use a persistent owner ID"
+    );
+    let host = if persistent_self {
+        local.host_id.clone()
+    } else {
+        let mut remote = local.clone();
+        remote.host_id = "paired-other-owner".into();
+        remote.is_this_host = false;
+        state.hosts.upsert_host(remote);
+        "paired-other-owner".into()
+    };
+    let scope = chat_fixture::channel_scope(&store, "room");
+    store
+        .bind_chat_member(
+            &scope,
+            "agent",
+            &pharos_chat::MemberSessionTarget {
+                host_id: host,
+                provider: "test".into(),
+                session_id: "collision-session".into(),
+            },
+        )
+        .unwrap();
+    let sent = store
+        .send_chat_with_deliveries(
+            &scope,
+            &SenderIdentity {
+                member_id: "human".into(),
+                nick: "Human".into(),
+            },
+            SendChatMessageRequest {
+                text: "route only to the owning machine".into(),
+                target_member_ids: vec!["agent".into()],
+                reply_to_message_id: None,
+                idempotency_key: None,
+            },
+            6,
+        )
+        .unwrap();
+    let service = Arc::new(ObservedSession {
+        store,
+        resumed: AtomicBool::new(false),
+        sent: AtomicBool::new(false),
+        rebind_on_resume: false,
+        scoped_resume_mutation: None,
+        prompts: Mutex::new(vec![]),
+        lookups: AtomicUsize::new(0),
+        simulate_busy_local: !persistent_self,
+    });
+    state.sessions = service.clone();
+    (
+        root,
+        state,
+        sent.deliveries.into_iter().next().unwrap(),
+        service,
+    )
+}
+
+#[tokio::test]
+async fn remote_wake_does_not_wait_on_or_read_a_colliding_local_session() {
+    let (_root, state, delivery, service) = host_scope_fixture(false);
+    let local_lock = state.session_dispatch_lock("collision-session");
+    let _local_activity = local_lock.lock().await;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        deliver_single_wake(&state, &delivery, false),
+    )
+    .await
+    .expect("remote owner must not wait for an unrelated local Session lock")
+    .expect("unsupported remote wake must produce an explicit receipt");
+    assert_eq!(result.state, WakeDeliveryState::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("remote_host_token_channel_unsupported")
+    );
+    assert_eq!(service.lookups.load(Ordering::SeqCst), 0);
+    assert!(!service.resumed.load(Ordering::SeqCst));
+    assert!(!service.sent.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn persistent_local_machine_id_uses_the_existing_local_wake_path() {
+    let (_root, state, delivery, service) = host_scope_fixture(true);
+    let result = deliver_single_wake(&state, &delivery, false).await.unwrap();
+    assert_eq!(
+        result.state,
+        WakeDeliveryState::Stored,
+        "persistent self owner must not be classified as remote"
+    );
+    assert!(service.lookups.load(Ordering::SeqCst) > 0);
+    assert!(service.resumed.load(Ordering::SeqCst));
+    assert!(service.sent.load(Ordering::SeqCst));
 }

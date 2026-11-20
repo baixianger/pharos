@@ -539,6 +539,37 @@ async fn deliver_single_wake_inner(
 ) -> Option<WakeDeliveryRecord> {
     let store = state.chat_store.as_ref()?;
     let scope = &delivery.conversation;
+    // Resolve the owning machine before touching a Session ID. Bare IDs and
+    // their locks are host-local; a remote collision cannot gate local work.
+    let is_local_owner = state
+        .hosts
+        .get_host(&delivery.host_id)
+        .is_ok_and(|owner| owner.is_this_host);
+    if !is_local_owner {
+        let claimed = match store.claim_chat_wake(
+            scope,
+            &delivery.message_id,
+            &delivery.member_id,
+            Some(delivery.binding_version),
+        ) {
+            Ok(Some(claimed)) => claimed,
+            _ => return None,
+        };
+        let retry_token = claimed.retry_token.as_deref().unwrap_or_default();
+        let _ = store.complete_chat_wake(
+            scope,
+            &delivery.message_id,
+            &delivery.member_id,
+            retry_token,
+            WakeDeliveryState::Failed,
+            Some("remote_host_token_channel_unsupported"),
+        );
+        return store.chat_deliveries(scope, None).ok().and_then(|rows| {
+            rows.into_iter().find(|row| {
+                row.message_id == delivery.message_id && row.member_id == delivery.member_id
+            })
+        });
+    }
     let session_lock = state.session_dispatch_lock(&delivery.session_id);
     let _session_guard = session_lock.lock().await;
     if is_blocked_by_human_decision(
@@ -570,23 +601,6 @@ async fn deliver_single_wake_inner(
         _ => return None,
     };
     let retry_token = claimed.retry_token.clone().unwrap_or_default();
-
-    // Non-local hosts have no out-of-band credential channel yet; fail explicitly
-    // before attempting local revive or wake.
-    if delivery.host_id != "local" {
-        let _ = store.complete_chat_wake(
-            scope,
-            &delivery.message_id,
-            &delivery.member_id,
-            &retry_token,
-            WakeDeliveryState::Failed,
-            Some("remote_host_token_channel_unsupported"),
-        );
-        return store.chat_deliveries(scope, None).ok().and_then(|rows| {
-            rows.into_iter()
-                .find(|r| r.message_id == delivery.message_id && r.member_id == delivery.member_id)
-        });
-    }
 
     // If the session is missing from live handles or stopped/disconnected/error,
     // revive it first using the adapter's real resume_session path.
