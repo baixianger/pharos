@@ -283,6 +283,16 @@ impl ReplicaHandle {
             hello
                 .capabilities
                 .push(pharos_protocol::peer_chat::CAPABILITY.into());
+            if self
+                .config
+                .host_chat_handler
+                .as_ref()
+                .is_some_and(|handler| handler.supports_wake_staging())
+            {
+                hello
+                    .capabilities
+                    .push(pharos_protocol::peer_chat::WAKE_STAGE_CAPABILITY.into());
+            }
         }
         if self.host_machines.is_supported() {
             hello
@@ -354,6 +364,19 @@ impl ReplicaHandle {
             return Err(ReplicaRpcError::HostSession {
                 code: HostSessionErrorCode::UnsupportedOperation,
                 message: "peer does not support scoped Chat; no operation submitted".into(),
+            });
+        }
+        if matches!(
+            request.operation,
+            pharos_protocol::peer_chat::PeerChatOperation::PrepareWake { .. }
+        ) && !hello
+            .capabilities
+            .iter()
+            .any(|c| c == pharos_protocol::peer_chat::WAKE_STAGE_CAPABILITY)
+        {
+            return Err(ReplicaRpcError::HostSession {
+                code: HostSessionErrorCode::UnsupportedOperation,
+                message: "peer cannot stage a scoped wake; no provider action submitted".into(),
             });
         }
         let remaining = timeout.saturating_sub(started.elapsed());
@@ -715,7 +738,20 @@ impl ReplicaHandle {
                         ),
                     ));
                 };
-                match handler.request(call.clone()).await {
+                if matches!(
+                    call.operation,
+                    pharos_protocol::peer_chat::PeerChatOperation::PrepareWake { .. }
+                ) && !handler.supports_wake_staging()
+                {
+                    return Ok(error_exchange_with_body(
+                        &header,
+                        HostSessionErrorBody::unsupported("scoped wake staging unavailable"),
+                    ));
+                }
+                match handler
+                    .request_from_peer(&remote.to_string(), call.clone())
+                    .await
+                {
                     Ok(response) if response.validate_for(&call).is_ok() => {
                         ok_exchange(&header, Some(response))
                     }

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 pub const CAPABILITY: &str = "host-chat-member-v1";
+pub const WAKE_STAGE_CAPABILITY: &str = "host-chat-wake-stage-v1";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MemberCapability(String);
@@ -38,6 +39,15 @@ impl fmt::Debug for MemberCapability {
 )]
 pub enum PeerChatOperation {
     Describe {},
+    /// Reversible staging only. Provider execution uses durable Session actions.
+    PrepareWake {
+        source_device_id: String,
+        session_id: String,
+        member_id: String,
+        message_id: String,
+        binding_version: u64,
+        retry_token: String,
+    },
     Messages {
         limit: Option<u32>,
         since: Option<String>,
@@ -53,6 +63,7 @@ impl PeerChatOperation {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Describe {} => "describe",
+            Self::PrepareWake { .. } => "prepareWake",
             Self::Messages { .. } => "messages",
             Self::Context { .. } => "context",
             Self::Reply { .. } => "reply",
@@ -85,6 +96,30 @@ impl PeerChatRequest {
         ] {
             if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
                 return Err("invalid scoped Chat identity");
+            }
+        }
+        if let PeerChatOperation::PrepareWake {
+            source_device_id,
+            session_id,
+            member_id,
+            message_id,
+            binding_version,
+            retry_token,
+        } = &self.operation
+        {
+            if *binding_version == 0 || session_id.starts_with("peer:") {
+                return Err("invalid wake staging identity");
+            }
+            for id in [
+                source_device_id,
+                session_id,
+                member_id,
+                message_id,
+                retry_token,
+            ] {
+                if id.trim().is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
+                    return Err("invalid wake staging identity");
+                }
             }
         }
         self.capability.validate()?;
@@ -210,5 +245,43 @@ mod tests {
         ] {
             assert!(MemberCapability::new(bad).is_err());
         }
+    }
+    #[test]
+    fn wake_staging_is_bounded_and_redacted() {
+        let mut value = request();
+        value.operation = PeerChatOperation::PrepareWake {
+            source_device_id: "source".into(),
+            session_id: "session".into(),
+            member_id: "agent".into(),
+            message_id: "message".into(),
+            binding_version: 1,
+            retry_token: "attempt".into(),
+        };
+        value.validate().unwrap();
+        assert!(!format!("{value:?}").contains("fixture-capability"));
+        if let PeerChatOperation::PrepareWake { session_id, .. } = &mut value.operation {
+            *session_id = "peer:another:session".into();
+        }
+        assert!(value.validate().is_err());
+        if let PeerChatOperation::PrepareWake {
+            session_id,
+            binding_version,
+            ..
+        } = &mut value.operation
+        {
+            *session_id = "session".into();
+            *binding_version = 0;
+        }
+        assert!(value.validate().is_err());
+        if let PeerChatOperation::PrepareWake {
+            binding_version,
+            retry_token,
+            ..
+        } = &mut value.operation
+        {
+            *binding_version = 1;
+            *retry_token = "x".repeat(513);
+        }
+        assert!(value.validate().is_err());
     }
 }

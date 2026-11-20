@@ -151,6 +151,7 @@ pub async fn start_machine_mesh(
     if peers.is_empty() {
         return Ok(None);
     }
+    let chat_sources = crate::peer_chat::paired_chat_sources(&peers)?;
     let mut dials = Vec::new();
     for peer in &peers {
         if state.hosts.get_host(&peer.device_id)?.is_this_host {
@@ -189,10 +190,10 @@ pub async fn start_machine_mesh(
     // Use the same frozen identity/peers for transport authorization and caller
     // cache bindings, rather than reading pairing a second time inside bind.
     let chat_owner_state = Arc::new(state.clone());
-    let chat_handler = Arc::new(crate::peer_chat::ChatOwnerHandler::new(
-        identity.device_id.clone(),
-        &chat_owner_state,
-    ));
+    let chat_handler = Arc::new(
+        crate::peer_chat::ChatOwnerHandler::new(identity.device_id.clone(), &chat_owner_state)
+            .with_sources(chat_sources),
+    );
     let handle = ReplicaHandle::open(pharos_mesh::ReplicaHandleConfig {
         data_dir: mesh_dir.to_owned(),
         device_id: identity.device_id.clone(),

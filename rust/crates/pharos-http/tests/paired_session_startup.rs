@@ -528,3 +528,276 @@ async fn verify_scoped_chat(
         "paired Chat proof: exact-child reads, parent/sibling/forged rejection, read-only reply refusal, stable replay, changed-body conflict, owner-only storage, revoked refusal"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_tcp_startup_wakes_paired_session_and_routes_scoped_reply() {
+    run_chat_wake(true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_iroh_startup_wakes_paired_session_and_routes_scoped_reply() {
+    run_chat_wake(false).await;
+}
+async fn run_chat_wake(tcp: bool) {
+    use pharos_chat::{
+        ChatService, ConversationRef, MemberSessionTarget, SendChatMessageRequest, SenderIdentity,
+        WakeDeliveryState,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("origin");
+    let b = root.path().join("session-owner");
+    let (ia, ea) = prepare(&a, "Chat origin").await;
+    let (mut ib, eb) = prepare(&b, "Session owner").await;
+    ib.trust_group_id = ia.trust_group_id.clone();
+    std::fs::write(
+        b.join("mesh/node-identity.json"),
+        serde_json::to_vec_pretty(&ib).unwrap(),
+    )
+    .unwrap();
+    peer(&a.join("mesh"), &ib, &eb);
+    peer(&b.join("mesh"), &ia, &ea);
+    if tcp {
+        let la = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let lb = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let pa = la.local_addr().unwrap().port();
+        let pb = lb.local_addr().unwrap().port();
+        drop((la, lb));
+        for (dir, listen, other) in [(&a, pa, pb), (&b, pb, pa)] {
+            std::fs::write(
+                dir.join("mesh/tcp-listen.json"),
+                json!({"listen":format!("127.0.0.1:{listen}")}).to_string(),
+            )
+            .unwrap();
+            let mut registered = pharos_mesh::load_peers(&dir.join("mesh"))
+                .unwrap()
+                .remove(0);
+            registered.tcp_address = Some(pharos_mesh::TcpPeerAddress {
+                host: "127.0.0.1".into(),
+                port: other,
+            });
+            pharos_mesh::save_peer(&dir.join("mesh"), &registered).unwrap();
+        }
+    }
+    let mut source = build_real_app_state(RealOptions::new(&a)).unwrap();
+    let mut owner = build_real_app_state(RealOptions::new(&b)).unwrap();
+    let provider = Arc::new(FakeSessionService::new(EventBus::new(16)));
+    let session = provider
+        .create_session(
+            serde_json::from_value(json!({"workspacePath":b,"hostId":ib.device_id})).unwrap(),
+        )
+        .await
+        .unwrap();
+    owner.sessions = provider.clone();
+    let ha = pharos_http::machine_mesh::start_machine_mesh(&mut source, &a.join("mesh"))
+        .await
+        .unwrap()
+        .unwrap();
+    let hb = pharos_http::machine_mesh::start_machine_mesh(&mut owner, &b.join("mesh"))
+        .await
+        .unwrap()
+        .unwrap();
+    let store = source.chat_store.as_ref().unwrap();
+    let c = store
+        .create_channel("Source channel", &[], &["agent".into()], "wake-c")
+        .unwrap();
+    let t = store
+        .create_thread(&c.channel_id, "A", None, &[], "wake-a")
+        .unwrap();
+    let sibling = store
+        .create_thread(&c.channel_id, "B", None, &[], "wake-b")
+        .unwrap();
+    let parent = ConversationRef::channel(&c.channel_id);
+    let scope = ConversationRef::thread(&c.channel_id, &t.thread_id);
+    let sibling = ConversationRef::thread(&c.channel_id, &sibling.thread_id);
+    let human = SenderIdentity {
+        member_id: "human".into(),
+        nick: "Human".into(),
+    };
+    for (destination, text) in [
+        (&parent, "MAIN_HISTORY_PRIVATE"),
+        (&scope, "A_HISTORY_ON_DEMAND"),
+        (&sibling, "B_HISTORY_PRIVATE"),
+    ] {
+        store
+            .send_message(
+                destination,
+                &human,
+                SendChatMessageRequest {
+                    text: text.into(),
+                    target_member_ids: vec![],
+                    reply_to_message_id: None,
+                    idempotency_key: None,
+                },
+            )
+            .unwrap();
+    }
+    store
+        .enroll_chat_member(
+            &scope,
+            "agent",
+            "Agent",
+            Some(&MemberSessionTarget {
+                host_id: ib.device_id.clone(),
+                provider: session.agent_type.clone(),
+                session_id: session.session_id.clone(),
+            }),
+        )
+        .unwrap();
+    let sent = store
+        .send_chat_with_deliveries(
+            &scope,
+            &human,
+            SendChatMessageRequest {
+                text: "REMOTE_WAKE_TRIGGER".into(),
+                target_member_ids: vec!["agent".into()],
+                reply_to_message_id: None,
+                idempotency_key: Some("stable-source-trigger".into()),
+            },
+            6,
+        )
+        .unwrap();
+    let delivery = sent.deliveries.first().unwrap();
+    provider.stop_session(&session.session_id).await.unwrap();
+    let result =
+        pharos_http::services::thread_delivery::deliver_single_wake(&source, delivery, false)
+            .await
+            .unwrap();
+    assert_eq!(result.state, WakeDeliveryState::Stored, "{result:?}");
+    let history = provider.list_history(&session.session_id).await.unwrap();
+    assert_eq!(history.len(), 1);
+    let text = serde_json::to_string(&history).unwrap();
+    assert!(
+        text.contains("REMOTE_WAKE_TRIGGER")
+            && text.contains("--origin-machine")
+            && text.contains(&ia.device_id)
+    );
+    assert!(
+        !text.contains("A_HISTORY_ON_DEMAND")
+            && !text.contains("MAIN_HISTORY_PRIVATE")
+            && !text.contains("B_HISTORY_PRIVATE"),
+        "only the triggering message is delivered"
+    );
+    let files: Vec<_> = std::fs::read_dir(b.join("member-tokens/remote-chat"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1);
+    let token = std::fs::read_to_string(&files[0]).unwrap();
+    let token = token.trim();
+    assert!(!text.contains(token));
+    // Exercise replay after the provider is idle; busy-state deferral would
+    // otherwise make this duplicate check incapable of detecting a replay bug.
+    provider.revive_session(&session.session_id).await.unwrap();
+    assert!(
+        pharos_http::services::thread_delivery::deliver_single_wake(&source, delivery, false)
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        provider
+            .list_history(&session.session_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let path = format!(
+        "/api/v1/peer-chat/{}/channels/{}/threads/{}",
+        ia.device_id, c.channel_id, t.thread_id
+    );
+    let (status, context) = member_call(
+        &owner,
+        "GET",
+        &format!("{path}/context"),
+        Value::Null,
+        Some(token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{context}");
+    assert!(
+        context.to_string().contains("A_HISTORY_ON_DEMAND")
+            && !context.to_string().contains("B_HISTORY_PRIVATE")
+            && !context.to_string().contains("MAIN_HISTORY_PRIVATE")
+    );
+    let wrong = format!(
+        "/api/v1/peer-chat/{}/channels/{}/threads/{}",
+        ia.device_id,
+        c.channel_id,
+        sibling.id()
+    );
+    assert_eq!(
+        member_call(&owner, "GET", &wrong, Value::Null, Some(token))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let body = json!({"asMember":"agent","text":"REMOTE_WORKER_REPLY","messageId":sent.message.id});
+    let (status, reply) = member_call(
+        &owner,
+        "POST",
+        &format!("{path}/reply"),
+        body.clone(),
+        Some(token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (status, replay) =
+        member_call(&owner, "POST", &format!("{path}/reply"), body, Some(token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["id"], replay["id"]);
+    assert_eq!(store.list_messages(&scope, None, None).unwrap().len(), 3);
+    assert_eq!(store.list_messages(&parent, None, None).unwrap().len(), 1);
+    assert_eq!(store.list_messages(&sibling, None, None).unwrap().len(), 1);
+    assert!(
+        owner
+            .chat_store
+            .as_ref()
+            .unwrap()
+            .get_channel(&c.channel_id)
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .chat_deliveries(&scope, Some(&sent.message.id))
+            .unwrap()[0]
+            .state,
+        WakeDeliveryState::Consumed
+    );
+    let routes = [ha.transport_status(), hb.transport_status()];
+    for route in &routes {
+        if tcp {
+            assert!(route.tcp_outbound_completions > 0);
+            assert_eq!(route.iroh_outbound_attempts, 0);
+        } else {
+            assert!(route.iroh_outbound_attempts > 0);
+            assert_eq!(route.tcp_outbound_attempts, 0);
+        }
+    }
+    if let Some(directory) = std::env::var_os("PHAROS_NATIVE_EVIDENCE_DIR") {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let dir = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (profile, name) in [
+            (&a, "wake-origin-chat.sqlite3"),
+            (&b, "wake-owner-chat.sqlite3"),
+        ] {
+            let path = dir.join(name);
+            rusqlite::Connection::open(profile.join("mesh/replica.sqlite3"))
+                .unwrap()
+                .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+                .unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let proof = json!({"sourceOwner":ia.device_id,"sessionOwner":ib.device_id,"sessionId":session.session_id,"conversation":scope,"sibling":sibling,"context":context,"reply":reply,"replay":replay,"fakeProviderHistory":history,"routes":routes});
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("wake-http-proof.json"))
+            .unwrap()
+            .write_all(&serde_json::to_vec_pretty(&proof).unwrap())
+            .unwrap();
+    }
+    ha.shutdown().await.unwrap();
+    hb.shutdown().await.unwrap();
+}

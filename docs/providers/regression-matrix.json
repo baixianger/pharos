@@ -2392,6 +2392,16 @@
       "cargoPackage": "pharos-web",
       "cargoTarget": "lib",
       "testFilter": "paired_chat_defers"
+    },
+    {
+      "id": "shared.channel_thread.peer_chat_wake_stage",
+      "provider": "all",
+      "transport": "all",
+      "capability": "channel_thread",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-http",
+      "cargoTarget": "lib",
+      "testFilter": "wake_stage_tests"
     }
   ]
 }

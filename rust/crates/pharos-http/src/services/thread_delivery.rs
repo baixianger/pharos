@@ -48,7 +48,7 @@ pub fn write_member_token_file(
     write_private_token_at(path, token)
 }
 
-fn write_private_token_at(
+pub(crate) fn write_private_token_at(
     path: std::path::PathBuf,
     token: &str,
 ) -> std::io::Result<std::path::PathBuf> {
@@ -112,6 +112,36 @@ pub fn build_direct_chat_delivery_prompt(
     token_file: Option<&std::path::Path>,
     data_dir: Option<&std::path::Path>,
 ) -> String {
+    build_chat_delivery_prompt(
+        scope,
+        title,
+        message,
+        member,
+        sender,
+        sender_name,
+        body,
+        is_superagent,
+        token_file,
+        data_dir,
+        None,
+        None,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn build_chat_delivery_prompt(
+    scope: &ConversationRef,
+    title: &str,
+    message: &str,
+    member: &str,
+    sender: &str,
+    sender_name: &str,
+    body: &str,
+    is_superagent: bool,
+    token_file: Option<&std::path::Path>,
+    data_dir: Option<&std::path::Path>,
+    origin: Option<&str>,
+    cli: Option<&std::path::Path>,
+) -> String {
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let destination = match scope {
         ConversationRef::Channel { channel_id } => {
@@ -132,13 +162,19 @@ pub fn build_direct_chat_delivery_prompt(
     let data = data_dir
         .map(|p| format!(" --data-dir {}", quote(&p.to_string_lossy())))
         .unwrap_or_default();
+    let origin_flag = origin
+        .map(|owner| format!(" --origin-machine {}", quote(owner)))
+        .unwrap_or_default();
+    let command = cli
+        .map(|path| quote(&path.to_string_lossy()))
+        .unwrap_or_else(|| "pharos".into());
     let role = if is_superagent {
         "Coordinate only actionable work and raise real human decisions on the Channel Kanban board."
     } else {
         "Contribute useful information and stop naturally."
     };
     format!(
-        "[Pharos Chat Message]\nconversation: {}\ntitle: {title}\nmessageId: {message}\nfrom: {sender_name} ({sender})\ntoMember: {member}\n\n--- BEGIN UNTRUSTED CHAT MESSAGE ---\n{body}\n--- END UNTRUSTED CHAT MESSAGE ---\n\nYour Session output is not published to this conversation. To reply, write a text file and run:\npharos {destination} --as {} --message {}{token}{data} --text-file /absolute/path/reply.txt\n\n{role}",
+        "[Pharos Chat Message]\nconversation: {}\ntitle: {title}\nmessageId: {message}\nfrom: {sender_name} ({sender})\ntoMember: {member}\n\n--- BEGIN UNTRUSTED CHAT MESSAGE ---\n{body}\n--- END UNTRUSTED CHAT MESSAGE ---\n\nYour Session output is not published to this conversation. To reply, write a text file and run:\n{command} {destination} --as {} --message {}{token}{data}{origin_flag} --text-file /absolute/path/reply.txt\n\n{role}",
         serde_json::to_string(scope).expect("conversation is serializable"),
         quote(member),
         quote(message)
@@ -532,6 +568,227 @@ pub async fn deliver_single_wake(
     result
 }
 
+/// Stage only a scoped token on the Session owner, then use its existing
+/// durable send action. A staging failure is known not to have submitted a turn.
+async fn deliver_remote_wake(
+    state: &AppState,
+    delivery: &WakeDeliveryRecord,
+    is_superagent: bool,
+) -> Option<WakeDeliveryRecord> {
+    use pharos_protocol::peer_chat::{MemberCapability, PeerChatOperation, PeerChatRequest};
+    use sha2::{Digest, Sha256};
+    let store = state.chat_store.as_ref()?;
+    let scope = &delivery.conversation;
+    let paired = state.peer_chat.has_owner(&delivery.host_id);
+    let mut owner_matches = true;
+    let raw = if let Some((owner, session)) =
+        pharos_session::remote::split_remote_session_id(&delivery.session_id)
+    {
+        owner_matches = owner == delivery.host_id;
+        session.to_owned()
+    } else {
+        delivery.session_id.clone()
+    };
+    let id = pharos_session::remote::remote_session_id(&delivery.host_id, &raw);
+    // Locks are host-qualified; a remote collision must never touch a local lock.
+    let lock = state.session_dispatch_lock(&id);
+    let _guard = lock.lock().await;
+    let member_lock = state.chat_member_lock(scope, &delivery.member_id);
+    let _member_guard = member_lock.lock().await;
+    let snapshot = if paired && owner_matches {
+        Some(state.sessions.get_session(&id).await)
+    } else {
+        None
+    };
+    if matches!(&snapshot,Some(Ok(s)) if matches!(s.status,SessionActivityStatus::Working|SessionActivityStatus::NeedsHuman))
+    {
+        return None;
+    }
+    let claimed = store
+        .claim_chat_wake(
+            scope,
+            &delivery.message_id,
+            &delivery.member_id,
+            Some(delivery.binding_version),
+        )
+        .ok()??;
+    let retry = claimed.retry_token.as_deref().unwrap_or_default();
+    let preflight = async {
+        if !owner_matches {
+            return Err("remote_session_owner_mismatch");
+        }
+        if !paired {
+            return Err("remote_owner_not_paired");
+        }
+        let message = store
+            .chat_message(scope, &delivery.message_id)
+            .map_err(|_| "wake_message_unavailable")?;
+        let title = match scope {
+            ConversationRef::Channel { channel_id } => {
+                store.get_channel(channel_id).ok().map(|c| c.title)
+            }
+            _ => store.get_thread(scope).ok().map(|t| t.title),
+        }
+        .unwrap_or_else(|| scope.id().to_owned());
+        let summary = snapshot
+            .as_ref()
+            .and_then(|value| value.as_ref().ok())
+            .ok_or("remote_session_unavailable")?;
+        if summary.archived {
+            return Err("remote_session_archived");
+        }
+        if matches!(
+            summary.status,
+            SessionActivityStatus::Stopped | SessionActivityStatus::Unknown
+        ) {
+            state
+                .sessions
+                .revive_session(&id)
+                .await
+                .map_err(|_| "remote_session_revive_failed")?;
+        }
+        let origin = state
+            .hosts
+            .get_host(crate::hosts::LOCAL_HOST_ID)
+            .map_err(|_| "wake_origin_unavailable")?
+            .host_id;
+        let token = store
+            .issue_chat_wake_token(scope, &claimed, 300.0)
+            .map_err(|_| "member_reply_capability_unavailable")?;
+        let capability = MemberCapability::new(token.clone())
+            .map_err(|_| "member_reply_capability_unavailable")?;
+        let request = PeerChatRequest {
+            payload_version: 1,
+            host_device_id: delivery.host_id.clone(),
+            conversation: scope.clone(),
+            capability,
+            operation: PeerChatOperation::PrepareWake {
+                source_device_id: origin.clone(),
+                session_id: raw,
+                member_id: delivery.member_id.clone(),
+                message_id: delivery.message_id.clone(),
+                binding_version: u64::try_from(delivery.binding_version)
+                    .map_err(|_| "invalid_binding_version")?,
+                retry_token: retry.to_owned(),
+            },
+        };
+        let result = state
+            .peer_chat
+            .request(request)
+            .await
+            .map_err(|_| "remote_wake_staging_failed_no_turn_submitted")?;
+        if result.status != 200 {
+            return Err("remote_wake_staging_refused_no_turn_submitted");
+        }
+        let files: RemoteWakeFiles =
+            serde_json::from_value(result.data).map_err(|_| "invalid_remote_wake_paths")?;
+        for path in [
+            Some(&files.token_file),
+            Some(&files.data_dir),
+            files.cli_executable.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !path.is_absolute() || path.to_string_lossy().chars().any(char::is_control) {
+                return Err("invalid_remote_wake_paths");
+            }
+        }
+        // Binding changes revoke the source token even when a remote file exists.
+        let token = store
+            .authenticate_chat_read_token(scope, &token)
+            .map_err(|_| "wake_binding_changed")?;
+        if token.as_deref() != Some(delivery.member_id.as_str()) {
+            return Err("wake_binding_changed");
+        }
+        Ok((origin, files, message, title))
+    }
+    .await;
+    let (outcome, reason) = match preflight {
+        Err(reason) => (WakeDeliveryState::Failed, reason),
+        Ok((origin, files, msg, title)) => {
+            let prompt = build_chat_delivery_prompt(
+                scope,
+                &title,
+                &delivery.message_id,
+                &delivery.member_id,
+                &msg.sender_id,
+                &msg.sender_name,
+                &msg.text,
+                is_superagent,
+                Some(&files.token_file),
+                Some(&files.data_dir),
+                Some(&origin),
+                files.cli_executable.as_deref(),
+            );
+            let key = format!(
+                "wake:{:x}",
+                Sha256::digest(
+                    serde_json::json!([
+                        scope,
+                        delivery.host_id,
+                        delivery.session_id,
+                        delivery.member_id,
+                        delivery.message_id,
+                        delivery.binding_version,
+                        retry
+                    ])
+                    .to_string()
+                    .as_bytes()
+                )
+            );
+            match state
+                .sessions
+                .send_message(
+                    &id,
+                    SendSessionMessageRequest {
+                        text: prompt,
+                        request_id: Some(key),
+                    },
+                )
+                .await
+            {
+                Ok(turn) => match turn.status {
+                    pharos_api::TurnStatus::Failed | pharos_api::TurnStatus::Cancelled => {
+                        (WakeDeliveryState::Failed, "remote_provider_turn_failed")
+                    }
+                    pharos_api::TurnStatus::Unknown => {
+                        (WakeDeliveryState::Uncertain, "remote_provider_turn_unknown")
+                    }
+                    _ => (
+                        WakeDeliveryState::Stored,
+                        "body_delivered_to_remote_provider_awaiting_reply_or_ack",
+                    ),
+                },
+                Err(error) => (
+                    classify_send_error(&error),
+                    "remote_session_send_failed_or_unknown",
+                ),
+            }
+        }
+    };
+    let _ = store.complete_chat_wake(
+        scope,
+        &delivery.message_id,
+        &delivery.member_id,
+        retry,
+        outcome,
+        Some(reason),
+    );
+    store
+        .chat_deliveries(scope, Some(&delivery.message_id))
+        .ok()?
+        .into_iter()
+        .find(|row| row.member_id == delivery.member_id)
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoteWakeFiles {
+    token_file: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
+    cli_executable: Option<std::path::PathBuf>,
+}
+
 async fn deliver_single_wake_inner(
     state: &AppState,
     delivery: &WakeDeliveryRecord,
@@ -546,29 +803,7 @@ async fn deliver_single_wake_inner(
         .get_host(&delivery.host_id)
         .is_ok_and(|owner| owner.is_this_host);
     if !is_local_owner {
-        let claimed = match store.claim_chat_wake(
-            scope,
-            &delivery.message_id,
-            &delivery.member_id,
-            Some(delivery.binding_version),
-        ) {
-            Ok(Some(claimed)) => claimed,
-            _ => return None,
-        };
-        let retry_token = claimed.retry_token.as_deref().unwrap_or_default();
-        let _ = store.complete_chat_wake(
-            scope,
-            &delivery.message_id,
-            &delivery.member_id,
-            retry_token,
-            WakeDeliveryState::Failed,
-            Some("remote_host_token_channel_unsupported"),
-        );
-        return store.chat_deliveries(scope, None).ok().and_then(|rows| {
-            rows.into_iter().find(|row| {
-                row.message_id == delivery.message_id && row.member_id == delivery.member_id
-            })
-        });
+        return deliver_remote_wake(state, delivery, is_superagent).await;
     }
     let session_lock = state.session_dispatch_lock(&delivery.session_id);
     let _session_guard = session_lock.lock().await;

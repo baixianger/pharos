@@ -34,5 +34,17 @@ pub type PeerChatFuture<'a> = std::pin::Pin<
     >,
 >;
 pub trait PeerChatHandler: Send + Sync {
+    fn supports_wake_staging(&self) -> bool {
+        false
+    }
+    /// The endpoint is authenticated by the paired transport, never body data.
+    fn request_from_peer(
+        &self,
+        _peer: &str,
+        request: pharos_protocol::peer_chat::PeerChatRequest,
+    ) -> PeerChatFuture<'_> {
+        self.request(request)
+    }
+
     fn request(&self, request: pharos_protocol::peer_chat::PeerChatRequest) -> PeerChatFuture<'_>;
 }

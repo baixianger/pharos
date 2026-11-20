@@ -1,10 +1,18 @@
 ---
-summary: RPC/API0.2.3 negotiates durable Session action requests v2 while preserving result v1 and existing receipt/chat formats.
+summary: RPC/API0.2.4 adds authenticated remote wake staging; provider execution retains existing durable Session action v2 and receipt v1.
 ---
 
 # RFC-007 Contracts
 
-## Current patch — 0.2.3
+## Current patch — 0.2.4
+
+RPC/API crate versions and `CONTRACTS_VERSION` are `0.2.4`. `host.chat.member.v1` adds `PrepareWake`, gated by the additional `host-chat-wake-stage-v1` capability. The receiver maps the authenticated transport endpoint to exactly one registered source device; caller-provided source IDs cannot override that map. Ambiguous paired device/endpoint aliases fail ordinary startup before listening.
+
+Staging writes a private per-attempt member capability file on the local Session owner and returns local callback paths. It does not execute a provider, create a Chat replica, grant new source permissions or accept a caller-chosen filesystem path. The source then sends only the triggering message and scoped CLI callback instructions through the existing owner-qualified Session action v2, using its durable action ledger and stable attempt key. Session result v1 and receipt schema1 are unchanged. Missing staging support fails before provider execution; uncertain sends are retained without automatic replay. Context remains on-demand through the existing scoped relay, with no automatic history injection.
+
+Both backends must support the new capability for remote Chat wakes. Existing scoped read/reply operations keep their contracts. Native TCP/Iroh fixture acceptance uses two endpoints on one Mac and a fake provider; physical real-provider Chat callbacks remain a separate gate.
+
+## Previous patch — 0.2.3
 
 RPC/API crate versions and `CONTRACTS_VERSION` are `0.2.3`. The existing paired transport adds the closed `host.chat.member.v1` operation and negotiated `host-chat-member-v1` capability. Requests carry an exact owner, Channel/Thread destination and scoped member capability. Supported operations are describe, messages, Thread context and member reply. Pairing never grants Chat rights; a read grant cannot write, bind or wake. Parent/sibling/revoked capabilities are checked against the owning Chat store, and replies use its existing transactional authorization and idempotency rules. Neither histories nor provider credentials are automatically transferred.
 

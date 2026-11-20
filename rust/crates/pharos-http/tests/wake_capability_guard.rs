@@ -720,10 +720,7 @@ async fn remote_wake_does_not_wait_on_or_read_a_colliding_local_session() {
     .expect("remote owner must not wait for an unrelated local Session lock")
     .expect("unsupported remote wake must produce an explicit receipt");
     assert_eq!(result.state, WakeDeliveryState::Failed);
-    assert_eq!(
-        result.error.as_deref(),
-        Some("remote_host_token_channel_unsupported")
-    );
+    assert_eq!(result.error.as_deref(), Some("remote_owner_not_paired"));
     assert_eq!(service.lookups.load(Ordering::SeqCst), 0);
     assert!(!service.resumed.load(Ordering::SeqCst));
     assert!(!service.sent.load(Ordering::SeqCst));

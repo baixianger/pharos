@@ -35,7 +35,7 @@ pub mod session_surface;
 pub mod session_surface_capabilities;
 
 /// Frozen contract semver for this Phase 0 tag (`rust-contracts-0.1.0`).
-pub const CONTRACTS_VERSION: &str = "0.2.3";
+pub const CONTRACTS_VERSION: &str = "0.2.4";
 
 /// Agent Runtime JSON-RPC service name (Swift `AgentRuntimeProtocol.service`).
 pub const AGENT_RUNTIME_SERVICE: &str = "me.pai.pharos.agent-runtime";
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn contracts_version_is_phase0() {
-        assert_eq!(CONTRACTS_VERSION, "0.2.3");
+        assert_eq!(CONTRACTS_VERSION, "0.2.4");
     }
 
     #[test]
