@@ -1203,11 +1203,18 @@ impl SessionService for RealSessionService {
         // provider's native reply and write it on the real channel. No faked
         // delivery: a failed write fails this call (the router then reverts the
         // durable decision so the approval stays retryable).
-        let pending = self
-            .native_pending
-            .lock()
-            .map_err(|_| Self::lock_error())?
-            .remove(approval_id);
+        let pending = {
+            let mut pending = self.native_pending.lock().map_err(|_| Self::lock_error())?;
+            if pending
+                .get(approval_id)
+                .is_some_and(|entry| session_id.is_empty() || entry.native.session_id != session_id)
+            {
+                return Err(PharosApiError::Conflict {
+                    message: "approval does not belong to the requested Session".into(),
+                });
+            }
+            pending.remove(approval_id)
+        };
         if let Some(pending) = pending {
             let PendingFamily::Approval { request } = &pending.family else {
                 // Questions have their own endpoint and their own vocabulary.
@@ -1464,18 +1471,25 @@ impl SessionService for RealSessionService {
 
     async fn resolve_question_answer(
         &self,
-        _session_id: &str,
+        session_id: &str,
         request_id: &str,
         response: &QuestionResponse,
     ) -> Result<(), PharosApiError> {
         if self.live.is_none() {
             return Err(no_adapter_error());
         }
-        let pending = self
-            .native_pending
-            .lock()
-            .map_err(|_| Self::lock_error())?
-            .remove(request_id);
+        let pending = {
+            let mut pending = self.native_pending.lock().map_err(|_| Self::lock_error())?;
+            if pending
+                .get(request_id)
+                .is_some_and(|entry| session_id.is_empty() || entry.native.session_id != session_id)
+            {
+                return Err(PharosApiError::Conflict {
+                    message: "question does not belong to the requested Session".into(),
+                });
+            }
+            pending.remove(request_id)
+        };
         let Some(pending) = pending else {
             // The durable record may survive a restart, but the provider request
             // is gone: never re-emit it. The record is marked unanswerable by the
@@ -2760,6 +2774,140 @@ mod tests {
         fn close(&mut self) {
             self.inner.close()
         }
+    }
+
+    #[tokio::test]
+    async fn native_approval_rejects_wrong_session_without_consuming_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(16);
+        let mut subscriber = events.subscribe();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let service = RealSessionService::with_live_adapter(
+            Box::new(ReusedAcpPermissionAdapter(QuestionAdapter {
+                replies: Arc::clone(&replies),
+            })),
+            goals(dir.path()),
+            events,
+            "cursor-acp",
+        );
+        service
+            .start_session("/tmp/pharos-owned-approval-scope", Some("safe"))
+            .unwrap();
+        service.drain_native_questions().unwrap();
+        let approval = loop {
+            if let ClientEvent::ApprovalRequired { approval } = subscriber.recv().await.unwrap() {
+                break approval;
+            }
+        };
+        for wrong in ["", "other-session"] {
+            assert!(
+                service
+                    .resolve_approval_decision(
+                        wrong,
+                        &approval.approval_id,
+                        StoredDecision::AllowedOnce,
+                        None
+                    )
+                    .await
+                    .is_err(),
+                "wrong Session answered a native approval"
+            );
+            assert!(
+                service
+                    .resolve_approval_with_native(
+                        wrong,
+                        &approval.approval_id,
+                        &approval.native,
+                        StoredDecision::AllowedOnce,
+                        None
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(replies.lock().unwrap().is_empty());
+            assert!(
+                service
+                    .native_pending
+                    .lock()
+                    .unwrap()
+                    .contains_key(&approval.approval_id)
+            );
+        }
+        service
+            .resolve_approval_decision(
+                "live-session-1",
+                &approval.approval_id,
+                StoredDecision::AllowedOnce,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replies.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn native_question_rejects_wrong_session_without_consuming_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(16);
+        let mut subscriber = events.subscribe();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let service = RealSessionService::with_live_adapter(
+            Box::new(QuestionAdapter {
+                replies: Arc::clone(&replies),
+            }),
+            goals(dir.path()),
+            events,
+            "codex",
+        );
+        service
+            .start_session("/tmp/pharos-owned-question-scope", Some("safe"))
+            .unwrap();
+        service.drain_native_questions().unwrap();
+        let question = loop {
+            if let ClientEvent::QuestionRequested { request } = subscriber.recv().await.unwrap() {
+                break request;
+            }
+        };
+        let response = QuestionResponse {
+            request_id: question.request_id.clone(),
+            outcome: pharos_hitl::QuestionAnswerDisposition::Cancelled,
+            answers: Vec::new(),
+            notes: None,
+        };
+        for wrong in ["", "other-session"] {
+            assert!(
+                service
+                    .resolve_question_answer(wrong, &question.request_id, &response)
+                    .await
+                    .is_err(),
+                "wrong Session answered a native question"
+            );
+            assert!(
+                service
+                    .resolve_question_with_native(
+                        wrong,
+                        &question.request_id,
+                        &question.native,
+                        &question.questions,
+                        &response
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(replies.lock().unwrap().is_empty());
+            assert!(
+                service
+                    .native_pending
+                    .lock()
+                    .unwrap()
+                    .contains_key(&question.request_id)
+            );
+        }
+        service
+            .resolve_question_answer("live-session-1", &question.request_id, &response)
+            .await
+            .unwrap();
+        assert_eq!(replies.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
