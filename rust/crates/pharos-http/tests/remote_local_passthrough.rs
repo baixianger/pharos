@@ -13,7 +13,7 @@ async fn mesh_composition_does_not_make_dead_local_interactions_answerable() {
         .unwrap()
         .sessions;
     assert!(!local.has_live_interaction("absent-live-question").await);
-    let service = RemoteSessionMergedService::new(local, vec![]);
+    let service = RemoteSessionMergedService::new(local, vec![]).unwrap();
     assert!(
         !service.has_live_interaction("absent-live-question").await,
         "mesh composition must preserve dead interaction state"
@@ -23,7 +23,7 @@ async fn mesh_composition_does_not_make_dead_local_interactions_answerable() {
 #[tokio::test]
 async fn mesh_composition_preserves_local_config_lifecycle_and_attachments() {
     let local = Arc::new(FakeSessionService::new(EventBus::new(8)));
-    let service = RemoteSessionMergedService::new(local.clone(), vec![]);
+    let service = RemoteSessionMergedService::new(local.clone(), vec![]).unwrap();
     let id = "fake-session-1";
     assert_eq!(
         service.session_config(id).await.unwrap(),

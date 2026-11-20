@@ -35,6 +35,8 @@ impl SessionDispatchLocks {
 pub struct AppState {
     pub(crate) peer_chat: Arc<crate::peer_chat::PeerChatHub>,
     pub(crate) peer_chat_owner_lease: Option<Arc<AppState>>,
+    /// Stable routing object shared by already-created HTTP/worker state clones.
+    pub(crate) remote_session_routes: Option<Arc<crate::services::RemoteSessionMergedService>>,
     pub sessions: Arc<dyn SessionService>,
     pub events: EventBus,
     /// Durable pending approvals snapshot (in-memory unless wired to a file).
@@ -144,6 +146,7 @@ impl AppState {
         Self {
             peer_chat: Arc::new(crate::peer_chat::PeerChatHub::default()),
             peer_chat_owner_lease: None,
+            remote_session_routes: None,
             sessions,
             events,
             approvals,

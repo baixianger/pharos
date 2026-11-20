@@ -206,7 +206,7 @@ fn app_with(remotes: Vec<Arc<dyn RemoteSessionSource>>) -> Router {
     let events = EventBus::new(32);
     let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
     let local: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
-    let sessions = Arc::new(RemoteSessionMergedService::new(local, remotes));
+    let sessions = Arc::new(RemoteSessionMergedService::new(local, remotes).unwrap());
     api_router(AppState::new(threads, sessions, events))
 }
 
@@ -232,7 +232,7 @@ fn machine_app(remotes: Vec<Arc<dyn RemoteSessionSource>>, root: &std::path::Pat
     api_router(
         AppState::new(
             Arc::new(SqliteChatStore::open_in_memory().unwrap()),
-            Arc::new(RemoteSessionMergedService::new(local, remotes)),
+            Arc::new(RemoteSessionMergedService::new(local, remotes).unwrap()),
             events,
         )
         .with_hosts(hosts),
@@ -579,10 +579,8 @@ async fn session_enrollment_associates_host_qualified_projects_additively() {
         .get_mut(REMOTE_SESSION)
         .unwrap()
         .workspace_path = local_summary.workspace_path.clone();
-    state.sessions = Arc::new(RemoteSessionMergedService::new(
-        local.clone(),
-        vec![Arc::new(remote)],
-    ));
+    state.sessions =
+        Arc::new(RemoteSessionMergedService::new(local.clone(), vec![Arc::new(remote)]).unwrap());
     let fixture_db = rusqlite::Connection::open(pharos_chat::resolve_db_path(root.path())).unwrap();
     fixture_db
         .execute(
@@ -716,10 +714,8 @@ async fn enrollment_without_authoritative_workspace_does_not_guess_a_project() {
         .unwrap()
         .workspace_path
         .clear();
-    state.sessions = Arc::new(RemoteSessionMergedService::new(
-        local,
-        vec![Arc::new(remote)],
-    ));
+    state.sessions =
+        Arc::new(RemoteSessionMergedService::new(local, vec![Arc::new(remote)]).unwrap());
     let channel = store
         .create_channel("Unknown workspace", &[], &[], "c")
         .unwrap();

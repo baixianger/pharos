@@ -14,7 +14,10 @@
 //!   an explicit [`PharosApiError::OperationFailed`] instead of a fabricated
 //!   empty progress.
 
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    sync::{Arc, RwLock},
+};
 
 use async_trait::async_trait;
 use pharos_api::{
@@ -38,20 +41,64 @@ pub const REMOTE_PROGRESS_UNAVAILABLE: &str = "remote session progress is not av
 
 /// A routed remote session: the owning source plus the target host's own
 /// (unprefixed) session id.
-type RemoteRoute<'source, 'session> =
-    Option<(&'source Arc<dyn RemoteSessionSource>, &'session str)>;
+type RemoteRoute<'session> = Option<(Arc<dyn RemoteSessionSource>, &'session str)>;
+type RemoteSources = Arc<[Arc<dyn RemoteSessionSource>]>;
 
 /// Fan-out session service: local backend + one source per remote host.
 pub struct RemoteSessionMergedService {
     local: Arc<dyn SessionService>,
-    remotes: Vec<Arc<dyn RemoteSessionSource>>,
+    remotes: RwLock<RemoteSources>,
 }
 
 impl RemoteSessionMergedService {
     /// Build the merged service. Local sessions take precedence when ids
     /// collide (they should not: remote ids are `peer:`-namespaced).
-    pub fn new(local: Arc<dyn SessionService>, remotes: Vec<Arc<dyn RemoteSessionSource>>) -> Self {
-        Self { local, remotes }
+    pub fn new(
+        local: Arc<dyn SessionService>,
+        remotes: Vec<Arc<dyn RemoteSessionSource>>,
+    ) -> Result<Self, PharosApiError> {
+        let sources = Self::validate_sources(remotes)?;
+        Ok(Self {
+            local,
+            remotes: RwLock::new(sources),
+        })
+    }
+
+    fn validate_sources(
+        remotes: Vec<Arc<dyn RemoteSessionSource>>,
+    ) -> Result<RemoteSources, PharosApiError> {
+        let mut owners = HashSet::new();
+        for source in &remotes {
+            let owner = source.host_device_id();
+            if owner.is_empty()
+                || owner.trim() != owner
+                || owner.contains(':')
+                || owner.chars().any(|c| c.is_control() || c.is_whitespace())
+                || owner == crate::hosts::LOCAL_HOST_ID
+                || !owners.insert(owner.to_owned())
+            {
+                return Err(PharosApiError::OperationFailed {
+                    message: "invalid or duplicate remote Session owner".into(),
+                });
+            }
+        }
+        Ok(remotes.into())
+    }
+
+    /// Publish a complete owner-routing snapshot. In-flight requests retain
+    /// their originally selected source; no operation is resent or moved.
+    pub fn replace_remotes(
+        &self,
+        remotes: Vec<Arc<dyn RemoteSessionSource>>,
+    ) -> Result<(), PharosApiError> {
+        let sources = Self::validate_sources(remotes)?;
+        *self
+            .remotes
+            .write()
+            .map_err(|_| PharosApiError::OperationFailed {
+                message: "remote Session routing lock poisoned".into(),
+            })? = sources;
+        Ok(())
     }
 
     /// The local session service.
@@ -59,24 +106,27 @@ impl RemoteSessionMergedService {
         &self.local
     }
 
-    /// The configured remote hosts.
-    pub fn remotes(&self) -> &[Arc<dyn RemoteSessionSource>] {
-        &self.remotes
+    /// One immutable routing generation; no lock is retained across an await.
+    pub fn remotes(&self) -> Result<RemoteSources, PharosApiError> {
+        self.remotes
+            .read()
+            .map(|sources| sources.clone())
+            .map_err(|_| PharosApiError::OperationFailed {
+                message: "remote Session routing lock poisoned".into(),
+            })
     }
 
     /// Resolve a session id to `(source, target host's own session id)`.
     ///
     /// Returns `Ok(None)` for local ids and an explicit not-found error for a
     /// `peer:`-namespaced id whose host is not configured.
-    fn route_remote<'a, 'b>(
-        &'a self,
-        session_id: &'b str,
-    ) -> Result<RemoteRoute<'a, 'b>, PharosApiError> {
+    fn route_remote<'b>(&self, session_id: &'b str) -> Result<RemoteRoute<'b>, PharosApiError> {
         if let Some((host_device_id, remote_session_id)) = split_remote_session_id(session_id) {
             let source = self
-                .remotes
+                .remotes()?
                 .iter()
                 .find(|source| source.host_device_id() == host_device_id)
+                .cloned()
                 .ok_or_else(|| PharosApiError::SessionNotFound {
                     id: session_id.to_string(),
                 })?;
@@ -321,9 +371,10 @@ impl SessionService for RemoteSessionMergedService {
             return self.local.list_sessions_for_machine(owner, filter).await;
         }
         let source = self
-            .remotes
+            .remotes()?
             .iter()
             .find(|source| source.host_device_id() == owner.host_id)
+            .cloned()
             .ok_or_else(|| PharosApiError::BackendUnreachable {
                 backend: owner.host_id.clone(),
                 reason: "owner transport is not connected".into(),
@@ -352,7 +403,7 @@ impl SessionService for RemoteSessionMergedService {
 
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError> {
         let mut sessions = self.local.list_sessions().await?;
-        for remote in &self.remotes {
+        for remote in self.remotes()?.iter() {
             let host_device_id = remote.host_device_id().to_string();
             let remote_sessions = remote.list_sessions().await?;
             sessions.extend(
@@ -445,7 +496,7 @@ impl SessionService for RemoteSessionMergedService {
 
     async fn inventory(&self) -> Result<HostInventorySnapshot, PharosApiError> {
         let mut inventory = self.local.inventory().await?;
-        for remote in &self.remotes {
+        for remote in self.remotes()?.iter() {
             let host_device_id = remote.host_device_id().to_string();
             let remote_sessions = remote.list_sessions().await?;
             inventory.sessions.extend(
@@ -804,7 +855,7 @@ mod tests {
     fn merged(remotes: Vec<Arc<dyn RemoteSessionSource>>) -> RemoteSessionMergedService {
         let events = EventBus::new(8);
         let local: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events));
-        RemoteSessionMergedService::new(local, remotes)
+        RemoteSessionMergedService::new(local, remotes).unwrap()
     }
 
     #[tokio::test]
@@ -932,12 +983,272 @@ mod tests {
         // Guards the composition used by the HTTP acceptance test.
         let events = EventBus::new(8);
         let local: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
-        let merged = Arc::new(RemoteSessionMergedService::new(
-            local,
-            vec![Arc::new(FakeRemote::new("host-b"))],
-        ));
+        let merged = Arc::new(
+            RemoteSessionMergedService::new(local, vec![Arc::new(FakeRemote::new("host-b"))])
+                .unwrap(),
+        );
         let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let state = crate::AppState::new(threads, merged, events);
         assert_eq!(state.sessions.list_sessions().await.unwrap().len(), 2);
+    }
+    #[tokio::test]
+    async fn replacing_remote_owners_updates_existing_service_without_replacing_local_sessions() {
+        let service = Arc::new(merged(vec![]));
+        let local = service.local().clone();
+        let created = service
+            .create_session(CreateSessionRequest {
+                workspace_path: "/tmp/permanent-local".into(),
+                mode: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let stale_snapshot = service.remotes().unwrap();
+        service
+            .replace_remotes(vec![Arc::new(FakeRemote::new("owner-a"))])
+            .unwrap();
+        assert_eq!(
+            service
+                .get_session("peer:owner-a:rs1")
+                .await
+                .unwrap()
+                .machine_id,
+            "owner-a"
+        );
+        assert!(stale_snapshot.is_empty());
+        let generation_a = service.remotes().unwrap();
+        service
+            .replace_remotes(vec![Arc::new(FakeRemote::new("owner-b"))])
+            .unwrap();
+        assert!(matches!(
+            service.get_session("peer:owner-a:rs1").await,
+            Err(PharosApiError::SessionNotFound { .. })
+        ));
+        assert_eq!(
+            service
+                .get_session("peer:owner-b:rs1")
+                .await
+                .unwrap()
+                .machine_id,
+            "owner-b"
+        );
+        assert_eq!(generation_a[0].host_device_id(), "owner-a");
+        assert!(Arc::ptr_eq(service.local(), &local));
+        assert_eq!(
+            service
+                .get_session(&created.session_id)
+                .await
+                .unwrap()
+                .session_id,
+            created.session_id
+        );
+        service.replace_remotes(vec![]).unwrap();
+        assert!(matches!(
+            service.list_history("peer:owner-b:rs1").await,
+            Err(PharosApiError::SessionNotFound { .. })
+        ));
+        assert!(service.get_session(&created.session_id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn invalid_replacement_is_atomic_and_constructor_refuses_ambiguous_owners() {
+        let service = merged(vec![Arc::new(FakeRemote::new("retained"))]);
+        for owners in [
+            vec!["duplicate", "duplicate"],
+            vec![""],
+            vec!["local"],
+            vec!["bad:owner"],
+            vec![" bad"],
+            vec!["bad owner"],
+            vec!["bad\nowner"],
+        ] {
+            let sources = || {
+                owners
+                    .iter()
+                    .map(|owner| Arc::new(FakeRemote::new(owner)) as Arc<dyn RemoteSessionSource>)
+                    .collect::<Vec<_>>()
+            };
+            assert!(service.replace_remotes(sources()).is_err());
+            assert!(RemoteSessionMergedService::new(service.local().clone(), sources()).is_err());
+            assert_eq!(service.remotes().unwrap().len(), 1);
+            assert!(service.get_session("peer:retained:rs1").await.is_ok());
+        }
+    }
+
+    struct WaitingRemote {
+        inner: FakeRemote,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        sends: Arc<std::sync::atomic::AtomicUsize>,
+        block_list: bool,
+    }
+    #[async_trait]
+    impl RemoteSessionSource for WaitingRemote {
+        fn host_device_id(&self) -> &str {
+            self.inner.host_device_id()
+        }
+        async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError> {
+            if self.block_list {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.list_sessions().await
+        }
+        async fn get_session(&self, id: &str) -> Result<SessionSummary, PharosApiError> {
+            self.inner.get_session(id).await
+        }
+        async fn list_history(&self, id: &str) -> Result<Vec<CanonicalTurn>, PharosApiError> {
+            self.inner.list_history(id).await
+        }
+        async fn send_message(
+            &self,
+            id: &str,
+            request: SendSessionMessageRequest,
+        ) -> Result<CanonicalTurn, PharosApiError> {
+            self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.entered.notify_one();
+            self.release.notified().await;
+            let mut turn = self.inner.send_message(id, request).await?;
+            turn.assistant_text = vec!["original owner result".into()];
+            Ok(turn)
+        }
+        async fn steer(
+            &self,
+            id: &str,
+            request: SteerSessionRequest,
+        ) -> Result<(), PharosApiError> {
+            self.inner.steer(id, request).await
+        }
+        async fn resolve_approval(
+            &self,
+            id: &str,
+            request: ResolveApprovalRequest,
+        ) -> Result<(), PharosApiError> {
+            self.inner.resolve_approval(id, request).await
+        }
+    }
+
+    #[tokio::test]
+    async fn inflight_send_retains_original_owner_once_while_new_calls_use_replacement() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let original = Arc::new(WaitingRemote {
+            inner: FakeRemote::new("owner"),
+            entered: entered.clone(),
+            release: release.clone(),
+            sends: sends.clone(),
+            block_list: false,
+        });
+        let service = Arc::new(merged(vec![original]));
+        let in_flight = service.clone();
+        let task = tokio::spawn(async move {
+            in_flight
+                .send_message(
+                    "peer:owner:rs1",
+                    SendSessionMessageRequest {
+                        text: "once".into(),
+                        request_id: Some("stable-operation".into()),
+                    },
+                )
+                .await
+        });
+        entered.notified().await;
+        let mut replacement = FakeRemote::new("owner");
+        replacement.sessions.get_mut("rs1").unwrap().title = "Replacement route".into();
+        service
+            .replace_remotes(vec![Arc::new(replacement)])
+            .unwrap();
+        assert_eq!(
+            service.get_session("peer:owner:rs1").await.unwrap().title,
+            "Replacement route"
+        );
+        release.notify_one();
+        let result = task.await.unwrap().unwrap();
+        assert_eq!(result.assistant_text, vec!["original owner result"]);
+        assert_eq!(result.session_id, "peer:owner:rs1");
+        assert_eq!(sends.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn list_keeps_one_complete_remote_snapshot_across_replacement() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let first = Arc::new(WaitingRemote {
+            inner: FakeRemote::new("old-a"),
+            entered: entered.clone(),
+            release: release.clone(),
+            sends: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            block_list: true,
+        });
+        let service = Arc::new(merged(vec![first, Arc::new(FakeRemote::new("old-b"))]));
+        let pending = service.clone();
+        let task = tokio::spawn(async move { pending.list_sessions().await });
+        entered.notified().await;
+        service
+            .replace_remotes(vec![Arc::new(FakeRemote::new("new"))])
+            .unwrap();
+        release.notify_one();
+        let result = task.await.unwrap().unwrap();
+        let ids = result
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>();
+        assert!(ids.contains(&"peer:old-a:rs1"));
+        assert!(ids.contains(&"peer:old-b:rs1"));
+        assert!(!ids.contains(&"peer:new:rs1"));
+        let next = service.list_sessions().await.unwrap();
+        assert!(next.iter().any(|s| s.session_id == "peer:new:rs1"));
+        assert!(!next.iter().any(|s| s.session_id.starts_with("peer:old-")));
+    }
+    #[tokio::test]
+    async fn ordinary_unpaired_startup_shares_future_routes_with_existing_state_clones() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = crate::build_real_app_state(crate::RealOptions::new(root.path())).unwrap();
+        let local: Arc<dyn SessionService> =
+            Arc::new(FakeSessionService::new(state.events.clone()));
+        state.sessions = local.clone();
+        let handle = crate::machine_mesh::start_machine_mesh(&mut state, &root.path().join("mesh"))
+            .await
+            .unwrap();
+        assert!(
+            handle.is_none(),
+            "unpaired startup must not open a listener"
+        );
+        let observer = state.clone();
+        let routes = state.remote_session_routes.as_ref().unwrap();
+        assert!(Arc::ptr_eq(routes.local(), &local));
+        assert!(Arc::ptr_eq(&observer.sessions, &state.sessions));
+        routes
+            .replace_remotes(vec![Arc::new(FakeRemote::new("new-owner"))])
+            .unwrap();
+        assert!(
+            observer
+                .sessions
+                .get_session("peer:new-owner:rs1")
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            observer
+                .sessions
+                .get_session("fake-session-1")
+                .await
+                .unwrap()
+                .session_id,
+            "fake-session-1"
+        );
+        routes.replace_remotes(vec![]).unwrap();
+        assert!(matches!(
+            observer.sessions.get_session("peer:new-owner:rs1").await,
+            Err(PharosApiError::SessionNotFound { .. })
+        ));
+        assert!(
+            observer
+                .sessions
+                .get_session("fake-session-1")
+                .await
+                .is_ok()
+        );
     }
 }

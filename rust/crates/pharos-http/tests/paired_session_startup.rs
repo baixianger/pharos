@@ -531,13 +531,17 @@ async fn verify_scoped_chat(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_tcp_startup_wakes_paired_session_and_routes_scoped_reply() {
-    run_chat_wake(true).await;
+    run_chat_wake(true, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_iroh_startup_wakes_paired_session_and_routes_scoped_reply() {
-    run_chat_wake(false).await;
+    run_chat_wake(false, false).await;
 }
-async fn run_chat_wake(tcp: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn known_iroh_endpoints_wake_paired_session_and_route_scoped_reply() {
+    run_chat_wake(false, true).await;
+}
+async fn run_chat_wake(tcp: bool, explicit_endpoint_hints: bool) {
     use pharos_chat::{
         ChatService, ConversationRef, SendChatMessageRequest, SenderIdentity, WakeDeliveryState,
     };
@@ -594,6 +598,25 @@ async fn run_chat_wake(tcp: bool) {
         .await
         .unwrap()
         .unwrap();
+    if explicit_endpoint_hints {
+        // Separate known-route fixture: authenticate both current EndpointAddr
+        // hints through the public Core hello operation. Do not silently repair
+        // the original bare-ID discovery case or claim WAN discovery from this.
+        for (caller, target) in [(&ha, &hb), (&hb, &ha)] {
+            let hello = caller
+                .peer_host_runtime_hello(
+                    pharos_mesh::PeerDial {
+                        endpoint_id: target.endpoint_id(),
+                        addr: Some(target.endpoint_addr()),
+                        tcp_address: None,
+                    },
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+                .unwrap();
+            assert_eq!(hello.host_device_id, target.device_id());
+        }
+    }
     let store = source.chat_store.as_ref().unwrap();
     let c = store
         .create_channel("Source channel", &[], &["agent".into()], "wake-c")
@@ -792,7 +815,7 @@ async fn run_chat_wake(tcp: bool) {
                 .unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let proof = json!({"sourceOwner":ia.device_id,"sessionOwner":ib.device_id,"sessionId":session.session_id,"conversation":scope,"sibling":sibling,"context":context,"reply":reply,"replay":replay,"fakeProviderHistory":history,"routes":routes});
+        let proof = json!({"sourceOwner":ia.device_id,"sessionOwner":ib.device_id,"sessionId":session.session_id,"explicitEndpointHints":explicit_endpoint_hints,"conversation":scope,"sibling":sibling,"context":context,"reply":reply,"replay":replay,"fakeProviderHistory":history,"routes":routes});
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

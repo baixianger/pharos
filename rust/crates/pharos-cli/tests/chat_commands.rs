@@ -187,21 +187,24 @@ async fn serve() -> Server {
         pharos_http::build_real_app_state(pharos_http::RealOptions::new(root.path().join("data")))
             .unwrap();
     let local = std::sync::Arc::new(pharos_http::FakeSessionService::new(state.events.clone()));
-    state.sessions = std::sync::Arc::new(pharos_http::services::RemoteSessionMergedService::new(
-        local.clone(),
-        vec![
-            std::sync::Arc::new(ResourceRemoteSource {
-                host: "cli-remote",
-                source: local.clone(),
-                missing_cwd: false,
-            }),
-            std::sync::Arc::new(ResourceRemoteSource {
-                host: "cli-unknown",
-                source: local,
-                missing_cwd: true,
-            }),
-        ],
-    ));
+    state.sessions = std::sync::Arc::new(
+        pharos_http::services::RemoteSessionMergedService::new(
+            local.clone(),
+            vec![
+                std::sync::Arc::new(ResourceRemoteSource {
+                    host: "cli-remote",
+                    source: local.clone(),
+                    missing_cwd: false,
+                }),
+                std::sync::Arc::new(ResourceRemoteSource {
+                    host: "cli-unknown",
+                    source: local,
+                    missing_cwd: true,
+                }),
+            ],
+        )
+        .unwrap(),
+    );
     let (addr, server) = pharos_web::serve_ephemeral_with_token(
         pharos_web::resolve_webui_dir(None).unwrap(),
         state.clone(),

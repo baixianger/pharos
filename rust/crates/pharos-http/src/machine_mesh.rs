@@ -146,6 +146,27 @@ pub async fn start_machine_mesh(
             "machine mesh owner differs from HTTP owner",
         ));
     }
+    // Install the stable routing object even when still unpaired, before the
+    // daemon creates HTTP handlers or queue workers. Later activation updates
+    // this same object rather than replacing those consumers' local backend.
+    let session_routes = if let Some(routes) = state.remote_session_routes.clone() {
+        let current: Arc<dyn crate::services::SessionService> = routes.clone();
+        if !Arc::ptr_eq(&state.sessions, &current) {
+            return Err(ApiError::backend_error(
+                "Session routing was replaced after startup",
+            ));
+        }
+        routes
+    } else {
+        let routes = Arc::new(crate::services::RemoteSessionMergedService::new(
+            state.sessions.clone(),
+            vec![],
+        )?);
+        state.sessions = routes.clone();
+        state.remote_session_routes = Some(routes.clone());
+        routes
+    };
+    let local_sessions = session_routes.local().clone();
     let peers = pharos_mesh::load_peers(mesh_dir)
         .map_err(|_| ApiError::backend_error("paired machine records unavailable"))?;
     if peers.is_empty() {
@@ -185,7 +206,7 @@ pub async fn start_machine_mesh(
     }
     let handler = Arc::new(MachineOwnerHandler::new(
         &state.hosts,
-        state.sessions.clone(),
+        local_sessions.clone(),
     ));
     // Use the same frozen identity/peers for transport authorization and caller
     // cache bindings, rather than reading pairing a second time inside bind.
@@ -208,7 +229,7 @@ pub async fn start_machine_mesh(
         ),
         host_session_handler: Some(Arc::new(crate::session_mesh::SessionOwnerHandler::new(
             state.hosts.get_host(LOCAL_HOST_ID)?,
-            state.sessions.clone(),
+            local_sessions,
         ))),
         host_machine_handler: Some(handler),
         host_chat_handler: Some(chat_handler),
@@ -253,7 +274,6 @@ pub async fn start_machine_mesh(
                 ) as Arc<dyn pharos_session::RemoteSessionSource>
             })
             .collect();
-        let local = state.sessions.clone();
         let sources = peers
             .into_iter()
             .zip(dials)
@@ -275,10 +295,7 @@ pub async fn start_machine_mesh(
             sources,
         )?);
         state.hosts.set_remote_observations(hub)?;
-        state.sessions = Arc::new(crate::services::RemoteSessionMergedService::new(
-            local,
-            session_sources,
-        ));
+        session_routes.replace_remotes(session_sources)?;
         Ok(())
     })();
     if let Err(error) = install {

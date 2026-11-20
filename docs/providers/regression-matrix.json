@@ -2508,6 +2508,16 @@
       "cargoPackage": "pharos-mesh",
       "cargoTarget": "lib",
       "testFilter": "pairing_publish::tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.session_route_reconfiguration",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-http",
+      "cargoTarget": "lib",
+      "testFilter": "services::remote_session::tests"
     }
   ]
 }
