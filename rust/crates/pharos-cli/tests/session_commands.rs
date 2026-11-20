@@ -263,3 +263,49 @@ async fn session_read_and_lifecycle_commands_address_only_the_explicit_owner() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn machine_discovery_is_bounded_owner_probe_without_enrollment_flags() {
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("token");
+    private_token(&token);
+    let response = json!({"source":"bonjour","windowMs":750,"windowComplete":true,"candidates":[{"machineId":"unpaired-owner","endpointId":"public-key","authenticated":false,"reachability":"unverified","pairingMatch":"unpaired"}]});
+    let api = Api {
+        requests: Arc::default(),
+        response: response.clone(),
+        reject: false,
+    };
+    let (url, _server) = serve(api.clone()).await;
+    let prefix = vec![
+        "machine".into(),
+        "discover".into(),
+        "--owner-token-file".into(),
+        token.to_str().unwrap().into(),
+        "--base-url".into(),
+        url,
+    ];
+    let mut args = prefix.clone();
+    args.extend(["--wait-ms".into(), "750".into()]);
+    let output = cli(args, root.path()).await;
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        response
+    );
+    assert_eq!(
+        api.requests.lock().unwrap()[0],
+        json!({"method":"POST","uri":"/api/v1/machines/discovery","body":{"waitMs":750}})
+    );
+    for flags in [
+        vec!["--wait-ms", "0"],
+        vec!["--wait-ms", "10001"],
+        vec!["--wait-ms", "invalid"],
+        vec!["--machine", "must-not-enroll"],
+        vec!["--roles", "controller"],
+    ] {
+        let mut args = prefix.clone();
+        args.extend(flags.into_iter().map(str::to_owned));
+        assert_eq!(cli(args, root.path()).await.status.code(), Some(2));
+    }
+    assert_eq!(api.requests.lock().unwrap().len(), 1);
+}

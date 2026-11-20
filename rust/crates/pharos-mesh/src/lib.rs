@@ -3,6 +3,11 @@
 //! Exposes helpers used by `pharos-mesh-node` and by agent-runtime wiring snippets.
 
 mod daemon_lease;
+mod lan_discovery;
+pub use lan_discovery::{
+    LAN_SERVICE_TYPE, LanAdvertisement, LanCandidate, LanDiscovery, LanDiscoveryError,
+    LanDiscoveryStatus, LanObservation,
+};
 mod pairing;
 mod pairing_issue;
 mod pairing_join;

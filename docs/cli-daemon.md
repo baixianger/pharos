@@ -91,10 +91,23 @@ pharos pairing route --machine PEER_ID --transport tcp --host peer.local --port 
 pharos pairing route --machine PEER_ID --transport iroh --owner-token-file /private/path/owner-token
 ```
 
-`--host` may name a Bonjour `.local` host or a registered Tailscale address. Obtain the actual remote TCP port from that owner's `pairing status` response (`transport.tcpLocalAddress`). The existing `<data-dir>/mesh/tcp-listen.json` configuration can fix its listener port; an ephemeral listener may change after restart. This explicit command does not discover or automatically refresh addresses. Bonjour service advertising/discovery remains separate work.
+`--host` may name a Bonjour `.local` host or a registered Tailscale address. Obtain the actual remote TCP port from that owner's `pairing status` response (`transport.tcpLocalAddress`). The existing `<data-dir>/mesh/tcp-listen.json` configuration can fix its listener port; an ephemeral listener may change after restart. This explicit command does not discover or automatically refresh addresses. Use the bounded Bonjour observation below to obtain service candidates; discovery never selects a route.
 
 The command updates the existing paired record's address hint and republishes the current shared Session/Chat/Machines routes. It preserves the pinned endpoint, device identity, group, roles, listener and existing action receipts. Unknown or removed machines cannot be enrolled through this command. New requests use the selected route; already accepted work keeps its original route once. Changing routes never retries a task, and a configured route is not proof of connectivity.
 
 Owner API: `POST /api/v1/pairing/route` with `{"machineId":"PEER_ID","route":{"transport":"tcp","host":"peer.local","port":43127}}`, or `route:{"transport":"iroh"}`. `GET /api/v1/pairing/route/{machineId}` reads committed configuration and runtime activation state. Unknown fields and invalid addresses are rejected. These endpoints use the existing owner bearer policy and return `Cache-Control: no-store`.
 
 If route persistence succeeds but activation fails, the response reports `activationError` and the CLI exits unsuccessfully. Read the route and runtime state before explicit reconciliation with `pairing activate`. Do not replay an action whose outcome is unknown. Routes and group permissions are independent; this command does not grant Channel/Thread access.
+
+
+## Observe Bonjour service candidates
+
+```sh
+pharos machine discover --wait-ms 2000 --owner-token-file /private/path/owner-token
+```
+
+Owner API: `POST /api/v1/machines/discovery` with `{"waitMs":2000}`. The default is 2000 ms; allowed values are 250–10000 ms. Concurrent scans on one daemon fail with a conflict rather than replacing each other's subscription. Cancellation releases the scan slot. Responses use `Cache-Control: no-store`.
+
+An active mesh runtime advertises `_pharos._tcp.local.` using its existing machine ID, pinned Iroh endpoint key and TCP listener. The service instance is new for each discovery runtime; it is not the persistent machine identity. Unpaired discovery alone starts a browser, not a mesh endpoint or an advertisement. Multicast availability and firewall policy can prevent discovery without disabling the existing authenticated routes.
+
+Candidates expose addresses, TCP port, observation time, runtime instance and duplicate identity conflicts. They always report `authenticated:false` and `reachability:unverified`. `pairingMatch:matchesPairedRecord` only compares an advertised key against the current directory; the actual transport handshake must still authenticate it. Discovery neither enrolls peers nor changes routes, roles or Channel/Thread scopes. Select a candidate explicitly with `pairing route`; stale service-cache entries are not proof that the owner is online. `windowComplete` means the bounded scan finished, not that every LAN node was found.

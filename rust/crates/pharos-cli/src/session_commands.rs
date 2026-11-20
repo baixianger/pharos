@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs, process::ExitCode};
 
-pub(crate) const HELP: &str = "pharos machine list|get|sessions|usage [--machine ID]; pharos session list --machine ID; pharos session get|history|config|send|stop|revive --session ID. Remote Session IDs use peer:OWNER:SESSION. send requires --text TEXT or --text-file PATH and --request-id ID. Use --owner-token-file PATH, optional --base-url URL / --data-dir PATH. JSON observations retain stale/provenance/capability fields. Unsupported operations fail explicitly. Transport failures have unknown outcomes: inspect owner history before any retry.";
+pub(crate) const HELP: &str = "pharos machine list|get|sessions|usage [--machine ID]; pharos machine discover [--wait-ms 2000]; pharos session list --machine ID; pharos session get|history|config|send|stop|revive --session ID. Remote Session IDs use peer:OWNER:SESSION. send requires --text TEXT or --text-file PATH and --request-id ID. Use --owner-token-file PATH, optional --base-url URL / --data-dir PATH. JSON observations retain stale/provenance/capability fields. Unsupported operations fail explicitly. Transport failures have unknown outcomes: inspect owner history before any retry.";
 
 struct Request {
     method: &'static str,
@@ -24,6 +24,11 @@ fn prepare(
     let (method, path, permitted) = if machine {
         match operation {
             "list" => ("GET", vec!["hosts".into()], vec![]),
+            "discover" => (
+                "POST",
+                vec!["machines".into(), "discovery".into()],
+                vec!["--wait-ms"],
+            ),
             "get" => (
                 "GET",
                 vec!["hosts".into(), required(options, "--machine")?.into()],
@@ -94,12 +99,22 @@ fn prepare(
             return Err(format!("{key} is not valid for this command"));
         }
     }
+    let body = if machine && operation == "discover" {
+        let wait = options
+            .get("--wait-ms")
+            .map(|s| s.parse::<u64>())
+            .transpose()
+            .map_err(|_| "invalid --wait-ms")?
+            .unwrap_or(2000);
+        if !(250..=10_000).contains(&wait) {
+            return Err("--wait-ms must be between250 and10000".into());
+        }
+        json!({"waitMs":wait})
+    } else {
+        json!({})
+    };
     required(options, "--owner-token-file")?;
-    Ok(Request {
-        method,
-        path,
-        body: json!({}),
-    })
+    Ok(Request { method, path, body })
 }
 
 pub(crate) fn run(machine: bool, args: Vec<String>) -> ExitCode {

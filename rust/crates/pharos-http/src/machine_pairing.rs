@@ -388,6 +388,23 @@ async fn route_set(
             .await?,
     ))
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiscoveryRequest {
+    #[serde(default = "discovery_window")]
+    wait_ms: u64,
+}
+fn discovery_window() -> u64 {
+    2000
+}
+async fn discover(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::Json(request): axum::Json<DiscoveryRequest>,
+) -> ApiResult<impl axum::response::IntoResponse> {
+    Ok(private_json(
+        controller(&state)?.observe_lan(request.wait_ms).await?,
+    ))
+}
 fn controller(state: &AppState) -> ApiResult<Arc<MachineMeshController>> {
     state
         .machine_mesh_controller()
@@ -447,6 +464,7 @@ async fn publish(
 /// loopback-only trust model; deployment must configure an owner token.
 pub(crate) fn routes() -> axum::Router<AppState> {
     axum::Router::new()
+        .route("/api/v1/machines/discovery", axum::routing::post(discover))
         .route("/api/v1/pairing/route", axum::routing::post(route_set))
         .route(
             "/api/v1/pairing/route/{machine}",

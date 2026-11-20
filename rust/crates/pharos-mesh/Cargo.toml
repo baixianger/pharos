@@ -29,6 +29,7 @@ base64 = "0.22"
 sha2 = "0.10"
 hex = "0.4"
 time = { workspace = true }
+mdns-sd = "0.22.0"
 
 [dev-dependencies]
 pharos-api = { workspace = true }

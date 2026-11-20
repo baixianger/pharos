@@ -133,6 +133,10 @@ impl RemoteMachineSource for MeshMachineSource {
     }
 }
 
+#[path = "machine_lan.rs"]
+mod lan;
+pub use lan::{MachineLanCandidate, MachineLanObservation};
+
 #[path = "machine_pairing.rs"]
 mod pairing;
 pub(crate) use pairing::routes as pairing_routes;
@@ -151,6 +155,8 @@ struct MeshRuntime {
     handle: Option<Arc<ReplicaHandle>>,
     active: bool,
     closed: bool,
+    lan: Option<Arc<pharos_mesh::LanDiscovery>>,
+    lan_error: Option<&'static str>,
 }
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +165,8 @@ pub struct MachineMeshStatus {
     pub state: &'static str,
     pub endpoint_id: Option<String>,
     pub transport: Option<pharos_mesh::ReplicaTransportStatus>,
+    pub bonjour: Option<pharos_mesh::LanDiscoveryStatus>,
+    pub bonjour_error: Option<&'static str>,
 }
 impl MachineMeshController {
     fn status_of(runtime: &MeshRuntime) -> MachineMeshStatus {
@@ -174,6 +182,8 @@ impl MachineMeshController {
             },
             endpoint_id: runtime.handle.as_ref().map(|h| h.endpoint_id_string()),
             transport: runtime.handle.as_ref().map(|h| h.transport_status()),
+            bonjour: runtime.lan.as_ref().map(|l| l.status()),
+            bonjour_error: runtime.lan_error,
         }
     }
     pub async fn status(&self) -> MachineMeshStatus {
@@ -340,6 +350,9 @@ impl MachineMeshController {
             .await
             .map_err(mesh_error)?;
         runtime.active = true;
+        // Discovery failure is explicit in status but cannot disable already
+        // authenticated TCP/Iroh Session and Chat paths.
+        let _ = self.ensure_lan_locked(runtime);
         Ok(handle)
     }
 
@@ -355,6 +368,11 @@ impl MachineMeshController {
         let mut runtime = self.runtime.lock().await;
         runtime.active = false;
         runtime.closed = true;
+        if let Some(lan) = runtime.lan.take()
+            && lan.shutdown().await.is_err()
+        {
+            runtime.lan_error = Some("bonjourShutdownUnverified");
+        }
         if let Some(handle) = &runtime.handle {
             handle.suspend_authority().await.map_err(mesh_error)?;
             handle.shutdown().await.map_err(mesh_error)?;

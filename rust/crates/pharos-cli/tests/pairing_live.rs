@@ -750,3 +750,244 @@ async fn durable_join_survives_failed_activation_and_replayed_contact_cannot_res
     server_a.await.unwrap();
     server_b.await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    let sa = state(&a).await;
+    let sb = state(&b).await;
+    let ca = sa.machine_mesh_controller().unwrap();
+    let cb = sb.machine_mesh_controller().unwrap();
+    let owner = sb.hosts.get_host("local").unwrap().host_id;
+    let token = root.path().join("owner-token");
+    private_file(&token, TOKEN.as_bytes());
+    let (ua, stop_a, server_a) = server(&sa).await;
+    let (ub, stop_b, server_b) = server(&sb).await;
+    ok_json(&cli(&ub, &token, root.path(), &["pairing", "activate"]).await);
+    let before = ca.status().await;
+    assert_eq!(before.state, "unbound");
+    assert!(before.endpoint_id.is_none());
+    let unsigned = ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &["machine", "discover", "--wait-ms", "5000"],
+        )
+        .await,
+    );
+    let observed = unsigned["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["machineId"] == owner)
+        .expect("actual B advertisement not discovered");
+    assert_eq!(observed["pairingMatch"], "unpaired");
+    assert_eq!(observed["authenticated"], false);
+    assert_eq!(observed["reachability"], "unverified");
+    assert_eq!(
+        observed["port"],
+        cb.status()
+            .await
+            .transport
+            .unwrap()
+            .tcp_local_address
+            .unwrap()
+            .port()
+    );
+    let unsigned_host = observed["addresses"][0].as_str().unwrap().to_owned();
+    let unsigned_port = observed["port"].as_u64().unwrap().to_string();
+    assert!(
+        !cli(
+            &ua,
+            &token,
+            root.path(),
+            &[
+                "pairing",
+                "route",
+                "--machine",
+                &owner,
+                "--transport",
+                "tcp",
+                "--host",
+                &unsigned_host,
+                "--port",
+                &unsigned_port
+            ]
+        )
+        .await
+        .status
+        .success()
+    );
+    assert_eq!(ca.status().await.state, "unbound");
+    assert!(ca.status().await.endpoint_id.is_none());
+    assert!(!a.join("mesh/peers.json").exists());
+    let invitation = root.path().join("invite");
+    let joined = root.path().join("join");
+    let published = root.path().join("publish");
+    ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &["pairing", "invite", "--out", invitation.to_str().unwrap()],
+        )
+        .await,
+    );
+    ok_json(
+        &cli(
+            &ub,
+            &token,
+            root.path(),
+            &[
+                "pairing",
+                "join",
+                "--invitation-file",
+                invitation.to_str().unwrap(),
+                "--out",
+                joined.to_str().unwrap(),
+            ],
+        )
+        .await,
+    );
+    ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &[
+                "pairing",
+                "publish",
+                "--invitation-file",
+                invitation.to_str().unwrap(),
+                "--acceptance-file",
+                joined.to_str().unwrap(),
+                "--out",
+                published.to_str().unwrap(),
+            ],
+        )
+        .await,
+    );
+    let peers_before = std::fs::read(a.join("mesh/peers.json")).unwrap();
+    let identity_before = std::fs::read(a.join("mesh/node-identity.json")).unwrap();
+    let route_before = ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &["pairing", "route", "--machine", &owner],
+        )
+        .await,
+    );
+    let paired = ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &["machine", "discover", "--wait-ms", "3000"],
+        )
+        .await,
+    );
+    let observed = paired["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["machineId"] == owner)
+        .unwrap();
+    assert_eq!(observed["pairingMatch"], "matchesPairedRecord");
+    assert_eq!(observed["authenticated"], false);
+    assert_eq!(
+        observed["endpointId"],
+        cb.status().await.endpoint_id.unwrap()
+    );
+    assert_eq!(
+        std::fs::read(a.join("mesh/peers.json")).unwrap(),
+        peers_before
+    );
+    assert_eq!(
+        std::fs::read(a.join("mesh/node-identity.json")).unwrap(),
+        identity_before
+    );
+    assert_eq!(
+        ok_json(
+            &cli(
+                &ua,
+                &token,
+                root.path(),
+                &["pairing", "route", "--machine", &owner]
+            )
+            .await
+        )["route"],
+        route_before["route"]
+    );
+    let discovered_host = observed["addresses"][0].as_str().unwrap().to_owned();
+    let discovered_port = observed["port"].as_u64().unwrap().to_string();
+    let explicitly_selected = ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &[
+                "pairing",
+                "route",
+                "--machine",
+                &owner,
+                "--transport",
+                "tcp",
+                "--host",
+                &discovered_host,
+                "--port",
+                &discovered_port,
+            ],
+        )
+        .await,
+    );
+    let inventory = ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &["machine", "sessions", "--machine", &owner],
+        )
+        .await,
+    );
+    assert_eq!(inventory["machineId"], owner);
+    let after_explicit_tcp = ca.status().await;
+    assert!(
+        after_explicit_tcp
+            .transport
+            .as_ref()
+            .unwrap()
+            .tcp_outbound_completions
+            > 0
+    );
+    let denied = reqwest::Client::new()
+        .post(format!("{ua}/api/v1/machines/discovery"))
+        .bearer_auth("unrelated-member")
+        .json(&json!({"waitMs":250}))
+        .send()
+        .await
+        .unwrap();
+    assert!(denied.status().is_client_error());
+    let invalid = reqwest::Client::new()
+        .post(format!("{ua}/api/v1/machines/discovery"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"waitMs":0}))
+        .send()
+        .await
+        .unwrap();
+    assert!(invalid.status().is_client_error());
+    if let Some(export) = std::env::var_os("PHAROS_PAIRING_EVIDENCE_DIR") {
+        let export = PathBuf::from(export);
+        std::fs::create_dir_all(&export).unwrap();
+        private_file(&export.join("bonjour-product-proof.json"),&serde_json::to_vec_pretty(&json!({"owner":owner,"unpaired":unsigned,"paired":paired,"routeBefore":route_before,"directoryUnchangedDuringDiscovery":true,"identityUnchanged":true,"physicalMachines":1,"provider":"none","noEnrollmentFromDiscovery":true,"explicitlySelectedAfterDiscovery":explicitly_selected,"afterDiscoveredTcpQuery":after_explicit_tcp,"inventoryViaDiscoveredTcp":inventory})).unwrap());
+    }
+    ca.shutdown().await.unwrap();
+    cb.shutdown().await.unwrap();
+    stop_a.send(()).unwrap();
+    stop_b.send(()).unwrap();
+    server_a.await.unwrap();
+    server_b.await.unwrap();
+}
