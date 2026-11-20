@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod chat;
+pub mod peer_chat;
 
 /// Cross-Host Session query/action wire bodies (`host.session.query.v1` /
 /// `host.session.action.v1`). Additive: payloads carry their own version.
@@ -34,7 +35,7 @@ pub mod session_surface;
 pub mod session_surface_capabilities;
 
 /// Frozen contract semver for this Phase 0 tag (`rust-contracts-0.1.0`).
-pub const CONTRACTS_VERSION: &str = "0.2.2";
+pub const CONTRACTS_VERSION: &str = "0.2.3";
 
 /// Agent Runtime JSON-RPC service name (Swift `AgentRuntimeProtocol.service`).
 pub const AGENT_RUNTIME_SERVICE: &str = "me.pai.pharos.agent-runtime";
@@ -147,6 +148,8 @@ pub enum ReplicaRpcOperation {
     HostSessionAction,
     #[serde(rename = "host.machine.query.v1")]
     HostMachineQuery,
+    #[serde(rename = "host.chat.member.v1")]
+    HostChatMember,
 }
 
 impl ReplicaRpcOperation {
@@ -159,6 +162,7 @@ impl ReplicaRpcOperation {
             Self::HostSessionQuery => "host.session.query.v1",
             Self::HostSessionAction => "host.session.action.v1",
             Self::HostMachineQuery => "host.machine.query.v1",
+            Self::HostChatMember => "host.chat.member.v1",
         }
     }
 }
@@ -278,7 +282,7 @@ mod tests {
 
     #[test]
     fn contracts_version_is_phase0() {
-        assert_eq!(CONTRACTS_VERSION, "0.2.2");
+        assert_eq!(CONTRACTS_VERSION, "0.2.3");
     }
 
     #[test]

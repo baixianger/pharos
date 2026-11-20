@@ -188,6 +188,11 @@ pub async fn start_machine_mesh(
     ));
     // Use the same frozen identity/peers for transport authorization and caller
     // cache bindings, rather than reading pairing a second time inside bind.
+    let chat_owner_state = Arc::new(state.clone());
+    let chat_handler = Arc::new(crate::peer_chat::ChatOwnerHandler::new(
+        identity.device_id.clone(),
+        &chat_owner_state,
+    ));
     let handle = ReplicaHandle::open(pharos_mesh::ReplicaHandleConfig {
         data_dir: mesh_dir.to_owned(),
         device_id: identity.device_id.clone(),
@@ -205,6 +210,7 @@ pub async fn start_machine_mesh(
             state.sessions.clone(),
         ))),
         host_machine_handler: Some(handler),
+        host_chat_handler: Some(chat_handler),
         allowed_peer_endpoint_ids: Some(peers.iter().map(|p| p.endpoint_id.clone()).collect()),
     })
     .await
@@ -222,6 +228,15 @@ pub async fn start_machine_mesh(
                 "machine identity or pairing changed during startup; restart to reconcile",
             ));
         }
+        state.peer_chat.install(
+            handle.clone(),
+            peers
+                .iter()
+                .zip(dials.iter())
+                .map(|(peer, dial)| (peer.device_id.clone(), dial.clone()))
+                .collect(),
+        )?;
+        state.peer_chat_owner_lease = Some(chat_owner_state);
         let session_sources = peers
             .iter()
             .zip(dials.iter())

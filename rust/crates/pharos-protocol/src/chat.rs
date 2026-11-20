@@ -53,3 +53,26 @@ impl ConversationRef {
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplyChatMessageRequest {
+    pub as_member: String,
+    pub text: String,
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub target_member_ids: Vec<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadContextQuery {
+    pub start: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub oldest: bool,
+    pub snapshot: Option<String>,
+}

@@ -201,6 +201,7 @@ fn host_config(
         relay_disabled: true,
         tcp_bind: None,
         host_machine_handler: None,
+        host_chat_handler: None,
         host_session_handler: Some(handler as Arc<dyn HostSessionHandler>),
         allowed_peer_endpoint_ids: allowed_peers,
     }

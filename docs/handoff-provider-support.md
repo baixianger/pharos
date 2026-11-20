@@ -4,6 +4,12 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Latest scoped Chat checkpoint — 2026-11-20
+
+Remote on-demand Chat read/reply is composed through ordinary backend startup using the existing Machines pairing and TCP/Iroh transport. RPC/API is 0.2.3, capability `host-chat-member-v1`; CLI selects the owning source with `--origin-machine OWNER_ID --token-file PATH`. The origin requires exact member/read authority; relay owner credentials confer no source authority. Read grants cannot reply. Wakes still fail explicitly for remote owners and remain the next implementation item.
+
+Portable contracts/scope/CLI and ordinary-startup native TCP/Iroh tests pass at this checkpoint; raw source/caller SQLite and API snapshots independently show source-only child writes and one stable reply. See `internal/evidence/2026-11-19_cross-machine-core/peer-chat-independent-inspection.json` and retained failed attempts. Native two-endpoint tests are not physical two-Mac or real provider acceptance. Continue with scoped remote wake via the durable owner Session action path, then physical CLI/main/two-child isolation and real provider round trip/recovery. Keep all original goal requirements open until their own evidence exists; no UI work, push, default deployment or credentials changes.
+
 ## Active cross-machine verification - 2026-11-19
 
 User authorized real Tailscale multi-machine integration for **CLI/API/Core only**; Web and Swift UI remain deferred. mac-pro is the caller; registered SSH aliases mac-mini (`100.123.131.117`) and mac-air (`100.91.91.43`) are reachable. Remote revisions are `dad3d4a` and `ab0b16d`; mini has existing tracked WIP, air has untracked internal files. Preserve both checkouts and default runtime profiles. Use new owned remote evidence roots and stop only owned processes.

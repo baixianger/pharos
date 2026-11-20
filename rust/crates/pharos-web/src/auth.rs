@@ -172,6 +172,21 @@ async fn require_bearer_with_state(
     {
         return next.run(request).await;
     }
+    // The origin host validates this scope-exact capability; the relay has no
+    // copy of its authorization store. Closed routes only, never admin paths.
+    if pharos_http::peer_chat::is_scoped_relay_path(path, request.method())
+        && request
+            .headers()
+            .get("x-pharos-member-token")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                !value.trim().is_empty()
+                    && value.len() <= 8192
+                    && !value.chars().any(char::is_control)
+            })
+    {
+        return next.run(request).await;
+    }
     let route = parse_member_capability_route(path);
     let (mut parts, body) = request.into_parts();
     // Use the same strict, exactly-once path decoding as the actual handlers.
@@ -322,6 +337,55 @@ mod tests {
 
     fn token() -> AuthToken {
         AuthToken::new("s3cret-token").expect("valid token")
+    }
+
+    #[tokio::test]
+    async fn paired_chat_defers_only_closed_scoped_operations_to_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let state =
+            pharos_http::build_real_app_state(pharos_http::RealOptions::new(root.path())).unwrap();
+        let app = with_bearer_auth_and_store(
+            pharos_http::api_router(state.clone()),
+            token(),
+            state.chat_store.clone(),
+        );
+        for (method, path, capability, expected) in [
+            (
+                "GET",
+                "/api/v1/peer-chat/owner/channels/c/threads/t/context",
+                Some("origin-only-capability"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                "GET",
+                "/api/v1/peer-chat/owner/channels/c/threads/t/context",
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/api/v1/peer-chat/owner/channels/c/threads/t/read-capabilities",
+                Some("origin-only-capability"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "GET",
+                "/api/v1/channels/c/threads/t/context",
+                Some("origin-only-capability"),
+                StatusCode::UNAUTHORIZED,
+            ),
+        ] {
+            let mut request = Request::builder().method(method).uri(path);
+            if let Some(capability) = capability {
+                request = request.header("x-pharos-member-token", capability);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+        }
     }
 
     fn scoped_store(

@@ -1171,3 +1171,116 @@ async fn summary_never_prints_a_provider_credential_echo() {
     assert!(!String::from_utf8_lossy(&out.stderr).contains("non-secret-summary-fixture"));
     assert_eq!(model.calls.lock().unwrap().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_paired_chat_uses_owner_route_and_scoped_header() {
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("capability");
+    private_file(&token, "non-secret-relay-fixture");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let saved = seen.clone();
+    let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let saved = saved.clone();
+        async move {
+            assert_eq!(
+                request.headers().get("x-pharos-member-token").unwrap(),
+                "non-secret-relay-fixture"
+            );
+            assert!(!request.headers().contains_key("authorization"));
+            saved.lock().unwrap().push((
+                request.method().to_string(),
+                request.uri().path().to_owned(),
+            ));
+            axum::Json(json!({"id":"owner-result"}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for operation in ["get", "read", "reply"] {
+        let mut values = args(&[
+            "thread",
+            operation,
+            "--channel",
+            "room x",
+            "--thread",
+            "child@1",
+            "--origin-machine",
+            "owner-uuid",
+            "--token-file",
+            token.to_str().unwrap(),
+            "--base-url",
+            &base,
+        ]);
+        if operation == "reply" {
+            values.extend(args(&[
+                "--as",
+                "agent",
+                "--text",
+                "reply",
+                "--idempotency-key",
+                "stable",
+            ]));
+        }
+        let output = run(values, root.path().into()).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            (
+                "GET".into(),
+                "/api/v1/peer-chat/owner-uuid/channels/room%20x/threads/child@1".into()
+            ),
+            (
+                "GET".into(),
+                "/api/v1/peer-chat/owner-uuid/channels/room%20x/threads/child@1/messages".into()
+            ),
+            (
+                "POST".into(),
+                "/api/v1/peer-chat/owner-uuid/channels/room%20x/threads/child@1/reply".into()
+            )
+        ]
+    );
+    server.abort();
+}
+#[test]
+fn paired_chat_admin_and_owner_credentials_fail_before_file_access() {
+    let root = tempfile::tempdir().unwrap();
+    for operation in ["join", "send", "bind", "create"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pharos"))
+            .env_clear()
+            .env("HOME", root.path())
+            .args([
+                "thread",
+                operation,
+                "--origin-machine",
+                "owner",
+                "--token-file",
+                "/must-not-read",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("paired Chat supports"));
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_pharos"))
+        .env_clear()
+        .env("HOME", root.path())
+        .args([
+            "thread",
+            "get",
+            "--origin-machine",
+            "owner",
+            "--owner-token-file",
+            "/must-not-read",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("scoped --token-file"));
+}

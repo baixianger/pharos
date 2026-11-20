@@ -54,6 +54,7 @@ pub struct ReplicaHandleConfig {
     pub host_session_handler: Option<Arc<dyn HostSessionHandler>>,
     /// Optional async, read-only owning-machine observation hook.
     pub host_machine_handler: Option<Arc<dyn HostMachineHandler>>,
+    pub host_chat_handler: Option<Arc<dyn crate::PeerChatHandler>>,
     /// When `Some`, host session RPCs are only served to these peer endpoint
     /// IDs (the paired-peer allowlist). `None` keeps the legacy
     /// trust-group/epoch-only authorization.
@@ -72,6 +73,7 @@ impl std::fmt::Debug for ReplicaHandleConfig {
             .field("tcp_bind", &self.tcp_bind)
             .field("host_session_handler", &self.host_session_handler.is_some())
             .field("host_machine_handler", &self.host_machine_handler.is_some())
+            .field("host_chat_handler", &self.host_chat_handler.is_some())
             .field("allowed_peer_endpoint_ids", &self.allowed_peer_endpoint_ids)
             .finish()
     }
@@ -275,6 +277,13 @@ impl ReplicaHandle {
                     .push(pharos_protocol::host_session::CONTROL_CAPABILITY.into());
             }
         }
+        if self.config.host_chat_handler.is_some()
+            && self.config.allowed_peer_endpoint_ids.is_some()
+        {
+            hello
+                .capabilities
+                .push(pharos_protocol::peer_chat::CAPABILITY.into());
+        }
         if self.host_machines.is_supported() {
             hello
                 .capabilities
@@ -315,6 +324,59 @@ impl ReplicaHandle {
                 code: body.code,
                 message: body.message,
             })?;
+        Ok(response)
+    }
+
+    pub async fn peer_chat_request(
+        &self,
+        peer: PeerDial,
+        request: pharos_protocol::peer_chat::PeerChatRequest,
+        timeout: Duration,
+    ) -> Result<pharos_protocol::peer_chat::PeerChatResponse, ReplicaRpcError> {
+        request
+            .validate()
+            .map_err(|_| ReplicaRpcError::Invalid("invalid scoped Chat request".into()))?;
+        let started = std::time::Instant::now();
+        let hello = self.peer_host_runtime_hello(peer.clone(), timeout).await?;
+        if hello.host_device_id != request.host_device_id
+            || hello.service != pharos_protocol::AGENT_RUNTIME_SERVICE
+            || hello.protocol_version != pharos_protocol::AGENT_RUNTIME_PROTOCOL_VERSION
+        {
+            return Err(ReplicaRpcError::Invalid(
+                "scoped Chat peer does not identify the requested owner".into(),
+            ));
+        }
+        if !hello
+            .capabilities
+            .iter()
+            .any(|c| c == pharos_protocol::peer_chat::CAPABILITY)
+        {
+            return Err(ReplicaRpcError::HostSession {
+                code: HostSessionErrorCode::UnsupportedOperation,
+                message: "peer does not support scoped Chat; no operation submitted".into(),
+            });
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(ReplicaRpcError::Unreachable(
+                "scoped Chat negotiation deadline expired before submission".into(),
+            ));
+        }
+        let header = ReplicaRpcHeader::request(
+            ReplicaRpcOperation::HostChatMember,
+            &self.config.trust_group_id,
+            self.config.membership_epoch,
+        );
+        let (_, body) = self
+            .exchange(peer, header, Some(&request), remaining)
+            .await?;
+        let response: pharos_protocol::peer_chat::PeerChatResponse = decode_body(body)?;
+        response.validate_for(&request).map_err(|_| {
+            ReplicaRpcError::Invalid(
+                "scoped Chat response owner/scope mismatch; inspect source before retrying a reply"
+                    .into(),
+            )
+        })?;
         Ok(response)
     }
 
@@ -544,6 +606,7 @@ impl ReplicaHandle {
                 ReplicaRpcOperation::HostSessionQuery
                     | ReplicaRpcOperation::HostSessionAction
                     | ReplicaRpcOperation::HostMachineQuery
+                    | ReplicaRpcOperation::HostChatMember
             ) && let Some(body) = response.body.as_deref()
                 && let Ok(error_body) = serde_json::from_slice::<HostSessionErrorBody>(body)
             {
@@ -618,6 +681,54 @@ impl ReplicaHandle {
             return Ok(error_exchange_with_body(&header, fault.body()));
         }
         match header.operation {
+            ReplicaRpcOperation::HostChatMember => {
+                if self.config.allowed_peer_endpoint_ids.is_none() {
+                    return Ok(error_exchange_with_body(
+                        &header,
+                        HostSessionErrorBody::unauthorized(
+                            "scoped Chat requires explicit paired peers",
+                        ),
+                    ));
+                }
+                let call: pharos_protocol::peer_chat::PeerChatRequest =
+                    match decode_required_body(request.body.as_deref()) {
+                        Ok(value) => value,
+                        Err(_) => {
+                            return Ok(error_exchange_with_body(
+                                &header,
+                                HostSessionErrorBody::invalid("invalid scoped Chat request"),
+                            ));
+                        }
+                    };
+                if call.host_device_id != self.config.device_id || call.validate().is_err() {
+                    return Ok(error_exchange_with_body(
+                        &header,
+                        HostSessionErrorBody::invalid("scoped Chat owner or request invalid"),
+                    ));
+                }
+                let Some(handler) = self.config.host_chat_handler.as_ref() else {
+                    return Ok(error_exchange_with_body(
+                        &header,
+                        HostSessionErrorBody::new(
+                            HostSessionErrorCode::UnsupportedOperation,
+                            "scoped Chat is not configured",
+                        ),
+                    ));
+                };
+                match handler.request(call.clone()).await {
+                    Ok(response) if response.validate_for(&call).is_ok() => {
+                        ok_exchange(&header, Some(response))
+                    }
+                    Ok(_) => Ok(error_exchange_with_body(
+                        &header,
+                        HostSessionErrorBody::new(
+                            HostSessionErrorCode::Internal,
+                            "invalid scoped Chat result",
+                        ),
+                    )),
+                    Err(error) => Ok(error_exchange_with_body(&header, error.body())),
+                }
+            }
             ReplicaRpcOperation::HostMachineQuery => {
                 let query: HostMachineQueryRequest =
                     match decode_required_body(request.body.as_deref()) {
@@ -888,6 +999,7 @@ fn reject_or_error(
         ReplicaRpcOperation::HostSessionQuery
             | ReplicaRpcOperation::HostSessionAction
             | ReplicaRpcOperation::HostMachineQuery
+            | ReplicaRpcOperation::HostChatMember
     ) {
         error_exchange_with_body(request, body)
     } else {

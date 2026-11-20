@@ -21,6 +21,7 @@ pub mod machine_mesh;
 pub mod machine_remote;
 pub mod magpie;
 pub mod magpie_sessions;
+pub mod peer_chat;
 pub mod questions;
 pub mod router;
 pub mod services;

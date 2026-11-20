@@ -24,3 +24,15 @@ pub use rpc::{
 };
 pub use runtime_client::{RuntimeClient, RuntimeClientError};
 pub use store::{DeviceIdentityRow, ReplicaStore, ReplicaStoreError, TrustGroupRow};
+
+pub type PeerChatFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<pharos_protocol::peer_chat::PeerChatResponse, HostSessionFault>,
+            > + Send
+            + 'a,
+    >,
+>;
+pub trait PeerChatHandler: Send + Sync {
+    fn request(&self, request: pharos_protocol::peer_chat::PeerChatRequest) -> PeerChatFuture<'_>;
+}

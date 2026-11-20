@@ -35,6 +35,7 @@ async fn old_and_misidentified_peers_cannot_execute_actions() {
         tcp_bind: Some("127.0.0.1:0".parse().unwrap()),
         host_session_handler: None,
         host_machine_handler: None,
+        host_chat_handler: None,
         allowed_peer_endpoint_ids: Some(vec![server_id.to_string()]),
     })
     .await

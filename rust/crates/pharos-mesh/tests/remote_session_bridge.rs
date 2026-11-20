@@ -199,6 +199,7 @@ fn host_config(
         relay_disabled: true,
         tcp_bind: None,
         host_machine_handler: None,
+        host_chat_handler: None,
         host_session_handler: Some(Arc::new(SessionServiceHostHandler::new(service))),
         allowed_peer_endpoint_ids: None,
     }

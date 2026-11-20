@@ -2340,6 +2340,46 @@
       "cargoPackage": "pharos-replica",
       "cargoTarget": "lib",
       "testFilter": "action_receipts::tests"
+    },
+    {
+      "id": "shared.channel_thread.peer_chat_wire",
+      "provider": "all",
+      "transport": "all",
+      "capability": "channel_thread",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-protocol",
+      "cargoTarget": "lib",
+      "testFilter": "peer_chat::tests"
+    },
+    {
+      "id": "shared.channel_thread.peer_chat_scope",
+      "provider": "all",
+      "transport": "all",
+      "capability": "channel_thread",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-http",
+      "cargoTarget": "test:peer_chat_scope",
+      "testFilter": ""
+    },
+    {
+      "id": "shared.channel_thread.peer_chat_cli",
+      "provider": "all",
+      "transport": "all",
+      "capability": "channel_thread",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-cli",
+      "cargoTarget": "test:chat_commands",
+      "testFilter": "paired_chat"
+    },
+    {
+      "id": "shared.channel_thread.peer_chat_gateway_auth",
+      "provider": "all",
+      "transport": "all",
+      "capability": "channel_thread",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-web",
+      "cargoTarget": "lib",
+      "testFilter": "paired_chat_defers"
     }
   ]
 }

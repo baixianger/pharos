@@ -113,6 +113,7 @@ async fn run_startup(use_tcp: bool) {
         .await
         .unwrap()
         .unwrap();
+    verify_scoped_chat(&sa, &sb, &ib.device_id, &a, &b).await;
     let id = format!("peer:{}:{}", ib.device_id, session.session_id);
     let path = format!("/api/v1/sessions/{id}");
     let (status, summary) = call(&sa, "GET", &path, Value::Null).await;
@@ -314,4 +315,216 @@ async fn run_startup(use_tcp: bool) {
             .write_all(&serde_json::to_vec_pretty(&observation).unwrap())
             .unwrap();
     }
+}
+
+async fn member_call(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    body: Value,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        request = request.header("x-pharos-member-token", token);
+    }
+    let response = api_router(state.clone())
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| panic!("non-JSON response: {status} at {path}"));
+    (status, value)
+}
+async fn verify_scoped_chat(
+    caller: &AppState,
+    owner: &AppState,
+    owner_id: &str,
+    caller_dir: &std::path::Path,
+    owner_dir: &std::path::Path,
+) {
+    use pharos_chat::{ChatService, ConversationRef, SendChatMessageRequest, SenderIdentity};
+    let store = owner.chat_store.as_ref().unwrap();
+    let channel = store
+        .create_channel("origin room", &[], &["reader".into()], "remote-chat")
+        .unwrap();
+    let parent = ConversationRef::channel(&channel.channel_id);
+    let thread = store
+        .create_thread(
+            &channel.channel_id,
+            "origin child",
+            None,
+            &[],
+            "remote-child",
+        )
+        .unwrap();
+    let child = ConversationRef::thread(&channel.channel_id, &thread.thread_id);
+    let sibling = store
+        .create_thread(&channel.channel_id, "sibling", None, &[], "sibling")
+        .unwrap();
+    let sibling = ConversationRef::thread(&channel.channel_id, &sibling.thread_id);
+    for (scope, text) in [
+        (&parent, "MAIN_PRIVATE"),
+        (&child, "CHILD_PRIVATE"),
+        (&sibling, "SIBLING_PRIVATE"),
+    ] {
+        store
+            .send_message(
+                scope,
+                &SenderIdentity {
+                    member_id: "human".into(),
+                    nick: "Human".into(),
+                },
+                SendChatMessageRequest {
+                    text: text.into(),
+                    target_member_ids: vec![],
+                    reply_to_message_id: None,
+                    idempotency_key: None,
+                },
+            )
+            .unwrap();
+    }
+    let parent_token = store.issue_chat_member_token(&parent, "reader").unwrap();
+    let read = store
+        .issue_child_read_capability(&child, "reader", Some(&parent_token))
+        .unwrap();
+    let sibling_token = store
+        .issue_child_read_capability(&sibling, "reader", Some(&parent_token))
+        .unwrap();
+    let base = format!(
+        "/api/v1/peer-chat/{owner_id}/channels/{}",
+        channel.channel_id
+    );
+    let child_path = format!("{base}/threads/{}", thread.thread_id);
+    for token in [
+        None,
+        Some(parent_token.as_str()),
+        Some(sibling_token.as_str()),
+        Some("forged"),
+    ] {
+        let (status, data) = member_call(
+            caller,
+            "GET",
+            &format!("{child_path}/context"),
+            Value::Null,
+            token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{data}");
+        assert!(!data.to_string().contains("CHILD_PRIVATE"));
+    }
+    let (status, data) = member_call(
+        caller,
+        "GET",
+        &format!("{child_path}/context?limit=1&offset=0"),
+        Value::Null,
+        Some(&read),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    let content = data.to_string();
+    assert!(content.contains("CHILD_PRIVATE"));
+    assert!(!content.contains("MAIN_PRIVATE") && !content.contains("SIBLING_PRIVATE"));
+    let body = json!({"asMember":"reader","text":"REMOTE_REPLY","idempotencyKey":"remote-stable"});
+    let (status, _) = member_call(
+        caller,
+        "POST",
+        &format!("{child_path}/reply"),
+        body.clone(),
+        Some(&read),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    store
+        .enroll_chat_member(&child, "reader", "Reader", None)
+        .unwrap();
+    let write = store.issue_chat_member_token(&child, "reader").unwrap();
+    let (status, first) = member_call(
+        caller,
+        "POST",
+        &format!("{child_path}/reply"),
+        body.clone(),
+        Some(&write),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, second) = member_call(
+        caller,
+        "POST",
+        &format!("{child_path}/reply"),
+        body.clone(),
+        Some(&write),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["id"], second["id"]);
+    let mut changed = body;
+    changed["text"] = json!("CHANGED");
+    assert_eq!(
+        member_call(
+            caller,
+            "POST",
+            &format!("{child_path}/reply"),
+            changed,
+            Some(&write)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(store.list_messages(&child, None, None).unwrap().len(), 2);
+    assert_eq!(store.list_messages(&parent, None, None).unwrap().len(), 1);
+    assert_eq!(store.list_messages(&sibling, None, None).unwrap().len(), 1);
+    assert!(
+        caller
+            .chat_store
+            .as_ref()
+            .unwrap()
+            .list_channels()
+            .unwrap()
+            .is_empty(),
+        "relay must never write a local Chat clone"
+    );
+    if let Some(directory) = std::env::var_os("PHAROS_NATIVE_EVIDENCE_DIR") {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        for (source, name) in [
+            (owner_dir, "owner-chat.sqlite3"),
+            (caller_dir, "caller-chat.sqlite3"),
+        ] {
+            let path = directory.join(name);
+            let database = rusqlite::Connection::open(source.join("mesh/replica.sqlite3")).unwrap();
+            database
+                .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+                .unwrap();
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                .unwrap();
+        }
+        let observation = json!({"owner":owner_id,"parent":parent,"child":child,"sibling":sibling,"context":data,"first":first,"replay":second});
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(directory.join("chat-http-proof.json"))
+            .unwrap()
+            .write_all(&serde_json::to_vec_pretty(&observation).unwrap())
+            .unwrap();
+    }
+    store.revoke_chat_member_tokens(&child, "reader").unwrap();
+    assert_eq!(
+        member_call(caller, "GET", &child_path, Value::Null, Some(&write))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    eprintln!(
+        "paired Chat proof: exact-child reads, parent/sibling/forged rejection, read-only reply refusal, stable replay, changed-body conflict, owner-only storage, revoked refusal"
+    );
 }

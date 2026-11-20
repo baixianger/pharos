@@ -71,17 +71,6 @@ pub struct SendChatMessageRequest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReplyChatMessageRequest {
-    pub as_member: String,
-    pub text: String,
-    pub message_id: Option<String>,
-    #[serde(default)]
-    pub target_member_ids: Vec<String>,
-    pub idempotency_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateChannelRequest {
     pub title: String,
     #[serde(default)]
@@ -144,17 +133,6 @@ pub struct ChildReadCapabilityRequest {
 }
 
 /// Explicit context window. Start anchors inclusively; snapshot is a high-water message ID.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ThreadContextQuery {
-    pub start: Option<String>,
-    #[serde(default)]
-    pub offset: u64,
-    pub limit: Option<u32>,
-    #[serde(default)]
-    pub oldest: bool,
-    pub snapshot: Option<String>,
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadContextPage {
@@ -167,3 +145,5 @@ pub struct ThreadContextPage {
     pub has_more: bool,
     pub next_offset: Option<u64>,
 }
+
+pub use pharos_protocol::chat::{ReplyChatMessageRequest, ThreadContextQuery};

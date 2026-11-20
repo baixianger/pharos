@@ -11,9 +11,9 @@ pub use pairing::{
 pub use pharos_iroh::{EndpointAddr, EndpointId, PHAROS_MESH_ALPN, PeerDial, TcpPeerAddress};
 pub use pharos_replica::{
     HostMachineFuture, HostMachineHandler, HostMachineService, HostRuntimeCallRequest,
-    HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault, HostSessionHandler, ReplicaHandle,
-    ReplicaHandleConfig, ReplicaRpcError, ReplicaSyncPullRequest, ReplicaSyncPushRequest,
-    SyncedMessage,
+    HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault, HostSessionHandler,
+    PeerChatFuture, PeerChatHandler, ReplicaHandle, ReplicaHandleConfig, ReplicaRpcError,
+    ReplicaSyncPullRequest, ReplicaSyncPushRequest, SyncedMessage,
 };
 
 use std::io::Write;
@@ -310,6 +310,7 @@ pub async fn open_handle_with_services(
         tcp_bind,
         host_session_handler: session_handler,
         host_machine_handler: machine_handler,
+        host_chat_handler: None,
         allowed_peer_endpoint_ids,
     })
     .await

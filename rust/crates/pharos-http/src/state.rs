@@ -33,6 +33,8 @@ impl SessionDispatchLocks {
 /// Application state mounted on every API route.
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) peer_chat: Arc<crate::peer_chat::PeerChatHub>,
+    pub(crate) peer_chat_owner_lease: Option<Arc<AppState>>,
     pub sessions: Arc<dyn SessionService>,
     pub events: EventBus,
     /// Durable pending approvals snapshot (in-memory unless wired to a file).
@@ -140,6 +142,8 @@ impl AppState {
         surfaces: Arc<SurfaceHub>,
     ) -> Self {
         Self {
+            peer_chat: Arc::new(crate::peer_chat::PeerChatHub::default()),
+            peer_chat_owner_lease: None,
             sessions,
             events,
             approvals,

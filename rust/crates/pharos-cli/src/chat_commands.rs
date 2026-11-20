@@ -14,7 +14,7 @@ use url::Url;
 mod context;
 #[path = "thread_summary_cli.rs"]
 mod summary;
-const HELP: &str = "channel create|list|get|read|send|reply|join|leave --channel ID; thread create|list --channel ID; thread recent|read-all|summary|get|read|read-capability|send|reply|join|leave|assign|archive|reopen --channel ID --thread ID. Use --owner-token-file PATH or --token-file PATH; secrets never belong in arguments. Context: thread recent [--limit N --offset N --start MESSAGE_ID], thread read-all, thread summary [--summary-url URL --summary-model MODEL --summary-key-env ENV_NAME].";
+const HELP: &str = "channel create|list|get|read|send|reply|join|leave --channel ID; thread create|list --channel ID; thread recent|read-all|summary|get|read|read-capability|send|reply|join|leave|assign|archive|reopen --channel ID --thread ID. Use --owner-token-file PATH or --token-file PATH; secrets never belong in arguments. Remote reads/replies: --origin-machine OWNER_ID --token-file PATH. Context: thread recent [--limit N --offset N --start MESSAGE_ID], thread read-all, thread summary [--summary-url URL --summary-model MODEL --summary-key-env ENV_NAME].";
 struct Options {
     values: HashMap<String, Vec<String>>,
     clear_assignee: bool,
@@ -51,6 +51,7 @@ impl Options {
             "--data-dir",
             "--token-file",
             "--owner-token-file",
+            "--origin-machine",
             "--token-out",
         ];
         let mut result = Self {
@@ -106,6 +107,20 @@ struct Request {
     save_capability: bool,
 }
 fn prepare(child: bool, operation: &str, options: &Options) -> Result<Request, String> {
+    if let Some(owner) = options.get("--origin-machine") {
+        if owner.is_empty() || owner.len() > 512 || owner.chars().any(char::is_control) {
+            return Err("invalid --origin-machine".into());
+        }
+        if !matches!(
+            operation,
+            "get" | "read" | "recent" | "read-all" | "summary" | "reply"
+        ) {
+            return Err("paired Chat supports get/read/recent/read-all/summary/reply only".into());
+        }
+        if options.get("--token-file").is_none() || options.get("--owner-token-file").is_some() {
+            return Err("--origin-machine requires a scoped --token-file".into());
+        }
+    }
     // The legacy migration guard deliberately precedes every other validation.
     if child && options.get("--channel").is_none() {
         return Err("Group conversations are now Channels. A child Thread command requires --channel PARENT; use `pharos channel ... --channel ID` for the old group.".into());
@@ -377,7 +392,11 @@ fn endpoint(options: &Options, request: &Request) -> Result<Url, String> {
     let mut url = base_url(options.get("--data-dir"), options.get("--base-url"))?;
     {
         let mut parts = url.path_segments_mut().map_err(|_| "invalid base URL")?;
-        parts.pop_if_empty().extend(["api", "v1", "channels"]);
+        parts.pop_if_empty().extend(["api", "v1"]);
+        if let Some(owner) = options.get("--origin-machine") {
+            parts.extend(["peer-chat", owner]);
+        }
+        parts.push("channels");
         if let Some(scope) = &request.scope {
             parts.push(scope.channel_id());
             if let Some(child) = scope.thread_id() {

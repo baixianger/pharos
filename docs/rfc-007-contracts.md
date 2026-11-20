@@ -1,10 +1,18 @@
 ---
-summary: RPC/API0.2.2 negotiates durable Session action requests v2 while preserving result v1 and existing receipt/chat formats.
+summary: RPC/API0.2.3 negotiates durable Session action requests v2 while preserving result v1 and existing receipt/chat formats.
 ---
 
 # RFC-007 Contracts
 
-## Current patch —0.2.2
+## Current patch — 0.2.3
+
+RPC/API crate versions and `CONTRACTS_VERSION` are `0.2.3`. The existing paired transport adds the closed `host.chat.member.v1` operation and negotiated `host-chat-member-v1` capability. Requests carry an exact owner, Channel/Thread destination and scoped member capability. Supported operations are describe, messages, Thread context and member reply. Pairing never grants Chat rights; a read grant cannot write, bind or wake. Parent/sibling/revoked capabilities are checked against the owning Chat store, and replies use its existing transactional authorization and idempotency rules. Neither histories nor provider credentials are automatically transferred.
+
+The HTTP relay is `/api/v1/peer-chat/{ownerId}/channels/{channelId}` with optional `/threads/{threadId}`, GET describe/messages/context and POST reply. Context is child-only. Every relay request requires `X-Pharos-Member-Token`; a local owner credential is insufficient. The relay accepts only a registered paired owner, negotiates the capability before submission, validates the returned owner/scope, and never retries or falls back locally. Errors after submission may have an unknown outcome; use the same logical reply key for reconciliation. The origin executes the same Chat domain methods as its local API. There is no general HTTP proxy or retired Runtime collaboration envelope.
+
+`ReplyChatMessageRequest` and `ThreadContextQuery` now live in `pharos-protocol::chat`; `pharos-api::chat` re-exports them with unchanged JSON fields. Receipt schema/result v1, Session mutation request v2 and existing Chat formats remain unchanged. Remote wake delivery is still a separate incomplete requirement.
+
+## Previous patch — 0.2.2
 
 RPC/API crate versions and `CONTRACTS_VERSION` are0.2.2. The API still re-exports protocol's version. Session mutation callers require an authenticated hello identifying the requested owner/service/protocol plus both `host-session-action-v2` and `host-session-durable-actions-v1`. The owning `ReplicaHandle` advertises these only when a Session handler and its durable receipt ledger are composed. This promise covers Host Session actions, not native Runtime delivery or Channel/Thread authorization.
 
