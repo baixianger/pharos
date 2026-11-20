@@ -72,7 +72,7 @@
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
           "recordedVersion": "0.167.0",
-          "liveDate": "2026-11-16",
+          "liveDate": "2026-11-20",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_sessions_independent_codex_reconnect.json",
@@ -85,9 +85,15 @@
               "reachability": "local_artifact",
               "kind": "blocked_probe",
               "note": "2026-11-19 live probe on codex 0.169.0 failed inside nested sandbox during thread/start (`fs sandbox helper failed with status exit status: 71: sandbox-exec: sandbox_apply: Operation not permitted`); 0.169.0 live verification remains blocked in this environment."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-194526-de148b97/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Current Pharos acdbff3 on two physical Macs: ordinary serve and CLI pairing; Air invokes Mini Codex0.167.0/gpt-6.1-terra over Iroh, two native completed replies independently match CLI/history/SQLite. No Channel/Thread claim."
             }
           ],
-          "summary": "Offline recorded/unit/parts tests pass; real Session turns observed on 0.167.0; 2026-11-19 live probe on 0.169.0 blocked by nested sandbox-exec exit 71."
+          "summary": "Offline recorded/unit/parts tests pass; 2026-11-20 ordinary CLI pairing and physical Air-to-Mini Iroh Session turns passed on Codex0.167.0/gpt-6.1-terra; host0.169.0 probe remains blocked by nested sandbox-exec exit71."
         },
         "hitl": {
           "implementationPaths": [
@@ -127,16 +133,22 @@
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
           "recordedVersion": "0.167.0",
-          "liveDate": "2026-11-16",
+          "liveDate": "2026-11-20",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_sessions_independent_codex_reconnect.json",
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real busy queue auto-drain, active turn/steer changing output to STEER_SEEN, and CLI-kill reconnect preserving nativeId 01a1e1c3-4f16-7740-8dde-89d78a09762b on 0.167.0; whole-server restart and 0.169.0 not yet verified."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-194526-de148b97/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Physical ordinary product route: duplicate first request produces one persisted turn/receipt; restart owning daemon, explicit remote revive, same native ID, recalled pre-restart test word; two final turns and three action receipts independently inspected. New run does not re-verify queue or steer."
             }
           ],
-          "summary": "Real queue, turn/steer, and CLI-kill same-native-ID reconnect passed on 0.167.0; whole-server restart and 0.169.0 remain unverified."
+          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Provider0.169.0 remains unverified."
         },
         "channel_thread": {
           "implementationPaths": [

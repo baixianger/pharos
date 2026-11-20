@@ -1,8 +1,16 @@
 ---
-summary: Ordinary pairing CLI/API and live route publication pass bounded fixtures; physical multi-host/provider and edge acceptance remain open.
+summary: Physical ordinary pairing and real Codex Iroh duplicate/restart recovery pass; full Channel/main/two-child and edge/route combinations remain open.
 ---
 
 # Provider 支持交接 — 2026-11-19
+
+## Physical ordinary pairing and Codex Iroh checkpoint - 2026-11-20
+
+Frozen source acdbff3 (417 Rust files) and identical CLI SHA256 on Mini/Air now pass ordinary product paths: unpaired `pharos serve`, private-file CLI invite/join/publish and exact replay, without direct identity/peer-file edits or daemon restart during pairing. Inventory is owner-qualified; offline cache preserves IDs and sample time with owner_unreachable/stale metadata; restart both owned daemons retains identities, keys and paired routes. First provider-none run passes41 checks; source/archive/private-artifact hashes, independent SQLite and remote WIP comparisons are in compatibility E15. The original availability assumption was corrected after live preflight: Air has Claude2.1.218 but is logged out; both hosts have authenticated Codex0.167.0. Private ticket IPC records from the first recorder were replaced with digest-only records; original protected artifact digests and the frozen original driver are retained. No ticket was printed or committed.
+
+A fresh ordinary paired run passes48 checks with Mini Codex0.167.0 and explicit gpt-6.1-terra. Air sends through Iroh; replaying the completed first request produces one native/persisted turn and one send receipt. After restarting both owned backends, remote revive preserves the native ID; the second provider reply recalls the prior test word without resupplying it. Independent native rollout and session-lifecycle SQLite contain exactly two matching completed replies; action receipts contain three completed actions (first send, revive, resumed send). Air logs show7 then9 Iroh completions across its two daemon generations, with two Session actions each, no TCP route; endpoint counters independently show0 TCP attempts. The isolated runtime has no service_tier override; per-turn service tier is not exposed, so do not claim direct Fast telemetry. Details: compatibility E16 and its raw48-check result. The earlier native-rollout lookup in the user's default home was wrong; actual product uses data/codex-home/sessions. No provider request was replayed to fix that observation.
+
+Both remote worktrees match their baseline; owned daemons are absent afterward; only task directories were deployed, and the pinned Pro user daemon was untouched. No Web/Swift/Widget UI, push, default-profile deployment or credential changes. This closes ordinary physical pairing and one real-provider Iroh Session/recovery path, not the full goal. Next: full Channel main/two-child scoped context/reply workflow on these ordinary paired nodes, offline Session-send refusal, supported-action/historical-Session boundaries, TCP/Bonjour and edge identity/fencing gates. Preserve historical Claude harness REDs and their independent explanations. Cross-device compatibility and Provider tables retain version/scope boundaries.
 
 ## Latest checkpoint - ordinary pairing control - 2026-11-20
 
