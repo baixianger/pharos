@@ -20,7 +20,7 @@ pub use pharos_replica::{
     HostMachineFuture, HostMachineHandler, HostMachineService, HostRuntimeCallRequest,
     HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault, HostSessionHandler,
     PeerChatFuture, PeerChatHandler, ReplicaHandle, ReplicaHandleConfig, ReplicaRpcError,
-    ReplicaSyncPullRequest, ReplicaSyncPushRequest, SyncedMessage,
+    ReplicaSyncPullRequest, ReplicaSyncPushRequest, ReplicaTrustState, SyncedMessage,
 };
 
 use std::io::Write;

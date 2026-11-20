@@ -16,7 +16,10 @@ use rustls::{
     },
     sign::{CertifiedKey, Signer, SigningKey, public_key_to_spki},
 };
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, RwLock},
+};
 
 #[derive(Clone)]
 struct IdentityKey(SecretKey);
@@ -51,15 +54,18 @@ fn spki(id: EndpointId) -> SubjectPublicKeyInfoDer<'static> {
 }
 #[derive(Debug)]
 struct PinnedKeys {
-    keys: Vec<(EndpointId, SubjectPublicKeyInfoDer<'static>)>,
+    keys: Arc<RwLock<Vec<EndpointId>>>,
     provider: Arc<CryptoProvider>,
 }
 impl PinnedKeys {
     fn new(ids: &[EndpointId], provider: Arc<CryptoProvider>) -> Self {
         Self {
-            keys: ids.iter().map(|id| (*id, spki(*id))).collect(),
+            keys: Arc::new(RwLock::new(ids.to_vec())),
             provider,
         }
+    }
+    fn shared(keys: Arc<RwLock<Vec<EndpointId>>>, provider: Arc<CryptoProvider>) -> Self {
+        Self { keys, provider }
     }
     fn verify(
         &self,
@@ -69,8 +75,10 @@ impl PinnedKeys {
         if !intermediates.is_empty()
             || !self
                 .keys
+                .read()
+                .map_err(|_| Error::General("paired TCP keys lock poisoned".into()))?
                 .iter()
-                .any(|(_, key)| key.as_ref() == cert.as_ref())
+                .any(|id| spki(*id).as_ref() == cert.as_ref())
         {
             return Err(Error::General(
                 "peer public key is not paired for this connection".into(),
@@ -160,10 +168,13 @@ impl TcpIdentity {
             provider: Arc::new(rustls::crypto::ring::default_provider()),
         }
     }
-    pub(crate) fn server(&self, allowed: &[EndpointId]) -> Result<Arc<ServerConfig>, Error> {
+    pub(crate) fn server(
+        &self,
+        allowed: Arc<RwLock<Vec<EndpointId>>>,
+    ) -> Result<Arc<ServerConfig>, Error> {
         let mut config = ServerConfig::builder_with_provider(self.provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_client_cert_verifier(Arc::new(PinnedKeys::new(allowed, self.provider.clone())))
+            .with_client_cert_verifier(Arc::new(PinnedKeys::shared(allowed, self.provider.clone())))
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
                 self.key.clone(),
             )));
@@ -278,5 +289,103 @@ mod tests {
             0,
             "a forged TLS identity cannot reach an application handler"
         );
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peer_updates_keep_listener_identity_and_revoke_preconnected_clients() {
+        let a = SecretKey::generate();
+        let b = SecretKey::generate();
+        let b_id = b.public();
+        let server_key = SecretKey::generate();
+        let server_id = server_key.public();
+        let server =
+            MeshTcpEndpoint::bind("127.0.0.1:0".parse().unwrap(), server_key, vec![a.public()])
+                .await
+                .unwrap();
+        let address = server.local_addr();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        server
+            .set_handler(Arc::new(move |value, _| {
+                let observed = observed.clone();
+                Box::pin(async move {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    value
+                })
+            }))
+            .await;
+        let client_a =
+            MeshTcpEndpoint::bind("127.0.0.1:0".parse().unwrap(), a.clone(), vec![server_id])
+                .await
+                .unwrap();
+        let client_b = MeshTcpEndpoint::bind("127.0.0.1:0".parse().unwrap(), b, vec![server_id])
+            .await
+            .unwrap();
+        let dial = crate::TcpPeerAddress {
+            host: "127.0.0.1".into(),
+            port: address.port(),
+        };
+        let request = || crate::MeshTransportExchange {
+            header: b"owned live trust update".to_vec(),
+            body: None,
+        };
+        client_a
+            .exchange(server_id, &dial, request(), Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert!(
+            client_b
+                .exchange(server_id, &dial, request(), Duration::from_secs(3))
+                .await
+                .is_err()
+        );
+        // Keep an already-connected client socket across the peer update.
+        let identity = TcpIdentity::new(a);
+        let socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut old = tokio_rustls::TlsConnector::from(identity.client(server_id).unwrap())
+            .connect(ServerName::try_from("pharos.invalid").unwrap(), socket)
+            .await
+            .unwrap();
+        old.flush().await.unwrap();
+        server.replace_allowed_peers(vec![b_id]).unwrap();
+        assert_eq!(server.local_addr(), address);
+        let stale = tokio::time::timeout(Duration::from_secs(3), async {
+            write_frame(
+                &mut old,
+                &MeshStreamFrame {
+                    kind: MeshStreamFrameKind::Request,
+                    header: b"revoked connection".to_vec(),
+                    body: None,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            old.flush().await.map_err(|e| e.to_string())?;
+            read_frame(&mut old).await.map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+        assert!(stale.is_err());
+        assert!(
+            client_a
+                .exchange(server_id, &dial, request(), Duration::from_secs(3))
+                .await
+                .is_err()
+        );
+        client_b
+            .exchange(server_id, &dial, request(), Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        server.replace_allowed_peers(vec![]).unwrap();
+        assert!(
+            client_b
+                .exchange(server_id, &dial, request(), Duration::from_secs(3))
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        client_a.close().await;
+        client_b.close().await;
+        server.close().await;
     }
 }

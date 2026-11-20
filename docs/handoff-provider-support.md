@@ -1,8 +1,16 @@
 ---
-summary: Stable Session routes and known-address Iroh Thread flow are verified; pairing CLI/API, live authorization, bare-ID lookup and physical gates remain open.
+summary: Shared Session routes and live transport authority are verified; ordinary pairing CLI/API, application graph publication, bare-ID lookup and physical gates remain open.
 ---
 
 # Provider 支持交接 — 2026-11-19
+
+## Latest checkpoint - live transport authority - 2026-11-20
+
+`ReplicaHandle` can now suspend new RPCs and publish a complete current group/epoch/paired-endpoint/Chat/Machine authority snapshot without changing its node key, Iroh endpoint or TCP listener. TCP mutual TLS reads the current pinned keys, including a second check after reading a frame so a preconnected revoked client cannot retain access. Every incoming operation and outgoing submission checks current authority; Session callbacks retain the one accepted generation across the blocking handoff. Already accepted operations may finish once; there is no rerouting or replay. Failed route publication leaves remote RPCs disabled until an explicit verified publication succeeds. The owning configuration controller must serialize the complete signed Core change and publication; this internal primitive is not a public remote permission editor. Publication checks the persisted group/epoch, canonical unique endpoints, self-peer refusal and active-epoch rollback. Getters for trust group, epoch and local hello now return Result because suspended authority is unavailable; workspace callers are migrated. No wire contract changed.
+
+The related native library suite passes82 cases (Iroh9, Mesh28, Replica45; three ignored crash-helper entries are invoked by parent tests), plus the three integration cases for85 selected native passes. Six-crate all-target strict Clippy, matrix regeneration/default checks4/4 and registered Machines16/16 pass. The full regression registry now has67 checks (61 offline,6 live). Source410/log/current artifact hashes and retained failures: `internal/evidence/2026-11-19_cross-machine-core/live-authority-verification.json`. The native three-case TCP/Iroh fixture passes grant/revoke, old epoch and group rejection, suspension before send, failed-publication refusal, explicit recovery and exactly-one completion of an accepted query. The endpoint identity and TCP listener remain unchanged. TCP unit tests also reject a forged public-key certificate and a revoked preconnected client. Evidence: `internal/evidence/2026-11-19_cross-machine-core/live-authority-native-v2-inspection.json` and `live-authority-native-v2.log`. This is one physical Mac with multiple endpoints and controlled handlers, not real-provider or physical cross-host acceptance. The direct tool-context library attempt retains two netmon-creation failures in `live-authority-libraries.log`; native validation is recorded separately.
+
+Next: replace the once-installed Chat/Machine bindings and publish those plus shared Session routes under this gate; wire ordinary signed pairing into the existing daemon and CLI with usable authenticated endpoint address hints. No ordinary pairing CLI/API completion claim. Existing bare-ID discovery, physical main/two-child and recovery gates, Bonjour diagnostics, identity migration/fencing and edge lifecycle remain open. The pinned user daemon, credentials and UI are untouched; no push or default deployment.
 
 ## Latest checkpoint - shared Session routing snapshots - 2026-11-20
 

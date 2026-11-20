@@ -43,6 +43,7 @@ async fn old_and_misidentified_peers_cannot_execute_actions() {
     assert!(
         !caller
             .local_hello()
+            .unwrap()
             .capabilities
             .iter()
             .any(|value| value == DURABLE_ACTION_CAPABILITY),

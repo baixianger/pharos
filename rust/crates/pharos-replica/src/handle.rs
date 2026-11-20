@@ -20,7 +20,7 @@ use serde::Serialize;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
-use crate::host_machine::{HostMachineHandler, HostMachineService};
+use crate::host_machine::HostMachineHandler;
 use crate::host_session::{
     ActionDispatcher, HostSessionAudit, HostSessionFault, HostSessionHandler,
 };
@@ -31,6 +31,11 @@ use crate::rpc::{
 };
 use crate::runtime_client::RuntimeClient;
 use crate::store::{MessageRow, ReplicaStore};
+
+#[path = "live_authority.rs"]
+mod live_authority;
+use live_authority::AuthorityState;
+pub use live_authority::ReplicaTrustState;
 
 /// Default bound for the host session action replay cache.
 const ACTION_REPLAY_CAPACITY: usize = 256;
@@ -92,7 +97,8 @@ pub struct ReplicaHandle {
     config: ReplicaHandleConfig,
     runtime: Option<RuntimeClient>,
     host_sessions: Option<Arc<dyn HostSessionHandler>>,
-    host_machines: HostMachineService,
+    authority: std::sync::RwLock<AuthorityState>,
+    authority_writer: Mutex<()>,
     actions: ActionDispatcher,
 }
 
@@ -109,6 +115,7 @@ pub struct ReplicaTransportStatus {
 
 impl ReplicaHandle {
     pub async fn open(config: ReplicaHandleConfig) -> Result<Arc<Self>, ReplicaRpcError> {
+        let authority = AuthorityState::new(&config)?;
         let tcp_allowed = if config.tcp_bind.is_some() {
             let allowed = config
                 .allowed_peer_endpoint_ids
@@ -155,13 +162,6 @@ impl ReplicaHandle {
             .as_ref()
             .map(|p| RuntimeClient::new(p.clone()));
         let host_sessions = config.host_session_handler.clone();
-        let host_machines = HostMachineService::new(
-            config.device_id.clone(),
-            config.trust_group_id.clone(),
-            config.membership_epoch,
-            config.allowed_peer_endpoint_ids.clone().unwrap_or_default(),
-            config.host_machine_handler.clone(),
-        );
         let handle = Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
             endpoint,
@@ -174,7 +174,8 @@ impl ReplicaHandle {
             config,
             runtime,
             host_sessions,
-            host_machines,
+            authority: std::sync::RwLock::new(authority),
+            authority_writer: Mutex::new(()),
             actions,
         });
         let serve = Arc::downgrade(&handle);
@@ -241,12 +242,24 @@ impl ReplicaHandle {
         &self.config.device_id
     }
 
-    pub fn trust_group_id(&self) -> &str {
-        &self.config.trust_group_id
+    pub fn trust_group_id(&self) -> Result<String, ReplicaRpcError> {
+        Ok(self.authority_snapshot()?.trust_group_id.clone())
     }
 
-    pub fn membership_epoch(&self) -> u64 {
-        self.config.membership_epoch
+    pub fn membership_epoch(&self) -> Result<u64, ReplicaRpcError> {
+        Ok(self.authority_snapshot()?.membership_epoch)
+    }
+
+    fn request_header(
+        &self,
+        operation: ReplicaRpcOperation,
+    ) -> Result<ReplicaRpcHeader, ReplicaRpcError> {
+        let authority = self.authority_snapshot()?;
+        Ok(ReplicaRpcHeader::request(
+            operation,
+            &authority.trust_group_id,
+            authority.membership_epoch,
+        ))
     }
 
     pub async fn store(&self) -> tokio::sync::MutexGuard<'_, ReplicaStore> {
@@ -254,7 +267,12 @@ impl ReplicaHandle {
     }
 
     /// Local host.runtime.hello payload (also served to peers).
-    pub fn local_hello(&self) -> HostRuntimeHello {
+    pub fn local_hello(&self) -> Result<HostRuntimeHello, ReplicaRpcError> {
+        let authority = self.authority_snapshot()?;
+        Ok(self.hello_with_authority(&authority))
+    }
+
+    fn hello_with_authority(&self, authority: &live_authority::LiveAuthority) -> HostRuntimeHello {
         let mut hello = HostRuntimeHello::local(&self.config.device_id);
         if self.runtime.is_none() {
             hello
@@ -277,15 +295,12 @@ impl ReplicaHandle {
                     .push(pharos_protocol::host_session::CONTROL_CAPABILITY.into());
             }
         }
-        if self.config.host_chat_handler.is_some()
-            && self.config.allowed_peer_endpoint_ids.is_some()
-        {
+        if authority.chat.is_some() && authority.allowed.is_some() {
             hello
                 .capabilities
                 .push(pharos_protocol::peer_chat::CAPABILITY.into());
-            if self
-                .config
-                .host_chat_handler
+            if authority
+                .chat
                 .as_ref()
                 .is_some_and(|handler| handler.supports_wake_staging())
             {
@@ -294,7 +309,7 @@ impl ReplicaHandle {
                     .push(pharos_protocol::peer_chat::WAKE_STAGE_CAPABILITY.into());
             }
         }
-        if self.host_machines.is_supported() {
+        if authority.machines.is_supported() {
             hello
                 .capabilities
                 .push(pharos_protocol::host_machine::QUERY_CAPABILITY.into());
@@ -321,11 +336,7 @@ impl ReplicaHandle {
                 code: body.code,
                 message: body.message,
             })?;
-        let header = ReplicaRpcHeader::request(
-            ReplicaRpcOperation::HostMachineQuery,
-            &self.config.trust_group_id,
-            self.config.membership_epoch,
-        );
+        let header = self.request_header(ReplicaRpcOperation::HostMachineQuery)?;
         let (_, body) = self.exchange(peer, header, Some(&request), timeout).await?;
         let response: HostMachineQueryResponse = decode_body(body)?;
         response
@@ -385,11 +396,7 @@ impl ReplicaHandle {
                 "scoped Chat negotiation deadline expired before submission".into(),
             ));
         }
-        let header = ReplicaRpcHeader::request(
-            ReplicaRpcOperation::HostChatMember,
-            &self.config.trust_group_id,
-            self.config.membership_epoch,
-        );
+        let header = self.request_header(ReplicaRpcOperation::HostChatMember)?;
         let (_, body) = self
             .exchange(peer, header, Some(&request), remaining)
             .await?;
@@ -416,11 +423,7 @@ impl ReplicaHandle {
                 code: body.code,
                 message: body.message,
             })?;
-        let header = ReplicaRpcHeader::request(
-            ReplicaRpcOperation::HostSessionQuery,
-            &self.config.trust_group_id,
-            self.config.membership_epoch,
-        );
+        let header = self.request_header(ReplicaRpcOperation::HostSessionQuery)?;
         let (_, body) = self.exchange(peer, header, Some(request), timeout).await?;
         let response: HostSessionQueryResponse = decode_body(body)?;
         response
@@ -455,11 +458,7 @@ impl ReplicaHandle {
                     .into(),
             ));
         }
-        let header = ReplicaRpcHeader::request(
-            ReplicaRpcOperation::HostSessionAction,
-            &self.config.trust_group_id,
-            self.config.membership_epoch,
-        );
+        let header = self.request_header(ReplicaRpcOperation::HostSessionAction)?;
         let (_, body) = self
             .exchange(peer, header, Some(request), remaining)
             .await?;
@@ -479,11 +478,7 @@ impl ReplicaHandle {
         peer: PeerDial,
         timeout: Duration,
     ) -> Result<HostRuntimeHello, ReplicaRpcError> {
-        let header = ReplicaRpcHeader::request(
-            ReplicaRpcOperation::HostRuntimeHello,
-            &self.config.trust_group_id,
-            self.config.membership_epoch,
-        );
+        let header = self.request_header(ReplicaRpcOperation::HostRuntimeHello)?;
         let response = self.exchange(peer, header, None::<()>, timeout).await?;
         decode_body(response.1)
     }
@@ -496,11 +491,7 @@ impl ReplicaHandle {
         timeout: Duration,
     ) -> Result<HostRuntimeCallResponse, ReplicaRpcError> {
         request.validate()?;
-        let header = ReplicaRpcHeader::request(
-            ReplicaRpcOperation::HostRuntimeCall,
-            &self.config.trust_group_id,
-            self.config.membership_epoch,
-        );
+        let header = self.request_header(ReplicaRpcOperation::HostRuntimeCall)?;
         let response = self.exchange(peer, header, Some(request), timeout).await?;
         decode_body(response.1)
     }
@@ -512,11 +503,7 @@ impl ReplicaHandle {
         request: ReplicaSyncPullRequest,
         timeout: Duration,
     ) -> Result<ReplicaSyncPullResponse, ReplicaRpcError> {
-        let header = ReplicaRpcHeader::request(
-            ReplicaRpcOperation::ReplicaSyncPull,
-            &self.config.trust_group_id,
-            self.config.membership_epoch,
-        );
+        let header = self.request_header(ReplicaRpcOperation::ReplicaSyncPull)?;
         let response = self.exchange(peer, header, Some(request), timeout).await?;
         decode_body(response.1)
     }
@@ -528,11 +515,7 @@ impl ReplicaHandle {
         request: ReplicaSyncPushRequest,
         timeout: Duration,
     ) -> Result<ReplicaSyncPushResponse, ReplicaRpcError> {
-        let header = ReplicaRpcHeader::request(
-            ReplicaRpcOperation::ReplicaSyncPush,
-            &self.config.trust_group_id,
-            self.config.membership_epoch,
-        );
+        let header = self.request_header(ReplicaRpcOperation::ReplicaSyncPush)?;
         let response = self.exchange(peer, header, Some(request), timeout).await?;
         decode_body(response.1)
     }
@@ -578,6 +561,16 @@ impl ReplicaHandle {
         body: Option<B>,
         timeout: Duration,
     ) -> Result<(ReplicaRpcHeader, Option<Vec<u8>>), ReplicaRpcError> {
+        let authority = self.authority_snapshot()?;
+        if header.trust_group_id != authority.trust_group_id
+            || header.membership_epoch != authority.membership_epoch
+        {
+            return Err(ReplicaRpcError::Unreachable(
+                "authority changed before submission; no request sent".into(),
+            ));
+        }
+        Self::authorize_with(&authority, peer.endpoint_id)
+            .map_err(|fault| ReplicaRpcError::Unauthorized(fault.message().into()))?;
         let body_bytes = match body {
             Some(value) => Some(serde_json::to_vec(&value)?),
             None => None,
@@ -681,14 +674,26 @@ impl ReplicaHandle {
         remote: EndpointId,
     ) -> Result<MeshTransportExchange, ReplicaRpcError> {
         let header = ReplicaRpcHeader::decode(&request.header)?;
-        if header.trust_group_id != self.config.trust_group_id {
+        let authority = match self.authority_snapshot() {
+            Ok(authority) => authority,
+            Err(_) => {
+                return Ok(error_exchange_with_body(
+                    &header,
+                    HostSessionErrorBody::new(
+                        HostSessionErrorCode::AdapterUnavailable,
+                        "node authority update is pending",
+                    ),
+                ));
+            }
+        };
+        if header.trust_group_id != authority.trust_group_id {
             return Ok(reject_or_error(
                 &header,
                 "trust-group-mismatch",
                 HostSessionErrorBody::unauthorized("peer trust group does not match this host"),
             ));
         }
-        if header.membership_epoch != self.config.membership_epoch {
+        if header.membership_epoch != authority.membership_epoch {
             return Ok(reject_or_error(
                 &header,
                 "membership-epoch-mismatch",
@@ -699,13 +704,13 @@ impl ReplicaHandle {
         }
         // Group/epoch values are public routing metadata, not proof of pairing.
         // Enforce the endpoint allowlist before every operation, including sync.
-        if let Err(fault) = self.authorize_host_session(remote) {
+        if let Err(fault) = Self::authorize_with(&authority, remote) {
             self.audit_host_session(&header, remote, None, fault.code().as_str());
             return Ok(error_exchange_with_body(&header, fault.body()));
         }
         match header.operation {
             ReplicaRpcOperation::HostChatMember => {
-                if self.config.allowed_peer_endpoint_ids.is_none() {
+                if authority.allowed.is_none() {
                     return Ok(error_exchange_with_body(
                         &header,
                         HostSessionErrorBody::unauthorized(
@@ -729,7 +734,7 @@ impl ReplicaHandle {
                         HostSessionErrorBody::invalid("scoped Chat owner or request invalid"),
                     ));
                 }
-                let Some(handler) = self.config.host_chat_handler.as_ref() else {
+                let Some(handler) = authority.chat.as_ref() else {
                     return Ok(error_exchange_with_body(
                         &header,
                         HostSessionErrorBody::new(
@@ -776,8 +781,8 @@ impl ReplicaHandle {
                             ));
                         }
                     };
-                match self
-                    .host_machines
+                match authority
+                    .machines
                     .query(&remote.to_string(), &header, query)
                     .await
                 {
@@ -792,7 +797,7 @@ impl ReplicaHandle {
                 }
             }
             ReplicaRpcOperation::HostRuntimeHello => {
-                let hello = self.local_hello();
+                let hello = self.hello_with_authority(&authority);
                 ok_exchange(&header, Some(hello))
             }
             ReplicaRpcOperation::HostRuntimeCall => {
@@ -853,7 +858,7 @@ impl ReplicaHandle {
                     };
                 let handle = Arc::clone(self);
                 tokio::task::spawn_blocking(move || {
-                    handle.dispatch_host_session_query(&header, request, remote)
+                    handle.dispatch_host_session_query(&header, request, remote, &authority)
                 })
                 .await
                 .map_err(|_| ReplicaRpcError::Runtime("host Session callback failed".into()))?
@@ -871,7 +876,7 @@ impl ReplicaHandle {
                     };
                 let handle = Arc::clone(self);
                 tokio::task::spawn_blocking(move || {
-                    handle.dispatch_host_session_action(&header, request, remote)
+                    handle.dispatch_host_session_action(&header, request, remote, &authority)
                 })
                 .await
                 .map_err(|_| ReplicaRpcError::Runtime("host Session callback failed".into()))?
@@ -884,10 +889,11 @@ impl ReplicaHandle {
         header: &ReplicaRpcHeader,
         request: HostSessionQueryRequest,
         remote: EndpointId,
+        authority: &live_authority::LiveAuthority,
     ) -> Result<MeshTransportExchange, ReplicaRpcError> {
         let session_id = request.session_id.clone();
         let outcome = (|| {
-            self.authorize_host_session(remote)?;
+            Self::authorize_with(authority, remote)?;
             let handler = self.host_session_handler()?;
             if request.host_device_id != self.config.device_id {
                 return Err(HostSessionFault::InvalidRequest(
@@ -921,10 +927,11 @@ impl ReplicaHandle {
         header: &ReplicaRpcHeader,
         request: HostSessionActionRequest,
         remote: EndpointId,
+        authority: &live_authority::LiveAuthority,
     ) -> Result<MeshTransportExchange, ReplicaRpcError> {
         let session_id = Some(request.session_id.clone());
         let outcome = (|| {
-            self.authorize_host_session(remote)?;
+            Self::authorize_with(authority, remote)?;
             let handler = self.host_session_handler()?;
             if request.host_device_id != self.config.device_id {
                 return Err(HostSessionFault::InvalidRequest(
@@ -959,8 +966,11 @@ impl ReplicaHandle {
     /// Enforce the configured paired-peer allowlist for every RPC operation.
     /// Standalone legacy handles with no configured list retain their explicit
     /// trust-group-only contract; normal backend startup always supplies a list.
-    fn authorize_host_session(&self, remote: EndpointId) -> Result<(), HostSessionFault> {
-        let Some(allowed) = self.config.allowed_peer_endpoint_ids.as_ref() else {
+    fn authorize_with(
+        authority: &live_authority::LiveAuthority,
+        remote: EndpointId,
+    ) -> Result<(), HostSessionFault> {
+        let Some(allowed) = authority.allowed.as_ref() else {
             return Ok(());
         };
         let remote = remote.to_string();

@@ -23,7 +23,8 @@ summary: 跨机 Session 和单个 Thread 的真实 Claude 通路已验证；完�
 | TCP + Iroh：普通 Chat 绑定、唤醒、上下文、回复去重 | 两条路线均通过原生夹具；各 1 个 Fake 回合、1 个回复、1 个消费；目标无源 Chat 副本 | 同一台 Mini 的两个 Core 端点；不是物理跨机真实 Provider 验收 | E7 |
 | Iroh：物理跨机 | Mini ↔ Air Machines 库存、额度、重启重连已验证 | 真实远端 Provider 的 Session / Thread 完整 Iroh 场景待验收 | E1；E7 不替代此缺口 |
 | 局域网 TCP / Bonjour / 多路由 | 独立 TCP 与 Iroh 实现已保留 | Bonjour 自动发现、实际 LAN 路径、选路诊断和换路不重复执行仍待完成 | [计划](2026-11-19_cross-device-core-plan.md#confirmed-transport-scope--2026-11-20) |
-| Session 路由更新 | Core 原子替换远端机器快照；保留本机 Session，发送中请求不转投/重发；已有状态副本同步更新；227 项选定检查及 Machines14/14 通过 | 普通配对 CLI/API、底层在线授权/连接重载尚未接完 | E11 |
+| Session 路由更新 | Core 原子替换远端机器快照；保留本机 Session，发送中请求不转投/重发；已有状态副本同步更新；227 项选定检查及 Machines14/14 通过 | 普通配对 CLI/API 与应用路由在线发布尚未接完；传输授权原语见 E13 | E11 |
+| 在线传输权限更新 | 原生85项及 Machines16/16通过；TCP/Iroh 三场景验证暂停、撤权、epoch/group 变更、发布失败与恢复；已接收查询只完成一次，ID/端口不变 | 一台 Mac 多端点夹具；尚未接普通配对控制器、Chat/Machine/Session 联合发布 | E13 |
 | Iroh：已知地址与自动寻址 | 当前地址认证后，原生 Thread 唤醒、按需上下文及回复通过；双方各13次 Iroh 完成，0 TCP；独立库核对1/3/1消息与单次消费/回复 | 原裸公钥 Thread 案例仍失败：No addressing information available；已知地址成功不替代自动发现、物理 WAN 或真实 Provider 验收 | E11、E12 |
 | 产品配对与固定身份 | 签名准入及时间窗口、公钥/endpoint 固定；签发方票据一次使用、原子公钥/收据、精确重放通过；双方保留既有身份，接受方四处、签发方三处进程退出后恢复；冲突/撤权/缺失收据拒绝，已完成配对重放不恢复旧权限；301 项相关测试及 Machines13/13 | 普通 CLI/API 配对、在线生效；替换计算资源后的身份迁移与冲突 fencing 待完成 | E8；[新收据验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-receipts-verification.json)、[身份残缺验证](../internal/evidence/2026-11-19_cross-machine-core/identity-residual-verification.json)、[接受方恢复验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-join-verification.json)、[签发方发布验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-publication-verification.json) |
 | 一机一个 daemon | `pharos serve` 无 UI；CLI、旧入口、诊断节点均拒绝第二实例，数据目录未创建，已有服务健康 | 当前用户实测；跨 OS 用户并发未验收；本机锁不等于跨机重复身份 fencing | E9、E10 |
@@ -64,6 +65,7 @@ Thread 历史不主动塞进唤醒请求。Agent 自行决定调用概要、最�
 | E10 | [已运行 daemon 启动验收](../internal/run/pharos-daemon/acceptance.json) |
 | E11 | [共享 Session 路由验证及保留失败](../internal/evidence/2026-11-19_cross-machine-core/live-routing-verification.json) |
 | E12 | [已知地址 Iroh Thread 独立 HTTP/SQLite 核对](../internal/evidence/2026-11-19_cross-machine-core/live-routing-known-hints-independent-inspection.json) |
+| E13 | [在线权限完整验证与边界](../internal/evidence/2026-11-19_cross-machine-core/live-authority-verification.json)；[原生源码及产物哈希](../internal/evidence/2026-11-19_cross-machine-core/live-authority-native-v2-inspection.json) |
 
 每次联调更新对应行，记录机器、路线、Provider/模型版本、冻结构建、原始结果及独立解释。失败与 unknown 保留；有新证据才提升状态。Provider 表继续作为版本和回归命令的权威来源，此表负责跨机组合场景。
 

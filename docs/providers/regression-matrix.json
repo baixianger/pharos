@@ -2518,6 +2518,26 @@
       "cargoPackage": "pharos-http",
       "cargoTarget": "lib",
       "testFilter": "services::remote_session::tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.live_authority_validation",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-replica",
+      "cargoTarget": "lib",
+      "testFilter": "handle::live_authority::tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.tcp_peer_reconfiguration",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-iroh",
+      "cargoTarget": "lib",
+      "testFilter": "tcp_identity::tests"
     }
   ]
 }

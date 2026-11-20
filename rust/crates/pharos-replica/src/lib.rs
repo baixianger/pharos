@@ -13,7 +13,7 @@ mod rpc;
 mod runtime_client;
 mod store;
 
-pub use handle::{ReplicaHandle, ReplicaHandleConfig, ReplicaTransportStatus};
+pub use handle::{ReplicaHandle, ReplicaHandleConfig, ReplicaTransportStatus, ReplicaTrustState};
 pub use host_machine::{HostMachineFuture, HostMachineHandler, HostMachineService};
 pub use host_session::{
     ActionReplayCache, HostSessionAudit, HostSessionFault, HostSessionHandler, ReplayCheck,

@@ -8,7 +8,11 @@ use crate::{
 };
 use iroh::{EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 use thiserror::Error;
 use tokio::{
     io::AsyncWriteExt,
@@ -58,6 +62,7 @@ impl MeshTcpError {
 
 pub struct MeshTcpEndpoint {
     identity: Arc<TcpIdentity>,
+    allowed: Arc<RwLock<Vec<EndpointId>>>,
     address: SocketAddr,
     handler: Arc<Mutex<Option<MeshRequestHandler>>>,
     stop: watch::Sender<bool>,
@@ -72,8 +77,9 @@ impl MeshTcpEndpoint {
         allowed: Vec<EndpointId>,
     ) -> Result<Self, MeshTcpError> {
         let identity = Arc::new(TcpIdentity::new(secret));
+        let allowed = Arc::new(RwLock::new(allowed));
         let config = identity
-            .server(&allowed)
+            .server(allowed.clone())
             .map_err(|e| MeshTcpError::Setup(e.to_string()))?;
         let listener = TcpListener::bind(address)
             .await
@@ -85,6 +91,7 @@ impl MeshTcpEndpoint {
         let handler = Arc::new(Mutex::new(None));
         let serve_handler = handler.clone();
         let (stop, mut stopped) = watch::channel(false);
+        let serving_allowed = allowed.clone();
         let task = tokio::spawn(async move {
             let permits = Arc::new(Semaphore::new(16));
             let mut connections = JoinSet::new();
@@ -96,7 +103,7 @@ impl MeshTcpEndpoint {
                     accepted=listener.accept()=> {
                         let Ok((stream,_))=accepted else {break;};
                         let Ok(permit)=permits.clone().try_acquire_owned() else {continue;};
-                        let (acceptor,handler,allowed)=(acceptor.clone(),serve_handler.clone(),allowed.clone());
+                        let (acceptor,handler,allowed)=(acceptor.clone(),serve_handler.clone(),serving_allowed.clone());
                         connections.spawn(async move {
                             let _permit=permit;
                             let _=serve(stream,acceptor,handler,allowed).await;
@@ -109,11 +116,21 @@ impl MeshTcpEndpoint {
         });
         Ok(Self {
             identity,
+            allowed,
             address,
             handler,
             stop,
             task: Mutex::new(Some(task)),
         })
+    }
+    /// Replace authenticated peer keys without rebinding the listener or changing identity.
+    /// RPC dispatch must still check its current group/epoch and peer authorization.
+    pub fn replace_allowed_peers(&self, peers: Vec<EndpointId>) -> Result<(), MeshTcpError> {
+        *self
+            .allowed
+            .write()
+            .map_err(|_| MeshTcpError::Setup("paired TCP keys lock poisoned".into()))? = peers;
+        Ok(())
     }
     pub fn local_addr(&self) -> SocketAddr {
         self.address
@@ -209,7 +226,7 @@ async fn serve(
     stream: TcpStream,
     acceptor: TlsAcceptor,
     handler: Arc<Mutex<Option<MeshRequestHandler>>>,
-    allowed: Vec<EndpointId>,
+    allowed: Arc<RwLock<Vec<EndpointId>>>,
 ) -> Result<(), String> {
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
     let mut tls = tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream))
@@ -224,7 +241,12 @@ async fn serve(
         .1
         .peer_certificates()
         .and_then(|certs| certs.first())
-        .and_then(|cert| authenticated_peer(cert, &allowed))
+        .and_then(|cert| {
+            allowed
+                .read()
+                .ok()
+                .and_then(|keys| authenticated_peer(cert, &keys))
+        })
         .ok_or("unpaired client identity")?;
     let request = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut tls))
         .await
@@ -232,6 +254,15 @@ async fn serve(
         .map_err(|e| e.to_string())?;
     if request.kind != MeshStreamFrameKind::Request {
         return Err("expected a request frame".into());
+    }
+    // A client may finish TLS before a pairing change and send its frame
+    // afterward. A cached certificate/session must not preserve revoked access.
+    if !allowed
+        .read()
+        .map_err(|_| "paired TCP keys lock poisoned")?
+        .contains(&remote)
+    {
+        return Err("peer was revoked before RPC dispatch".into());
     }
     let callback = handler.lock().await.clone().ok_or("no mesh handler")?;
     let response = callback(
