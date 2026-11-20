@@ -44,7 +44,6 @@ pub const PENDING_QUESTIONS_FILE: &str = "pending-questions.json";
 
 pub mod auth;
 pub mod daemon;
-mod instance;
 
 pub use auth::{AuthToken, require_bearer, with_bearer_auth};
 

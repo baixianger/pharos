@@ -3,12 +3,12 @@
 use std::fs::File;
 use std::io;
 
-pub(crate) struct DaemonLease {
+pub struct HostDaemonLease {
     _file: File,
 }
 
-impl DaemonLease {
-    pub(crate) fn acquire() -> io::Result<Self> {
+impl HostDaemonLease {
+    pub fn acquire() -> io::Result<Self> {
         #[cfg(unix)]
         {
             use std::fs::{OpenOptions, Permissions, TryLockError};

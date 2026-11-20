@@ -73,7 +73,7 @@ pub fn run_cli(arguments: Vec<String>) -> std::process::ExitCode {
 }
 
 pub async fn run(options: DaemonOptions) -> Result<(), Error> {
-    let _instance = crate::instance::DaemonLease::acquire()?;
+    let _instance = pharos_mesh::HostDaemonLease::acquire()?;
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))

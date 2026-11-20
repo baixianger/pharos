@@ -11,6 +11,7 @@ name = "pharos-mesh-node"
 path = "src/bin/pharos_mesh_node.rs"
 
 [dependencies]
+libc = "0.2"
 pharos-protocol = { workspace = true }
 pharos-store-schema = { workspace = true }
 pharos-iroh = { path = "../pharos-iroh" }

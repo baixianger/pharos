@@ -2,7 +2,9 @@
 //!
 //! Exposes helpers used by `pharos-mesh-node` and by agent-runtime wiring snippets.
 
+mod daemon_lease;
 mod pairing;
+pub use daemon_lease::HostDaemonLease;
 
 pub use pairing::{
     IssueInvitationArgs, PairingError, TrustAcceptance, TrustInvitation, accept_invitation,

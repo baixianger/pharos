@@ -138,6 +138,7 @@ async fn run() -> Result<(), String> {
             );
         }
         "serve" => {
+            let _instance = pharos_mesh::HostDaemonLease::acquire().map_err(err)?;
             let data_dir = path_flag(&flags, "--data-dir")?;
             let runtime_socket = flags.get("--runtime-socket").map(PathBuf::from);
             let relay_disabled = flags.contains_key("--relay-disabled");
@@ -155,6 +156,7 @@ async fn run() -> Result<(), String> {
                 "transport": handle.transport_status(),
             }))?;
             tokio::signal::ctrl_c().await.map_err(err)?;
+            handle.shutdown().await.map_err(err)?;
         }
         "hello" => {
             let data_dir = path_flag(&flags, "--data-dir")?;
