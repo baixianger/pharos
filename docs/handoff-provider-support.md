@@ -4,6 +4,10 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Pending edge credential decision — 2026-11-20
+
+Await approval to register Mini's existing correct Pharos webhook as a separate central credential and use it there; do not transfer/change the key or reuse the old automation entry. User requires Grok bot edge traffic over Iroh, including same registered identity after image-backed cloud compute replacement. Self-hosted relay scope is separately pending. Prior two HTTP200 submissions went to the old wrong registry endpoint and must not count as contacting the requested Grok bot. No cloud deployment/shutdown happened. Exact discovery evidence and queue are in the latest cross-device plan and compatibility table. Clock admission is locally committed as `905f7a1` after two retained RED tests,17 passing affected checks and strict lint; running user daemon unchanged.
+
 ## Current cross-device report — 2026-11-20
 
 The maintained [cross-device compatibility table](CROSS-DEVICE-COMPATIBILITY.md) records feature, route, Provider boundary and ten hashed evidence references. Physical Claude Session/child-A functionality is verified, with both original harness red gates retained. Full main/two-child, product pairing and per-route recovery acceptance remain open. The shared host singleton now also guards diagnostic node serving; all three executable entries refuse against the existing healthy user daemon without creating alternate data. The running pinned build remains unchanged.

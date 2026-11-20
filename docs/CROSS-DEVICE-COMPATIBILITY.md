@@ -23,9 +23,10 @@ summary: 跨机 Session 和单个 Thread 的真实 Claude 通路已验证；完�
 | TCP + Iroh：普通 Chat 绑定、唤醒、上下文、回复去重 | 两条路线均通过原生夹具；各 1 个 Fake 回合、1 个回复、1 个消费；目标无源 Chat 副本 | 同一台 Mini 的两个 Core 端点；不是物理跨机真实 Provider 验收 | E7 |
 | Iroh：物理跨机 | Mini ↔ Air Machines 库存、额度、重启重连已验证 | 真实远端 Provider 的 Session / Thread 完整 Iroh 场景待验收 | E1；E7 不替代此缺口 |
 | 局域网 TCP / Bonjour / 多路由 | 独立 TCP 与 Iroh 实现已保留 | Bonjour 自动发现、实际 LAN 路径、选路诊断和换路不重复执行仍待完成 | [计划](2026-11-19_cross-device-core-plan.md#confirmed-transport-scope--2026-11-20) |
-| 产品配对与固定身份 | 签名准入、设备公钥和 endpoint 绑定、并发持久化回归通过；登记 Machines 回归 6/6 | 普通 CLI/API 配对、票据一次性/幂等收据、崩溃协调、在线生效；替换计算资源后的身份迁移与冲突 fencing 待完成 | E8 |
+| 产品配对与固定身份 | 签名准入及时间窗口、设备公钥和 endpoint 绑定、并发持久化回归通过；登记 Machines 回归 6/6 | 普通 CLI/API 配对、票据一次性/幂等收据、崩溃协调、在线生效；替换计算资源后的身份迁移与冲突 fencing 待完成 | E8 |
 | 一机一个 daemon | `pharos serve` 无 UI；CLI、旧入口、诊断节点均拒绝第二实例，数据目录未创建，已有服务健康 | 当前用户实测；跨 OS 用户并发未验收；本机锁不等于跨机重复身份 fencing | E9、E10 |
 | 主 Channel + 两个 Thread 全流程 | 单 child 真实 Agent 与 Core 隔离已有分别证据 | 三条会话线均有真实 Agent 交流、普通通路的重复/离线/重连、各传输路线整体验收仍待完成 | E4、E5、E7；不能合并为完整通过 |
+| Grok bot 边缘节点 / Iroh | 已在 Mini 找到与用户指定 webhook 完全匹配的配置及非空密钥；未输出密钥 | 待确认新增中央登记；尚未联系正确目标、部署或关机恢复。先前两次 200 发往旧地址，不算边缘证据；自建 relay 待范围确认 | [查找记录](../internal/evidence/2026-11-20_edge-node/2026-11-20_correct-webhook-discovery.json) |
 
 ## Provider 的跨机控制边界
 
