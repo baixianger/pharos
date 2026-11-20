@@ -1,0 +1,35 @@
+---
+summary: Iroh 1.4.1 already selects its own direct/relay paths with biased RTT and anti-flapping; independent Pharos TCP-to-Iroh failover is separate and remains research, not an approved implementation change.
+---
+
+# Transport adaptation research
+
+The user's questions about automatic routing are research requests, not design assertions or authorization to change the transport plan. Preserve independent authenticated TCP and Iroh paths while evaluating alternatives. No automatic cross-transport retry is implemented by this research.
+
+## Verified dependency behavior
+
+The current `rust/Cargo.lock` pins Iroh **1.4.1**. Its downloaded primary source installs `BiasedRttPathSelector::default()` in `src/endpoint.rs`. The default selector in `src/socket/biased_rtt_path_selector.rs`:
+
+- Prefers available primary IP paths; relay is a backup tier.
+- Ranks paths within a tier by biased round-trip time, giving IPv6 a 3 ms preference.
+- Switches within a tier only for an improvement of at least 5 ms, reducing oscillation; tier changes do not use that threshold.
+
+Thus “always chooses the fastest path” is too strong: this policy measures latency, includes preferences and stability thresholds, and does not optimize every workload's throughput. These constants describe this dependency version, not a Pharos public contract. Static source inspection does not prove runtime continuity on our physical Macs.
+
+Iroh's [multipath release description](https://www.iroh.computer/blog/iroh-0-96-0-the-quic-multipaths-to-1-0) describes multiple paths inside a QUIC connection. Its historical 0.96 network-change regression must not be assumed present or absent in 1.4.1 without checking that version. The [earlier design explanation](https://www.iroh.computer/blog/iroh-on-QUIC-multipath) supplies background, not current-version acceptance.
+
+[Tailscale connection documentation](https://tailscale.com/docs/reference/connection-types) separately describes direct, peer-relay and DERP routes, including fallback from direct to relay when conditions change. Tailscale's internal adaptation does not select between Pharos's independent TCP and Iroh transports.
+
+## Implications to evaluate
+
+Iroh can potentially handle both LAN and WAN IP paths when candidate addresses are known, with relay fallback. Bonjour is address discovery, not an authentication mechanism or a requirement to use a separate TCP transport. Tailscale may also provide an IP path visible to an Iroh endpoint; whether that path is discovered, permitted and selected in our configuration needs measurement.
+
+A single Iroh path-selection layer could reduce duplicated routing logic. Keeping independent TCP preserves a separate transport and operational option. Neither choice is approved by this note. Before proposing a change, compare actual connection setup, relay dependence, LAN behavior, restrictive networks, failure detection and recovery on our supported platforms.
+
+## Evidence still required
+
+Observe actual Iroh path metadata before and after a controlled route interruption without disconnecting the operator's management connection. Check request identity, acknowledgments and provider effects: a missing response does not establish that a send was never executed. Do not blindly retry writes after switching transport.
+
+An offline owner must remain offline; a healthy local backend cannot replace the remote owner or its native Session. Owner identity and scoped authorization must remain invariant across any future route change.
+
+Research status: source-verified behavior and candidate approaches only. Physical network-switch continuity, fallback timing and an implementation recommendation remain open.
