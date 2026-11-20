@@ -14,7 +14,11 @@ Queue: `internal/evidence/2026-11-19_cross-machine-core/queue.md`. The signed-pa
 
 Verified checkpoints: canonical replica-directory fix `2d89e56` (physical child-only Core sync/CLI19 checks); endpoint allowlist enforcement `eecf965` (unpaired read/write denied); current startup routing passes the native regression, peer RPC4/4, HTTP regressions30/30, replica18/18 and strict Clippy/builds. Fresh physical Machines case `d9b0d3bb` passes37/37 and all278 frozen artifact hashes match. Earlier failed cases remain preserved. Detailed evidence and limitations are in the execution plan.
 
-Next: add product CLI pairing/Session commands; expose typed stop/revive capabilities and same-native recovery; complete ordinary Channel/Thread sync and real remote-provider acceptance. Existing Core-sync fixtures do not prove automatic Agent delivery. Remote Cursor keychains remain locked; Air Claude is logged out; Mini agy/dsh authentication remains to verify. No credentials were copied and no default user apps/profiles were changed. No push authorized.
+Product CLI machine/Session commands are now committed in `a53ad00`: executable regressions15/15 and physical Mini/Air inventory/owner/offline checks11/11 pass (43ea3499;390 frozen artifacts match). Pairing still uses a Core fixture helper. New controls expose the existing API; they do not manufacture remote recovery support.
+
+Local-composition regression repaired: the Session decorator now delegates all current local methods instead of inheriting defaults that disable local controls or falsely mark dead interactions live. HTTP library168/168, affected integration checks33/33, CLI15/15, strict lint/builds pass. Current native paired startup passes on Mini with a durable remote result/log; prior SSH observation timeout remains unknown. See the execution plan for exact hashes, retained failed attempts and cleanup boundaries.
+
+Next: product CLI pairing; typed remote config/stop/revive capabilities and same-native recovery; ordinary Channel/Thread sync and real remote-provider acceptance. Existing Core-sync fixtures do not prove automatic Agent delivery. Remote Cursor keychains remain locked; Air Claude is logged out; Mini agy/dsh authentication remains to verify. No credentials were copied and no default user apps/profiles were changed. No push authorized.
 
 ## Current closeout / next starting point
 

@@ -104,10 +104,193 @@ impl RemoteSessionMergedService {
         turn.session_id = prefix_remote_session_id(host_device_id, &turn.session_id);
         turn
     }
+
+    /// Methods outside the peer wire contract still reach the local service.
+    /// A remote namespace must be refused before touching local state.
+    fn require_local(&self, session_id: &str, operation: &str) -> Result<(), PharosApiError> {
+        if self.route_remote(session_id)?.is_some() {
+            return Err(super::session::unsupported_operation(
+                operation,
+                "this operation is not available through the remote Session contract",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl SessionService for RemoteSessionMergedService {
+    async fn session_config(
+        &self,
+        session_id: &str,
+    ) -> Result<super::session::SessionConfigView, PharosApiError> {
+        self.require_local(session_id, "config")?;
+        self.local.session_config(session_id).await
+    }
+
+    async fn update_session_config(
+        &self,
+        session_id: &str,
+        patch: super::session::SessionConfigPatch,
+    ) -> Result<super::session::SessionConfigView, PharosApiError> {
+        self.require_local(session_id, "config")?;
+        self.local.update_session_config(session_id, patch).await
+    }
+
+    async fn stop_session(
+        &self,
+        session_id: &str,
+    ) -> Result<super::session::SessionLifecycleResponse, PharosApiError> {
+        self.require_local(session_id, "stop")?;
+        self.local.stop_session(session_id).await
+    }
+
+    async fn revive_session(
+        &self,
+        session_id: &str,
+    ) -> Result<super::session::SessionLifecycleResponse, PharosApiError> {
+        self.require_local(session_id, "revive")?;
+        self.local.revive_session(session_id).await
+    }
+
+    async fn send_message_with_attachments(
+        &self,
+        session_id: &str,
+        request: SendSessionMessageRequest,
+        attachment_ids: Vec<String>,
+    ) -> Result<CanonicalTurn, PharosApiError> {
+        self.require_local(session_id, "attachments")?;
+        self.local
+            .send_message_with_attachments(session_id, request, attachment_ids)
+            .await
+    }
+
+    async fn hitl_capabilities(
+        &self,
+    ) -> Result<Vec<pharos_api::ProviderHitlCapabilities>, PharosApiError> {
+        // These flags describe this backend's configured providers. Per-remote
+        // Session capabilities must come from that owning Session separately.
+        self.local.hitl_capabilities().await
+    }
+
+    async fn has_live_interaction(&self, interaction_id: &str) -> bool {
+        // The peer contract does not carry live question correlation. Never
+        // claim an unknown remote interaction can be answered on this host.
+        if is_remote_session_id(interaction_id) {
+            return false;
+        }
+        self.local.has_live_interaction(interaction_id).await
+    }
+
+    async fn question_external_url(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        field_id: &str,
+    ) -> Result<String, PharosApiError> {
+        self.require_local(session_id, "question")?;
+        self.local
+            .question_external_url(session_id, request_id, field_id)
+            .await
+    }
+
+    async fn resolve_question_answer(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        response: &pharos_api::QuestionResponse,
+    ) -> Result<(), PharosApiError> {
+        self.require_local(session_id, "question")?;
+        self.local
+            .resolve_question_answer(session_id, request_id, response)
+            .await
+    }
+
+    async fn resolve_approval_with_native(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        native: &pharos_api::NativeRef,
+        decision: pharos_hitl::StoredDecision,
+        answers: Option<&[pharos_hitl::QuestionnaireAnswer]>,
+    ) -> Result<(), PharosApiError> {
+        self.require_local(session_id, "approval")?;
+        self.local
+            .resolve_approval_with_native(session_id, approval_id, native, decision, answers)
+            .await
+    }
+
+    async fn resolve_question_with_native(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        native: &pharos_api::NativeRef,
+        questions: &[pharos_api::Question],
+        response: &pharos_api::QuestionResponse,
+    ) -> Result<(), PharosApiError> {
+        self.require_local(session_id, "question")?;
+        self.local
+            .resolve_question_with_native(session_id, request_id, native, questions, response)
+            .await
+    }
+
+    async fn resolve_approval_decision(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        decision: pharos_hitl::StoredDecision,
+        answers: Option<&[pharos_hitl::QuestionnaireAnswer]>,
+    ) -> Result<(), PharosApiError> {
+        if self.route_remote(session_id)?.is_some() {
+            // Preserve the existing remote legacy-decision path. Extended
+            // decisions/questionnaires need a wire contract, not silent loss.
+            if answers.is_some_and(|values| !values.is_empty()) {
+                return Err(super::session::unsupported_operation(
+                    "approval",
+                    "remote questionnaires are not supported",
+                ));
+            }
+            let decision = decision.to_api().ok_or_else(|| {
+                super::session::unsupported_operation(
+                    "cancel",
+                    "remote cancellation is not supported",
+                )
+            })?;
+            return self
+                .resolve_approval(
+                    session_id,
+                    ResolveApprovalRequest {
+                        approval_id: approval_id.into(),
+                        decision,
+                    },
+                )
+                .await;
+        }
+        self.local
+            .resolve_approval_decision(session_id, approval_id, decision, answers)
+            .await
+    }
+
+    async fn drain_session_queue(
+        &self,
+        session_id: &str,
+    ) -> Result<super::session::SessionQueueListResponse, PharosApiError> {
+        self.require_local(session_id, "queue")?;
+        self.local.drain_session_queue(session_id).await
+    }
+
+    async fn reconcile_session_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        retry: bool,
+    ) -> Result<super::session::SessionQueueListResponse, PharosApiError> {
+        self.require_local(session_id, "queue")?;
+        self.local
+            .reconcile_session_queue_item(session_id, item_id, retry)
+            .await
+    }
+
     async fn list_sessions_for_machine(
         &self,
         owner: &HostDescriptor,

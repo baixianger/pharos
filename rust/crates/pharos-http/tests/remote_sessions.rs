@@ -451,6 +451,38 @@ async fn local_sessions_still_route_locally_when_remotes_are_configured() {
 }
 
 #[tokio::test]
+async fn paired_composition_preserves_local_controls_and_refuses_remote_fallback() {
+    let app = app_with_remote(FakeRemoteHost::new(REMOTE_HOST));
+    let (status, config) = get(&app, "/api/v1/sessions/fake-session-1/config").await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    assert_eq!(config["sessionId"], "fake-session-1");
+    for (action, expected) in [("stop", "stopped"), ("revive", "idle")] {
+        let (status, response) = post_json(
+            &app,
+            &format!("/api/v1/sessions/fake-session-1/{action}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["status"], expected);
+        assert_eq!(response["sessionId"], "fake-session-1");
+    }
+    // Same local ID exists, but the requested peer owns a different namespace.
+    // No remote config/control contract exists yet, so it must not touch local.
+    let remote = format!("/api/v1/sessions/peer:{REMOTE_HOST}:fake-session-1");
+    let (status, config) = get(&app, &format!("{remote}/config")).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(config["error"]["code"], "unsupportedOperation");
+    for action in ["stop", "revive"] {
+        let (status, response) = post_json(&app, &format!("{remote}/{action}"), json!({})).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(response["error"]["code"], "unsupportedOperation");
+    }
+    let (_, local) = get(&app, "/api/v1/sessions/fake-session-1").await;
+    assert_eq!(local["status"], "idle");
+}
+
+#[tokio::test]
 async fn two_remote_hosts_are_both_listed_with_their_own_prefix() {
     let app = app_with(vec![
         Arc::new(FakeRemoteHost::new("host-b")),
