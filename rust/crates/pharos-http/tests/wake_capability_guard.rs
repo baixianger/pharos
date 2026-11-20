@@ -22,6 +22,17 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+#[test]
+fn owner_qualified_chat_binding_never_becomes_local() {
+    use pharos_http::services::thread_delivery::split_session_host;
+    assert_eq!(
+        split_session_host("peer:owner-a:native:session"),
+        ("owner-a", "native:session")
+    );
+    assert_eq!(split_session_host("owner-a::legacy"), ("owner-a", "legacy"));
+    assert_eq!(split_session_host("plain-local"), ("local", "plain-local"));
+}
+
 struct ObservedSession {
     store: Arc<SqliteChatStore>,
     resumed: AtomicBool,

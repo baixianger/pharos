@@ -4,6 +4,10 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Latest product binding checkpoint — 2026-11-20
+
+The normal Chat binding API now recognizes `peer:owner:session` instead of routing it as local. A retained regression failed before the fix; native TCP/Iroh wakes now use API enrollment and independently verified scoped stores. Remote capability remains explicitly unverified until dispatch negotiation. Wake guards10/Channel12/Thread core15 pass; strict lint/product build and native scope snapshots are recorded under `chat-peer-binding-*`. Next: frozen-source physical remote Claude context/reply and same-native backend restart. Keep the full original goal active.
+
 ## Current remote wake checkpoint — 2026-11-20
 
 Remote wake implementation now stages the source's private attempt capability on the authenticated paired Session owner, then invokes the existing durable owner-qualified Session send. RPC/API0.2.4 negotiates `host-chat-wake-stage-v1`; no new execution ledger, Runtime envelope or automatic history transfer. Current native TCP/Iroh fake-provider tests pass, including stopped Session revival, on-demand child context, isolated reply and duplicate protection. Independent SQLite inspection matches five source messages, one consumed wake and one reply receipt; target has no source Chat replica. HTTP170/guards9/Channel12/scope2/CLI12/auth16 and protocol36/API17 pass; strict lint and product builds pass. See the latest plan checkpoint and `wake-stage-independent-inspection.json` for evidence boundaries.

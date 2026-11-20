@@ -9,6 +9,9 @@ use crate::state::AppState;
 
 /// Extract `(host_id, raw_session_id)` from a potentially host-prefixed session id.
 pub fn split_session_host(session_id: &str) -> (&str, &str) {
+    if let Some(owner) = pharos_session::remote::split_remote_session_id(session_id) {
+        return owner;
+    }
     match session_id.split_once("::") {
         Some((host, rest)) if !host.is_empty() && !rest.is_empty() => (host, rest),
         _ => ("local", session_id),

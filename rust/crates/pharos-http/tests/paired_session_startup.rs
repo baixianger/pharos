@@ -539,8 +539,7 @@ async fn ordinary_iroh_startup_wakes_paired_session_and_routes_scoped_reply() {
 }
 async fn run_chat_wake(tcp: bool) {
     use pharos_chat::{
-        ChatService, ConversationRef, MemberSessionTarget, SendChatMessageRequest, SenderIdentity,
-        WakeDeliveryState,
+        ChatService, ConversationRef, SendChatMessageRequest, SenderIdentity, WakeDeliveryState,
     };
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("origin");
@@ -630,18 +629,23 @@ async fn run_chat_wake(tcp: bool) {
             )
             .unwrap();
     }
-    store
-        .enroll_chat_member(
-            &scope,
-            "agent",
-            "Agent",
-            Some(&MemberSessionTarget {
-                host_id: ib.device_id.clone(),
-                provider: session.agent_type.clone(),
-                session_id: session.session_id.clone(),
-            }),
-        )
-        .unwrap();
+    let remote_session =
+        pharos_session::remote::remote_session_id(&ib.device_id, &session.session_id);
+    let (status, joined) = call(
+        &source,
+        "POST",
+        &format!(
+            "/api/v1/channels/{}/threads/{}/members/agent/join",
+            c.channel_id, t.thread_id
+        ),
+        json!({"sessionId":remote_session,"nick":"Agent"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    assert_eq!(joined["binding"]["hostId"], ib.device_id);
+    assert_eq!(joined["binding"]["sessionId"], remote_session);
+    assert_eq!(joined["deliveryStatus"], "remote_capability_unverified");
+    assert_eq!(joined["canReceiveDirectPush"], false);
     let sent = store
         .send_chat_with_deliveries(
             &scope,

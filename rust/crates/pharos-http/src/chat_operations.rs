@@ -322,8 +322,25 @@ async fn join(
         )
         .map_err(chat::map_chat_error)?;
     chat::publish_scope(&state, &scope);
+    let (delivery_status, can_receive) = match result.binding.as_ref() {
+        None => ("pending_binding", false),
+        Some(binding)
+            if state
+                .hosts
+                .get_host(&binding.host_id)
+                .is_ok_and(|owner| owner.is_this_host) =>
+        {
+            ("bound", true)
+        }
+        Some(binding) if state.peer_chat.has_owner(&binding.host_id) => {
+            // Pairing alone does not prove the remote staging capability or
+            // current reachability; dispatch negotiates before submitting.
+            ("remote_capability_unverified", false)
+        }
+        Some(_) => ("remote_owner_not_paired", false),
+    };
     Ok(Json(
-        json!({"conversation":scope,"memberId":member,"memberToken":result.token,"expiresInSeconds":3600,"associatedProjectId":result.associated_project_id,"projectAssociation":if result.associated_project_id.is_some(){"linked"}else{"unknown"},"deliveryStatus":if result.binding.as_ref().is_some_and(|b|b.host_id=="local"){"bound"}else if result.binding.is_some(){"unsupported_remote_host"}else{"pending_binding"},"canReceiveDirectPush":result.binding.as_ref().is_some_and(|b|b.host_id=="local"),"binding":result.binding.map(|b|scoped_json(&scope,json!(b)))}),
+        json!({"conversation":scope,"memberId":member,"memberToken":result.token,"expiresInSeconds":3600,"associatedProjectId":result.associated_project_id,"projectAssociation":if result.associated_project_id.is_some(){"linked"}else{"unknown"},"deliveryStatus":delivery_status,"canReceiveDirectPush":can_receive,"binding":result.binding.map(|b|scoped_json(&scope,json!(b)))}),
     ))
 }
 async fn leave(
@@ -612,7 +629,15 @@ async fn superagent_value(
             Some(b) if Some(b.session_id.as_str()) != cfg.session_id.as_deref() => {
                 "binding_changed".into()
             }
-            Some(b) if b.host_id != "local" => "unsupported_remote_host".into(),
+            Some(b)
+                if !state
+                    .hosts
+                    .get_host(&b.host_id)
+                    .is_ok_and(|h| h.is_this_host)
+                    && !state.peer_chat.has_owner(&b.host_id) =>
+            {
+                "remote_owner_not_paired".into()
+            }
             Some(b) => match state.sessions.get_session(&b.session_id).await {
                 Ok(s) if s.archived => "paused".into(),
                 Ok(s) => serde_json::to_value(s.status)
