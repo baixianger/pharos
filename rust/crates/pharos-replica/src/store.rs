@@ -233,6 +233,16 @@ impl ReplicaStore {
         &self.path
     }
 
+    /// Storage boundary for already verified signed pairing claims. This does
+    /// not activate a peer route or replace the owning trust-group identity.
+    pub fn record_pairing(
+        &self,
+        registration: &crate::PairingRegistration,
+        observed_at_ms: i64,
+    ) -> Result<crate::PairingReceipt, ReplicaStoreError> {
+        crate::pairing_receipts::record(&self.conn, registration, observed_at_ms)
+    }
+
     fn migrate(&mut self) -> Result<(), ReplicaStoreError> {
         pharos_store_schema::migrate_chat_v3(&mut self.conn)?;
         Ok(())

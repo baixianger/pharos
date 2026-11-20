@@ -150,6 +150,7 @@ pub fn migrate_chat_v3(conn: &mut Connection) -> rusqlite::Result<()> {
         }
         tx.execute_batch(include_str!("chat_lifecycle.sql"))?;
         tx.execute_batch(include_str!("chat_read_capabilities.sql"))?;
+        tx.execute_batch(include_str!("pairing_receipts.sql"))?;
         return tx.commit();
     }
     // Old chat opens sometimes recorded v2 without applying the additive v2
@@ -222,6 +223,7 @@ pub fn migrate_chat_v3(conn: &mut Connection) -> rusqlite::Result<()> {
     tx.execute("INSERT INTO schema_migrations VALUES (3,'channel_thread_split',strftime('%Y-%m-%dT%H:%M:%fZ','now'))", [])?;
     tx.execute_batch(include_str!("chat_lifecycle.sql"))?;
     tx.execute_batch(include_str!("chat_read_capabilities.sql"))?;
+    tx.execute_batch(include_str!("pairing_receipts.sql"))?;
     let invalid: bool = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
     if invalid {
         return Err(rusqlite::Error::InvalidQuery);

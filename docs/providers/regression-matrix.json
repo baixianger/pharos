@@ -2438,6 +2438,16 @@
       "cargoPackage": "pharos-mesh",
       "cargoTarget": "test:paired_peer_persistence",
       "testFilter": ""
+    },
+    {
+      "id": "shared.machines_inventory_quota.pairing_receipts",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-replica",
+      "cargoTarget": "test:pairing_receipts",
+      "testFilter": ""
     }
   ]
 }

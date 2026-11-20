@@ -8,9 +8,10 @@ pub use daemon_lease::HostDaemonLease;
 
 pub use pairing::{
     IssueInvitationArgs, PairingError, TrustAcceptance, TrustInvitation, accept_invitation,
-    decode_ticket, encode_ticket, issue_invitation, verify_acceptance,
+    decode_ticket, encode_ticket, issue_invitation, redeem_acceptance, verify_acceptance,
 };
 pub use pharos_iroh::{EndpointAddr, EndpointId, PHAROS_MESH_ALPN, PeerDial, TcpPeerAddress};
+pub use pharos_replica::PairingReceipt;
 pub use pharos_replica::{
     HostMachineFuture, HostMachineHandler, HostMachineService, HostRuntimeCallRequest,
     HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault, HostSessionHandler,

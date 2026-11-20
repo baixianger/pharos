@@ -189,6 +189,102 @@ pub fn verify_acceptance(
     verify_acceptance_at(invitation, acceptance, now_ms())
 }
 
+/// Redeem at the issuing node. Records a single-use receipt and peer key in
+/// one transaction; endpoint/config activation remains a separate product step.
+/// `local_endpoint_id` must come from the owning daemon's endpoint, not the
+/// remote request. No raw ticket, nonce or private key enters the receipt.
+pub fn redeem_acceptance(
+    store: &pharos_replica::ReplicaStore,
+    identity: &crate::MeshNodeIdentity,
+    local_endpoint_id: &str,
+    invitation: &TrustInvitation,
+    acceptance: &TrustAcceptance,
+) -> Result<pharos_replica::PairingReceipt, crate::MeshError> {
+    redeem_acceptance_at(
+        store,
+        identity,
+        local_endpoint_id,
+        invitation,
+        acceptance,
+        now_ms(),
+    )
+}
+
+fn redeem_acceptance_at(
+    store: &pharos_replica::ReplicaStore,
+    identity: &crate::MeshNodeIdentity,
+    local_endpoint_id: &str,
+    invitation: &TrustInvitation,
+    acceptance: &TrustAcceptance,
+    observed_at_ms: i64,
+) -> Result<pharos_replica::PairingReceipt, crate::MeshError> {
+    if invitation.inviter_device_id != identity.device_id
+        || invitation.trust_group_id != identity.trust_group_id
+        || invitation.membership_epoch != identity.membership_epoch
+        || invitation.inviter_signing_public_key_b64 != identity.signing_public_key_b64
+        || invitation.inviter_endpoint_id != local_endpoint_id
+        || !identity.roles.iter().any(|role| role == "controller")
+        || invitation
+            .inviter_roles
+            .iter()
+            .any(|role| !identity.roles.contains(role))
+    {
+        return Err(PairingError::Invalid(
+            "invitation does not belong to this current issuer".into(),
+        )
+        .into());
+    }
+    let endpoint = local_endpoint_id
+        .parse::<crate::EndpointId>()
+        .map_err(|_| PairingError::Invalid("local endpoint identity".into()))?;
+    if endpoint.to_string() != local_endpoint_id {
+        return Err(PairingError::Invalid("noncanonical local endpoint identity".into()).into());
+    }
+    // Verify all signed claims at their recorded acceptance time. The store
+    // checks the present time for a fresh claim, while a committed exact replay
+    // may return its old result after expiry without restoring any authority.
+    verify_acceptance_at(invitation, acceptance, acceptance.accepted_at_ms)?;
+    let peer = crate::MeshPeerRecord {
+        device_id: acceptance.accepter_device_id.clone(),
+        endpoint_id: acceptance.accepter_endpoint_id.clone(),
+        display_name: acceptance.accepter_device_id.clone(),
+        roles: acceptance.accepter_roles.clone(),
+        endpoint_addr_json: None,
+        tcp_address: None,
+    };
+    let canonical = crate::validate_peer_record(&peer)?;
+    if canonical != peer.endpoint_id {
+        return Err(PairingError::Invalid("noncanonical accepter endpoint identity".into()).into());
+    }
+    let epoch = i64::try_from(identity.membership_epoch)
+        .map_err(|_| PairingError::Invalid("membership epoch range".into()))?;
+    store
+        .record_pairing(
+            &pharos_replica::PairingRegistration {
+                issuer_device_id: identity.device_id.clone(),
+                issuer_public_key_b64: identity.signing_public_key_b64.clone(),
+                trust_group_id: identity.trust_group_id.clone(),
+                membership_epoch: epoch,
+                nonce_sha256: Sha256::digest(decode_b64(&invitation.nonce_b64)?).into(),
+                invitation_sha256: invitation_digest(invitation)?,
+                acceptance_sha256: Sha256::digest(serde_json::to_vec(acceptance)?).into(),
+                peer: pharos_replica::DeviceIdentityRow {
+                    device_id: peer.device_id,
+                    public_key_pem: acceptance.accepter_signing_public_key_b64.clone(),
+                    meta_json:
+                        serde_json::json!({"roles": peer.roles, "endpointId": peer.endpoint_id})
+                            .to_string(),
+                },
+                peer_endpoint_id: canonical,
+                issued_at_ms: invitation.issued_at_ms,
+                expires_at_ms: invitation.expires_at_ms,
+                accepted_at_ms: acceptance.accepted_at_ms,
+            },
+            observed_at_ms,
+        )
+        .map_err(|error| crate::MeshError::Replica(error.to_string()))
+}
+
 fn verify_acceptance_at(
     invitation: &TrustInvitation,
     acceptance: &TrustAcceptance,
@@ -417,6 +513,183 @@ pub fn decode_ticket(ticket: &str) -> Result<TrustInvitation, PairingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct RedemptionFixture {
+        _root: tempfile::TempDir,
+        store: pharos_replica::ReplicaStore,
+        identity: crate::MeshNodeIdentity,
+        signing: SigningKey,
+        endpoint: String,
+        invitation: TrustInvitation,
+        acceptance: TrustAcceptance,
+    }
+
+    impl RedemptionFixture {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let (identity, signing) = crate::init_node(root.path(), "receipt issuer").unwrap();
+            let endpoint = pharos_iroh::SecretKey::generate().public().to_string();
+            let invitation = issue_invitation(
+                &signing,
+                IssueInvitationArgs {
+                    trust_group_id: &identity.trust_group_id,
+                    membership_epoch: identity.membership_epoch,
+                    inviter_device_id: &identity.device_id,
+                    inviter_endpoint_id: &endpoint,
+                    inviter_address_ticket: "",
+                    inviter_roles: identity.roles.clone(),
+                    requested_roles: vec!["host".into(), "replica".into()],
+                    lifetime_ms: 60_000,
+                },
+            )
+            .unwrap();
+            let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+            let acceptance = accept_invitation(
+                &invitation,
+                &receiver,
+                "receiver",
+                &pharos_iroh::SecretKey::generate().public().to_string(),
+                vec!["host".into()],
+            )
+            .unwrap();
+            let store = pharos_replica::ReplicaStore::open_mesh_dir(root.path()).unwrap();
+            Self {
+                _root: root,
+                store,
+                identity,
+                signing,
+                endpoint,
+                invitation,
+                acceptance,
+            }
+        }
+        fn redeem(
+            &self,
+            observed: i64,
+        ) -> Result<pharos_replica::PairingReceipt, crate::MeshError> {
+            redeem_acceptance_at(
+                &self.store,
+                &self.identity,
+                &self.endpoint,
+                &self.invitation,
+                &self.acceptance,
+                observed,
+            )
+        }
+    }
+
+    #[test]
+    fn signed_redemption_is_exactly_replayable_after_expiry_but_cannot_be_created_after_expiry() {
+        let f = RedemptionFixture::new();
+        assert!(f.redeem(f.invitation.expires_at_ms).is_err());
+        assert_eq!(f.store.list_device_identities().unwrap().len(), 1);
+        let first = f.redeem(f.acceptance.accepted_at_ms).unwrap();
+        assert!(!first.replayed);
+        let repeated = f.redeem(f.invitation.expires_at_ms + 1).unwrap();
+        assert!(repeated.replayed);
+        assert_eq!(repeated.recorded_at_ms, first.recorded_at_ms);
+        assert_eq!(f.store.list_device_identities().unwrap().len(), 2);
+        f.store
+            .upsert_trust_group(&f.identity.trust_group_id, 2, "{}")
+            .unwrap();
+        assert!(f.redeem(f.invitation.expires_at_ms + 1).is_err());
+    }
+
+    #[test]
+    fn redemption_refuses_other_current_issuer_endpoint_and_changed_signatures_without_writes() {
+        let mut f = RedemptionFixture::new();
+        let other_endpoint = pharos_iroh::SecretKey::generate().public().to_string();
+        assert!(
+            redeem_acceptance(
+                &f.store,
+                &f.identity,
+                &other_endpoint,
+                &f.invitation,
+                &f.acceptance
+            )
+            .is_err()
+        );
+        let mut other_identity = f.identity.clone();
+        other_identity.device_id = "another-issuer".into();
+        assert!(
+            redeem_acceptance(
+                &f.store,
+                &other_identity,
+                &f.endpoint,
+                &f.invitation,
+                &f.acceptance
+            )
+            .is_err()
+        );
+        let original = f.acceptance.clone();
+        f.acceptance.accepter_roles = vec!["controller".into()];
+        assert!(f.redeem(now_ms()).is_err());
+        f.acceptance = original.clone();
+        f.acceptance.signature_b64 = b64(&[0; 64]);
+        assert!(f.redeem(now_ms()).is_err());
+        assert_eq!(f.store.list_device_identities().unwrap().len(), 1);
+        f.acceptance = original;
+        assert!(!f.redeem(now_ms()).unwrap().replayed);
+    }
+
+    #[test]
+    fn correctly_signed_competing_acceptance_cannot_redeem_the_same_ticket() {
+        let f = RedemptionFixture::new();
+        f.redeem(now_ms()).unwrap();
+        let other = SigningKey::generate(&mut rand::rngs::OsRng);
+        let competing = accept_invitation(
+            &f.invitation,
+            &other,
+            "second-receiver",
+            &pharos_iroh::SecretKey::generate().public().to_string(),
+            vec!["replica".into()],
+        )
+        .unwrap();
+        verify_acceptance(&f.invitation, &competing).unwrap();
+        assert!(
+            redeem_acceptance(
+                &f.store,
+                &f.identity,
+                &f.endpoint,
+                &f.invitation,
+                &competing
+            )
+            .is_err()
+        );
+        assert_eq!(f.store.list_device_identities().unwrap().len(), 2);
+        assert!(
+            !f.store
+                .list_device_identities()
+                .unwrap()
+                .iter()
+                .any(|p| p.device_id == "second-receiver")
+        );
+    }
+
+    #[test]
+    fn signed_rewritten_invitation_with_same_nonce_does_not_allocate_a_new_redemption() {
+        let mut f = RedemptionFixture::new();
+        f.redeem(now_ms()).unwrap();
+        f.invitation.expires_at_ms += 60_000;
+        f.invitation.signature_b64 = b64(&f
+            .signing
+            .sign(&unsigned_invitation_bytes(&f.invitation).unwrap())
+            .to_bytes());
+        let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+        let other = accept_invitation(
+            &f.invitation,
+            &receiver,
+            "second-receiver",
+            &pharos_iroh::SecretKey::generate().public().to_string(),
+            vec!["host".into()],
+        )
+        .unwrap();
+        verify_acceptance(&f.invitation, &other).unwrap();
+        assert!(
+            redeem_acceptance(&f.store, &f.identity, &f.endpoint, &f.invitation, &other).is_err()
+        );
+        assert_eq!(f.store.list_device_identities().unwrap().len(), 2);
+    }
 
     fn invitation_for(signing: &SigningKey) -> TrustInvitation {
         issue_invitation(
