@@ -103,21 +103,32 @@
           ],
           "offlineTests": [
             { "package": "pharos-codex-adapter", "target": "lib", "filter": "live_web_sessions_request_approvals_unless_yolo" },
-            { "package": "pharos-hitl", "target": "lib", "filter": "provider_questions::tests::codex" }
+            { "package": "pharos-hitl", "target": "lib", "filter": "provider_questions::tests::codex" },
+            {
+              "package": "pharos-codex-adapter",
+              "target": "lib",
+              "filter": "native_question_attribution_tests"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
           "recordedVersion": "0.167.0",
-          "liveDate": "2026-11-12",
+          "liveDate": "2026-11-20",
           "evidence": [
             {
               "path": "/Users/baixianger/personal/pharos-msg-test/provider-live-regression/2026-11-12/codex/evidence.json",
               "reachability": "external_unreachable",
               "kind": "real_provider",
               "note": "Referenced in docs/providers/live-evidence.json (2026-11-12, 0.167.0, approval-request & question-single); raw artifact file is not present on this Mac. Golden capture dir stays PENDING."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-223639-65c3cb02/chat-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Two physical Macs, ordinary pairing, Iroh, Codex0.167.0/Terra; default diagnostics off; 70 checks, seven native completed turns, eight scoped CLI tool calls, exact approval ownership, main/two-child isolation and same-native child restart. No userInput live proof, TCP/Bonjour, offline Session-send or0.169 acceptance."
             }
           ],
-          "summary": "Unit/mapper tests pass; 2026-11-12 live HITL sidecar points to unreachable external path on 0.167.0 and no golden frame is captured yet."
+          "summary": "Native approvals now require unique payload.threadId ownership (three registered unit regressions; old mapping RED). Physical three-Session scoped command approvals pass; userInput only unit attribution plus historical inaccessible live evidence; no0.169 live acceptance."
         },
         "queue_steer_recovery": {
           "implementationPaths": [
@@ -162,18 +173,24 @@
             { "package": "pharos-cli", "target": "test:chat_commands", "filter": "" }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "unverified",
-          "recordedVersion": null,
-          "liveDate": null,
+          "liveStatus": "live_verified_older_version",
+          "recordedVersion": "0.167.0",
+          "liveDate": "2026-11-20",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_gate_g_providers_e2e.json",
               "reachability": "local_artifact",
               "kind": "blocked_probe",
-              "note": "Historical v0.1 Gate G probe on 0.167.0 stayed in_flight without autonomous CLI reply; current contract 0.2.0 child-Thread round trip has not been run for Codex."
+              "note": "Historical v0.1 Gate G probe on 0.167.0 stayed in_flight without autonomous CLI reply. Retain this original failure; the separate 2026-11-20 physical main/two-child evidence below uses the current contract."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-223639-65c3cb02/chat-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Two physical Macs, ordinary pairing, Iroh, Codex0.167.0/Terra; default diagnostics off; 70 checks, seven native completed turns, eight scoped CLI tool calls, exact approval ownership, main/two-child isolation and same-native child restart. No userInput live proof, TCP/Bonjour, offline Session-send or0.169 acceptance."
             }
           ],
-          "summary": "Shared Channel/Thread offline tests pass; current 0.2.0 child-Thread real-agent round trip is unverified for Codex."
+          "summary": "Mini/Air ordinary pairing + Iroh, real Codex0.167.0/Terra main/two-child read and reply isolation, duplicate safety and same-native child restart pass twice; one run diagnostics off. Prior cancelled/timeout attempts retained; other routes and offline-send remain open."
         },
         "context_summary": {
           "implementationPaths": [
@@ -2580,6 +2597,16 @@
       "cargoPackage": "pharos-web",
       "cargoTarget": "test:pairing_auth",
       "testFilter": ""
+    },
+    {
+      "id": "codex.hitl.native_question_attribution",
+      "provider": "codex",
+      "transport": "json-rpc-stdio",
+      "capability": "hitl",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-codex-adapter",
+      "cargoTarget": "lib",
+      "testFilter": "native_question_attribution_tests"
     }
   ]
 }
