@@ -2330,6 +2330,16 @@
       "cargoPackage": "pharos-mesh",
       "cargoTarget": "test:tcp_configuration",
       "testFilter": ""
+    },
+    {
+      "id": "shared.session.mesh_action_receipts",
+      "provider": "all",
+      "transport": "all",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-replica",
+      "cargoTarget": "lib",
+      "testFilter": "action_receipts::tests"
     }
   ]
 }

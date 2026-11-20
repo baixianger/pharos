@@ -129,6 +129,8 @@ impl ReplicaHandle {
         store
             .upsert_trust_group(&config.trust_group_id, config.membership_epoch as i64, "{}")
             .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+        let actions = ActionDispatcher::open(&config.data_dir, ACTION_REPLAY_CAPACITY)
+            .map_err(|error| ReplicaRpcError::Store(error.message().into()))?;
         let endpoint = MeshIrohEndpoint::bind(Some(&config.data_dir), config.relay_disabled)
             .await
             .map_err(|e| ReplicaRpcError::Runtime(e.to_string()))?;
@@ -171,7 +173,7 @@ impl ReplicaHandle {
             runtime,
             host_sessions,
             host_machines,
-            actions: ActionDispatcher::new(ACTION_REPLAY_CAPACITY),
+            actions,
         });
         let serve = Arc::downgrade(&handle);
         let request_handler: MeshRequestHandler = Arc::new(move |req, remote| {

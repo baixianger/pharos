@@ -3,6 +3,7 @@
 //!
 //! `ReplicaHandle` is the stable interface other streams should depend on.
 
+mod action_receipts;
 mod handle;
 mod host_machine;
 mod host_session;

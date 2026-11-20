@@ -1,0 +1,37 @@
+{
+  "formatVersion": 1,
+  "note": "Frozen schema-v1 receipts. Changing fingerprint or outcome format requires an explicit migration; do not silently regenerate. Synthetic data only.",
+  "fingerprintHex": "f6039d36ee5611508fb9a9dca24f3c1b595adf6136dab7260b9ffd5033d5cfcb",
+  "request": {
+    "payloadVersion": 1,
+    "actionId": "new-correlation",
+    "hostDeviceId": "owner",
+    "sessionId": "native-session",
+    "idempotencyKey": "golden",
+    "action": {
+      "type": "stop",
+      "force": false
+    }
+  },
+  "rows": [
+    {
+      "key": "golden-success",
+      "outcome": {
+        "Ok": {
+          "payloadVersion": 1,
+          "actionId": "old-correlation",
+          "hostDeviceId": "owner",
+          "sessionId": "native-session"
+        }
+      }
+    },
+    {
+      "key": "golden-rejected",
+      "outcome": {
+        "Err": {
+          "Unsupported": "fixture provider cannot stop"
+        }
+      }
+    }
+  ]
+}

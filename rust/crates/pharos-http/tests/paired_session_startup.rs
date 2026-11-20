@@ -235,4 +235,83 @@ async fn run_startup(use_tcp: bool) {
         );
     }
     ha.shutdown().await.unwrap();
+    // New backend compositions reopen the same profile/endpoint identity. The
+    // controlled provider retains its canonical Session; receipts must survive
+    // both caller and owner transport restarts instead of relying on memory.
+    let mut restarted_b = build_real_app_state(RealOptions::new(&b)).unwrap();
+    restarted_b.sessions = local_b.clone();
+    let new_b = pharos_http::machine_mesh::start_machine_mesh(&mut restarted_b, &b.join("mesh"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(new_b.endpoint_id_string(), eb);
+    if use_tcp {
+        let mut registered = pharos_mesh::load_peers(&a.join("mesh")).unwrap().remove(0);
+        registered.tcp_address = Some(pharos_mesh::TcpPeerAddress {
+            host: "127.0.0.1".into(),
+            port: new_b.transport_status().tcp_local_address.unwrap().port(),
+        });
+        pharos_mesh::save_peer(&a.join("mesh"), &registered).unwrap();
+    }
+    let mut restarted_a = build_real_app_state(RealOptions::new(&a)).unwrap();
+    restarted_a.sessions = local_a.clone();
+    let new_a = pharos_http::machine_mesh::start_machine_mesh(&mut restarted_a, &a.join("mesh"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(new_a.endpoint_id_string(), ea);
+    let (status, replay) = call(
+        &restarted_a,
+        "POST",
+        &format!("{path}/messages"),
+        json!({"text":"PAIRED_ROUTING_MARKER","requestId":"paired-routing-1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(
+        replay, turn,
+        "restart must return the original effect, not a replacement turn"
+    );
+    assert_eq!(
+        local_b
+            .list_history(&session.session_id)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "restart replay executed the provider twice"
+    );
+    assert!(local_a.get_session(&session.session_id).await.is_err());
+    eprintln!(
+        "durable restart replay proof: original turn preserved; owner history length=1; canonical endpoint identities unchanged"
+    );
+    new_a.shutdown().await.unwrap();
+    new_b.shutdown().await.unwrap();
+    if let Some(directory) = std::env::var_os("PHAROS_NATIVE_EVIDENCE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let snapshot = directory.join("owner-action-receipts.sqlite3");
+        let database = rusqlite::Connection::open(b.join("mesh/action-receipts.sqlite3")).unwrap();
+        database
+            .execute("VACUUM INTO ?1", [snapshot.to_str().unwrap()])
+            .unwrap();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(0o600);
+            std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let observation = json!({"original":turn,"replay":replay,
+            "ownerHistory":local_b.list_history(&session.session_id).await.unwrap(),
+            "ownerSessionId":session.session_id,"ownerDeviceId":ib.device_id,
+            "callerEndpointId":ea,"ownerEndpointId":eb,"transport":if use_tcp {"tcp"} else {"iroh"}});
+        use std::io::Write;
+        options
+            .open(directory.join("http-replay.json"))
+            .unwrap()
+            .write_all(&serde_json::to_vec_pretty(&observation).unwrap())
+            .unwrap();
+    }
 }

@@ -16,7 +16,7 @@ use pharos_protocol::host_session::{
 };
 
 /// Failures a Host Session handler may report to a remote caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HostSessionFault {
     /// Peer is not paired / not allowlisted (normally rejected before dispatch).
     Unauthorized(String),
@@ -109,7 +109,8 @@ impl HostSessionAudit<'_> {
     }
 }
 
-/// Bounded replay cache for host session actions.
+/// Legacy process-local helper; ReplicaHandle uses durable action receipts.
+/// Bounded replay cache for standalone callers.
 ///
 /// A retried action with the same idempotency key must not run twice. Same key
 /// with a different body is a conflict (`invalid-request`), never a silent
@@ -209,14 +210,25 @@ fn replay_key(scope: &str, idempotency_key: &str) -> String {
 /// Execute the replay contract independently of transport/Session implementations.
 /// The callback can wait on a provider; unrelated actions must remain available.
 pub(crate) struct ActionDispatcher {
-    replay: Mutex<ActionReplayCache>,
+    receipts: crate::action_receipts::ActionReceipts,
     gates: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     capacity: usize,
 }
 impl ActionDispatcher {
+    pub(crate) fn open(
+        directory: &std::path::Path,
+        capacity: usize,
+    ) -> Result<Self, HostSessionFault> {
+        Ok(Self {
+            receipts: crate::action_receipts::ActionReceipts::open(directory)?,
+            gates: Mutex::new(HashMap::new()),
+            capacity: capacity.max(1),
+        })
+    }
+    #[cfg(test)]
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
-            replay: Mutex::new(ActionReplayCache::new(capacity)),
+            receipts: crate::action_receipts::ActionReceipts::memory().unwrap(),
             gates: Mutex::new(HashMap::new()),
             capacity: capacity.max(1),
         }
@@ -254,22 +266,48 @@ impl ActionDispatcher {
         let _guard = gate.lock().map_err(|_| {
             HostSessionFault::Internal("prior remote action did not finish safely".into())
         })?;
-        match self
-            .replay
-            .lock()
-            .map_err(|_| HostSessionFault::Internal("action replay cache is poisoned".into()))?
-            .check(scope, &request)
-        {
-            ReplayCheck::Fresh => {}
-            ReplayCheck::Replayed(response) => return Ok(response),
-            ReplayCheck::Conflict(fault) => return Err(fault),
-        }
-        let response = call(&request)?;
-        self.replay
-            .lock()
-            .map_err(|_| HostSessionFault::Internal("action replay cache is poisoned".into()))?
-            .record(scope, request, response.clone());
-        Ok(response)
+        use crate::action_receipts::{ReceiptClaim, unknown_outcome};
+        let outcome = match self.receipts.claim(scope, &request)? {
+            ReceiptClaim::Fresh => {
+                let outcome = call(&request);
+                if let Err(fault) = &outcome
+                    && matches!(
+                        fault,
+                        HostSessionFault::Internal(_) | HostSessionFault::AdapterUnavailable(_)
+                    )
+                {
+                    // A provider error does not prove that it produced no effect.
+                    // Keep the committed pending receipt; never call it again.
+                    return Err(HostSessionFault::Internal(format!(
+                        "{}; owner reported: {}",
+                        unknown_outcome().message(),
+                        fault.message()
+                    )));
+                }
+                if let Ok(response) = &outcome {
+                    response.validate().map_err(|_| unknown_outcome())?;
+                    if response.host_device_id != request.host_device_id
+                        || response.session_id != request.session_id
+                    {
+                        return Err(unknown_outcome());
+                    }
+                }
+                self.receipts.complete(scope, &request, &outcome)?;
+                outcome
+            }
+            ReceiptClaim::Replayed(outcome) => *outcome,
+        };
+        outcome.and_then(|mut response| {
+            response.validate().map_err(|_| unknown_outcome())?;
+            if response.host_device_id != request.host_device_id
+                || response.session_id != request.session_id
+            {
+                return Err(unknown_outcome());
+            }
+            // Reply to the current correlation ID, retaining the original effect.
+            response.action_id = request.action_id;
+            Ok(response)
+        })
     }
 }
 
