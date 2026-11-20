@@ -32,6 +32,7 @@ fn peer(mesh: &std::path::Path, other: &MeshNodeIdentity, endpoint: &str) {
             display_name: "controlled paired owner".into(),
             roles: vec!["host".into(), "replica".into()],
             endpoint_addr_json: None,
+            tcp_address: None,
         },
     )
     .unwrap();
@@ -55,6 +56,13 @@ async fn call(state: &AppState, method: &str, path: &str, body: Value) -> (Statu
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_startup_routes_to_paired_owner_without_local_fallback() {
+    run_startup(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_tcp_startup_routes_to_paired_owner_without_local_fallback() {
+    run_startup(true).await;
+}
+async fn run_startup(use_tcp: bool) {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a");
     let b = root.path().join("b");
@@ -89,6 +97,18 @@ async fn ordinary_startup_routes_to_paired_owner_without_local_fallback() {
         .await
         .unwrap()
         .unwrap();
+    if use_tcp {
+        let actual = hb
+            .transport_status()
+            .tcp_local_address
+            .expect("ordinary startup must bind TCP");
+        let mut registered = pharos_mesh::load_peers(&a.join("mesh")).unwrap().remove(0);
+        registered.tcp_address = Some(pharos_mesh::TcpPeerAddress {
+            host: "127.0.0.1".into(),
+            port: actual.port(),
+        });
+        pharos_mesh::save_peer(&a.join("mesh"), &registered).unwrap();
+    }
     let ha = pharos_http::machine_mesh::start_machine_mesh(&mut sa, &a.join("mesh"))
         .await
         .unwrap()
@@ -175,10 +195,44 @@ async fn ordinary_startup_routes_to_paired_owner_without_local_fallback() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let caller_route = ha.transport_status();
+    eprintln!(
+        "transport proof: caller={}, owner={}",
+        serde_json::to_string(&caller_route).unwrap(),
+        serde_json::to_string(&hb.transport_status()).unwrap()
+    );
+    if use_tcp {
+        assert!(caller_route.tcp_outbound_attempts >= 7, "{caller_route:?}");
+        assert_eq!(
+            caller_route.iroh_outbound_attempts, 0,
+            "TCP must use the independent socket path"
+        );
+        assert!(
+            caller_route.tcp_outbound_completions >= 7,
+            "{caller_route:?}"
+        );
+        // Machine observations can start another concurrent read. Attempts
+        // include in-flight requests and cannot equal the owner's receive count.
+        assert!(
+            hb.transport_status().tcp_authenticated_requests
+                >= caller_route.tcp_outbound_completions
+        );
+    } else {
+        assert!(caller_route.iroh_outbound_attempts >= 7);
+        assert_eq!(caller_route.tcp_outbound_attempts, 0);
+        assert_eq!(hb.transport_status().tcp_authenticated_requests, 0);
+    }
     hb.shutdown().await.unwrap();
     let (status, error) = call(&sa, "GET", &path, Value::Null).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{error}");
     assert_eq!(error["error"]["code"], "backendUnreachable");
     assert!(local_a.get_session(&session.session_id).await.is_err());
+    if use_tcp {
+        assert_eq!(
+            ha.transport_status().iroh_outbound_attempts,
+            0,
+            "offline TCP must not replay through Iroh"
+        );
+    }
     ha.shutdown().await.unwrap();
 }

@@ -8,7 +8,7 @@ pub use pairing::{
     IssueInvitationArgs, PairingError, TrustAcceptance, TrustInvitation, accept_invitation,
     decode_ticket, encode_ticket, issue_invitation, verify_acceptance,
 };
-pub use pharos_iroh::{EndpointAddr, EndpointId, PHAROS_MESH_ALPN, PeerDial};
+pub use pharos_iroh::{EndpointAddr, EndpointId, PHAROS_MESH_ALPN, PeerDial, TcpPeerAddress};
 pub use pharos_replica::{
     HostMachineFuture, HostMachineHandler, HostMachineService, HostRuntimeCallRequest,
     HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault, HostSessionHandler, ReplicaHandle,
@@ -55,6 +55,29 @@ pub struct MeshPeerRecord {
     pub roles: Vec<String>,
     #[serde(default)]
     pub endpoint_addr_json: Option<String>,
+    /// Address hint only: TLS still verifies endpoint_id. None selects Iroh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_address: Option<TcpPeerAddress>,
+}
+
+/// TCP listener configuration in the existing mesh profile, not a second registry.
+/// Missing configuration chooses an ephemeral IPv4 port. The actual port is
+/// available from transport_status; automatic Bonjour advertising is separate.
+/// A stable port can be chosen with tcp-listen.json.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MeshTcpListenConfig {
+    pub listen: std::net::SocketAddr,
+}
+pub fn load_tcp_listen(data_dir: &Path) -> Result<std::net::SocketAddr, MeshError> {
+    let path = data_dir.join("tcp-listen.json");
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice::<MeshTcpListenConfig>(&bytes)?.listen),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(std::net::SocketAddr::from(([0, 0, 0, 0], 0)))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Initialize a new trust group + device identity under `data_dir`.
@@ -201,6 +224,11 @@ pub fn load_signing_key(
 }
 
 pub fn save_peer(data_dir: &std::path::Path, peer: &MeshPeerRecord) -> Result<(), MeshError> {
+    if let Some(address) = &peer.tcp_address {
+        address
+            .validate()
+            .map_err(|e| MeshError::Replica(e.to_string()))?;
+    }
     let path = data_dir.join("peers.json");
     let mut peers: Vec<MeshPeerRecord> = if path.exists() {
         serde_json::from_slice(&std::fs::read(&path)?)?
@@ -268,6 +296,10 @@ pub async fn open_handle_with_services(
 ) -> Result<Arc<ReplicaHandle>, MeshError> {
     let identity = load_identity(&data_dir)?;
     let allowed_peer_endpoint_ids = paired_peer_endpoint_ids(&data_dir)?;
+    let tcp_bind = allowed_peer_endpoint_ids
+        .as_ref()
+        .map(|_| load_tcp_listen(&data_dir))
+        .transpose()?;
     ReplicaHandle::open(ReplicaHandleConfig {
         data_dir,
         device_id: identity.device_id,
@@ -275,6 +307,7 @@ pub async fn open_handle_with_services(
         membership_epoch: identity.membership_epoch,
         runtime_socket,
         relay_disabled,
+        tcp_bind,
         host_session_handler: session_handler,
         host_machine_handler: machine_handler,
         allowed_peer_endpoint_ids,

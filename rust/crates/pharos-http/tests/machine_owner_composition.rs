@@ -209,6 +209,7 @@ async fn an_invalid_registered_endpoint_fails_before_trying_to_bind() {
             display_name: "Peer".into(),
             roles: vec![],
             endpoint_addr_json: None,
+            tcp_address: None,
         },
     )
     .unwrap();

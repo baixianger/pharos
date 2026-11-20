@@ -84,6 +84,7 @@ async fn peer_hello_sync_and_runtime_call() {
     let peer = PeerDial {
         endpoint_id: host.endpoint_id(),
         addr: Some(host.endpoint_addr()),
+        tcp_address: None,
     };
 
     let hello = client

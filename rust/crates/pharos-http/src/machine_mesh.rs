@@ -168,7 +168,16 @@ pub async fn start_machine_mesh(
             .map(serde_json::from_str)
             .transpose()
             .map_err(|_| ApiError::invalid_request("invalid paired machine address"))?;
-        let dial = PeerDial { endpoint_id, addr };
+        let dial = PeerDial {
+            endpoint_id,
+            addr,
+            tcp_address: peer.tcp_address.clone(),
+        };
+        if let Some(address) = &dial.tcp_address {
+            address
+                .validate()
+                .map_err(|_| ApiError::invalid_request("invalid paired TCP address"))?;
+        }
         dial.validated_addr()
             .map_err(|_| ApiError::invalid_request("paired address targets another endpoint"))?;
         dials.push(dial);
@@ -186,6 +195,11 @@ pub async fn start_machine_mesh(
         membership_epoch: identity.membership_epoch,
         runtime_socket: None,
         relay_disabled: false,
+        tcp_bind: Some(
+            pharos_mesh::load_tcp_listen(mesh_dir).map_err(|_| {
+                ApiError::invalid_request("invalid mesh TCP listener configuration")
+            })?,
+        ),
         host_session_handler: Some(Arc::new(crate::session_mesh::SessionOwnerHandler::new(
             state.hosts.get_host(LOCAL_HOST_ID)?,
             state.sessions.clone(),

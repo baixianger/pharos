@@ -74,6 +74,7 @@ async fn real_backend_reuses_pairing_and_registers_peers_as_unreachable_until_co
             display_name: "Other Mac".into(),
             roles: vec!["host".into()],
             endpoint_addr_json: None,
+            tcp_address: None,
         },
     )
     .unwrap();

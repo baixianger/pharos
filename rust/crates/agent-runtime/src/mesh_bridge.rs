@@ -59,6 +59,7 @@ impl MeshHostHandle {
         pharos_mesh::PeerDial {
             endpoint_id: self.endpoint_addr.id,
             addr: Some(self.endpoint_addr.clone()),
+            tcp_address: None,
         }
     }
 

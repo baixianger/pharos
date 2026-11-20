@@ -2290,6 +2290,46 @@
       "capability": "session",
       "tier": "live_probe",
       "probeKind": "pharos_web_session_roundtrip"
+    },
+    {
+      "id": "shared.session.mesh_tcp_transport",
+      "provider": "all",
+      "transport": "all",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-iroh",
+      "cargoTarget": "test:tcp_transport",
+      "testFilter": ""
+    },
+    {
+      "id": "shared.session.mesh_tcp_private_key",
+      "provider": "all",
+      "transport": "all",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-iroh",
+      "cargoTarget": "lib",
+      "testFilter": "tcp_identity::tests"
+    },
+    {
+      "id": "shared.session.mesh_transport_errors",
+      "provider": "all",
+      "transport": "all",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-replica",
+      "cargoTarget": "lib",
+      "testFilter": "transport_failure_tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.tcp_config",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-mesh",
+      "cargoTarget": "test:tcp_configuration",
+      "testFilter": ""
     }
   ]
 }

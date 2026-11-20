@@ -7,6 +7,7 @@ fn routing_hints_cannot_replace_the_selected_authenticated_peer() {
     let peer = PeerDial {
         endpoint_id: selected,
         addr: Some(EndpointAddr::new(other)),
+        tcp_address: None,
     };
     assert!(
         peer.validated_addr().is_err(),
@@ -21,6 +22,7 @@ fn matching_hints_and_id_only_discovery_keep_the_selected_peer() {
         let peer = PeerDial {
             endpoint_id: selected,
             addr,
+            tcp_address: None,
         };
         assert_eq!(peer.validated_addr().unwrap().id, selected);
     }

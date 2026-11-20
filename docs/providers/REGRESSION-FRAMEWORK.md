@@ -189,3 +189,12 @@ cargo test --manifest-path rust/Cargo.toml -p pharos-hitl --test provider_matrix
 ```
 
 5. **Run offline regression + detection proof** before running any explicit opt-in live probe.
+
+
+## Cross-device transport regression — 2026-11-20
+
+Shared transport checks are registered in the same runner under `shared.session.mesh_tcp_transport`, `shared.session.mesh_tcp_private_key`, `shared.session.mesh_transport_errors` and `shared.machines_inventory_quota.tcp_config`. They exercise actual loopback TLS/TCP, paired public-key pinning and private-key proof, lost-response uncertainty and existing mesh-profile configuration. These checks require no provider login. Their success does not promote any provider's live support status.
+
+The native `pharos-http` integration target `paired_session_startup` independently exercises ordinary startup through Iroh and through explicit TCP routes. It requires an environment supporting native Iroh endpoint binding; it uses owned temporary profiles and controlled Sessions. The test reads owner history, checks canonical Session identity after controls and inspects actual transport counters. Attempt counters include in-flight background machine observations, so they must not be equated with completed exchanges. Real-provider recovery and physical inter-host acceptance remain separate gates in the [cross-device plan](../2026-11-19_cross-device-core-plan.md).
+
+Normal paired startup binds TCP with the existing endpoint key and paired allowlist. `<data-dir>/mesh/tcp-listen.json` can select a stable listener with `{"listen":"0.0.0.0:43127"}`; absent configuration uses an ephemeral IPv4 port. The existing paired record's optional `tcpAddress: {"host":"100.x.y.z","port":43127}` selects TCP; an absent address selects Iroh. Address hints never grant authority. `pharos-mesh-node save-peer` accepts `--peer-tcp-host` plus `--peer-tcp-port` for existing Core administration. This helper is not product CLI signed pairing. `ReplicaHandle::transport_status` and metadata-only correlated RPC completion logs expose observed transport activity; startup visibility alone does not prove remote reachability. There is no automatic cross-route retry. Bonjour advertisement, automatic route selection, product CLI pairing and durable action replay protection remain open.

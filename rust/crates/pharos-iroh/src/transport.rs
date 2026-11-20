@@ -48,6 +48,8 @@ pub struct MeshTransportExchange {
 pub struct PeerDial {
     pub endpoint_id: EndpointId,
     pub addr: Option<EndpointAddr>,
+    /// Explicit TCP route; None selects Iroh. Never replay via another route.
+    pub tcp_address: Option<crate::TcpPeerAddress>,
 }
 
 impl PeerDial {
@@ -183,6 +185,15 @@ impl MeshIrohEndpoint {
 
     pub fn endpoint_id_string(&self) -> String {
         self.endpoint.id().to_string()
+    }
+
+    /// Bind TCP with this endpoint's existing signing identity, without exporting it.
+    pub async fn bind_tcp(
+        &self,
+        address: std::net::SocketAddr,
+        allowed: Vec<EndpointId>,
+    ) -> Result<crate::MeshTcpEndpoint, crate::MeshTcpError> {
+        crate::MeshTcpEndpoint::bind(address, self.secret_key.clone(), allowed).await
     }
 
     pub fn secret_key_bytes(&self) -> [u8; 32] {
@@ -385,6 +396,7 @@ mod tests {
                 &PeerDial {
                     endpoint_id: server_id,
                     addr: Some(server_addr),
+                    tcp_address: None,
                 },
                 MeshTransportExchange {
                     header: b"hello".to_vec(),
@@ -412,6 +424,7 @@ mod tests {
         let peer = PeerDial {
             endpoint_id: server.endpoint_id(),
             addr: Some(server.endpoint_addr()),
+            tcp_address: None,
         };
         server.close().await.expect("server close");
         let result = client

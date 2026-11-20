@@ -199,6 +199,7 @@ fn host_config(
         membership_epoch: identity.membership_epoch,
         runtime_socket: None,
         relay_disabled: true,
+        tcp_bind: None,
         host_machine_handler: None,
         host_session_handler: Some(handler as Arc<dyn HostSessionHandler>),
         allowed_peer_endpoint_ids: allowed_peers,
@@ -209,6 +210,7 @@ fn dial(host: &ReplicaHandle) -> PeerDial {
     PeerDial {
         endpoint_id: host.endpoint_id(),
         addr: Some(host.endpoint_addr()),
+        tcp_address: None,
     }
 }
 

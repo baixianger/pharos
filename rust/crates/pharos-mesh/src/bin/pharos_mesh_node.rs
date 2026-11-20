@@ -108,6 +108,7 @@ async fn run() -> Result<(), String> {
                     display_name: "inviter".into(),
                     roles: invitation.inviter_roles.clone(),
                     endpoint_addr_json: Some(invitation.inviter_address_ticket.clone()),
+                    tcp_address: None,
                 },
             )
             .map_err(err)?;
@@ -151,6 +152,7 @@ async fn run() -> Result<(), String> {
                 "membershipEpoch": identity.membership_epoch,
                 "endpointId": handle.endpoint_id_string(),
                 "endpointAddr": handle.endpoint_addr(),
+                "transport": handle.transport_status(),
             }))?;
             tokio::signal::ctrl_c().await.map_err(err)?;
         }
@@ -362,6 +364,20 @@ async fn run() -> Result<(), String> {
                     display_name,
                     roles: vec!["host".into(), "replica".into()],
                     endpoint_addr_json,
+                    tcp_address: match (flags.get("--peer-tcp-host"), flags.get("--peer-tcp-port"))
+                    {
+                        (None, None) => None,
+                        (Some(host), Some(port)) => Some(pharos_mesh::TcpPeerAddress {
+                            host: host.clone(),
+                            port: port.parse().map_err(err)?,
+                        }),
+                        _ => {
+                            return Err(
+                                "--peer-tcp-host and --peer-tcp-port must be supplied together"
+                                    .into(),
+                            );
+                        }
+                    },
                 },
             )
             .map_err(err)?;
@@ -394,6 +410,7 @@ async fn run() -> Result<(), String> {
                 serde_json::to_string(&json!({
                     "endpointId": handle.endpoint_id_string(),
                     "endpointAddr": handle.endpoint_addr(),
+                "transport": handle.transport_status(),
                     "deviceId": handle.device_id(),
                 }))
                 .map_err(err)?
@@ -417,7 +434,11 @@ fn peer_dial(endpoint_id: &str, addr: Option<&str>) -> Result<PeerDial, String> 
         }
         _ => Some(pharos_iroh::EndpointAddr::new(endpoint_id)),
     };
-    Ok(PeerDial { endpoint_id, addr })
+    Ok(PeerDial {
+        endpoint_id,
+        addr,
+        tcp_address: None,
+    })
 }
 
 fn host_session_peer(

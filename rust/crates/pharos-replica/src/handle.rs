@@ -1,11 +1,14 @@
 //! `ReplicaHandle` — Peer RPC + local replica mutations for other streams.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use pharos_iroh::{
-    EndpointAddr, EndpointId, MeshIrohEndpoint, MeshIrohError, MeshTransportExchange, PeerDial,
+    EndpointAddr, EndpointId, MeshIrohEndpoint, MeshIrohError, MeshRequestHandler, MeshTcpEndpoint,
+    MeshTcpError, MeshTransportExchange, PeerDial,
 };
 use pharos_protocol::ReplicaRpcOperation;
 use pharos_protocol::host_machine::{HostMachineQueryRequest, HostMachineQueryResponse};
@@ -43,6 +46,8 @@ pub struct ReplicaHandleConfig {
     pub runtime_socket: Option<PathBuf>,
     /// Disable iroh relays (LAN / loopback smoke).
     pub relay_disabled: bool,
+    /// None disables the independent TCP listener. Requires an explicit paired allowlist.
+    pub tcp_bind: Option<SocketAddr>,
     /// Serve `host.session.query.v1` / `host.session.action.v1` from this hook.
     /// When `None` the host answers those operations with an explicit
     /// `unsupported-operation` error.
@@ -64,6 +69,7 @@ impl std::fmt::Debug for ReplicaHandleConfig {
             .field("membership_epoch", &self.membership_epoch)
             .field("runtime_socket", &self.runtime_socket)
             .field("relay_disabled", &self.relay_disabled)
+            .field("tcp_bind", &self.tcp_bind)
             .field("host_session_handler", &self.host_session_handler.is_some())
             .field("host_machine_handler", &self.host_machine_handler.is_some())
             .field("allowed_peer_endpoint_ids", &self.allowed_peer_endpoint_ids)
@@ -71,10 +77,16 @@ impl std::fmt::Debug for ReplicaHandleConfig {
     }
 }
 
-/// Process-local handle exposing replica store + Peer RPC over iroh.
+/// Process-local replica and shared authorized RPCs over Iroh or paired TLS/TCP.
 pub struct ReplicaHandle {
     store: Arc<Mutex<ReplicaStore>>,
     endpoint: MeshIrohEndpoint,
+    tcp: Option<MeshTcpEndpoint>,
+    tcp_attempts: AtomicU64,
+    iroh_attempts: AtomicU64,
+    tcp_received: AtomicU64,
+    tcp_completed: AtomicU64,
+    iroh_completed: AtomicU64,
     config: ReplicaHandleConfig,
     runtime: Option<RuntimeClient>,
     host_sessions: Option<Arc<dyn HostSessionHandler>>,
@@ -82,8 +94,36 @@ pub struct ReplicaHandle {
     actions: ActionDispatcher,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplicaTransportStatus {
+    pub tcp_local_address: Option<SocketAddr>,
+    pub tcp_outbound_attempts: u64,
+    pub iroh_outbound_attempts: u64,
+    pub tcp_authenticated_requests: u64,
+    pub tcp_outbound_completions: u64,
+    pub iroh_outbound_completions: u64,
+}
+
 impl ReplicaHandle {
     pub async fn open(config: ReplicaHandleConfig) -> Result<Arc<Self>, ReplicaRpcError> {
+        let tcp_allowed = if config.tcp_bind.is_some() {
+            let allowed = config
+                .allowed_peer_endpoint_ids
+                .as_ref()
+                .ok_or_else(|| {
+                    ReplicaRpcError::Invalid("TCP requires an explicit paired allowlist".into())
+                })?
+                .iter()
+                .map(|id| {
+                    id.parse::<EndpointId>()
+                        .map_err(|_| ReplicaRpcError::Invalid("invalid TCP paired endpoint".into()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(allowed)
+        } else {
+            None
+        };
         let store = ReplicaStore::open_mesh_dir(&config.data_dir)
             .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
         store
@@ -92,6 +132,20 @@ impl ReplicaHandle {
         let endpoint = MeshIrohEndpoint::bind(Some(&config.data_dir), config.relay_disabled)
             .await
             .map_err(|e| ReplicaRpcError::Runtime(e.to_string()))?;
+        let tcp = if let Some(address) = config.tcp_bind {
+            match endpoint
+                .bind_tcp(address, tcp_allowed.unwrap_or_default())
+                .await
+            {
+                Ok(tcp) => Some(tcp),
+                Err(error) => {
+                    let _ = endpoint.close().await;
+                    return Err(ReplicaRpcError::Runtime(error.to_string()));
+                }
+            }
+        } else {
+            None
+        };
         let runtime = config
             .runtime_socket
             .as_ref()
@@ -107,6 +161,12 @@ impl ReplicaHandle {
         let handle = Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
             endpoint,
+            tcp,
+            tcp_attempts: AtomicU64::new(0),
+            iroh_attempts: AtomicU64::new(0),
+            tcp_received: AtomicU64::new(0),
+            tcp_completed: AtomicU64::new(0),
+            iroh_completed: AtomicU64::new(0),
             config,
             runtime,
             host_sessions,
@@ -114,27 +174,51 @@ impl ReplicaHandle {
             actions: ActionDispatcher::new(ACTION_REPLAY_CAPACITY),
         });
         let serve = Arc::downgrade(&handle);
-        handle
-            .endpoint
-            .set_handler(move |req, remote| {
-                let serve = serve.upgrade();
-                async move {
-                    match serve {
-                        Some(serve) => serve.handle_incoming(req, remote).await,
-                        None => MeshTransportExchange {
-                            header: Vec::new(),
-                            body: None,
-                        },
-                    }
+        let request_handler: MeshRequestHandler = Arc::new(move |req, remote| {
+            let serve = serve.upgrade();
+            Box::pin(async move {
+                match serve {
+                    Some(serve) => serve.handle_incoming(req, remote).await,
+                    None => MeshTransportExchange {
+                        header: Vec::new(),
+                        body: None,
+                    },
                 }
             })
+        });
+        let iroh_handler = request_handler.clone();
+        handle
+            .endpoint
+            .set_handler(move |req, remote| iroh_handler(req, remote))
             .await;
+        if let Some(tcp) = &handle.tcp {
+            let serve = Arc::downgrade(&handle);
+            tcp.set_handler(Arc::new(move |req, remote| {
+                if let Some(serve) = serve.upgrade() {
+                    serve.tcp_received.fetch_add(1, Ordering::Relaxed);
+                }
+                request_handler(req, remote)
+            }))
+            .await;
+        }
         info!(
             device = %handle.config.device_id,
             endpoint = %handle.endpoint.endpoint_id_string(),
             "replica handle online"
         );
         Ok(handle)
+    }
+
+    /// Actual bound listener and process-local attempt counters; not reachability evidence.
+    pub fn transport_status(&self) -> ReplicaTransportStatus {
+        ReplicaTransportStatus {
+            tcp_local_address: self.tcp.as_ref().map(MeshTcpEndpoint::local_addr),
+            tcp_outbound_attempts: self.tcp_attempts.load(Ordering::Relaxed),
+            iroh_outbound_attempts: self.iroh_attempts.load(Ordering::Relaxed),
+            tcp_authenticated_requests: self.tcp_received.load(Ordering::Relaxed),
+            tcp_outbound_completions: self.tcp_completed.load(Ordering::Relaxed),
+            iroh_outbound_completions: self.iroh_completed.load(Ordering::Relaxed),
+        }
     }
 
     pub fn endpoint_id(&self) -> EndpointId {
@@ -376,6 +460,9 @@ impl ReplicaHandle {
     /// Close this handle's iroh endpoint. Tests use it to simulate a Host
     /// going offline; production callers keep the handle alive for its process.
     pub async fn shutdown(&self) -> Result<(), ReplicaRpcError> {
+        if let Some(tcp) = &self.tcp {
+            tcp.close().await;
+        }
         self.endpoint
             .close()
             .await
@@ -393,20 +480,41 @@ impl ReplicaHandle {
             Some(value) => Some(serde_json::to_vec(&value)?),
             None => None,
         };
-        let response = self
-            .endpoint
-            .exchange(
-                &peer,
-                MeshTransportExchange {
-                    header: header.encode()?,
-                    body: body_bytes,
-                },
-                timeout,
-            )
-            .await
-            .map_err(|error| map_exchange_error(error, header.operation))?;
+        let request = MeshTransportExchange {
+            header: header.encode()?,
+            body: body_bytes,
+        };
+        // Route selection is explicit. In particular, no uncertain operation is
+        // retried through Iroh after TCP has started application output.
+        let response = if let Some(address) = &peer.tcp_address {
+            let tcp = self
+                .tcp
+                .as_ref()
+                .ok_or_else(|| ReplicaRpcError::Unreachable("TCP transport is disabled".into()))?;
+            self.tcp_attempts.fetch_add(1, Ordering::Relaxed);
+            tcp.exchange(peer.endpoint_id, address, request, timeout)
+                .await
+                .map_err(|error| map_tcp_exchange_error(error, header.operation))?
+        } else {
+            self.iroh_attempts.fetch_add(1, Ordering::Relaxed);
+            self.endpoint
+                .exchange(&peer, request, timeout)
+                .await
+                .map_err(|error| map_exchange_error(error, header.operation))?
+        };
         let response_header = ReplicaRpcHeader::decode(&response.header)?;
         response_header.validate_response_for(&header)?;
+        if peer.tcp_address.is_some() {
+            self.tcp_completed.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.iroh_completed.fetch_add(1, Ordering::Relaxed);
+        }
+        info!(
+            route = if peer.tcp_address.is_some() { "tcp" } else { "iroh" },
+            remote = %peer.endpoint_id, request_id = %header.request_id,
+            operation = header.operation.as_str(),
+            "mesh RPC exchange completed"
+        );
         if response_header.disposition == pharos_protocol::ReplicaRpcDisposition::Error {
             let raw_code = response_header
                 .error_code
@@ -781,6 +889,19 @@ fn error_exchange_with_body(
     }
 }
 
+fn map_tcp_exchange_error(error: MeshTcpError, operation: ReplicaRpcOperation) -> ReplicaRpcError {
+    match error {
+        MeshTcpError::BeforeSubmission(message) => ReplicaRpcError::Unreachable(message),
+        // Read-only observations may reuse an authorized stale snapshot.
+        MeshTcpError::OutcomeUnknown(message)
+            if operation == ReplicaRpcOperation::HostMachineQuery =>
+        {
+            ReplicaRpcError::Unreachable(message)
+        }
+        other => ReplicaRpcError::Runtime(other.to_string()),
+    }
+}
+
 fn map_exchange_error(error: MeshIrohError, operation: ReplicaRpcOperation) -> ReplicaRpcError {
     match error {
         MeshIrohError::Timeout => {
@@ -846,6 +967,36 @@ pub(crate) fn message_row(message: &SyncedMessage) -> MessageRow {
 mod transport_failure_tests {
     use super::*;
     use pharos_iroh::{MeshStreamFrame, MeshStreamFrameKind, encode_frame, read_frame};
+
+    #[test]
+    fn tcp_unknown_mutation_is_not_reported_as_unsent_or_unreachable() {
+        for operation in [
+            ReplicaRpcOperation::HostSessionAction,
+            ReplicaRpcOperation::HostRuntimeCall,
+            ReplicaRpcOperation::ReplicaSyncPush,
+        ] {
+            let error = map_tcp_exchange_error(
+                MeshTcpError::OutcomeUnknown("response lost".into()),
+                operation,
+            );
+            assert!(matches!(error, ReplicaRpcError::Runtime(_)), "{error}");
+            assert!(error.to_string().contains("outcome is unknown"));
+        }
+        assert!(matches!(
+            map_tcp_exchange_error(
+                MeshTcpError::BeforeSubmission("connection refused".into()),
+                ReplicaRpcOperation::HostSessionAction
+            ),
+            ReplicaRpcError::Unreachable(_)
+        ));
+        assert!(matches!(
+            map_tcp_exchange_error(
+                MeshTcpError::OutcomeUnknown("read response lost".into()),
+                ReplicaRpcOperation::HostMachineQuery
+            ),
+            ReplicaRpcError::Unreachable(_)
+        ));
+    }
 
     #[tokio::test]
     async fn interrupted_response_is_unreachable_but_a_corrupt_frame_is_invalid() {
