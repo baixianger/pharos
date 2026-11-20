@@ -1,8 +1,8 @@
 ---
-summary: Proposed ordinary Pharos Agent routine prompt; the existing human-proxy routine refuses build tasks, and this configuration has not been activated.
+summary: Owner-approved ordinary Pharos Agent routine prompt; external configuration has not been activated.
 ---
 
-# Grok bot 普通 Agent routine（待配置）
+# Grok bot 普通 Agent routine（已批准，待配置）
 
 现有 `2065…5f7b` webhook 已完成能力问答，但第二轮构建被其自身 HITL 职责拒绝。以下是可配置为新入口的指令稿；它没有修改现有 routine，也没有启用备用协调或自动接管。
 

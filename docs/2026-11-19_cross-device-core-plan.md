@@ -4,6 +4,12 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
+## Latest checkpoint - Linux build and incomplete-identity refusal - 2026-11-20
+
+The owner's explicit resend `edge-owner-build-20261120-135332-72e948cc` completed on Grok's cloud Linux with frozen source d3984b9 and Rust1.99.0. Direct Tailscale SSH independently checked406 source hashes, source archive, two ELF64 x86_64 binary hashes,20 passing pairing/receipt tests, CLI help and absent job/step processes. Raw logs and inspection are in the case's `independent-linux-export/` and `independent-linux-inspection.json`. No daemon/default installation or shutdown occurred. Initial rustup failure and subsequent routine refusal remain recorded. A separate ordinary-Agent routine is owner-approved but not yet configured. This proves building the Linux CLI/Core; physical WAN Iroh, Agent read/reply and compute-replacement recovery remain open.
+
+A newly reproduced local startup defect could create a new device identity after both identity files vanished while old database/transport material remained. Both explicit init and ordinary backend startup now refuse orphaned persistent material and require identity recovery, including SQLite recovery files and dangling links. Three Core regressions failed on the original behavior and pass after correction; Mesh28 + ordinary HTTP13 tests, strict all-target lint, default matrix4 and registered Machines9/9 pass. Local commit376ddb1. The Linux build above predates this fix. Full migration, acceptor/config crash recovery, ordinary pairing CLI/API/live activation and duplicate-identity fencing remain required; refusal is not a substitute for those capabilities. Source/log/runner evidence is retained under `internal/evidence/2026-11-19_cross-machine-core/identity-residual-*`.
+
 ## Agreed scope
 
 Reuse Machines discovery as the Session directory. Each machine owns the truth about its Sessions, Provider/native identity and execution capability; clients aggregate paired-owner observations. Cached discovery is not proof of current connectivity or permission to control a Session. Historical discovery, attach/resume capability and live execution remain distinct.

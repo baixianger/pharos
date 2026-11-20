@@ -1,12 +1,20 @@
 ---
-summary: Physical Claude Session/child evidence and atomic pairing receipts are verified; Grok human-proxy replies and failed Linux build are recorded; product pairing and Iroh edge recovery remain open.
+summary: Physical Claude Session/child evidence, Linux edge build and incomplete-identity refusal are verified; product pairing and Iroh edge recovery remain open.
 ---
 
 # Provider 支持交接 — 2026-11-19
 
-## Pending owner decision: ordinary Grok routine - 2026-11-20
+## Ordinary Grok routine approved; owner build request sent - 2026-11-20
 
-The current webhook routine explicitly declined the v2 build because it only handles HITL approve/reject requests. Its terminal reply says nothing executed; no old raw log export or v2 process was produced. Stop using this route for deployment instead of disguising work as approval. Await the owner's choice: a new ordinary-Agent routine/webhook (recommended), or expand the existing routine. A concrete reviewable prompt is in [ordinary-agent-routine.md](agents/grokbot/ordinary-agent-routine.md). No external routine configuration has been changed. Continue independent pairing CLI/API/config recovery work while this decision is pending.
+The owner approved creating a separate ordinary-Agent routine, retaining the existing HITL entry. External configuration has not yet been activated. They subsequently explicitly requested one more build message and authorized candidate resources on Mac Pro, Air, Mini and Grok's cloud computer, subject to actual access. Request `edge-owner-build-20261120-135332-72e948cc` uses `kind=ordinary-agent-task`, explicitly states this is not HITL approval and does not claim the existing routine's role changed. If the existing routine refuses, retain its blocker and do not bypass it. The corresponding internal edge evidence directory retains submission, running and terminal evidence. Direct cloud inspection below confirms execution; submission alone is not execution.
+
+The frozen d3984b9 Rust source still matches current f929010 rust/ content (later commits are documentation). Prior v1 failed during toolchain setup; v2 was declined before running. The new request demands old-job liveness inspection, isolated Linux build/test, raw logs and artifact hashes; Mac binaries cannot be installed as Linux binaries. Mac Pro Docker CLI exists but its configured daemon was unreachable. No user service restart, global tool installation, credentials change, default deployment or cloud shutdown is authorized by this build request. Configure the approved ordinary routine separately if required. The concrete prompt remains in [ordinary-agent-routine.md](agents/grokbot/ordinary-agent-routine.md).
+
+## Latest Linux edge build and identity safety checkpoint - 2026-11-20
+
+The explicit owner resend executed successfully on Grok's cloud Linux x86_64. Direct Mini→cloud Tailscale SSH independently inspected the completed job, absent worker/step processes, same boot identity, all406 source-file hashes and both Linux ELF64 x86_64 binaries. Frozen source d3984b9, rustc/cargo1.99.0, Mesh12 + receipts8 passed, CLI help executed. Binary hashes and raw logs are in `internal/evidence/2026-11-20_edge-node/edge-owner-build-20261120-135332-72e948cc/independent-linux-inspection.json` and its export directory. This closes Linux build evidence only: no daemon, WAN Iroh, real Agent reply or compute-replacement acceptance. Driver's manifest retains the declined v2 request ID; the owner request/job directory and direct inspection establish actual execution lineage. Original v1 failure raw logs were also independently retrieved and hashed, and v2 refusal remains unchanged. The independent inspector initially failed because Linux lacks the optional `file` utility; retained error, then parsed actual ELF headers directly without installing anything or rerunning the build.
+
+A new local identity safety fix prevents both `init_node` and ordinary backend startup from minting a replacement owner over orphaned transport keys, replica/receipt databases, SQLite recovery files, legacy nested storage or dangling material links. Three new Core regressions were observed failing before the fix; Mesh28 and ordinary HTTP13 tests pass afterward. This fix is newer than the frozen Linux build above. Strict lint, default matrix4 and registered Machines9/9 pass; the report is recorded in `internal/evidence/2026-11-19_cross-machine-core/identity-residual-checks.json` ; do not infer complete pairing/migration/fencing from these refusal checks. Product acceptor/config recovery and ordinary CLI/API pairing remain open. User daemon pinned at6c4880b is untouched.
 
 ## Edge ordinary-Agent webhook checkpoint — 2026-11-20
 
