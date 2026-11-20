@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "auditedDate": "2026-11-19",
+  "auditedDate": "2026-11-20",
   "note": "Machine-readable per-provider, per-transport, per-capability audit and regression registry. Drives docs/providers/SUPPORT-AUDIT.md (verified by rust/crates/pharos-hitl/tests/provider_matrix_doc.rs) and scripts/provider-regression.py. Never conflate simulated/offline tests, older CLI versions, HTTP 200 responses, or upstream tests with current-version live Pharos acceptance.",
   "capabilities": [
     {
@@ -126,9 +126,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Two physical Macs, ordinary pairing, Iroh, Codex0.167.0/Terra; default diagnostics off; 70 checks, seven native completed turns, eight scoped CLI tool calls, exact approval ownership, main/two-child isolation and same-native child restart. No userInput live proof, TCP/Bonjour, offline Session-send or0.169 acceptance."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-232310-2d4260fe/approval-store-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Actual FileApprovalService pending-approvals.json independently contains eight resolved allowedOnce grants on the exact three Sessions (2/4/2), matching native tool and HTTP grant IDs. Command approvals only; userInput remains unit attribution coverage."
             }
           ],
-          "summary": "Native approvals now require unique payload.threadId ownership (three registered unit regressions; old mapping RED). Physical three-Session scoped command approvals pass; userInput only unit attribution plus historical inaccessible live evidence; no0.169 live acceptance."
+          "summary": "Unique native threadId attribution and direct Core exact Session answer guards have registered regressions. Real0.167.0 main/two-child LAN command approvals pass with eight exact allowedOnce records; userInput attribution only unit evidence plus inaccessible historical live artifact. No0.169 live acceptance."
         },
         "queue_steer_recovery": {
           "implementationPaths": [
@@ -163,9 +169,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Mini/Air ordinary pairing/Iroh, Codex0.167.0/Terra:38 checks; CLI/API reject offline owner, cache remains explicitly stale with original sample/identities, same native Session recovers; native/SQL prove no local fallback or replay. Diagnostics enabled; prior26ms cancelled turn unexplained."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-231736-2916588d/tcp-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Ordinary pairing/owner route CLI over actual Tailscale-address TCP, Codex0.167.0/Terra52 checks; duplicate once, both owned backend restarts, same native Session and recalled context. No offline Session-send or other provider claim in this case."
             }
           ],
-          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified."
+          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback."
         },
         "channel_thread": {
           "implementationPaths": [
@@ -194,9 +206,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Two physical Macs, ordinary pairing, Iroh, Codex0.167.0/Terra; default diagnostics off; 70 checks, seven native completed turns, eight scoped CLI tool calls, exact approval ownership, main/two-child isolation and same-native child restart. No userInput live proof, TCP/Bonjour, offline Session-send or0.169 acceptance."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-232310-2d4260fe/tcp-chat-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Mini/Air ordinary pairing, explicit .local hostname TCP, Codex0.167.0/Terra74 checks. Main/two children3/6/3 messages, seven native turns including warmups, eight scoped CLI calls and correct allowedOnce approvals, no foreign context; same-native child restart. Not Bonjour service discovery. Prior warmup-misclassification RED preserved."
             }
           ],
-          "summary": "Mini/Air ordinary pairing + Iroh, real Codex0.167.0/Terra main/two-child read and reply isolation, duplicate safety and same-native child restart pass twice; one run diagnostics off. Prior cancelled/timeout attempts retained; other routes and offline-send remain open."
+          "summary": "Ordinary Mini/Air Iroh main/two-child passes twice; LAN .local TCP passes74 checks with scoped reads/replies, duplicate safety and same-native child restart. Native context first appears in tool output. Bonjour service discovery, other versions/providers and remote AI summaries remain unverified; earlier cancellations/timeouts retained."
         },
         "context_summary": {
           "implementationPaths": [
@@ -2623,6 +2641,16 @@
       "cargoPackage": "pharos-http",
       "cargoTarget": "lib",
       "testFilter": "rejects_wrong_session_without_consuming_request"
+    },
+    {
+      "id": "shared.machines_inventory_quota.paired_route_input",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-http",
+      "cargoTarget": "lib",
+      "testFilter": "machine_mesh::pairing::route_tests"
     }
   ]
 }
