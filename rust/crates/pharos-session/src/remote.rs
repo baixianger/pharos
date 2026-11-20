@@ -313,7 +313,7 @@ pub struct MeshRemoteHostSessionSource {
 }
 
 impl MeshRemoteHostSessionSource {
-    async fn require_control(&self, session_id: &str) -> Result<(), PharosApiError> {
+    async fn require_control(&self, session_id: &str) -> Result<bool, PharosApiError> {
         let hello = self
             .replica
             .peer_host_runtime_hello(self.peer.clone(), self.timeout)
@@ -335,7 +335,12 @@ impl MeshRemoteHostSessionSource {
         {
             return Err(remote_control_unsupported());
         }
-        Ok(())
+        Ok([
+            pharos_protocol::host_session::ACTION_CAPABILITY,
+            pharos_protocol::host_session::DURABLE_ACTION_CAPABILITY,
+        ]
+        .iter()
+        .all(|expected| hello.capabilities.iter().any(|value| value == expected)))
     }
     async fn control(
         &self,
@@ -343,7 +348,9 @@ impl MeshRemoteHostSessionSource {
         action: HostSessionActionPayload,
     ) -> Result<SessionControlResponse, PharosApiError> {
         let prefixed = remote_session_id(&self.host_device_id, session_id);
-        self.require_control(&prefixed).await?;
+        if !self.require_control(&prefixed).await? {
+            return Err(PharosApiError::OperationFailed { message: "unsupported operation `sessionControl`: owning peer lacks durable action v2 support; upgrade owning backend".into() });
+        }
         let key = Uuid::new_v4().to_string();
         let request =
             HostSessionActionRequest::new(&key, &self.host_device_id, session_id, &key, action);
@@ -433,7 +440,7 @@ impl RemoteSessionSource for MeshRemoteHostSessionSource {
     }
     async fn session_config(&self, session_id: &str) -> Result<SessionConfigView, PharosApiError> {
         let prefixed = remote_session_id(&self.host_device_id, session_id);
-        self.require_control(&prefixed).await?;
+        let durable_actions = self.require_control(&prefixed).await?;
         let response = self
             .query(
                 HostSessionQueryRequest::session_config(&self.host_device_id, session_id),
@@ -456,6 +463,11 @@ impl RemoteSessionSource for MeshRemoteHostSessionSource {
         config.readonly = true;
         config.capabilities.attachments = false;
         config.capabilities.commands = false;
+        if !durable_actions {
+            config.capabilities.stop = false;
+            config.capabilities.revive = false;
+            config.capabilities.lifecycle = Default::default();
+        }
         Ok(config)
     }
     async fn stop_session(

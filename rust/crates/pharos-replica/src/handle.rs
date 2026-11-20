@@ -262,6 +262,9 @@ impl ReplicaHandle {
         if self.host_sessions.is_some() {
             hello.capabilities.push(QUERY_CAPABILITY.to_string());
             hello.capabilities.push(ACTION_CAPABILITY.to_string());
+            hello
+                .capabilities
+                .push(pharos_protocol::host_session::DURABLE_ACTION_CAPABILITY.into());
             if self
                 .host_sessions
                 .as_ref()
@@ -357,12 +360,24 @@ impl ReplicaHandle {
                 code: body.code,
                 message: body.message,
             })?;
+        let started = std::time::Instant::now();
+        let hello = self.peer_host_runtime_hello(peer.clone(), timeout).await?;
+        require_durable_action_peer(&hello, &request.host_device_id)?;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(ReplicaRpcError::Unreachable(
+                "action deadline expired during read-only negotiation; action was not submitted"
+                    .into(),
+            ));
+        }
         let header = ReplicaRpcHeader::request(
             ReplicaRpcOperation::HostSessionAction,
             &self.config.trust_group_id,
             self.config.membership_epoch,
         );
-        let (_, body) = self.exchange(peer, header, Some(request), timeout).await?;
+        let (_, body) = self
+            .exchange(peer, header, Some(request), remaining)
+            .await?;
         let response: HostSessionActionResponse = decode_body(body)?;
         response
             .validate()
@@ -891,6 +906,34 @@ fn error_exchange_with_body(
     }
 }
 
+fn require_durable_action_peer(
+    hello: &HostRuntimeHello,
+    owner: &str,
+) -> Result<(), ReplicaRpcError> {
+    if hello.host_device_id != owner
+        || hello.service != pharos_protocol::AGENT_RUNTIME_SERVICE
+        || hello.protocol_version != pharos_protocol::AGENT_RUNTIME_PROTOCOL_VERSION
+    {
+        return Err(ReplicaRpcError::HostSession {
+            code: HostSessionErrorCode::InvalidRequest,
+            message:
+                "peer hello does not identify the requested owner/runtime; action was not submitted"
+                    .into(),
+        });
+    }
+    if ![
+        ACTION_CAPABILITY,
+        pharos_protocol::host_session::DURABLE_ACTION_CAPABILITY,
+    ]
+    .iter()
+    .all(|expected| hello.capabilities.iter().any(|value| value == expected))
+    {
+        return Err(ReplicaRpcError::HostSession { code: HostSessionErrorCode::UnsupportedOperation,
+            message: "remote Host Session actions require durable receipt support; upgrade the owning backend; action was not submitted".into() });
+    }
+    Ok(())
+}
+
 fn map_tcp_exchange_error(error: MeshTcpError, operation: ReplicaRpcOperation) -> ReplicaRpcError {
     match error {
         MeshTcpError::BeforeSubmission(message) => ReplicaRpcError::Unreachable(message),
@@ -969,6 +1012,26 @@ pub(crate) fn message_row(message: &SyncedMessage) -> MessageRow {
 mod transport_failure_tests {
     use super::*;
     use pharos_iroh::{MeshStreamFrame, MeshStreamFrameKind, encode_frame, read_frame};
+
+    #[test]
+    fn generic_action_support_does_not_promise_durable_execution() {
+        let mut hello = HostRuntimeHello::local("owner");
+        hello.capabilities = vec![ACTION_CAPABILITY.into()];
+        assert!(matches!(
+            require_durable_action_peer(&hello, "owner"),
+            Err(ReplicaRpcError::HostSession {
+                code: HostSessionErrorCode::UnsupportedOperation,
+                ..
+            })
+        ));
+        hello
+            .capabilities
+            .push(pharos_protocol::host_session::DURABLE_ACTION_CAPABILITY.into());
+        assert!(require_durable_action_peer(&hello, "owner").is_ok());
+        assert!(require_durable_action_peer(&hello, "other-owner").is_err());
+        hello.capabilities.retain(|c| c != ACTION_CAPABILITY);
+        assert!(require_durable_action_peer(&hello, "owner").is_err());
+    }
 
     #[test]
     fn tcp_unknown_mutation_is_not_reported_as_unsent_or_unreachable() {

@@ -24,8 +24,11 @@ use serde::{Deserialize, Serialize};
 
 /// Payload version for `host.session.query.v1` bodies.
 pub const QUERY_VERSION: u32 = 1;
-/// Payload version for `host.session.action.v1` bodies.
-pub const ACTION_VERSION: u32 = 1;
+/// Durable action request version. V1-only owners reject this before dispatch,
+/// including a backend downgrade between hello negotiation and submission.
+pub const ACTION_VERSION: u32 = 2;
+/// Result shape remains v1 so completed schema1 receipts stay readable.
+pub const ACTION_RESPONSE_VERSION: u32 = 1;
 
 /// Upper bound for any session / host / approval identifier on the wire.
 pub const MAX_IDENTIFIER_BYTES: usize = 512;
@@ -41,7 +44,10 @@ pub const MAX_LISTED_SESSIONS: usize = 2_000;
 /// Capability advertised by a Host in `host.runtime.hello.v1`.
 pub const QUERY_CAPABILITY: &str = "host-session-query-v1";
 /// Capability advertised by a Host in `host.runtime.hello.v1`.
-pub const ACTION_CAPABILITY: &str = "host-session-action-v1";
+pub const ACTION_CAPABILITY: &str = "host-session-action-v2";
+/// Receiver records pending effects and completed results durably across restart.
+/// This promise applies only to host.session.action, never legacy Runtime delivery.
+pub const DURABLE_ACTION_CAPABILITY: &str = "host-session-durable-actions-v1";
 /// Explicit negotiation for typed configuration and same-Session stop/revive.
 pub const CONTROL_CAPABILITY: &str = "host-session-control-v1";
 
@@ -523,7 +529,7 @@ impl HostSessionActionResponse {
         session_id: impl Into<String>,
     ) -> Self {
         Self {
-            payload_version: ACTION_VERSION,
+            payload_version: ACTION_RESPONSE_VERSION,
             action_id: action_id.into(),
             host_device_id: host_device_id.into(),
             session_id: session_id.into(),
@@ -542,9 +548,9 @@ impl HostSessionActionResponse {
     }
 
     pub fn validate(&self) -> Result<(), HostSessionErrorBody> {
-        if self.payload_version != ACTION_VERSION {
+        if self.payload_version != ACTION_RESPONSE_VERSION {
             return Err(HostSessionErrorBody::invalid(format!(
-                "unsupported host session action response payloadVersion {} (expected {ACTION_VERSION})",
+                "unsupported host session action response payloadVersion {} (expected {ACTION_RESPONSE_VERSION})",
                 self.payload_version
             )));
         }
@@ -697,6 +703,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn durable_requests_and_old_results_have_separate_versions() {
+        let mut request = HostSessionActionRequest::new(
+            "action",
+            "owner",
+            "session",
+            "key",
+            HostSessionActionPayload::Revive,
+        );
+        assert_eq!(request.payload_version, 2);
+        request.validate().unwrap();
+        request.payload_version = 1;
+        assert!(
+            request.validate().is_err(),
+            "legacy requests must fail before effects on this receiver"
+        );
+        let result = HostSessionActionResponse::new("action", "owner", "session");
+        assert_eq!(result.payload_version, 1);
+        result.validate().unwrap();
+    }
+
+    #[test]
     fn list_sessions_request_roundtrip_is_camel_case() {
         let request = HostSessionQueryRequest::list_sessions("host-b");
         let value = serde_json::to_value(&request).unwrap();
@@ -827,7 +854,7 @@ mod tests {
             );
             request.validate().unwrap();
             let value = serde_json::to_value(&request).unwrap();
-            assert_eq!(value["payloadVersion"], 1);
+            assert_eq!(value["payloadVersion"], ACTION_VERSION);
             assert_eq!(value["actionId"], action_id);
             assert_eq!(value["idempotencyKey"], "idem-1");
             let back: HostSessionActionRequest = serde_json::from_value(value).unwrap();

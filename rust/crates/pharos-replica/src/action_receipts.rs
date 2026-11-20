@@ -213,6 +213,9 @@ mod tests {
             .collect();
         let mut request: HostSessionActionRequest =
             serde_json::from_value(fixture["request"].clone()).unwrap();
+        // New v2 callers must still recover the completed v1 receipt/result.
+        request.payload_version = pharos_protocol::host_session::ACTION_VERSION;
+        request.validate().unwrap();
         assert_eq!(
             fingerprint(&request).unwrap(),
             digest,

@@ -1,10 +1,27 @@
 ---
-summary: Shared RPC/API contract0.2.1 adds negotiated typed Session controls; persistence/chat remains0.2.0/schema3 and Session surface remainsv1.
+summary: RPC/API0.2.2 negotiates durable Session action requests v2 while preserving result v1 and existing receipt/chat formats.
 ---
 
 # RFC-007 Contracts
 
-## Current patch —0.2.1
+## Current patch —0.2.2
+
+RPC/API crate versions and `CONTRACTS_VERSION` are0.2.2. The API still re-exports protocol's version. Session mutation callers require an authenticated hello identifying the requested owner/service/protocol plus both `host-session-action-v2` and `host-session-durable-actions-v1`. The owning `ReplicaHandle` advertises these only when a Session handler and its durable receipt ledger are composed. This promise covers Host Session actions, not native Runtime delivery or Channel/Thread authorization.
+
+`HostSessionActionRequest.payloadVersion` is now2; a v1-only Rust owner rejects it before dispatch, including a downgrade between hello and mutation. New receivers also reject legacy action requests. There is no silent downgrade or resend as v1. Results remain `ACTION_RESPONSE_VERSION=1`, so completed schema1 receipts stay readable; the frozen receipt test reads the old stored result using a current v2 request. Query payloads stayv1, the outer `host.session.action.v1` RPC identifier stays the same, and chat schema3/receipt schema1/Session surfacev1 are unchanged. This deliberately separates wire admission from persisted result format.
+
+| Combination | Behavior |
+|---|---|
+| New caller / new owner | Negotiated durable v2 actions; original effect replayed by stable key. |
+| New caller / v1-only owner | No mutation after an unsupported hello; no automatic fallback to v1. |
+| Owner downgrades after hello | The v2 request is rejected by the v1 validator before mutation. |
+| Old caller / new owner | Legacy action body is rejected; upgrade the calling backend. |
+| Existing v1 receipt result / new caller | Result remains readable and retains original Turn/Session identity. |
+| Older typed config / new reader | Read-only configuration remains readable; unusable stop/revive/lifecycle flags are cleared. |
+
+Upgrade both owning and calling Rust backends before expecting remote mutations. Historical discovery/Session reads do not acquire mutation authority. The hello is a capability observation, not authorization or a substitute for the version check on the actual write. The caller charges negotiation against its action deadline. This follows the explicit compatibility/failure approach discussed in [RFC6709](https://www.rfc-editor.org/rfc/rfc6709.html#section-4.1); the actual safety claim is bounded by Pharos's tested v1/v2 validators, not arbitrary legacy peers. Native mixed-version and restart artifacts are recorded in [the execution plan](2026-11-19_cross-device-core-plan.md).
+
+## Previous patch —0.2.1
 
 RPC/API crate versions and `CONTRACTS_VERSION` are0.2.1. The API re-exports the protocol version rather than duplicating its literal. Session configuration, capability flags, mode options and stop/revive response DTOs now live in `pharos_protocol::session_config`; the existing HTTP service paths remain re-exports and their JSON field names are unchanged. API users can use the shared DTOs directly.
 

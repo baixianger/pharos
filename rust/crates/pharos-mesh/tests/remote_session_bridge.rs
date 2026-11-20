@@ -5,10 +5,13 @@
 //! A lists/reads/acts on B's sessions, B's local `SessionService` receives the
 //! actions, ids are namespaced `peer:<host>:<session>`, an offline B is an
 //! explicit `BackendUnreachable` and a host without a live adapter reports the
-//! adapter-unavailable error instead of a fake success.
+//! original adapter failure with explicit uncertainty and no duplicate provider attempt.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::Duration;
 
 use pharos_api::{
@@ -39,6 +42,7 @@ struct FakeLocalService {
     turns: Vec<CanonicalTurn>,
     actions: Mutex<Vec<RecordedAction>>,
     adapter_unavailable: bool,
+    send_attempts: AtomicUsize,
 }
 
 impl FakeLocalService {
@@ -48,6 +52,7 @@ impl FakeLocalService {
             turns: vec![turn("t1", 1, "first"), turn("t2", 2, "second")],
             actions: Mutex::new(Vec::new()),
             adapter_unavailable: fail_adapter,
+            send_attempts: AtomicUsize::new(0),
         }
     }
 
@@ -93,6 +98,7 @@ impl SessionService for FakeLocalService {
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, SessionError> {
+        self.send_attempts.fetch_add(1, Ordering::SeqCst);
         let _ = self.get_session(session_id)?;
         if self.adapter_unavailable {
             return Err(SessionError::Adapter(
@@ -349,35 +355,49 @@ async fn remote_source_queries_and_actions_local_host_service() {
 }
 
 #[tokio::test]
-async fn adapter_unavailable_host_reports_explicit_error() {
+async fn adapter_failure_preserves_cause_and_refuses_duplicate_execution() {
     let service = Arc::new(FakeLocalService::new(true));
-    let pair = host_pair(service).await;
+    let pair = host_pair(service.clone()).await;
     let source = MeshRemoteHostSessionSource::new(
         Arc::clone(&pair.client),
         dial(&pair.host),
         pair.host_identity.device_id.clone(),
         Duration::from_secs(15),
     );
-
+    let request = || SendSessionMessageRequest {
+        text: "hello".into(),
+        request_id: Some("unavailable-stable-key".into()),
+    };
     let error = source
-        .send_message(
-            LOCAL_SESSION,
-            SendSessionMessageRequest {
-                text: "hello".into(),
-                request_id: None,
-            },
-        )
+        .send_message(LOCAL_SESSION, request())
         .await
-        .expect_err("adapter-unavailable host must not fake a success");
+        .expect_err("provider failure must not fake success");
     match error {
         pharos_api::PharosApiError::OperationFailed { message } => {
             assert!(
-                message.contains("adapter unavailable"),
-                "unexpected message: {message}"
+                message.contains("no live vendor session adapter configured"),
+                "original cause lost: {message}"
+            );
+            assert!(
+                message.contains("outcome is unknown"),
+                "post-dispatch failure must retain uncertainty: {message}"
             );
         }
         other => panic!("expected operation failed, got {other:?}"),
     }
+    let retry = source
+        .send_message(LOCAL_SESSION, request())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(retry,pharos_api::PharosApiError::OperationFailed { ref message } if message.contains("outcome is unknown"))
+    );
+    assert_eq!(
+        service.send_attempts.load(Ordering::SeqCst),
+        1,
+        "a pending/unknown action reached the provider a second time"
+    );
+    assert!(service.actions().is_empty());
 }
 
 #[tokio::test]

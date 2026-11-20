@@ -258,6 +258,12 @@ async fn peer_session_query_and_action_roundtrip() {
             .iter()
             .any(|cap| cap == ACTION_CAPABILITY)
     );
+    assert!(
+        hello
+            .capabilities
+            .iter()
+            .any(|cap| cap == pharos_protocol::host_session::DURABLE_ACTION_CAPABILITY)
+    );
 
     // A lists B's sessions.
     let listed = client

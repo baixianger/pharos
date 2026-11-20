@@ -41,7 +41,7 @@ fn control_response_cannot_replace_the_addressed_session() {
 
 #[test]
 fn additive_control_field_preserves_older_action_responses() {
-    let older = serde_json::json!({"payloadVersion":ACTION_VERSION,"actionId":"action-1","hostDeviceId":"owner-b","sessionId":"session-1"});
+    let older = serde_json::json!({"payloadVersion":pharos_protocol::host_session::ACTION_RESPONSE_VERSION,"actionId":"action-1","hostDeviceId":"owner-b","sessionId":"session-1"});
     let response: HostSessionActionResponse = serde_json::from_value(older.clone()).unwrap();
     assert!(response.control.is_none());
     assert!(response.validate().is_ok());
