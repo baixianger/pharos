@@ -1047,9 +1047,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Native login restored; completed exact-marker reply, matching completed Session history, resolved native metadata and owned backend exit 0. Earlier failed OAuth probe remains preserved."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/claude-tri-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Physical Mini and Air CLI clients both completed real 2.1.328 Claude turns on Pro over paired TCP/Tailscale; Pro backend restart plus Air remote revive preserved the same non-placeholder native UUID. Native assistant records, source receipt ledger, 290 source files and 6 delivered artifacts independently matched. Original harness red retained for an independently attributed concurrent operator handoff-doc edit; remote WIP unchanged. Physical Iroh and remote Chat remain separate."
             }
           ],
-          "summary": "Real 2.1.328 exact-marker Session reply matches persisted completed history; owned backend exits 0. Separate current-version HITL/recovery/Thread scenarios are recorded in their own cells."
+          "summary": "Real 2.1.328 exact-marker Session reply matches persisted completed history; owned backend exits 0. Separate current-version HITL/recovery/Thread scenarios are recorded in their own cells. Physical Mini/Air CLI -> Pro Claude TCP/Tailscale sends and completed-turn backend restart/remote revive now independently verified; physical Iroh and remote Chat are still separate."
         },
         "hitl": {
           "implementationPaths": [
@@ -1138,9 +1144,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four completed native CLI tool calls inspected; one separate native warmup turn. No cross-host acceptance."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/claude-tri-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Physical Mini and Air CLI clients both completed real 2.1.328 Claude turns on Pro over paired TCP/Tailscale; Pro backend restart plus Air remote revive preserved the same non-placeholder native UUID. Native assistant records, source receipt ledger, 290 source files and 6 delivered artifacts independently matched. Original harness red retained for an independently attributed concurrent operator handoff-doc edit; remote WIP unchanged. Physical Iroh and remote Chat remain separate."
             }
           ],
-          "summary": "Real 2.1.328 idle/question-interrupted CLI kill recovery and local completed-turn whole-backend Thread restart preserve native Session IDs. Interrupted turn stays unknown without replay; arbitrary crashes, complete question-answer combinations and cross-host remain separate."
+          "summary": "Real 2.1.328 idle/question-interrupted CLI kill recovery and local completed-turn whole-backend Thread restart preserve native Session IDs. Interrupted turn stays unknown without replay; arbitrary crashes, complete question-answer combinations and cross-host remain separate. Physical Mini/Air CLI -> Pro Claude TCP/Tailscale sends and completed-turn backend restart/remote revive now independently verified; physical Iroh and remote Chat are still separate."
         },
         "channel_thread": {
           "implementationPaths": [

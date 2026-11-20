@@ -4,6 +4,16 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Physical remote Claude checkpoint — 2026-11-20
+
+Mini and Air both used their ordinary Pharos CLI/backend to invoke this Pro's real Claude2.1.328 over paired TCP/Tailscale. Pro backend restart plus Air `session revive` retained the same genuine native UUID; both provider turns completed. Independent inspection matched native assistant records (`claude-opus-5-5`), two completed source turn receipts plus one control receipt,290 source files and6 transferred artifacts. Both remote worktrees were unchanged; all owned backend exits0 and the temporary GUI job was independently absent.
+
+Retain the original harness RED: an intentional concurrent operator edit to this handoff triggered `mac-proWorktreeUnchanged`; the exact patch/hash is independently attributed. Do not rewrite that report green. Earlier failed local-netmon, SSH-login and GUI-observer attempts are also retained. SSH exposes no Claude login while the native user LaunchAgent does; no keys were copied/unlocked/changed. Evidence: `internal/evidence/2026-11-19_cross-machine-core/claude-tri-independent-inspection.json`, physical case823723ed. This closes this TCP real-provider direction/recovery scenario, not physical Iroh, full remote Chat wake/two-child isolation, product pairing CLI, route discovery or all duplicate/offline gates.
+
+## Queued SuperAgent API work — user request 2026-11-20
+
+After the active cross-device work, implement an actual configurable model API for the Channel/Thread coordinating SuperAgent: endpoint, model and securely referenced API key, with real leadership/coordinator execution rather than configuration persistence alone. Reuse the existing dsh reference and scoped Chat authorization/budget infrastructure. The user selected the existing OpenCode Go API/key for real tests. Resolve its credential-registry reference at execution; record no secret values. Core/API/CLI scope continues; UI remains deferred. Confirmed: one leader per Channel oversees all its Threads. Model/API-key configuration belongs to the Channel leader; child Threads keep independent execution context/state/permissions and have no separate leadership identity. The leader fetches child context on demand through explicit scoped grants. This request is queued, not implemented or accepted by the current cross-device checkpoint.
+
 ## Latest scoped Chat checkpoint — 2026-11-20
 
 Remote on-demand Chat read/reply is composed through ordinary backend startup using the existing Machines pairing and TCP/Iroh transport. RPC/API is 0.2.3, capability `host-chat-member-v1`; CLI selects the owning source with `--origin-machine OWNER_ID --token-file PATH`. The origin requires exact member/read authority; relay owner credentials confer no source authority. Read grants cannot reply. Wakes still fail explicitly for remote owners and remain the next implementation item.
