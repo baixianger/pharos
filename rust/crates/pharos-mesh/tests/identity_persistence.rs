@@ -79,3 +79,83 @@ fn a_key_from_another_node_is_rejected() {
     std::fs::copy(b.path().join("signing.key"), a.path().join("signing.key")).unwrap();
     assert!(load_or_init_node(a.path(), "A").is_err());
 }
+
+#[test]
+fn losing_both_identity_files_does_not_mint_a_new_owner_over_the_old_store() {
+    for startup in [load_or_init_node, initialize] {
+        let root = tempfile::tempdir().unwrap();
+        init_node(root.path(), "registered owner").unwrap();
+        std::fs::remove_file(root.path().join("node-identity.json")).unwrap();
+        std::fs::remove_file(root.path().join("signing.key")).unwrap();
+        let database = root.path().join("replica.sqlite3");
+        let before = std::fs::read(&database).unwrap();
+        assert!(
+            startup(root.path(), "replacement compute").is_err(),
+            "old persistent store must require identity recovery, not a new machine ID"
+        );
+        assert!(!root.path().join("node-identity.json").exists());
+        assert!(!root.path().join("signing.key").exists());
+        assert_eq!(std::fs::read(database).unwrap(), before);
+    }
+}
+
+#[test]
+fn orphaned_durable_node_artifacts_require_recovery_before_initialization() {
+    for artifact in [
+        "iroh-secret.key",
+        "replica.sqlite3",
+        "replica.sqlite3-wal",
+        "replica.sqlite3-shm",
+        "replica.sqlite3-journal",
+        "action-receipts.sqlite3",
+        "action-receipts.sqlite3-wal",
+        "action-receipts.sqlite3-shm",
+        "action-receipts.sqlite3-journal",
+        "mesh/replica.sqlite3",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(artifact);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"retained node material").unwrap();
+        for startup in [load_or_init_node, initialize] {
+            assert!(
+                startup(root.path(), "new").is_err(),
+                "rotated over {artifact}"
+            );
+            assert!(!root.path().join("node-identity.json").exists());
+            assert!(!root.path().join("signing.key").exists());
+            assert_eq!(std::fs::read(&path).unwrap(), b"retained node material");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_identity_material_links_are_not_treated_as_a_new_node() {
+    for artifact in [
+        "node-identity.json",
+        "signing.key",
+        "iroh-secret.key",
+        "peers.json",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(artifact);
+        std::os::unix::fs::symlink("missing-original-volume", &path).unwrap();
+        assert!(
+            load_or_init_node(root.path(), "new").is_err(),
+            "rotated over {artifact}"
+        );
+        assert!(init_node(root.path(), "new").is_err());
+        assert_eq!(
+            std::fs::read_link(path).unwrap(),
+            std::path::Path::new("missing-original-volume")
+        );
+    }
+}
+
+fn initialize(
+    path: &std::path::Path,
+    name: &str,
+) -> Result<pharos_mesh::MeshNodeIdentity, pharos_mesh::MeshError> {
+    init_node(path, name).map(|(identity, _)| identity)
+}

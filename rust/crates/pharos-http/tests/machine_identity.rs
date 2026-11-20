@@ -6,6 +6,24 @@ use pharos_mesh::{MeshPeerRecord, init_node, load_identity, save_peer};
 use serde_json::Value;
 use tower::ServiceExt;
 
+#[test]
+fn ordinary_backend_refuses_lost_identity_instead_of_reassigning_existing_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let mesh = root.path().join("mesh");
+    init_node(&mesh, "registered owner").unwrap();
+    std::fs::remove_file(mesh.join("node-identity.json")).unwrap();
+    std::fs::remove_file(mesh.join("signing.key")).unwrap();
+    let before = std::fs::read(mesh.join("replica.sqlite3")).unwrap();
+    let error = match build_real_app_state(RealOptions::new(root.path())) {
+        Ok(_) => panic!("backend silently assigned a new machine identity"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("identity recovery"), "{error}");
+    assert!(!mesh.join("node-identity.json").exists());
+    assert!(!mesh.join("signing.key").exists());
+    assert_eq!(std::fs::read(mesh.join("replica.sqlite3")).unwrap(), before);
+}
+
 async fn get(app: &Router, path: &str) -> Value {
     let response = app
         .clone()

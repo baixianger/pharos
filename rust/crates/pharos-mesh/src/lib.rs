@@ -160,12 +160,10 @@ fn init_node_locked(
     data_dir: &Path,
     display_name: &str,
 ) -> Result<(MeshNodeIdentity, ed25519_dalek::SigningKey), MeshError> {
-    if data_dir.join("node-identity.json").try_exists()?
-        || data_dir.join("signing.key").try_exists()?
-        || data_dir.join("peers.json").try_exists()?
-    {
+    if has_durable_node_material(data_dir)? {
         return Err(MeshError::Replica(
-            "node identity already exists or is incomplete".into(),
+            "node identity exists or durable node material requires explicit identity recovery"
+                .into(),
         ));
     }
     let signing = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
@@ -204,6 +202,35 @@ fn init_node_locked(
         )
         .map_err(|e| MeshError::Replica(e.to_string()))?;
     Ok((identity, signing))
+}
+
+// A missing identity/key pair does not make a previously registered node new.
+// Keep orphaned transport keys, stores, SQLite recovery files and the legacy
+// nested replica intact. lstat also recognizes dangling links to a lost volume;
+// other IO errors must propagate instead of silently authorizing a new ID.
+fn has_durable_node_material(data_dir: &Path) -> Result<bool, std::io::Error> {
+    for name in [
+        "node-identity.json",
+        "signing.key",
+        "peers.json",
+        "iroh-secret.key",
+        "replica.sqlite3",
+        "replica.sqlite3-wal",
+        "replica.sqlite3-shm",
+        "replica.sqlite3-journal",
+        "action-receipts.sqlite3",
+        "action-receipts.sqlite3-wal",
+        "action-receipts.sqlite3-shm",
+        "action-receipts.sqlite3-journal",
+        "mesh",
+    ] {
+        match std::fs::symlink_metadata(data_dir.join(name)) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
 }
 
 pub fn load_identity(data_dir: &std::path::Path) -> Result<MeshNodeIdentity, MeshError> {
