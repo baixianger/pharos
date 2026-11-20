@@ -300,7 +300,21 @@ impl CodexSessionAdapter {
             "thread/read",
             json!({"threadId": thread_id, "includeTurns": include_turns}),
         )?;
-        Ok(result.get("thread").cloned().unwrap_or(result))
+        let snapshot = result.get("thread").cloned().unwrap_or(result);
+        if std::env::var_os("PHAROS_CODEX_TRACE_TURN_STATUS").is_some() {
+            let turns: Vec<Value> = snapshot
+                .get("turns")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|turn| json!({"id":turn.get("id"),"status":turn.get("status")}))
+                .collect();
+            eprintln!(
+                "pharos_codex_status {}",
+                json!({"threadId":thread_id,"includeTurns":include_turns,"threadStatus":snapshot.get("status"),"turns":turns})
+            );
+        }
+        Ok(snapshot)
     }
 
     /// Wait until the vendor thread reports idle.
@@ -1401,20 +1415,34 @@ impl SessionAdapter for CodexSessionAdapter {
     }
 
     fn take_native_questions(&mut self) -> Vec<pharos_api::NativeQuestionRequest> {
-        // The app-server transport records the request while it waits for its
-        // own JSON-RPC response; surface it with the adapter's session id.
-        let session_id = self.sessions.keys().next().cloned().unwrap_or_default();
+        // Every Session shares this connection. Only the provider's explicit
+        // threadId can identify the owner of an approval/question. Missing,
+        // unknown or ambiguous correlation stays unroutable; never borrow
+        // another Session's authority merely because it is present in the map.
+        let sessions = &self.sessions;
         self.transport
             .take_native_question_frames()
             .into_iter()
-            .map(
-                |(native_id, method, payload)| pharos_api::NativeQuestionRequest {
+            .map(|(native_id, method, payload)| {
+                let session_id = payload
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .filter(|thread| !thread.is_empty())
+                    .and_then(|thread| {
+                        let mut matches = sessions
+                            .iter()
+                            .filter(|(_, native)| native.as_str() == thread);
+                        let (owner, _) = matches.next()?;
+                        matches.next().is_none().then(|| owner.clone())
+                    })
+                    .unwrap_or_default();
+                pharos_api::NativeQuestionRequest {
                     native_id,
                     method,
                     payload,
-                    session_id: session_id.clone(),
-                },
-            )
+                    session_id,
+                }
+            })
             .collect()
     }
 
@@ -1980,6 +2008,102 @@ mod tests {
             adapter
                 .delete_session(&started.session_id, &started.session_id)
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod native_question_attribution_tests {
+    use super::*;
+    use crate::transport::RecordedAppServer;
+    use pharos_agent_session::SessionAdapter;
+
+    fn adapter() -> CodexSessionAdapter {
+        let mut adapter =
+            CodexSessionAdapter::from_transport(CodexTransport::recorded(RecordedAppServer::new()));
+        adapter
+            .sessions
+            .insert("public-a".into(), "native-a".into());
+        adapter
+            .sessions
+            .insert("public-b".into(), "native-b".into());
+        adapter
+    }
+    fn request(
+        adapter: &mut CodexSessionAdapter,
+        payload: Value,
+    ) -> pharos_api::NativeQuestionRequest {
+        adapter.transport =
+            CodexTransport::recorded(RecordedAppServer::new().with_native_question(
+                json!(17),
+                "item/commandExecution/requestApproval",
+                payload.clone(),
+            ));
+        let mut frames = adapter.take_native_questions();
+        assert_eq!(frames.len(), 1);
+        let frame = frames.pop().unwrap();
+        assert_eq!(frame.native_id, json!(17));
+        assert_eq!(frame.payload, payload);
+        assert!(adapter.take_native_questions().is_empty());
+        frame
+    }
+    #[test]
+    fn native_questions_follow_explicit_thread_instead_of_first_session() {
+        let mut adapter = adapter();
+        let arbitrary = adapter.sessions.keys().next().unwrap().clone();
+        let target = adapter
+            .sessions
+            .keys()
+            .find(|key| **key != arbitrary)
+            .unwrap()
+            .clone();
+        let native = adapter.sessions[&target].clone();
+        let frame = request(
+            &mut adapter,
+            json!({"threadId":native,"turnId":"turn-1","itemId":"exec-1","command":"owned CLI"}),
+        );
+        assert_eq!(
+            frame.session_id, target,
+            "a permission must never acquire another Session's authority"
+        );
+    }
+    #[test]
+    fn unverifiable_native_question_never_falls_back_to_an_owned_session() {
+        let mut adapter = adapter();
+        for payload in [
+            json!({}),
+            json!({"threadId":"unknown-native"}),
+            json!({"threadId":"public-a"}),
+            json!({"threadId":42}),
+        ] {
+            assert!(request(&mut adapter, payload).session_id.is_empty());
+        }
+        adapter
+            .sessions
+            .insert("duplicate-alias".into(), "native-a".into());
+        assert!(
+            request(&mut adapter, json!({"threadId":"native-a"}))
+                .session_id
+                .is_empty()
+        );
+    }
+    #[test]
+    fn native_user_question_keeps_its_exact_thread_correlation() {
+        let mut adapter = adapter();
+        adapter.transport =
+            CodexTransport::recorded(RecordedAppServer::new().with_native_question(
+                json!(18),
+                "item/tool/requestUserInput",
+                json!({"threadId":"native-b","questions":[]}),
+            ));
+        let frame = adapter.take_native_questions().pop().unwrap();
+        assert_eq!(frame.session_id, "public-b");
+        assert_eq!(frame.method, "item/tool/requestUserInput");
+        adapter.sessions.retain(|owner, _| owner == "public-b");
+        assert!(
+            request(&mut adapter, json!({"questions":[]}))
+                .session_id
+                .is_empty()
         );
     }
 }

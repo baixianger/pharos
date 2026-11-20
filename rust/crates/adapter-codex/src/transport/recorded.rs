@@ -22,6 +22,7 @@ pub struct RecordedAppServer {
     errors: HashMap<String, String>,
     notifications: VecDeque<Value>,
     requests: Vec<RecordedRequest>,
+    native_questions: VecDeque<(Value, String, Value)>,
     closed: bool,
 }
 
@@ -45,6 +46,17 @@ impl RecordedAppServer {
     /// Queue one app-server notification returned by `take_notifications`.
     pub fn with_notification(mut self, notification: Value) -> Self {
         self.notifications.push_back(notification);
+        self
+    }
+
+    /// Queue a provider request with its native correlation, without native I/O.
+    pub fn with_native_question(
+        mut self,
+        id: Value,
+        method: impl Into<String>,
+        params: Value,
+    ) -> Self {
+        self.native_questions.push_back((id, method.into(), params));
         self
     }
 
@@ -92,6 +104,10 @@ impl AppServerTransport for RecordedAppServer {
 
     fn take_notifications(&mut self) -> Vec<Value> {
         self.notifications.drain(..).collect()
+    }
+
+    fn take_native_question_frames(&mut self) -> Vec<(Value, String, Value)> {
+        self.native_questions.drain(..).collect()
     }
 
     fn close(&mut self) {

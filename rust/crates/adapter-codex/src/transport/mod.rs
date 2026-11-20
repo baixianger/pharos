@@ -74,7 +74,8 @@ impl AppServerTransport for CodexTransport {
     fn take_native_question_frames(&mut self) -> Vec<(Value, String, Value)> {
         match self {
             Self::Stdio(inner) => inner.take_native_question_frames(),
-            Self::DaemonProxy(_) | Self::Recorded(_) => Vec::new(),
+            Self::Recorded(inner) => inner.take_native_question_frames(),
+            Self::DaemonProxy(_) => Vec::new(),
         }
     }
 
