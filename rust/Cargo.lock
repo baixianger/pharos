@@ -3175,6 +3175,7 @@ dependencies = [
  "axum",
  "clap",
  "futures-util",
+ "libc",
  "pharos-agent-session",
  "pharos-api",
  "pharos-chat",

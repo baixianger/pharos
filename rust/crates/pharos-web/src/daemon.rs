@@ -1,0 +1,161 @@
+//! Shared daemon startup for the headless CLI and the existing web entry.
+use crate::AuthToken;
+use clap::Parser;
+use pharos_http::services::SessionAdapterChoice;
+use std::{net::SocketAddr, path::PathBuf};
+use tracing_subscriber::EnvFilter;
+
+pub use pharos_agent_session::http_worker::run_guarded_child_if_requested;
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+pub struct DaemonOptions {
+    pub addr: SocketAddr,
+    pub data_dir: Option<PathBuf>,
+    pub session_adapter: String,
+    pub fake: bool,
+    pub token: Option<String>,
+    pub webui_dir: Option<PathBuf>,
+}
+
+#[derive(Parser)]
+#[command(
+    name = "pharos serve",
+    about = "Run the single Pharos daemon without a UI"
+)]
+struct HeadlessArgs {
+    #[arg(long, env = "PHAROS_ADDR", default_value = "127.0.0.1:18790")]
+    addr: SocketAddr,
+    #[arg(long, env = "PHAROS_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+    #[arg(long, env = "PHAROS_SESSION_ADAPTER", default_value = "none")]
+    session_adapter: String,
+    /// Private owner token file; required for non-loopback API listeners.
+    #[arg(long)]
+    owner_token_file: Option<PathBuf>,
+}
+
+pub fn run_cli(arguments: Vec<String>) -> std::process::ExitCode {
+    let args = match HeadlessArgs::try_parse_from(
+        std::iter::once("pharos serve".to_owned()).chain(arguments),
+    ) {
+        Ok(args) => args,
+        Err(error) => {
+            let code = error.exit_code();
+            let _ = error.print();
+            return std::process::ExitCode::from(code as u8);
+        }
+    };
+    let result = (|| -> Result<(), Error> {
+        let token = args
+            .owner_token_file
+            .map(std::fs::read_to_string)
+            .transpose()?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(run(DaemonOptions {
+            addr: args.addr,
+            data_dir: args.data_dir,
+            session_adapter: args.session_adapter,
+            fake: false,
+            token,
+            webui_dir: None,
+        }))
+    })();
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("pharos serve: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+pub async fn run(options: DaemonOptions) -> Result<(), Error> {
+    let _instance = crate::instance::DaemonLease::acquire()?;
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
+        .try_init();
+    // Single data dir for Thread replica, goals and the pending-approval store.
+    // `--data-dir`/PHAROS_WEB_DATA_DIR win; PHAROS_DATA_DIR is legacy compat.
+    let data_dir = crate::resolve_data_dir(options.data_dir)?;
+
+    // A blank token is a configuration error, not "no auth".
+    let token = match options.token.as_deref() {
+        Some(raw) => {
+            Some(AuthToken::new(raw).map_err(|error| format!("invalid --token: {error}"))?)
+        }
+        None => None,
+    };
+
+    crate::validate_bind(options.addr, token.as_ref())?;
+    if !options.addr.ip().is_loopback() && token.is_some() {
+        tracing::warn!(
+            addr = %options.addr,
+            "Pharos daemon binding a non-loopback address; API requires the bearer token"
+        );
+    }
+    if options.addr.ip().is_unspecified() {
+        tracing::warn!(
+            addr = %options.addr,
+            "Pharos daemon binding 0.0.0.0/::; make sure the token is only shared over a trusted network"
+        );
+    }
+
+    let session_adapter = SessionAdapterChoice::parse(&options.session_adapter)?;
+
+    let mut state = if options.fake {
+        if options.session_adapter != "none" {
+            tracing::warn!(
+                session_adapter = %options.session_adapter,
+                "Pharos daemon --fake: --session-adapter is ignored (fake in-memory sessions are used)"
+            );
+        }
+        tracing::warn!(
+            data_dir = %data_dir.display(),
+            "Pharos daemon --fake: using in-memory SqliteChatStore + FakeSessionService; \
+             Thread/Session data will NOT persist (pending approvals still persist)"
+        );
+        crate::warn_fake_services();
+        crate::persistent_app_state(&data_dir)?
+    } else {
+        tracing::info!(
+            data_dir = %data_dir.display(),
+            session_adapter = session_adapter.as_str(),
+            "Pharos daemon using real durable S1/S2 services"
+        );
+        crate::real_app_state(&data_dir, session_adapter)?
+    };
+
+    let machine_mesh = if options.fake {
+        None
+    } else {
+        pharos_http::machine_mesh::start_machine_mesh(&mut state, &data_dir.join("mesh"))
+            .await
+            .map_err(|error| {
+                pharos_agent_session::http_worker::shutdown_owned_servers();
+                format!("{error:?}")
+            })?
+    };
+
+    tracing::info!(
+        addr = %options.addr,
+        headless = options.webui_dir.is_none(),
+        data_dir = %data_dir.display(),
+        fake = options.fake,
+        auth = token.is_some(),
+        "Pharos daemon listening"
+    );
+
+    let result = crate::serve_selected(options.addr, options.webui_dir, state, token).await;
+    let mesh_result = match machine_mesh {
+        Some(handle) => handle.shutdown().await,
+        None => Ok(()),
+    };
+    pharos_agent_session::http_worker::shutdown_owned_servers();
+    result?;
+    mesh_result?;
+    Ok(())
+}

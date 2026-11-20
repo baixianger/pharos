@@ -4,6 +4,12 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Active local daemon — user requested 2026-11-20
+
+`pharos serve` now runs the shared Rust startup headlessly, with one production daemon per Unix host enforced across both CLI/legacy entries and all profile/port/HOME choices. Native executable rejection/crash recovery plus existing CLI12/Session4/backend34 and strict lint pass. The user-requested local daemon is running as `me.pai.pharos.daemon`, authenticated loopback API on18790, Claude adapter, persistent default data and unchanged machine ID. Runtime/API/duplicate proofs and asset manifests are in `internal/run/pharos-daemon/`; API file credential ID is `pharos-personal-mac-pro-api` in the central registry. No provider keys were changed/copied. One initial deployment restart occurred with zero live Sessions to load existing Magpie assets. Do not stop this user's daemon for tests or overwrite its runtime binary. This LaunchAgent has not been installed for login autostart. See [CLI/daemon setup](cli-daemon.md).
+
+The complete cross-device goal stays active: full remaining physical routes/main/two-child/offline/dup gates, product pairing/Bonjour diagnostics and identity migration/fencing remain open. Single Channel leader work is queued. No UI work or push.
+
 ## Latest physical Chat checkpoint — 2026-11-20
 
 Mini child A now reaches Pro's real Claude2.1.328 through ordinary API binding and paired TCP/Tailscale. Claude executed four actual CLI tools for two on-demand context/reply rounds. Whole owned Pro backend restart plus remote revive retained the same native Session; phase2 remembered earlier context without fetching it again. Independent native/API/store/build inspection matches8 isolated messages,2 reply receipts/consumed wakes and2 completed turn receipts plus1 revive. Both worktrees are unchanged; owned processes exited0 and GUI job is absent.

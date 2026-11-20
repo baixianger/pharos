@@ -6,12 +6,21 @@ mod chat_commands;
 mod session_commands;
 
 fn main() -> ExitCode {
+    match pharos_web::daemon::run_guarded_child_if_requested() {
+        Ok(true) => return ExitCode::SUCCESS,
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("Pharos provider child: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        return usage("machine … | session … | channel … | thread … --channel PARENT");
+        return usage("serve | machine … | session … | channel … | thread … --channel PARENT");
     }
     let cmd = args.remove(0);
     match cmd.as_str() {
+        "serve" => pharos_web::daemon::run_cli(args),
         "channel" => chat_commands::run(false, args),
         "thread" => chat_commands::run(true, args),
         "machine" => session_commands::run(true, args),
@@ -44,6 +53,9 @@ fn usage(detail: &str) -> ExitCode {
 }
 
 fn print_usage() {
+    eprintln!(
+        "pharos serve [--addr 127.0.0.1:18790] [--data-dir PATH] [--session-adapter PROVIDER] [--owner-token-file PATH]"
+    );
     eprintln!("{}", session_commands::HELP);
     eprintln!(
         "pharos channel create|list|get|read|send|reply|join|leave --channel ID\npharos thread create|list --channel ID\npharos thread recent|read-all|summary|get|read|send|reply|join|leave --channel ID --thread ID\nUse private --owner-token-file / --token-file; join saves --token-out without printing it.\nLegacy grokbot serve is retired; Grokbot uses the same scoped chat reply commands."

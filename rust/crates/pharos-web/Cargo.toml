@@ -12,6 +12,7 @@ name = "pharos-web"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 pharos-http = { workspace = true }
 pharos-api = { workspace = true }
 pharos-agent-session = { workspace = true }

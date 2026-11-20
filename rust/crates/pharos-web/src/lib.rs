@@ -43,6 +43,8 @@ pub const PENDING_APPROVALS_FILE: &str = "pending-approvals.json";
 pub const PENDING_QUESTIONS_FILE: &str = "pending-questions.json";
 
 pub mod auth;
+pub mod daemon;
+mod instance;
 
 pub use auth::{AuthToken, require_bearer, with_bearer_auth};
 
@@ -363,12 +365,7 @@ pub fn app_router_with_token(
     let static_files = ServeDir::new(webui_dir).append_index_html_on_directories(true);
     let fallback = ServeFile::new(index);
 
-    let api = pharos_http::api_router_without_webhook(state.clone());
-    let api = match token {
-        Some(token) => auth::with_bearer_auth_and_store(api, token, state.chat_store.clone()),
-        None => api,
-    }
-    .merge(pharos_http::github_webhook_router(state));
+    let api = api_router_with_token(state, token);
 
     // Added after the auth layer on purpose: the redirect and the static
     // fallback must not require a token.
@@ -377,6 +374,16 @@ pub fn app_router_with_token(
         get(|| async { Redirect::temporary("/workspace.html") }),
     )
     .fallback_service(static_files.fallback(fallback))
+}
+
+/// Headless API/WS composition, without static files or a UI redirect.
+pub fn api_router_with_token(state: AppState, token: Option<AuthToken>) -> Router {
+    let api = pharos_http::api_router_without_webhook(state.clone());
+    let api = match token {
+        Some(token) => auth::with_bearer_auth_and_store(api, token, state.chat_store.clone()),
+        None => api,
+    };
+    api.merge(pharos_http::github_webhook_router(state))
 }
 
 /// Refuse non-loopback binds unless a token is configured.
@@ -416,7 +423,18 @@ pub async fn serve_with_token(
     state: AppState,
     token: Option<AuthToken>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_selected(addr, Some(webui_dir), state, token).await
+}
+
+pub(crate) async fn serve_selected(
+    addr: SocketAddr,
+    webui_dir: Option<PathBuf>,
+    state: AppState,
+    token: Option<AuthToken>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     validate_bind(addr, token.as_ref())?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let addr = listener.local_addr()?;
     if let Some(ref dir) = state.data_dir {
         let base_url = std::env::var("PHAROS_PUBLIC_BASE_URL")
             .ok()
@@ -426,9 +444,11 @@ pub async fn serve_with_token(
         let _ = std::fs::write(dir.join("public-base-url"), format!("{base_url}\n"));
     }
     let _approval_tap = state.spawn_approval_tap();
-    let app = app_router_with_token(state, &webui_dir, token);
-    info!(%addr, webui = %webui_dir.display(), "pharos-web listening");
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let app = match webui_dir {
+        Some(directory) => app_router_with_token(state, &directory, token),
+        None => api_router_with_token(state, token),
+    };
+    info!(%addr, "Pharos daemon listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             #[cfg(unix)]
