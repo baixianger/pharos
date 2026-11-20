@@ -107,7 +107,7 @@ pub fn decode_frame(data: &[u8]) -> Result<MeshStreamFrame, FrameError> {
     Ok(MeshStreamFrame { kind, header, body })
 }
 
-fn validate(header_len: usize, body_len: usize) -> Result<(), FrameError> {
+pub(crate) fn validate(header_len: usize, body_len: usize) -> Result<(), FrameError> {
     if header_len == 0 {
         return Err(FrameError::EmptyHeader);
     }

@@ -3064,11 +3064,13 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "iroh",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
 ]
 

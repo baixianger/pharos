@@ -22,7 +22,9 @@ Typed remote config/stop/revive is now implemented at the controlled-service bou
 
 **User transport correction2026-11-20:** preserve independent TCP Socket and Iroh paths. Bonjour-discovered LAN and Tailscale addresses carry TCP; Iroh serves WAN. Current Rust inter-host paths are Iroh-only: TCP migration is a real gap, not accepted. Existing Swift TCP and historical Mesh/SSH/Broker routes are evidence, not permission to restore retired Broker semantics or weaken pairing. Both new paths must share owner identity, paired authority and duplicate/unknown-outcome protection.
 
-Next: authenticated transport seam and TCP/Bonjour/Tailscale path; product CLI pairing; ordinary Channel/Thread sync; real remote-provider execution/recovery and per-route physical acceptance. Existing Core-sync fixtures do not prove automatic Agent delivery. Remote Cursor keychains remain locked; Air Claude is logged out; Mini agy/dsh authentication remains to verify. No credentials were copied and no default user apps/profiles were changed. No push authorized.
+TCP module checkpoint2026-11-20: independent mutual TLS/TCP using existing paired endpoint keys is implemented; real loopback integration5/5, private-key proof1/1, frame3/3 and strict lint pass. Bypassing the owner pin made the wrong-owner regression fail; source was restored and the suite passed again. This module is not yet connected to ordinary backend startup, Bonjour or registered Tailscale routes. No physical TCP/provider acceptance is claimed. See the cross-device plan for sources and evidence.
+
+Next: connect the shared transport seam and TCP/Bonjour/Tailscale path; product CLI pairing; ordinary Channel/Thread sync; real remote-provider execution/recovery and per-route physical acceptance. Existing Core-sync fixtures do not prove automatic Agent delivery. Remote Cursor keychains remain locked; Air Claude is logged out; Mini agy/dsh authentication remains to verify. No credentials were copied and no default user apps/profiles were changed. No push authorized.
 
 ## Current closeout / next starting point
 
