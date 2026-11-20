@@ -4,9 +4,11 @@
 
 mod daemon_lease;
 mod pairing;
+mod pairing_issue;
 mod pairing_join;
 mod pairing_publish;
 pub use daemon_lease::HostDaemonLease;
+pub use pairing_issue::issue_node_invitation;
 pub use pairing_join::{PairingJoinOutcome, join_invitation};
 pub use pairing_publish::publish_acceptance;
 
@@ -20,7 +22,8 @@ pub use pharos_replica::{
     HostMachineFuture, HostMachineHandler, HostMachineService, HostRuntimeCallRequest,
     HostRuntimeCallResponse, HostRuntimeHello, HostSessionFault, HostSessionHandler,
     PeerChatFuture, PeerChatHandler, ReplicaHandle, ReplicaHandleConfig, ReplicaRpcError,
-    ReplicaSyncPullRequest, ReplicaSyncPushRequest, ReplicaTrustState, SyncedMessage,
+    ReplicaSyncPullRequest, ReplicaSyncPushRequest, ReplicaTransportStatus, ReplicaTrustState,
+    SyncedMessage,
 };
 
 use std::io::Write;
@@ -260,10 +263,53 @@ pub fn load_signing_key(
 }
 
 pub fn save_peer(data_dir: &std::path::Path, peer: &MeshPeerRecord) -> Result<(), MeshError> {
-    let canonical = validate_peer_record(peer)?;
+    validate_peer_record(peer)?;
     let _lock = lock_identity(data_dir)?;
     pairing_join::recover_locked(data_dir)?;
     pairing_publish::recover_locked(data_dir)?;
+    save_peer_locked(data_dir, peer)
+}
+
+/// Change routing metadata only for an already admitted, unchanged peer.
+/// The read/check/write is under the same identity lock; revoked peers or roles
+/// can never be recreated by an old signed acceptance plus a fresh address.
+pub fn update_peer_contact(
+    data_dir: &Path,
+    owner: &str,
+    expected_roles: &[String],
+    dial: &PeerDial,
+) -> Result<(), MeshError> {
+    let address = dial
+        .validated_addr()
+        .map_err(|e| MeshError::Replica(e.to_string()))?;
+    if let Some(tcp) = &dial.tcp_address {
+        tcp.validate()
+            .map_err(|e| MeshError::Replica(e.to_string()))?;
+    }
+    let _lock = lock_identity(data_dir)?;
+    pairing_join::recover_locked(data_dir)?;
+    pairing_publish::recover_locked(data_dir)?;
+    let peers = load_peers(data_dir)?;
+    let mut peer = peers
+        .into_iter()
+        .find(|peer| peer.device_id == owner)
+        .ok_or_else(|| MeshError::Replica("contact requires a currently admitted peer".into()))?;
+    let mut roles = peer.roles.clone();
+    roles.sort();
+    let mut expected = expected_roles.to_vec();
+    expected.sort();
+    if peer.endpoint_id != dial.endpoint_id.to_string() || roles != expected {
+        return Err(MeshError::Replica(
+            "peer authority changed; contact update refused".into(),
+        ));
+    }
+    peer.endpoint_addr_json = Some(serde_json::to_string(&address)?);
+    peer.tcp_address = dial.tcp_address.clone();
+    save_peer_locked(data_dir, &peer)
+}
+
+fn save_peer_locked(data_dir: &Path, peer: &MeshPeerRecord) -> Result<(), MeshError> {
+    let canonical = validate_peer_record(peer)?;
     if data_dir.join("node-identity.json").exists()
         && load_identity(data_dir)?.device_id == peer.device_id
     {

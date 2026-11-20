@@ -1,7 +1,7 @@
 //! Machine observations and Session operations over the ordinary owner API.
 //! No discovery registry, implicit attach, redirect, retry or local fallback.
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs, process::ExitCode, time::Duration};
+use std::{collections::HashMap, fs, process::ExitCode};
 
 pub(crate) const HELP: &str = "pharos machine list|get|sessions|usage [--machine ID]; pharos session list --machine ID; pharos session get|history|config|send|stop|revive --session ID. Remote Session IDs use peer:OWNER:SESSION. send requires --text TEXT or --text-file PATH and --request-id ID. Use --owner-token-file PATH, optional --base-url URL / --data-dir PATH. JSON observations retain stale/provenance/capability fields. Unsupported operations fail explicitly. Transport failures have unknown outcomes: inspect owner history before any retry.";
 
@@ -149,38 +149,5 @@ fn execute(machine: bool, args: Vec<String>) -> Result<Value, (u8, String)> {
         }
         request.body = json!({"text":text,"requestId":options["--request-id"]});
     }
-    let mut url = crate::chat_commands::base_url(
-        options.get("--data-dir").map(String::as_str),
-        options.get("--base-url").map(String::as_str),
-    )
-    .map_err(|e| (2, e))?;
-    url.path_segments_mut()
-        .map_err(|_| (2, "invalid base URL".into()))?
-        .pop_if_empty()
-        .extend(["api", "v1"])
-        .extend(&request.path);
-    let token =
-        crate::chat_commands::token_file(&options["--owner-token-file"]).map_err(|e| (1, e))?;
-    let timeout = if request.method == "GET" { 30 } else { 310 };
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(timeout))
-        .build();
-    let http = agent
-        .request(request.method, url.as_str())
-        .set("authorization", &format!("Bearer {token}"));
-    let response = if request.method == "GET" {
-        http.call()
-    } else {
-        http.send_json(request.body)
-    };
-    match response {
-        Ok(response) => response.into_json().map_err(|_| (1,"invalid API response; inspect owner state before retrying an action".into())),
-        Err(ureq::Error::Status(code, response)) => {
-            let value = response.into_json::<Value>().unwrap_or(Value::Null);
-            let code_name = value["error"]["code"].as_str().unwrap_or("requestRejected");
-            Err((1, format!("HTTP {code}: {code_name}")))
-        }
-        Err(_) => Err((1,"HTTP transport failed; action outcome is unknown. Inspect owner history before any retry.".into())),
-    }
+    crate::owner_api::request(request.method, &request.path, request.body, &options)
 }

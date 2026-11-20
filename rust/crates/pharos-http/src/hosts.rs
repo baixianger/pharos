@@ -195,7 +195,8 @@ impl HostRegistry {
     }
 
     /// Install one process-owned remote reader after the mesh endpoint starts.
-    /// Pairing changes take effect on backend restart, alongside the allowlist.
+    /// Startup-only installation; online updates use publish_mesh_directory
+    /// under the controller's suspended remote authority.
     pub fn set_remote_observations(
         &self,
         hub: Arc<crate::machine_remote::MachineObservationHub>,
@@ -210,6 +211,62 @@ impl HostRegistry {
             ));
         }
         *current = Some(hub);
+        Ok(())
+    }
+
+    /// Publish descriptors and their observation reader while the owning
+    /// controller has disabled remote authority. Never replace the local ID.
+    pub(crate) fn publish_mesh_directory(
+        &self,
+        identity: &pharos_mesh::MeshNodeIdentity,
+        peers: &[pharos_mesh::MeshPeerRecord],
+        hub: Arc<crate::machine_remote::MachineObservationHub>,
+    ) -> ApiResult<()> {
+        if identity.device_id != self.local_host_id {
+            return Err(ApiError::invalid_request(
+                "machine directory cannot replace local identity",
+            ));
+        }
+        let mut local = self.get_host(LOCAL_HOST_ID)?;
+        local.display_name = identity.display_name.clone();
+        local.roles = identity.roles.clone();
+        let mut next = HashMap::new();
+        next.insert(local.host_id.clone(), local);
+        for peer in peers {
+            if peer.device_id.is_empty()
+                || peer.device_id == LOCAL_HOST_ID
+                || next.contains_key(&peer.device_id)
+            {
+                return Err(ApiError::invalid_request(
+                    "invalid paired machine directory",
+                ));
+            }
+            next.insert(
+                peer.device_id.clone(),
+                HostDescriptor {
+                    host_id: peer.device_id.clone(),
+                    display_name: peer.display_name.clone(),
+                    hostname: None,
+                    platform: None,
+                    arch: None,
+                    roles: peer.roles.clone(),
+                    reachable: false,
+                    last_seen_at: None,
+                    is_this_host: false,
+                    agents: vec![],
+                },
+            );
+        }
+        let mut hosts = self
+            .hosts
+            .write()
+            .map_err(|_| ApiError::backend_error("host registry lock poisoned"))?;
+        let mut observations = self
+            .remote_observations
+            .write()
+            .map_err(|_| ApiError::backend_error("machine reader lock poisoned"))?;
+        *hosts = next;
+        *observations = Some(hub);
         Ok(())
     }
 

@@ -20,40 +20,83 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, OnceLock, Weak},
+    sync::{Arc, RwLock, Weak},
     time::Duration,
 };
 
+struct ChatBinding {
+    handle: Arc<ReplicaHandle>,
+    peers: BTreeMap<String, PeerDial>,
+}
 #[derive(Default)]
 pub struct PeerChatHub {
-    binding: OnceLock<(Arc<ReplicaHandle>, BTreeMap<String, PeerDial>)>,
+    binding: RwLock<Option<Arc<ChatBinding>>>,
 }
 impl PeerChatHub {
     pub(crate) fn has_owner(&self, owner: &str) -> bool {
         self.binding
-            .get()
-            .is_some_and(|(_, peers)| peers.contains_key(owner))
+            .read()
+            .ok()
+            .and_then(|binding| binding.clone())
+            .is_some_and(|binding| binding.peers.contains_key(owner))
     }
 
+    /// Publish a complete route generation on the same process-owned endpoint.
+    /// The configuration controller disables remote authority during publication.
     pub(crate) fn install(
         &self,
         handle: Arc<ReplicaHandle>,
         peers: BTreeMap<String, PeerDial>,
     ) -> ApiResult<()> {
-        self.binding
-            .set((handle, peers))
-            .map_err(|_| ApiError::backend_error("paired Chat transport already installed"))
+        let mut endpoints = std::collections::BTreeSet::new();
+        for (owner, dial) in &peers {
+            if owner.is_empty()
+                || owner.len() > 512
+                || owner == "local"
+                || owner
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == ':')
+                || dial.endpoint_id == handle.endpoint_id()
+                || !endpoints.insert(dial.endpoint_id)
+            {
+                return Err(ApiError::invalid_request("invalid paired Chat route"));
+            }
+            dial.validated_addr()
+                .map_err(|_| ApiError::invalid_request("invalid paired Chat address"))?;
+            if let Some(address) = &dial.tcp_address {
+                address
+                    .validate()
+                    .map_err(|_| ApiError::invalid_request("invalid paired Chat TCP address"))?;
+            }
+        }
+        let mut current = self
+            .binding
+            .write()
+            .map_err(|_| ApiError::backend_error("paired Chat binding lock poisoned"))?;
+        if current
+            .as_ref()
+            .is_some_and(|binding| !Arc::ptr_eq(&binding.handle, &handle))
+        {
+            return Err(ApiError::backend_error(
+                "paired Chat endpoint cannot be replaced",
+            ));
+        }
+        *current = Some(Arc::new(ChatBinding { handle, peers }));
+        Ok(())
     }
     pub(crate) async fn request(&self, request: PeerChatRequest) -> ApiResult<PeerChatResponse> {
-        let (handle, peers) = self
+        let binding = self
             .binding
-            .get()
+            .read()
+            .map_err(|_| ApiError::backend_error("paired Chat binding lock poisoned"))?
+            .clone()
             .ok_or_else(|| ApiError::backend_error("paired Chat transport unavailable"))?;
-        let dial = peers.get(&request.host_device_id).ok_or_else(|| {
+        let dial = binding.peers.get(&request.host_device_id).ok_or_else(|| {
             ApiError::invalid_request("Chat owner is not a registered paired machine")
         })?;
-        // A reply may have committed before a timeout: never retry here.
-        handle.peer_chat_request(dial.clone(), request, Duration::from_secs(30)).await
+        // Retain this generation across await. A reply may have committed before
+        // timeout, so neither publication nor transport failure retries it.
+        binding.handle.peer_chat_request(dial.clone(), request, Duration::from_secs(30)).await
             .map_err(|_| ApiError::backend_error("paired Chat request failed; outcome may be unknown; do not replay without a stable idempotency key"))
     }
 }

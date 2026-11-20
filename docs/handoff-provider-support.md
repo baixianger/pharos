@@ -1,8 +1,18 @@
 ---
-summary: Shared Session routes and live transport authority are verified; ordinary pairing CLI/API, application graph publication, bare-ID lookup and physical gates remain open.
+summary: Ordinary pairing CLI/API and live route publication pass bounded fixtures; physical multi-host/provider and edge acceptance remain open.
 ---
 
 # Provider 支持交接 — 2026-11-19
+
+## Latest checkpoint - ordinary pairing control - 2026-11-20
+
+Ordinary `pharos pairing status|activate|invite|join|publish` and owner API controls now use the existing signed Core journals and the running daemon's one lazy endpoint. Session, Chat and Machines consumers receive the current route generation without rebuilding the API router/workers. Admission and runtime activation are reported separately; failed activation stays disabled until explicit reconciliation. Dropping an HTTP waiter does not cancel the owned durable operation, and daemon shutdown closes an endpoint created after startup. Contact updates cannot restore revoked peers or change their roles. Private files retain invitations and complete join/publish results; stdout excludes secret-bearing payloads, outputs never overwrite, redirects/retries are disabled, and only HTTP2xx is accepted. Scoped member credentials cannot call the pairing controls. See [CLI pairing instructions](cli-daemon.md#pair-running-nodes).
+
+Inspected selected results: Mesh issue/contact4; HTTP library175 plus composition4; owner authorization1; CLI Chat12, pairing4 and Session4 =204 offline cases. Native one-Mac fixtures pass three ordinary CLI/API lifecycle/recovery cases, two existing TCP startup/Chat cases and one known-address Iroh Thread case. The normal pairing fixture records seven Iroh completions and zero TCP attempts, one controlled provider turn after duplicate sends, unchanged endpoint/listener and no scan of unrelated user Sessions. These are controlled Fake-provider fixtures, not new physical cross-host or real-provider acceptance. Final native source417-file and executable hashes are recorded per run. Independent manifest: `internal/evidence/2026-11-19_cross-machine-core/live-pairing-verification.json`.
+
+Six-crate all-target strict Clippy and default generated-matrix4/4 pass. The registry now contains70 checks (64 offline,6 opt-in live), with Machines selection19/19. That selection report predates the CLI conditional style fix; the current-source CLI20 were rerun separately after it. Native runs freeze the same417 source files. Their recorded post-run artifact hashes are retained even when later Cargo builds replace the CLI executable; the independent manifest distinguishes historical execution artifacts from currently present ones.
+
+Retain the earlier five-second cancelled-waiter timeout: the exact unchanged binary passed in isolation; the final explicit thirty-second bound observed activation at18283ms. Exact timing cause is unproven. Retain the original CLI307 failure caught before the explicit2xx fix. Neither failure is erased by the later passing cases. No TCP-to-Iroh fallback is implemented; Iroh's internal path selection is separate. Bare-ID lookup, physical ordinary pairing/full Channel-main/two-child/provider/recovery gates, edge lifecycle, Bonjour and identity fencing remain open. The pinned default daemon is unchanged; no push or default-profile deployment.
 
 ## Latest checkpoint - live transport authority - 2026-11-20
 

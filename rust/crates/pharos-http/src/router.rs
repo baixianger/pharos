@@ -34,6 +34,7 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
     Router::new()
         .merge(crate::channel_routes::routes())
         .merge(crate::peer_chat::routes())
+        .merge(crate::machine_mesh::pairing_routes())
         .route(routes::HEALTH, get(health))
         .route(routes::OPENAPI, get(openapi))
         .route(routes::EVENTS_WS, get(events_ws_handler))

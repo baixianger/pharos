@@ -1,5 +1,5 @@
 ---
-summary: pharos serve runs the shared Rust daemon without UI assets; a fixed host lock rejects every additional production daemon.
+summary: pharos serve owns one host daemon; private-file pairing updates its existing Core endpoint and routes without a UI or daemon restart.
 ---
 
 # CLI and daemon
@@ -35,3 +35,42 @@ cargo test --manifest-path rust/Cargo.toml -p pharos-cli --test headless_daemon
 ```
 
 This intentionally cannot start a second production daemon on a machine already running one. Do not stop a user's daemon to make the test pass. The test starts real durable services without a provider, checks API/CLI behavior and absence of UI routes, rejects a different HOME/data-dir/port, kills only its own child and verifies restart with the same identity.
+
+## Pair running nodes
+
+`pharos pairing` talks to the running daemon's owner API. It reuses the node's persisted identity and signed trust journals. It does not start another daemon or grant Channel/Thread membership. All commands require an absolute private `--owner-token-file`; add `--base-url` when addressing a listener other than the default. Each file below is an absolute path in a private directory, and each output path must be new.
+
+On issuer A:
+
+```sh
+pharos pairing status --owner-token-file /private/path/owner-token
+pharos pairing invite --out /private/path/invitation.json --owner-token-file /private/path/owner-token
+```
+
+Privately transfer that invitation to B using an owner-approved channel. On B:
+
+```sh
+pharos pairing join --invitation-file /private/path/invitation.json --out /private/path/join-result.json --owner-token-file /private/path/owner-token
+```
+
+Privately return the complete join result to A. On A:
+
+```sh
+pharos pairing publish --invitation-file /private/path/invitation.json --acceptance-file /private/path/join-result.json --out /private/path/publish-result.json --owner-token-file /private/path/owner-token
+```
+
+The invitation defaults to `host,replica` roles and ten minutes. `--roles` and `--lifetime-ms` configure issuance; lifetime is between one second and one day. Signed Core validation still decides whether the current issuer may grant the requested roles. Invitations contain sensitive nonces; join results contain the signed acceptance and endpoint contact. Keep all these files private. Inputs must be owned by the current user, be regular files, have no group/other access and not be final-component symlinks. Outputs are created mode0600, never overwritten, and retained even after an HTTP or write failure. Stdout gives only the result-file location and runtime outcome, not the invitation or acceptance. The CLI does not follow HTTP redirects or retry requests.
+
+Successful signed admission and runtime activation are separate outcomes. If admission persisted but publication failed, the CLI retains the complete private result, reports an activation error and exits unsuccessfully. Inspect the retained result and current configuration before taking another action. An empty output reservation or a transport failure means the outcome is unverified; never automatically issue or replay another mutation. After correcting a known configuration/storage problem, explicitly reconcile the existing admission:
+
+```sh
+pharos pairing activate --owner-token-file /private/path/owner-token
+```
+
+Activation publishes verified Session, Chat and Machines routes into existing API/worker consumers. It keeps the current endpoint key, identity and TCP listener. A failed activation disables new remote RPCs until explicit recovery; previously accepted work may finish once. Replaying an issuer receipt cannot re-add a removed peer through contact metadata. Admission and contact publication are separate durable updates: a crash between them can leave an admitted peer without usable contact information.
+
+`status` reports `unbound`, `active`, `inactive` or `closed`, the bound endpoint ID, and transport counters/listener diagnostics when bound. `active` means the local configuration was published; it does not prove a peer is online, a provider is authenticated, or a Thread is authorized. Unpaired startup binds no mesh endpoint until an explicit pairing/activation operation needs it. Daemon shutdown closes its currently owned endpoint, including one created after startup.
+
+Owner API equivalents: `GET /api/v1/pairing/status`; `POST /api/v1/pairing/activate`, `/invitations`, `/join`, `/publish`. Successful responses use `Cache-Control: no-store`. Scoped member credentials cannot invoke these controls; the existing owner bearer policy applies, including the existing unauthenticated loopback mode when no owner token was configured. CLI pairing always requires its token-file flag.
+
+Pairing currently exchanges Iroh contact hints. An explicitly configured TCP hint selects TCP; the application does not automatically fall back from TCP to Iroh. Iroh's own direct/relay path selection remains inside Iroh. Neither pairing nor route activation proves full physical cross-host acceptance; consult the [cross-device compatibility table](CROSS-DEVICE-COMPATIBILITY.md).

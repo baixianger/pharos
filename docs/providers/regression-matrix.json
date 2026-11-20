@@ -2538,6 +2538,36 @@
       "cargoPackage": "pharos-iroh",
       "cargoTarget": "lib",
       "testFilter": "tcp_identity::tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.pairing_issue_contact",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-mesh",
+      "cargoTarget": "lib",
+      "testFilter": "pairing_issue::tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.pairing_cli",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-cli",
+      "cargoTarget": "test:pairing_commands",
+      "testFilter": ""
+    },
+    {
+      "id": "shared.machines_inventory_quota.pairing_owner_auth",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-web",
+      "cargoTarget": "test:pairing_auth",
+      "testFilter": ""
     }
   ]
 }

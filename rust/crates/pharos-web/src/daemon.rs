@@ -137,7 +137,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), Error> {
             .map_err(|error| {
                 pharos_agent_session::http_worker::shutdown_owned_servers();
                 format!("{error:?}")
-            })?
+            })?;
+        state.machine_mesh_controller()
     };
 
     tracing::info!(
@@ -151,7 +152,10 @@ pub async fn run(options: DaemonOptions) -> Result<(), Error> {
 
     let result = crate::serve_selected(options.addr, options.webui_dir, state, token).await;
     let mesh_result = match machine_mesh {
-        Some(handle) => handle.shutdown().await,
+        Some(controller) => controller
+            .shutdown()
+            .await
+            .map_err(|error| format!("{error:?}")),
         None => Ok(()),
     };
     pharos_agent_session::http_worker::shutdown_owned_servers();

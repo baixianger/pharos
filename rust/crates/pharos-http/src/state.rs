@@ -34,7 +34,7 @@ impl SessionDispatchLocks {
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) peer_chat: Arc<crate::peer_chat::PeerChatHub>,
-    pub(crate) peer_chat_owner_lease: Option<Arc<AppState>>,
+    pub(crate) machine_mesh: Option<Arc<crate::machine_mesh::MachineMeshController>>,
     /// Stable routing object shared by already-created HTTP/worker state clones.
     pub(crate) remote_session_routes: Option<Arc<crate::services::RemoteSessionMergedService>>,
     pub sessions: Arc<dyn SessionService>,
@@ -145,7 +145,7 @@ impl AppState {
     ) -> Self {
         Self {
             peer_chat: Arc::new(crate::peer_chat::PeerChatHub::default()),
-            peer_chat_owner_lease: None,
+            machine_mesh: None,
             remote_session_routes: None,
             sessions,
             events,
@@ -161,6 +161,14 @@ impl AppState {
             session_hook_locks: SessionDispatchLocks::default(),
             chat_member_locks: SessionDispatchLocks::default(),
         }
+    }
+
+    /// The daemon retains this controller so endpoints created after startup
+    /// are closed by its ordinary shutdown path as well.
+    pub fn machine_mesh_controller(
+        &self,
+    ) -> Option<Arc<crate::machine_mesh::MachineMeshController>> {
+        self.machine_mesh.clone()
     }
 
     /// Acquire the per-`session_id` async dispatch lock.
