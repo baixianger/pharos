@@ -26,7 +26,7 @@ summary: 跨机 Session 和单个 Thread 的真实 Claude 通路已验证；完�
 | 产品配对与固定身份 | 签名准入及时间窗口、公钥/endpoint 固定；签发方票据一次使用、原子公钥/收据、精确重放通过；登记 Machines 回归 7/7 | 接受方身份/配置整体崩溃恢复、普通 CLI/API 配对、在线生效；替换计算资源后的身份迁移与冲突 fencing 待完成 | E8；[新收据验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-receipts-verification.json) |
 | 一机一个 daemon | `pharos serve` 无 UI；CLI、旧入口、诊断节点均拒绝第二实例，数据目录未创建，已有服务健康 | 当前用户实测；跨 OS 用户并发未验收；本机锁不等于跨机重复身份 fencing | E9、E10 |
 | 主 Channel + 两个 Thread 全流程 | 单 child 真实 Agent 与 Core 隔离已有分别证据 | 三条会话线均有真实 Agent 交流、普通通路的重复/离线/重连、各传输路线整体验收仍待完成 | E4、E5、E7；不能合并为完整通过 |
-| Grok bot 边缘节点 / Iroh | 正确 webhook → 既有人类代理请求文件 → 实际回复文件走通；Agent 报告 Linux x86_64、可执行无头命令、未安装 Pharos | 这是能力问答回执；Iroh/UDP、部署及停启换宿主后的身份重连未验收。Agent 自报无内部生命周期控制；自建 relay 待范围确认；旧地址两次 200 不计 | [实际回复](../internal/evidence/2026-11-20_edge-node/edge-human-proxy-20261120-132529-cee649a4/agent-reply.md)、[校验](../internal/evidence/2026-11-20_edge-node/edge-human-proxy-20261120-132529-cee649a4/agent-reply-inspection.json) |
+| Grok bot 边缘节点 / Iroh | 正确 webhook 与请求/回复文件走通；Linux 能力预检完成；首轮构建停于 rustup 驱动，未编译 Pharos | 第二轮被 HITL-only routine 明确拒绝；待选择普通 Agent 入口。Iroh/UDP、部署、换宿主身份重连未验收；生命周期控制未知；自建 relay 待确认；旧地址两次 200 不计 | [实际预检回复](../internal/evidence/2026-11-20_edge-node/edge-human-proxy-20261120-132529-cee649a4/agent-reply.md)、[首轮失败](../internal/evidence/2026-11-20_edge-node/edge-linux-build-20261120-133645-9177f988/agent-reply.md)、[职责拒绝](../internal/evidence/2026-11-20_edge-node/edge-linux-build-v2-20261120-134330-1d24ab06/agent-reply.md) |
 
 ## Provider 的跨机控制边界
 
