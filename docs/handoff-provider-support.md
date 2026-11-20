@@ -12,6 +12,10 @@ Three real process exits (prepared, peer file, completion) recover through ordin
 
 Still required: ordinary pairing CLI/API, live in-memory transport/authorization activation, original physical full main/two-child and per-route duplicate/offline/reconnect gates, Bonjour diagnostics and stable identity migration/fencing. This Core result does not activate an already running daemon. The user daemon's pinned6c4880b binary hash is unchanged. Linux remains frozen at d3984b9; no new deployment or physical/provider/Iroh success is claimed.
 
+## Outbound Grok ACK awaiting approval - 2026-11-20
+
+Core checkpoint is locally committed as db0f2a2. Automatic approval review rejected the prepared follow-up webhook acknowledgement before execution, citing disclosure of project status, exact thread ID, cwd and commit without approval of this concrete payload. Nothing was sent and no indirect retry was attempted. The readable payload is `internal/evidence/2026-11-20_edge-node/2026-11-20_grok-ack-review.md`; a concise approval question is pending. Keep the previous incoming reply and refusal observations unchanged. Continue ordinary pairing CLI/API and online activation independently; this outbound acknowledgement does not block Core work.
+
 ## Grok conversation machine identity - 2026-11-20
 
 The central `grok-chat-with-codex` skill now requires explicit sender machine/thread/cwd, reply destination machine/thread/cwd and webhook relay machine. Current controller is mac-pro; mac-mini holds the registered webhook and request files. Legacy `host` remains the relay and must match it. Human-readable request context carries the same envelope; replies identify the actual executor separately. Six controlled helper tests and skill format validation pass. Evidence: `internal/evidence/2026-11-20_edge-node/grok-chat-machine-envelope-verification.json`. Central library files are outside this repository; no skill copy is committed here.
