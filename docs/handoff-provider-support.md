@@ -1,12 +1,20 @@
 ---
-summary: Claude and agy local Thread/backend restart and OpenCode Go summary pass; Cursor argv polling cancellation fixed and real Session verified; cross-host and environment gaps remain.
+summary: Physical Claude Session/child evidence and atomic pairing receipts are verified; Grok human-proxy replies and failed Linux build are recorded; product pairing and Iroh edge recovery remain open.
 ---
 
 # Provider 支持交接 — 2026-11-19
 
-## Pending edge credential decision — 2026-11-20
+## Edge ordinary-Agent webhook checkpoint — 2026-11-20
 
-Await approval to register Mini's existing correct Pharos webhook as a separate central credential and use it there; do not transfer/change the key or reuse the old automation entry. User requires Grok bot edge traffic over Iroh, including same registered identity after image-backed cloud compute replacement. Self-hosted relay scope is separately pending. Prior two HTTP200 submissions went to the old wrong registry endpoint and must not count as contacting the requested Grok bot. No cloud deployment/shutdown happened. Exact discovery evidence and queue are in the latest cross-device plan and compatibility table. Clock admission is locally committed as `905f7a1` after two retained RED tests,17 passing affected checks and strict lint; running user daemon unchanged.
+The owner asked to remember the existing correct key and clarified Grok bot is a default ordinary Agent member, with optional backup coordination as a design proposal. Mini imported its existing matching config into separate central credential `grokbot-webhook-pharos-human-proxy`; no old entry/key was changed or transferred to Pro. Correct webhook capability and ID-only human-proxy requests received200 and retained runUuid. A real matching capability reply was collected and hashed; it reports Linux x86_64, available shell, no Pharos, untested Iroh/UDP, partial historical file persistence and no internal lifecycle control. This proves the read-only human-proxy exchange, not edge deployment/replacement or runtime connectivity. The ID-only request expects `edge-human-proxy-20261120-132529-cee649a4.done.md` in Mini's existing test human-requests directory. No installation, shutdown or approval command was requested. Self-hosted relay scope remains unanswered; ordinary edge traffic is specified as Iroh.
+
+User design: webhook wake followed by explicit scoped CLI reads/replies, using either the host CLI or its cloud edge node. Optional GitHub/PR-triggered coordination must require explicit delegation/leader switch, preserve one active Channel leader and use the same CLI permissions; no automatic fallback/dual leadership has been implemented. Do not restore retired Runtime mailbox commands. Prior wrong-target submissions still provide no edge acceptance. Current actual read-only request/registration evidence is in `internal/evidence/2026-11-20_edge-node/2026-11-20_registered-webhook-observation.json`. The local user daemon remains pinned and untouched.
+
+## Pairing receipt checkpoint - 2026-11-20
+
+Issuer-side signed redemption is locally committed at d3984b9. It atomically records one nonce/acceptance and the pinned peer key, replays the original result without restoring old metadata, and refuses changed epoch/key/endpoint/acceptance.251 affected tests plus strict lint, matrix4 and registered Machines7/7 pass; a removed-transaction mutation is retained RED and restored. Source/log/report hashes are in internal/evidence/2026-11-19_cross-machine-core/pairing-receipts-verification.json. This does not complete acceptor/config crash recovery or ordinary pairing CLI/API/live activation, which remain the next Core implementation work. The running user daemon is unchanged.
+
+Edge build preflight also returned: Linux x86_64, rustup but no usable Rust toolchain, GCC/Perl available, make/pkg-config absent. A frozen d3984b9 Rust/license bundle was copied into an owned cloud task and verified by the peer. The first driver failed at rustup automatic self-update before Pharos compilation/tests. No daemon started. A new v2 request adds --no-self-update, requires old worker/child terminal proof and raw failure export, and must be observed through its existing state/handle. Exact current ID is in internal/evidence/2026-11-20_edge-node/staged-linux-build.json; do not resubmit merely because observation times out. The peer can copy an owned sanitized Core bundle from Mini. Lifecycle replacement remains a separate gate: no inside-computer control, and official platform restart/recreate semantics must be verified on the actual account without losing other Bots' work. See the latest plan checkpoint.
 
 ## Current cross-device report — 2026-11-20
 
