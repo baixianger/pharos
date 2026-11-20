@@ -124,8 +124,15 @@ impl SessionService for RemoteSessionMergedService {
         &self,
         session_id: &str,
     ) -> Result<super::session::SessionConfigView, PharosApiError> {
-        self.require_local(session_id, "config")?;
-        self.local.session_config(session_id).await
+        match self.route_remote(session_id)? {
+            Some((source, id)) => {
+                let mut config = source.session_config(id).await?;
+                config.session_id =
+                    prefix_remote_session_id(source.host_device_id(), &config.session_id);
+                Ok(config)
+            }
+            None => self.local.session_config(session_id).await,
+        }
     }
 
     async fn update_session_config(
@@ -141,16 +148,30 @@ impl SessionService for RemoteSessionMergedService {
         &self,
         session_id: &str,
     ) -> Result<super::session::SessionLifecycleResponse, PharosApiError> {
-        self.require_local(session_id, "stop")?;
-        self.local.stop_session(session_id).await
+        match self.route_remote(session_id)? {
+            Some((source, id)) => {
+                let mut result = source.stop_session(id).await?;
+                result.session_id =
+                    prefix_remote_session_id(source.host_device_id(), &result.session_id);
+                Ok(result)
+            }
+            None => self.local.stop_session(session_id).await,
+        }
     }
 
     async fn revive_session(
         &self,
         session_id: &str,
     ) -> Result<super::session::SessionLifecycleResponse, PharosApiError> {
-        self.require_local(session_id, "revive")?;
-        self.local.revive_session(session_id).await
+        match self.route_remote(session_id)? {
+            Some((source, id)) => {
+                let mut result = source.revive_session(id).await?;
+                result.session_id =
+                    prefix_remote_session_id(source.host_device_id(), &result.session_id);
+                Ok(result)
+            }
+            None => self.local.revive_session(session_id).await,
+        }
     }
 
     async fn send_message_with_attachments(

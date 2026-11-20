@@ -176,6 +176,15 @@ impl ReplicaHandle {
         if self.host_sessions.is_some() {
             hello.capabilities.push(QUERY_CAPABILITY.to_string());
             hello.capabilities.push(ACTION_CAPABILITY.to_string());
+            if self
+                .host_sessions
+                .as_ref()
+                .is_some_and(|handler| handler.supports_session_control())
+            {
+                hello
+                    .capabilities
+                    .push(pharos_protocol::host_session::CONTROL_CAPABILITY.into());
+            }
         }
         if self.host_machines.is_supported() {
             hello

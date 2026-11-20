@@ -12,7 +12,8 @@ pub use chat_migration::{
     migrate_chat_v3,
 };
 
-/// Same freeze as `pharos-protocol::CONTRACTS_VERSION`.
+/// Persistence contract freeze. RPC/API patches may advance independently;
+/// typed Session controls add no tables or migration to this schema.
 pub const CONTRACTS_VERSION: &str = "0.2.0";
 
 /// Monotonic on-disk schema integer. Bump with every incompatible DDL change.

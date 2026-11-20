@@ -56,6 +56,9 @@ impl HostSessionHandler for SessionServiceHostHandler {
     ) -> Result<HostSessionQueryResponse, HostSessionFault> {
         let host_device_id = request.host_device_id.clone();
         match request.query_kind {
+            HostSessionQueryKind::SessionConfig => Err(HostSessionFault::Unsupported(
+                "typed session configuration is unavailable on this legacy bridge".into(),
+            )),
             HostSessionQueryKind::ListSessions => {
                 let sessions = self.service.list_sessions().map_err(map_session_error)?;
                 Ok(HostSessionQueryResponse::new(
@@ -214,7 +217,8 @@ impl HostSessionHandler for SessionServiceHostHandler {
                 response.archived = Some(result.archived);
                 response.deleted = Some(result.deleted);
             }
-            pharos_protocol::host_session::HostSessionActionPayload::Stop { .. } => {
+            pharos_protocol::host_session::HostSessionActionPayload::Stop { .. }
+            | pharos_protocol::host_session::HostSessionActionPayload::Revive => {
                 // This host cannot stop sessions over the wire. An explicit
                 // unsupported error is correct; a fabricated success is not.
                 return Err(HostSessionFault::Unsupported(

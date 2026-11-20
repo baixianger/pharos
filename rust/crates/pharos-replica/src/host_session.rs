@@ -70,6 +70,10 @@ impl HostSessionFault {
 /// Both methods are synchronous because the local `pharos_session::SessionService`
 /// is synchronous; implementations must not perform network I/O.
 pub trait HostSessionHandler: Send + Sync {
+    /// Supports the typed config and same-Session stop/revive wire extension.
+    fn supports_session_control(&self) -> bool {
+        false
+    }
     fn query(
         &self,
         request: HostSessionQueryRequest,

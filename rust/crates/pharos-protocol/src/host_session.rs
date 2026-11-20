@@ -42,12 +42,15 @@ pub const MAX_LISTED_SESSIONS: usize = 2_000;
 pub const QUERY_CAPABILITY: &str = "host-session-query-v1";
 /// Capability advertised by a Host in `host.runtime.hello.v1`.
 pub const ACTION_CAPABILITY: &str = "host-session-action-v1";
+/// Explicit negotiation for typed configuration and same-Session stop/revive.
+pub const CONTROL_CAPABILITY: &str = "host-session-control-v1";
 
 /// `queryKind` wire strings (Swift `MeshHostSessionQueryRequest.queryKind` dialect).
 pub mod query_kind {
     pub const LIST_SESSIONS: &str = "listSessions";
     pub const GET_SESSION: &str = "getSession";
     pub const SESSION_HISTORY: &str = "sessionHistory";
+    pub const SESSION_CONFIG: &str = "sessionConfig";
 }
 
 /// `actionKind` wire strings (Swift `MeshHostSessionActionRequest.actionKind` dialect).
@@ -56,6 +59,7 @@ pub mod action_kind {
     pub const STEER: &str = "steer";
     pub const RESOLVE_APPROVAL: &str = "resolveApproval";
     pub const STOP: &str = "stop";
+    pub const REVIVE: &str = "revive";
     pub const ARCHIVE: &str = "archive";
     pub const RESTORE: &str = "restore";
     pub const DELETE: &str = "delete";
@@ -73,6 +77,8 @@ pub enum HostSessionQueryKind {
     GetSession,
     #[serde(rename = "sessionHistory")]
     SessionHistory,
+    #[serde(rename = "sessionConfig")]
+    SessionConfig,
 }
 
 impl HostSessionQueryKind {
@@ -81,12 +87,13 @@ impl HostSessionQueryKind {
             Self::ListSessions => query_kind::LIST_SESSIONS,
             Self::GetSession => query_kind::GET_SESSION,
             Self::SessionHistory => query_kind::SESSION_HISTORY,
+            Self::SessionConfig => query_kind::SESSION_CONFIG,
         }
     }
 
     /// Kinds that address one concrete session and therefore require `sessionId`.
     pub fn requires_session_id(self) -> bool {
-        matches!(self, Self::GetSession | Self::SessionHistory)
+        !matches!(self, Self::ListSessions)
     }
 }
 
@@ -102,6 +109,17 @@ pub struct HostSessionQueryRequest {
 }
 
 impl HostSessionQueryRequest {
+    pub fn session_config(
+        host_device_id: impl Into<String>,
+        session_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            payload_version: QUERY_VERSION,
+            host_device_id: host_device_id.into(),
+            query_kind: HostSessionQueryKind::SessionConfig,
+            session_id: Some(session_id.into()),
+        }
+    }
     pub fn list_sessions(host_device_id: impl Into<String>) -> Self {
         Self {
             payload_version: QUERY_VERSION,
@@ -194,6 +212,9 @@ impl HostSessionQueryResponse {
             ) | (
                 HostSessionQueryKind::SessionHistory,
                 HostSessionQueryData::History { .. }
+            ) | (
+                HostSessionQueryKind::SessionConfig,
+                HostSessionQueryData::Config { .. }
             )
         );
         if !matches_kind {
@@ -210,9 +231,18 @@ impl HostSessionQueryResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum HostSessionQueryData {
-    Sessions { sessions: Vec<HostSessionSummary> },
-    Session { session: HostSessionSummary },
-    History { turns: Vec<HostSessionTurn> },
+    Sessions {
+        sessions: Vec<HostSessionSummary>,
+    },
+    Session {
+        session: HostSessionSummary,
+    },
+    History {
+        turns: Vec<HostSessionTurn>,
+    },
+    Config {
+        config: crate::session_config::SessionConfigView,
+    },
 }
 
 /// Wire mirror of `pharos_api::SessionSummary`.
@@ -309,6 +339,7 @@ pub enum HostSessionActionPayload {
         #[serde(default)]
         force: bool,
     },
+    Revive,
     Archive {
         #[serde(default)]
         stop_activity: bool,
@@ -327,6 +358,7 @@ impl HostSessionActionPayload {
             Self::Steer { .. } => HostSessionActionKind::Steer,
             Self::ResolveApproval { .. } => HostSessionActionKind::ResolveApproval,
             Self::Stop { .. } => HostSessionActionKind::Stop,
+            Self::Revive => HostSessionActionKind::Revive,
             Self::Archive { .. } => HostSessionActionKind::Archive,
             Self::Restore => HostSessionActionKind::Restore,
             Self::Delete { .. } => HostSessionActionKind::Delete,
@@ -347,7 +379,7 @@ impl HostSessionActionPayload {
                 approval_id,
                 decision: _,
             } => validate_identifier("approvalId", approval_id),
-            Self::Stop { .. } | Self::Archive { .. } | Self::Restore => Ok(()),
+            Self::Stop { .. } | Self::Revive | Self::Archive { .. } | Self::Restore => Ok(()),
             Self::Delete { confirm_session_id } => {
                 validate_identifier("confirmSessionId", confirm_session_id)
             }
@@ -362,6 +394,7 @@ pub enum HostSessionActionKind {
     Steer,
     ResolveApproval,
     Stop,
+    Revive,
     Archive,
     Restore,
     Delete,
@@ -374,6 +407,7 @@ impl HostSessionActionKind {
             Self::Steer => action_kind::STEER,
             Self::ResolveApproval => action_kind::RESOLVE_APPROVAL,
             Self::Stop => action_kind::STOP,
+            Self::Revive => action_kind::REVIVE,
             Self::Archive => action_kind::ARCHIVE,
             Self::Restore => action_kind::RESTORE,
             Self::Delete => action_kind::DELETE,
@@ -471,6 +505,8 @@ pub struct HostSessionActionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<HostSessionTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<crate::session_config::SessionControlResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<bool>,
@@ -492,6 +528,7 @@ impl HostSessionActionResponse {
             host_device_id: host_device_id.into(),
             session_id: session_id.into(),
             turn: None,
+            control: None,
             archived: None,
             deleted: None,
             archived_session_ids: None,
@@ -514,6 +551,13 @@ impl HostSessionActionResponse {
         validate_identifier("actionId", &self.action_id)?;
         validate_identifier("hostDeviceId", &self.host_device_id)?;
         validate_identifier("sessionId", &self.session_id)?;
+        if let Some(control) = &self.control
+            && control.session_id != self.session_id
+        {
+            return Err(HostSessionErrorBody::invalid(
+                "control result belongs to another Session",
+            ));
+        }
         Ok(())
     }
 }

@@ -62,6 +62,9 @@ impl HostSessionHandler for RecordingHostSessions {
     ) -> Result<HostSessionQueryResponse, HostSessionFault> {
         let host = request.host_device_id.clone();
         match request.query_kind {
+            HostSessionQueryKind::SessionConfig => Err(HostSessionFault::Unsupported(
+                "typed config is not supported by this fixture".into(),
+            )),
             HostSessionQueryKind::ListSessions => Ok(HostSessionQueryResponse::new(
                 host,
                 request.query_kind,
@@ -123,6 +126,7 @@ impl HostSessionHandler for RecordingHostSessions {
                 Ok(response)
             }
             HostSessionActionPayload::Stop { .. }
+            | HostSessionActionPayload::Revive
             | HostSessionActionPayload::Archive { .. }
             | HostSessionActionPayload::Restore
             | HostSessionActionPayload::Delete { .. } => Err(HostSessionFault::Unsupported(
@@ -238,6 +242,13 @@ async fn peer_session_query_and_action_roundtrip() {
         .await
         .expect("hello");
     assert_eq!(hello.host_device_id, host_identity.device_id);
+    assert!(
+        !hello
+            .capabilities
+            .iter()
+            .any(|cap| cap == pharos_protocol::host_session::CONTROL_CAPABILITY),
+        "legacy Session handler must not claim typed config/recovery support"
+    );
     assert!(hello.capabilities.iter().any(|cap| cap == QUERY_CAPABILITY));
     assert!(
         hello

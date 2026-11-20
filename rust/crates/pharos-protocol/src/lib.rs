@@ -20,6 +20,9 @@ pub mod session_intent;
 /// Additive session lifecycle wire contract: archive / restore / delete.
 pub mod session_lifecycle;
 
+/// Typed Session capabilities and stop/revive responses.
+pub mod session_config;
+
 /// Union right-panel session-surface contract (REPORT §5): section kinds,
 /// capability flags, snapshot sections and the additive `SurfaceEvent` domain
 /// event. Additive to the frozen `0.1.0` surface; versioned by
@@ -31,7 +34,7 @@ pub mod session_surface;
 pub mod session_surface_capabilities;
 
 /// Frozen contract semver for this Phase 0 tag (`rust-contracts-0.1.0`).
-pub const CONTRACTS_VERSION: &str = "0.2.0";
+pub const CONTRACTS_VERSION: &str = "0.2.1";
 
 /// Agent Runtime JSON-RPC service name (Swift `AgentRuntimeProtocol.service`).
 pub const AGENT_RUNTIME_SERVICE: &str = "me.pai.pharos.agent-runtime";
@@ -275,7 +278,7 @@ mod tests {
 
     #[test]
     fn contracts_version_is_phase0() {
-        assert_eq!(CONTRACTS_VERSION, "0.2.0");
+        assert_eq!(CONTRACTS_VERSION, "0.2.1");
     }
 
     #[test]

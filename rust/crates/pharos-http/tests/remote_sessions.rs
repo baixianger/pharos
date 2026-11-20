@@ -43,6 +43,7 @@ struct FakeRemoteHost {
     sessions: HashMap<String, SessionSummary>,
     history: HashMap<String, Vec<CanonicalTurn>>,
     list_error: Option<PharosApiError>,
+    supports_control: bool,
 }
 
 impl FakeRemoteHost {
@@ -82,6 +83,7 @@ impl FakeRemoteHost {
             }],
         );
         Self {
+            supports_control: false,
             host: host.into(),
             sessions,
             history,
@@ -106,6 +108,43 @@ impl FakeRemoteHost {
 
 #[async_trait]
 impl RemoteSessionSource for FakeRemoteHost {
+    async fn session_config(
+        &self,
+        session_id: &str,
+    ) -> Result<pharos_protocol::session_config::SessionConfigView, PharosApiError> {
+        if !self.supports_control {
+            return Err(PharosApiError::OperationFailed {
+                message: "unsupported operation `config`: fixture has no control contract".into(),
+            });
+        }
+        self.session(session_id)?;
+        let mut view = pharos_protocol::session_config::SessionConfigView::unsupported(session_id);
+        view.capabilities.revive = true;
+        view.capabilities.stop = true;
+        Ok(view)
+    }
+    async fn stop_session(
+        &self,
+        session_id: &str,
+    ) -> Result<pharos_protocol::session_config::SessionControlResponse, PharosApiError> {
+        self.session_config(session_id).await?;
+        Ok(pharos_protocol::session_config::SessionControlResponse {
+            ok: true,
+            session_id: session_id.into(),
+            status: "stopped".into(),
+        })
+    }
+    async fn revive_session(
+        &self,
+        session_id: &str,
+    ) -> Result<pharos_protocol::session_config::SessionControlResponse, PharosApiError> {
+        self.session_config(session_id).await?;
+        Ok(pharos_protocol::session_config::SessionControlResponse {
+            ok: true,
+            session_id: session_id.into(),
+            status: "idle".into(),
+        })
+    }
     fn host_device_id(&self) -> &str {
         &self.host
     }
@@ -480,6 +519,31 @@ async fn paired_composition_preserves_local_controls_and_refuses_remote_fallback
     }
     let (_, local) = get(&app, "/api/v1/sessions/fake-session-1").await;
     assert_eq!(local["status"], "idle");
+}
+
+#[tokio::test]
+async fn remote_typed_config_and_controls_preserve_the_owning_session_identity() {
+    let mut source = FakeRemoteHost::new(REMOTE_HOST);
+    source.supports_control = true;
+    let app = app_with_remote(source);
+    let (_, before_local) = get(&app, "/api/v1/sessions/fake-session-1").await;
+    let path = format!("/api/v1/sessions/{PREFIXED_REMOTE_SESSION}");
+    let (status, view) = get(&app, &format!("{path}/config")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "remote typed config must reach the owning source: {view}"
+    );
+    assert_eq!(view["sessionId"], PREFIXED_REMOTE_SESSION);
+    assert_eq!(view["capabilities"]["revive"], true);
+    for (action, expected) in [("stop", "stopped"), ("revive", "idle")] {
+        let (status, result) = post_json(&app, &format!("{path}/{action}"), json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["sessionId"], PREFIXED_REMOTE_SESSION);
+        assert_eq!(result["status"], expected);
+    }
+    let (_, local) = get(&app, "/api/v1/sessions/fake-session-1").await;
+    assert_eq!(local, before_local);
 }
 
 #[tokio::test]

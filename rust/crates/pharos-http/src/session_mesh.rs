@@ -57,6 +57,9 @@ impl SessionOwnerHandler {
     }
 }
 impl HostSessionHandler for SessionOwnerHandler {
+    fn supports_session_control(&self) -> bool {
+        true
+    }
     fn query(
         &self,
         request: HostSessionQueryRequest,
@@ -67,6 +70,17 @@ impl HostSessionHandler for SessionOwnerHandler {
         self.validate_owner(&request.host_device_id, request.session_id.as_deref())?;
         self.runtime.block_on(async {
             let data = match request.query_kind {
+                HostSessionQueryKind::SessionConfig => {
+                    let id = request.session_id.as_deref().unwrap();
+                    self.summary(id).await?;
+                    let config = self.local.session_config(id).await.map_err(fault)?;
+                    if config.session_id != id {
+                        return Err(HostSessionFault::Internal(
+                            "configuration returned another Session identity".into(),
+                        ));
+                    }
+                    HostSessionQueryData::Config { config }
+                }
                 HostSessionQueryKind::ListSessions => {
                     let values = self
                         .local
@@ -201,10 +215,26 @@ impl HostSessionHandler for SessionOwnerHandler {
                         .map_err(fault)?;
                     apply_lifecycle(&mut response, value);
                 }
-                HostSessionActionPayload::Stop { .. } => {
+                HostSessionActionPayload::Stop { force: true } => {
                     return Err(HostSessionFault::Unsupported(
-                        "remote stop requires the typed lifecycle contract".into(),
+                        "forced remote stop is not supported".into(),
                     ));
+                }
+                HostSessionActionPayload::Stop { force: false } => {
+                    response.control = Some(
+                        self.local
+                            .stop_session(&request.session_id)
+                            .await
+                            .map_err(fault)?,
+                    );
+                }
+                HostSessionActionPayload::Revive => {
+                    response.control = Some(
+                        self.local
+                            .revive_session(&request.session_id)
+                            .await
+                            .map_err(fault)?,
+                    );
                 }
             }
             Ok(response)

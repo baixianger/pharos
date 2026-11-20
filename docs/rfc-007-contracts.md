@@ -1,9 +1,18 @@
 ---
-summary: RFC-007 Phase 0 shared contract freeze (CONTRACTS_VERSION=0.1.0).
-tag: rust-contracts-0.1.0
+summary: Shared RPC/API contract0.2.1 adds negotiated typed Session controls; persistence/chat remains0.2.0/schema3 and Session surface remainsv1.
 ---
 
-# RFC-007 Contracts (Phase 0)
+# RFC-007 Contracts
+
+## Current patch —0.2.1
+
+RPC/API crate versions and `CONTRACTS_VERSION` are0.2.1. The API re-exports the protocol version rather than duplicating its literal. Session configuration, capability flags, mode options and stop/revive response DTOs now live in `pharos_protocol::session_config`; the existing HTTP service paths remain re-exports and their JSON field names are unchanged. API users can use the shared DTOs directly.
+
+`host-session-control-v1` is an explicit hello capability. Only handlers implementing the typed extension advertise it; remote callers check it before `sessionConfig` or stop/revive. The configuration response carries the owning Session ID and current Provider capability flags. Reading config does not enable unimplemented remote configuration writes, attachments or commands. Older peers and unsupported Providers return explicit unsupported errors. Forced stop remains unsupported; a normal stop/revive delegates to the owning local service and validates the returned Session identity. No automatic action replay or replacement Session is introduced.
+
+This patch adds no tables, persistent credential transfer or data migration. The persistence and Channel/Thread schema contract stays0.2.0/schema3, and the independent Session surface contract staysv1. A successful typed transport test does not establish real Provider recovery, native identity continuity or UI acceptance; those remain separate gates. Current cross-device acceptance and transport scope are in [the execution plan](2026-11-19_cross-device-core-plan.md).
+
+## Historical Phase0 freeze
 
 **CONTRACTS_VERSION = `0.1.0`**  
 **Local git tag = `rust-contracts-0.1.0`**  

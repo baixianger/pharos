@@ -26,6 +26,7 @@ use pharos_protocol::host_session::{
     HostSessionQueryData, HostSessionQueryRequest, HostSessionQueryResponse, HostSessionSummary,
     HostSessionTurn, HostSessionTurnStatus,
 };
+use pharos_protocol::session_config::{SessionConfigView, SessionControlResponse};
 use pharos_replica::{PeerDial, ReplicaHandle, ReplicaRpcError};
 use uuid::Uuid;
 
@@ -221,6 +222,21 @@ pub fn turn_from_wire(prefixed_session_id: &str, turn: HostSessionTurn) -> Canon
 pub trait RemoteSessionSource: Send + Sync {
     /// Device id of the remote host this source speaks to.
     fn host_device_id(&self) -> &str;
+    async fn session_config(&self, _session_id: &str) -> Result<SessionConfigView, PharosApiError> {
+        Err(remote_control_unsupported())
+    }
+    async fn stop_session(
+        &self,
+        _session_id: &str,
+    ) -> Result<SessionControlResponse, PharosApiError> {
+        Err(remote_control_unsupported())
+    }
+    async fn revive_session(
+        &self,
+        _session_id: &str,
+    ) -> Result<SessionControlResponse, PharosApiError> {
+        Err(remote_control_unsupported())
+    }
 
     /// All sessions on the remote host, ids prefixed.
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError>;
@@ -297,6 +313,54 @@ pub struct MeshRemoteHostSessionSource {
 }
 
 impl MeshRemoteHostSessionSource {
+    async fn require_control(&self, session_id: &str) -> Result<(), PharosApiError> {
+        let hello = self
+            .replica
+            .peer_host_runtime_hello(self.peer.clone(), self.timeout)
+            .await
+            .map_err(|e| map_rpc_error(e, &self.host_device_id, Some(session_id)))?;
+        if hello.host_device_id != self.host_device_id
+            || hello.service != pharos_protocol::AGENT_RUNTIME_SERVICE
+            || hello.protocol_version != pharos_protocol::AGENT_RUNTIME_PROTOCOL_VERSION
+        {
+            return Err(PharosApiError::BackendUnreachable {
+                backend: self.host_device_id.clone(),
+                reason: "peer reported another owning machine".into(),
+            });
+        }
+        if !hello
+            .capabilities
+            .iter()
+            .any(|cap| cap == pharos_protocol::host_session::CONTROL_CAPABILITY)
+        {
+            return Err(remote_control_unsupported());
+        }
+        Ok(())
+    }
+    async fn control(
+        &self,
+        session_id: &str,
+        action: HostSessionActionPayload,
+    ) -> Result<SessionControlResponse, PharosApiError> {
+        let prefixed = remote_session_id(&self.host_device_id, session_id);
+        self.require_control(&prefixed).await?;
+        let key = Uuid::new_v4().to_string();
+        let request =
+            HostSessionActionRequest::new(&key, &self.host_device_id, session_id, &key, action);
+        let response = self.action(request, &prefixed).await?;
+        let mut control = response
+            .control
+            .ok_or_else(|| PharosApiError::OperationFailed {
+                message: "remote owner omitted the Session control result".into(),
+            })?;
+        if control.session_id != session_id || !control.ok {
+            return Err(PharosApiError::OperationFailed {
+                message: "remote owner returned an invalid Session control identity/result".into(),
+            });
+        }
+        control.session_id = prefixed;
+        Ok(control)
+    }
     /// `peer` is the dial target of `host_device_id`; `timeout` bounds one RPC.
     pub fn new(
         replica: Arc<ReplicaHandle>,
@@ -358,10 +422,55 @@ impl MeshRemoteHostSessionSource {
     }
 }
 
+fn remote_control_unsupported() -> PharosApiError {
+    PharosApiError::OperationFailed { message: "unsupported operation `sessionControl`: owning peer does not advertise typed Session configuration/recovery".into() }
+}
+
 #[async_trait]
 impl RemoteSessionSource for MeshRemoteHostSessionSource {
     fn host_device_id(&self) -> &str {
         &self.host_device_id
+    }
+    async fn session_config(&self, session_id: &str) -> Result<SessionConfigView, PharosApiError> {
+        let prefixed = remote_session_id(&self.host_device_id, session_id);
+        self.require_control(&prefixed).await?;
+        let response = self
+            .query(
+                HostSessionQueryRequest::session_config(&self.host_device_id, session_id),
+                Some(&prefixed),
+            )
+            .await?;
+        let HostSessionQueryData::Config { mut config } = response.data else {
+            return Err(PharosApiError::OperationFailed {
+                message: "remote owner omitted typed Session configuration".into(),
+            });
+        };
+        if config.session_id != session_id {
+            return Err(PharosApiError::OperationFailed {
+                message: "remote configuration belongs to another Session".into(),
+            });
+        }
+        config.session_id = prefixed;
+        // Reading configuration does not enable unimplemented remote writes,
+        // uploads or native command execution on the caller.
+        config.readonly = true;
+        config.capabilities.attachments = false;
+        config.capabilities.commands = false;
+        Ok(config)
+    }
+    async fn stop_session(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionControlResponse, PharosApiError> {
+        self.control(session_id, HostSessionActionPayload::Stop { force: false })
+            .await
+    }
+    async fn revive_session(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionControlResponse, PharosApiError> {
+        self.control(session_id, HostSessionActionPayload::Revive)
+            .await
     }
 
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError> {

@@ -1,0 +1,70 @@
+//! Shared Session configuration, capabilities and same-Session control response.
+use crate::session_lifecycle::SessionLifecycleCapabilities;
+use serde::{Deserialize, Serialize};
+
+/// `GET/PATCH /api/v1/sessions/{id}/config` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionConfigView {
+    pub session_id: String,
+    /// Whether the configured adapter exposes any configuration at all.
+    pub supported: bool,
+    /// Field ids the adapter can read/write (`model`, `mode`, …).
+    pub supported_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    pub models: Vec<String>,
+    pub modes: Vec<ConfigModeOption>,
+    pub capabilities: SessionCapabilities,
+    /// True when writes are impossible (nothing to change, or view-only).
+    pub readonly: bool,
+}
+
+impl SessionConfigView {
+    /// Honest empty view for adapters that cannot report configuration.
+    pub fn unsupported(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            supported: false,
+            supported_fields: Vec::new(),
+            model: None,
+            mode: None,
+            models: Vec::new(),
+            modes: Vec::new(),
+            capabilities: SessionCapabilities::default(),
+            readonly: true,
+        }
+    }
+}
+
+/// One selectable session mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigModeOption {
+    pub value: String,
+    pub name: String,
+}
+
+/// Honest capability flags surfaced to the UI (controls stay disabled when
+/// false; the server answers explicit errors rather than pretending).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCapabilities {
+    pub attachments: bool,
+    pub commands: bool,
+    pub stop: bool,
+    pub revive: bool,
+    #[serde(default)]
+    pub lifecycle: SessionLifecycleCapabilities,
+}
+
+/// `POST /api/v1/sessions/{id}/stop|revive` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionControlResponse {
+    pub ok: bool,
+    pub session_id: String,
+    pub status: String,
+}

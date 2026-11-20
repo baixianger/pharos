@@ -2906,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "pharos-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pharos-protocol",
  "serde",
@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "pharos-protocol"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",

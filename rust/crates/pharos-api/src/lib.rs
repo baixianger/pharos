@@ -15,7 +15,10 @@ pub use chat::{
 };
 
 /// Same freeze as `pharos-protocol::CONTRACTS_VERSION`.
-pub const CONTRACTS_VERSION: &str = "0.2.0";
+pub use pharos_protocol::CONTRACTS_VERSION;
+pub use pharos_protocol::session_config::{
+    ConfigModeOption, SessionCapabilities, SessionConfigView, SessionControlResponse,
+};
 
 /// HTTP API major path prefix.
 pub const API_V1_PREFIX: &str = "/api/v1";
@@ -1641,8 +1644,8 @@ mod tests {
 
     #[test]
     fn contracts_version() {
-        assert_eq!(CONTRACTS_VERSION, "0.2.0");
-        assert_eq!(HealthResponse::ok_meshd().contracts_version, "0.2.0");
+        assert_eq!(CONTRACTS_VERSION, "0.2.1");
+        assert_eq!(HealthResponse::ok_meshd().contracts_version, "0.2.1");
     }
 
     #[test]
@@ -1693,7 +1696,7 @@ mod tests {
                     .is_none()
             );
         }
-        assert_eq!(doc["info"]["version"], "0.2.0");
+        assert_eq!(doc["info"]["version"], "0.2.1");
     }
 
     #[test]
@@ -1971,7 +1974,7 @@ mod session_surface_tests {
     fn surface_contract_reexports_are_additive() {
         assert_eq!(SESSION_SURFACE_CONTRACT_VERSION, 1);
         // The frozen HTTP contracts version is untouched.
-        assert_eq!(CONTRACTS_VERSION, "0.2.0");
+        assert_eq!(CONTRACTS_VERSION, "0.2.1");
         assert_eq!(
             session_surface_capability_entries_for_test(SurfaceAdapterKind::Codex).len(),
             SurfaceSectionKind::all().len()

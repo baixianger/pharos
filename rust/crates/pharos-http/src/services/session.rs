@@ -4,8 +4,7 @@ use async_trait::async_trait;
 use pharos_api::{
     AdapterKind, CanonicalTurn, HostDescriptor, HostInventorySnapshot, NewSessionTarget,
     PharosApiError, ProjectSummary, ProviderHitlCapabilities, ResolveApprovalRequest,
-    SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus,
-    SessionLifecycleCapabilities, SessionLifecycleRequest,
+    SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus, SessionLifecycleRequest,
     SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
     SteerSessionRequest,
 };
@@ -235,50 +234,10 @@ pub struct SuperAgentDispatchResponse {
     pub cards: Vec<ChannelKanbanCardView>,
 }
 
-/// `GET/PATCH /api/v1/sessions/{id}/config` response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionConfigView {
-    pub session_id: String,
-    /// Whether the configured adapter exposes any configuration at all.
-    pub supported: bool,
-    /// Field ids the adapter can read/write (`model`, `mode`, …).
-    pub supported_fields: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    pub models: Vec<String>,
-    pub modes: Vec<ConfigModeOption>,
-    pub capabilities: SessionCapabilities,
-    /// True when writes are impossible (nothing to change, or view-only).
-    pub readonly: bool,
-}
-
-impl SessionConfigView {
-    /// Honest empty view for adapters that cannot report configuration.
-    pub fn unsupported(session_id: &str) -> Self {
-        Self {
-            session_id: session_id.to_string(),
-            supported: false,
-            supported_fields: Vec::new(),
-            model: None,
-            mode: None,
-            models: Vec::new(),
-            modes: Vec::new(),
-            capabilities: SessionCapabilities::default(),
-            readonly: true,
-        }
-    }
-}
-
-/// One selectable session mode.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigModeOption {
-    pub value: String,
-    pub name: String,
-}
+pub use pharos_protocol::session_config::{
+    ConfigModeOption, SessionCapabilities, SessionConfigView,
+    SessionControlResponse as SessionLifecycleResponse,
+};
 
 /// The two standard modes, for services that can report a mode control.
 pub fn standard_modes() -> Vec<ConfigModeOption> {
@@ -292,19 +251,6 @@ pub fn standard_modes() -> Vec<ConfigModeOption> {
             name: "YOLO".into(),
         },
     ]
-}
-
-/// Honest capability flags surfaced to the UI (controls stay disabled when
-/// false; the server answers explicit errors rather than pretending).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionCapabilities {
-    pub attachments: bool,
-    pub commands: bool,
-    pub stop: bool,
-    pub revive: bool,
-    #[serde(default)]
-    pub lifecycle: SessionLifecycleCapabilities,
 }
 
 /// `PATCH /api/v1/sessions/{id}/config` body.
@@ -348,15 +294,6 @@ impl SessionConfigPatch {
         }
         Ok(())
     }
-}
-
-/// `POST /api/v1/sessions/{id}/stop|revive` response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionLifecycleResponse {
-    pub ok: bool,
-    pub session_id: String,
-    pub status: String,
 }
 
 /// One queued follow-up prompt attached to a session (`G6`).

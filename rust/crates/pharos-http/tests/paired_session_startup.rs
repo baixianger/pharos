@@ -129,6 +129,44 @@ async fn ordinary_startup_routes_to_paired_owner_without_local_fallback() {
         1
     );
     assert!(local_a.get_session(&session.session_id).await.is_err());
+    let before_controls = local_b.list_sessions().await.unwrap();
+    let (status, config) = call(&sa, "GET", &format!("{path}/config"), Value::Null).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "typed remote configuration must be routed: {config}"
+    );
+    assert_eq!(config["sessionId"], id);
+    assert_eq!(config["readonly"], true);
+    assert_eq!(config["capabilities"]["revive"], true);
+    assert_eq!(config["capabilities"]["attachments"], false);
+    for (action, expected) in [("stop", "stopped"), ("revive", "idle")] {
+        let (status, result) = call(&sa, "POST", &format!("{path}/{action}"), json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["sessionId"], id);
+        assert_eq!(result["status"], expected);
+    }
+    let after_controls = local_b.list_sessions().await.unwrap();
+    assert_eq!(
+        before_controls
+            .iter()
+            .map(|s| &s.session_id)
+            .collect::<Vec<_>>(),
+        after_controls
+            .iter()
+            .map(|s| &s.session_id)
+            .collect::<Vec<_>>(),
+        "revive cannot create a replacement Session"
+    );
+    assert_eq!(
+        local_b
+            .get_session(&session.session_id)
+            .await
+            .unwrap()
+            .status,
+        pharos_api::SessionActivityStatus::Idle
+    );
+    assert!(local_a.get_session(&session.session_id).await.is_err());
     let (status, _) = call(
         &sa,
         "GET",
