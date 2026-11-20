@@ -4,6 +4,10 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## In-flight product pairing prerequisite — 2026-11-20
+
+Signed pairing admission now rejects wrong acceptance protocol versions, roles outside the invitation and self-pairing. Three correctly signed/constructed adversarial regressions failed before the fix;6 pairing checks and5 identity/2 store/2 TCP configuration checks pass. Input shape/role/nonce/lifetime validation is closed, with no new wire fields. New shared offline registry check: `shared.machines_inventory_quota.pairing_admission`. Product CLI/API pairing and live activation remain open; next work must add persistence/replay/key-pinning and ordinary command paths, not promote these primitive tests to product acceptance. Keep raw red evidence. The user daemon below stays running at6c4880b; do not auto-replace/restart it.
+
 ## Active local daemon — user requested 2026-11-20
 
 `pharos serve` now runs the shared Rust startup headlessly, with one production daemon per Unix host enforced across both CLI/legacy entries and all profile/port/HOME choices. Native executable rejection/crash recovery plus existing CLI12/Session4/backend34 and strict lint pass. The user-requested local daemon is running as `me.pai.pharos.daemon`, authenticated loopback API on18790, Claude adapter, persistent default data and unchanged machine ID. Runtime/API/duplicate proofs and asset manifests are in `internal/run/pharos-daemon/`; API file credential ID is `pharos-personal-mac-pro-api` in the central registry. No provider keys were changed/copied. One initial deployment restart occurred with zero live Sessions to load existing Magpie assets. Do not stop this user's daemon for tests or overwrite its runtime binary. This LaunchAgent has not been installed for login autostart. See [CLI/daemon setup](cli-daemon.md).

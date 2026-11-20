@@ -2408,6 +2408,16 @@
       "cargoPackage": "pharos-http",
       "cargoTarget": "lib",
       "testFilter": "wake_stage_tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.pairing_admission",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-mesh",
+      "cargoTarget": "lib",
+      "testFilter": "pairing::tests"
     }
   ]
 }

@@ -1,4 +1,4 @@
-//! Trust-group invite / accept smoke protocol (msg-test only).
+//! Signed trust-group invitation and acceptance contracts.
 //!
 //! This is a Rust-native pairing envelope inspired by Swift
 //! `MeshTrustInvitation`, simplified for S3 acceptance. It is not claimed to be
@@ -24,7 +24,7 @@ pub enum PairingError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrustInvitation {
     pub protocol_version: u32,
     pub trust_group_id: String,
@@ -42,7 +42,7 @@ pub struct TrustInvitation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrustAcceptance {
     pub protocol_version: u32,
     pub trust_group_id: String,
@@ -111,7 +111,20 @@ pub fn issue_invitation(
             "inviter must include controller role".into(),
         ));
     }
+    for value in [
+        args.trust_group_id,
+        args.inviter_device_id,
+        args.inviter_endpoint_id,
+    ] {
+        validate_identity(value)?;
+    }
+    validate_roles(&args.inviter_roles)?;
+    validate_roles(&args.requested_roles)?;
     let now = now_ms();
+    let expires = now
+        .checked_add(args.lifetime_ms)
+        .filter(|expires| *expires > now)
+        .ok_or_else(|| PairingError::Invalid("invitation lifetime".into()))?;
     let mut nonce = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce);
     let mut invitation = TrustInvitation {
@@ -125,7 +138,7 @@ pub fn issue_invitation(
         inviter_roles: args.inviter_roles,
         requested_roles: args.requested_roles,
         issued_at_ms: now,
-        expires_at_ms: now + args.lifetime_ms,
+        expires_at_ms: expires,
         nonce_b64: b64(&nonce),
         signature_b64: String::new(),
     };
@@ -143,6 +156,12 @@ pub fn accept_invitation(
     accepter_roles: Vec<String>,
 ) -> Result<TrustAcceptance, PairingError> {
     verify_invitation(invitation)?;
+    validate_acceptance_claims(
+        invitation,
+        accepter_device_id,
+        accepter_endpoint_id,
+        &accepter_roles,
+    )?;
     let digest = invitation_digest(invitation)?;
     let now = now_ms();
     let mut acceptance = TrustAcceptance {
@@ -168,6 +187,15 @@ pub fn verify_acceptance(
     acceptance: &TrustAcceptance,
 ) -> Result<(), PairingError> {
     verify_invitation(invitation)?;
+    if acceptance.protocol_version != invitation.protocol_version {
+        return Err(PairingError::Invalid("acceptance protocol version".into()));
+    }
+    validate_acceptance_claims(
+        invitation,
+        &acceptance.accepter_device_id,
+        &acceptance.accepter_endpoint_id,
+        &acceptance.accepter_roles,
+    )?;
     if acceptance.trust_group_id != invitation.trust_group_id
         || acceptance.membership_epoch != invitation.membership_epoch
     {
@@ -203,6 +231,24 @@ fn verify_invitation(invitation: &TrustInvitation) -> Result<(), PairingError> {
     if invitation.membership_epoch == 0 {
         return Err(PairingError::Invalid("membership epoch".into()));
     }
+    for value in [
+        &invitation.trust_group_id,
+        &invitation.inviter_device_id,
+        &invitation.inviter_endpoint_id,
+    ] {
+        validate_identity(value)?;
+    }
+    validate_roles(&invitation.inviter_roles)?;
+    validate_roles(&invitation.requested_roles)?;
+    if !invitation.inviter_roles.iter().any(|r| r == "controller") {
+        return Err(PairingError::Invalid("inviter must be a controller".into()));
+    }
+    if invitation.issued_at_ms < 0 || invitation.expires_at_ms <= invitation.issued_at_ms {
+        return Err(PairingError::Invalid("invitation lifetime".into()));
+    }
+    if decode_b64(&invitation.nonce_b64)?.len() != 32 {
+        return Err(PairingError::Invalid("invitation nonce".into()));
+    }
     if now_ms() > invitation.expires_at_ms {
         return Err(PairingError::Expired);
     }
@@ -221,6 +267,59 @@ fn verify_invitation(invitation: &TrustInvitation) -> Result<(), PairingError> {
     verifying
         .verify(&msg, &sig)
         .map_err(|_| PairingError::BadSignature)?;
+    Ok(())
+}
+
+fn validate_identity(value: &str) -> Result<(), PairingError> {
+    if value.is_empty()
+        || value.trim() != value
+        || value.len() > 512
+        || value.chars().any(char::is_control)
+    {
+        return Err(PairingError::Invalid("invalid pairing identity".into()));
+    }
+    Ok(())
+}
+
+fn validate_roles(roles: &[String]) -> Result<(), PairingError> {
+    let mut seen = std::collections::BTreeSet::new();
+    if roles.is_empty()
+        || roles.len() > 16
+        || roles.iter().any(|role| {
+            role.is_empty()
+                || role.len() > 64
+                || role.trim() != role
+                || role.chars().any(char::is_control)
+                || !seen.insert(role)
+        })
+    {
+        return Err(PairingError::Invalid("invalid pairing roles".into()));
+    }
+    Ok(())
+}
+
+fn validate_acceptance_claims(
+    invitation: &TrustInvitation,
+    device: &str,
+    endpoint: &str,
+    roles: &[String],
+) -> Result<(), PairingError> {
+    validate_identity(device)?;
+    validate_identity(endpoint)?;
+    validate_roles(roles)?;
+    if device == invitation.inviter_device_id || endpoint == invitation.inviter_endpoint_id {
+        return Err(PairingError::Invalid(
+            "cannot pair a node with itself".into(),
+        ));
+    }
+    if roles
+        .iter()
+        .any(|role| !invitation.requested_roles.contains(role))
+    {
+        return Err(PairingError::Invalid(
+            "acceptance exceeds invited roles".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -281,7 +380,7 @@ fn decode_b64(value: &str) -> Result<Vec<u8>, PairingError> {
         .map_err(|e| PairingError::Invalid(format!("base64: {e}")))
 }
 
-/// Encode invitation as a single-line ticket for CLI transfer (not a secret log).
+/// Encode an invitation for explicit private-file transfer. Do not log ticket bytes.
 pub fn encode_ticket(invitation: &TrustInvitation) -> Result<String, PairingError> {
     let json = serde_json::to_vec(invitation)?;
     Ok(format!("pharos-trust1:{}", b64(&json)))
@@ -298,6 +397,193 @@ pub fn decode_ticket(ticket: &str) -> Result<TrustInvitation, PairingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invitation_for(signing: &SigningKey) -> TrustInvitation {
+        issue_invitation(
+            signing,
+            IssueInvitationArgs {
+                trust_group_id: "tg-admission",
+                membership_epoch: 1,
+                inviter_device_id: "inviter",
+                inviter_endpoint_id: "inviter-endpoint",
+                inviter_address_ticket: "address",
+                inviter_roles: vec!["controller".into()],
+                requested_roles: vec!["host".into(), "replica".into()],
+                lifetime_ms: 60_000,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn signed_acceptance_cannot_select_another_protocol_version() {
+        let issuer = SigningKey::generate(&mut rand::rngs::OsRng);
+        let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+        let invite = invitation_for(&issuer);
+        let mut acceptance = accept_invitation(
+            &invite,
+            &receiver,
+            "receiver",
+            "receiver-endpoint",
+            vec!["host".into()],
+        )
+        .unwrap();
+        acceptance.protocol_version = 99;
+        acceptance.signature_b64 = b64(&receiver
+            .sign(&unsigned_acceptance_bytes(&acceptance).unwrap())
+            .to_bytes());
+        assert!(verify_acceptance(&invite, &acceptance).is_err());
+    }
+
+    #[test]
+    fn correctly_signed_acceptance_cannot_escalate_requested_roles() {
+        let issuer = SigningKey::generate(&mut rand::rngs::OsRng);
+        let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+        let invite = invitation_for(&issuer);
+        let mut acceptance = accept_invitation(
+            &invite,
+            &receiver,
+            "receiver",
+            "receiver-endpoint",
+            vec!["host".into()],
+        )
+        .unwrap();
+        acceptance.accepter_roles.push("controller".into());
+        acceptance.signature_b64 = b64(&receiver
+            .sign(&unsigned_acceptance_bytes(&acceptance).unwrap())
+            .to_bytes());
+        assert!(verify_acceptance(&invite, &acceptance).is_err());
+    }
+
+    #[test]
+    fn acceptance_creation_refuses_self_pairing_and_role_escalation() {
+        let issuer = SigningKey::generate(&mut rand::rngs::OsRng);
+        let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+        let invite = invitation_for(&issuer);
+        assert!(
+            accept_invitation(
+                &invite,
+                &receiver,
+                "receiver",
+                "receiver-endpoint",
+                vec!["controller".into()]
+            )
+            .is_err()
+        );
+        assert!(
+            accept_invitation(
+                &invite,
+                &receiver,
+                "inviter",
+                "receiver-endpoint",
+                vec!["host".into()]
+            )
+            .is_err()
+        );
+        assert!(
+            accept_invitation(
+                &invite,
+                &receiver,
+                "receiver",
+                "inviter-endpoint",
+                vec!["host".into()]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn signed_invitation_requires_controller_identity_nonce_and_usable_role_grants() {
+        let issuer = SigningKey::generate(&mut rand::rngs::OsRng);
+        let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+        let valid = invitation_for(&issuer);
+        let mut cases = Vec::new();
+        let mut value = valid.clone();
+        value.inviter_roles = vec!["host".into()];
+        cases.push(value);
+        let mut value = valid.clone();
+        value.requested_roles.clear();
+        cases.push(value);
+        let mut value = valid.clone();
+        value.requested_roles.push("host".into());
+        cases.push(value);
+        let mut value = valid.clone();
+        value.inviter_device_id = " ".into();
+        cases.push(value);
+        let mut value = valid.clone();
+        value.nonce_b64 = b64(b"short");
+        cases.push(value);
+        let mut value = valid.clone();
+        value.expires_at_ms = value.issued_at_ms;
+        cases.push(value);
+        for mut invitation in cases {
+            invitation.signature_b64 = b64(&issuer
+                .sign(&unsigned_invitation_bytes(&invitation).unwrap())
+                .to_bytes());
+            assert!(
+                accept_invitation(
+                    &invitation,
+                    &receiver,
+                    "receiver",
+                    "receiver-endpoint",
+                    vec!["host".into()]
+                )
+                .is_err()
+            );
+        }
+        let mut accepted = accept_invitation(
+            &valid,
+            &receiver,
+            "receiver",
+            "receiver-endpoint",
+            vec!["host".into()],
+        )
+        .unwrap();
+        accepted.accepter_device_id = valid.inviter_device_id.clone();
+        accepted.signature_b64 = b64(&receiver
+            .sign(&unsigned_acceptance_bytes(&accepted).unwrap())
+            .to_bytes());
+        assert!(verify_acceptance(&valid, &accepted).is_err());
+    }
+
+    #[test]
+    fn pairing_json_is_closed_and_invitation_lifetime_cannot_overflow() {
+        let issuer = SigningKey::generate(&mut rand::rngs::OsRng);
+        let valid = invitation_for(&issuer);
+        let mut json = serde_json::to_value(&valid).unwrap();
+        json["unreviewedPermission"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<TrustInvitation>(json).is_err());
+        let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+        let accepted = accept_invitation(
+            &valid,
+            &receiver,
+            "receiver",
+            "receiver-endpoint",
+            vec!["host".into()],
+        )
+        .unwrap();
+        let mut json = serde_json::to_value(&accepted).unwrap();
+        json["unreviewedPermission"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<TrustAcceptance>(json).is_err());
+        for lifetime_ms in [i64::MAX, 0, -1] {
+            assert!(
+                issue_invitation(
+                    &issuer,
+                    IssueInvitationArgs {
+                        trust_group_id: "group",
+                        membership_epoch: 1,
+                        inviter_device_id: "owner",
+                        inviter_endpoint_id: "endpoint",
+                        inviter_address_ticket: "address",
+                        inviter_roles: vec!["controller".into()],
+                        requested_roles: vec!["host".into()],
+                        lifetime_ms,
+                    }
+                )
+                .is_err()
+            );
+        }
+    }
 
     #[test]
     fn invite_accept_roundtrip() {
