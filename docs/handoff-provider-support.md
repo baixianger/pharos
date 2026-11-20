@@ -4,6 +4,12 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Latest physical Chat checkpoint — 2026-11-20
+
+Mini child A now reaches Pro's real Claude2.1.328 through ordinary API binding and paired TCP/Tailscale. Claude executed four actual CLI tools for two on-demand context/reply rounds. Whole owned Pro backend restart plus remote revive retained the same native Session; phase2 remembered earlier context without fetching it again. Independent native/API/store/build inspection matches8 isolated messages,2 reply receipts/consumed wakes and2 completed turn receipts plus1 revive. Both worktrees are unchanged; owned processes exited0 and GUI job is absent.
+
+Retain raw cased99cf708 as RED: final SQLite backup export failed after both rounds. Closed-source immutable recovery was inspected separately; no provider request was replayed. Source snapshot archive, raw result, recovery and `independent-inspection.json` are under `internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261120-124732-d99cf708/`. The support table records this bounded real-provider proof. Next original gates: full main/two-child physical exchange, Iroh, duplicates/offline/reconnect, product pairing CLI and Bonjour diagnostics. Stable registration persistence/migration and conflicting ownership also remain open. No UI work or push.
+
 ## Latest product binding checkpoint — 2026-11-20
 
 The normal Chat binding API now recognizes `peer:owner:session` instead of routing it as local. A retained regression failed before the fix; native TCP/Iroh wakes now use API enrollment and independently verified scoped stores. Remote capability remains explicitly unverified until dispatch negotiation. Wake guards10/Channel12/Thread core15 pass; strict lint/product build and native scope snapshots are recorded under `chat-peer-binding-*`. Next: frozen-source physical remote Claude context/reply and same-native backend restart. Keep the full original goal active.

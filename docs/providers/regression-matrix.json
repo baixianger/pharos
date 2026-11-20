@@ -1169,16 +1169,22 @@
           "offlineStatus": "passed",
           "liveStatus": "live_verified",
           "recordedVersion": "2.1.328",
-          "liveDate": "2026-11-19",
+          "liveDate": "2026-11-20",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-19_claude-thread-native-env/roundtrip/independent-inspection.json",
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four completed native CLI tool calls inspected; one separate native warmup turn. No cross-host acceptance."
+            },
+            {
+              "path": "internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261120-124732-d99cf708/independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Physical Mini Thread A to Pro Claude2.1.328 completed two on-demand CLI context/reply rounds across an owned backend restart, same native Session (claude-opus-5-5); four native tools, eight isolated source messages, two consumed wakes and two reply receipts independently checked. Raw harness remains RED for snapshot export; recovered closed-store evidence is separate. Main/sibling are canaries; physical Iroh, duplicate/offline and product pairing CLI remain open."
             }
           ],
-          "summary": "Real local child Thread context/reply twice across a whole owned backend restart, same native Session; six messages, two reply receipts and two consumed wakes independently checked. Four completed native CLI tool calls inspected; one separate native warmup turn. No cross-host acceptance."
+          "summary": "Physical Mini Thread A to Pro Claude2.1.328 completed two on-demand CLI context/reply rounds across an owned backend restart, same native Session (claude-opus-5-5); four native tools, eight isolated source messages, two consumed wakes and two reply receipts independently checked. Raw harness remains RED for snapshot export; recovered closed-store evidence is separate. Main/sibling are canaries; physical Iroh, duplicate/offline and product pairing CLI remain open."
         },
         "context_summary": {
           "implementationPaths": [
