@@ -277,21 +277,36 @@ impl ReplicaStore {
         Ok(row)
     }
 
-    pub fn upsert_device_identity(
+    /// Register the first key or update metadata under that same pinned key.
+    /// Identity recovery/key rotation must never be disguised as an upsert.
+    pub fn pin_device_identity(
         &self,
         device_id: &str,
         public_key_pem: &str,
         meta_json: &str,
     ) -> Result<(), ReplicaStoreError> {
-        self.conn.execute(
+        if device_id.trim().is_empty() || public_key_pem.trim().is_empty() {
+            return Err(ReplicaStoreError::Schema(
+                "device identity and public key must not be blank".into(),
+            ));
+        }
+        // One conditional write, rather than a racy read-then-replace. On a
+        // key mismatch neither the key nor metadata changes.
+        let changed = self.conn.execute(
             &format!(
                 "INSERT INTO {}(device_id, public_key_pem, meta_json) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(device_id) DO UPDATE SET public_key_pem=excluded.public_key_pem,
-                 meta_json=excluded.meta_json",
+                 ON CONFLICT(device_id) DO UPDATE SET meta_json=excluded.meta_json
+                 WHERE public_key_pem=excluded.public_key_pem",
                 tables::DEVICE_IDENTITY
             ),
             params![device_id, public_key_pem, meta_json],
         )?;
+        if changed != 1 {
+            return Err(ReplicaStoreError::Schema(
+                "device public key does not match its pinned identity; explicit recovery required"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 
@@ -648,8 +663,107 @@ mod tests {
             .unwrap();
         let tg = store.get_trust_group("tg-1").unwrap().unwrap();
         assert_eq!(tg.membership_epoch, 1);
-        store.upsert_device_identity("dev-1", "pem", "{}").unwrap();
+        store.pin_device_identity("dev-1", "pem", "{}").unwrap();
         assert_eq!(store.list_device_identities().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn registered_device_key_cannot_be_replaced_by_pairing_replay() {
+        let dir = tempdir().unwrap();
+        let store = ReplicaStore::open(dir.path()).unwrap();
+        store
+            .pin_device_identity(
+                "paired-node",
+                "original-public-key",
+                r#"{"name":"original"}"#,
+            )
+            .unwrap();
+        store
+            .pin_device_identity(
+                "paired-node",
+                "original-public-key",
+                r#"{"name":"updated"}"#,
+            )
+            .unwrap();
+        assert!(
+            store
+                .pin_device_identity(
+                    "paired-node",
+                    "replacement-public-key",
+                    r#"{"name":"forged"}"#
+                )
+                .is_err()
+        );
+        drop(store);
+        let reopened = ReplicaStore::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.list_device_identities().unwrap(),
+            vec![DeviceIdentityRow {
+                device_id: "paired-node".into(),
+                public_key_pem: "original-public-key".into(),
+                meta_json: r#"{"name":"updated"}"#.into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn concurrent_device_registration_has_one_key_winner_without_metadata_overwrite() {
+        let dir = tempdir().unwrap();
+        // Finish migration before racing two independent SQLite connections.
+        drop(ReplicaStore::open(dir.path()).unwrap());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let results = std::thread::scope(|scope| {
+            let threads: Vec<_> = ["key-one", "key-two"]
+                .into_iter()
+                .map(|key| {
+                    let barrier = barrier.clone();
+                    let root = dir.path();
+                    scope.spawn(move || {
+                        let store = ReplicaStore::open(root).unwrap();
+                        barrier.wait();
+                        (
+                            key,
+                            store
+                                .pin_device_identity(
+                                    "one-machine",
+                                    key,
+                                    &format!(r#"{{"keyOwner":"{key}"}}"#),
+                                )
+                                .map_err(|error| error.to_string()),
+                        )
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            results.iter().filter(|(_, result)| result.is_ok()).count(),
+            1
+        );
+        let winner = results.iter().find(|(_, result)| result.is_ok()).unwrap().0;
+        let error = results
+            .iter()
+            .find_map(|(_, result)| result.as_ref().err())
+            .unwrap();
+        assert!(
+            error.contains("does not match its pinned identity"),
+            "{error}"
+        );
+        let store = ReplicaStore::open(dir.path()).unwrap();
+        let registered = store.list_device_identities().unwrap();
+        assert_eq!(registered.len(), 1);
+        assert_eq!(registered[0].public_key_pem, winner);
+        assert_eq!(
+            registered[0].meta_json,
+            format!(r#"{{"keyOwner":"{winner}"}}"#)
+        );
+        for (id, key) in [("", "key"), ("node", " ")] {
+            assert!(store.pin_device_identity(id, key, "{}").is_err());
+        }
+        assert_eq!(store.list_device_identities().unwrap(), registered);
     }
 
     #[test]

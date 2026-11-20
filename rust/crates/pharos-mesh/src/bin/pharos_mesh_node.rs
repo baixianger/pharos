@@ -121,7 +121,7 @@ async fn run() -> Result<(), String> {
                 )
                 .map_err(err)?;
             store
-                .upsert_device_identity(
+                .pin_device_identity(
                     &invitation.inviter_device_id,
                     &invitation.inviter_signing_public_key_b64,
                     "{}",

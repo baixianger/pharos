@@ -29,6 +29,7 @@ fn legacy_peer_records_select_iroh_and_invalid_tcp_does_not_change_registry() {
         r#"{"deviceId":"owner","endpointId":"existing-endpoint","displayName":"Peer","roles":[]}"#,
     )
     .unwrap();
+    peer.endpoint_id = pharos_iroh::SecretKey::generate().public().to_string();
     assert!(peer.tcp_address.is_none());
     pharos_mesh::save_peer(root.path(), &peer).unwrap();
     let original = std::fs::read(root.path().join("peers.json")).unwrap();

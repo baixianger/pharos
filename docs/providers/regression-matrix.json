@@ -2418,6 +2418,26 @@
       "cargoPackage": "pharos-mesh",
       "cargoTarget": "lib",
       "testFilter": "pairing::tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.identity_key_pin",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-replica",
+      "cargoTarget": "lib",
+      "testFilter": "store::tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.peer_persistence",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-mesh",
+      "cargoTarget": "test:paired_peer_persistence",
+      "testFilter": ""
     }
   ]
 }

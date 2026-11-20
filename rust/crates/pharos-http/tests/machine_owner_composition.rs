@@ -201,16 +201,18 @@ async fn an_invalid_registered_endpoint_fails_before_trying_to_bind() {
     let dir = tempfile::tempdir().unwrap();
     let mesh = dir.path().join("mesh");
     let mut state = build_real_app_state(RealOptions::new(dir.path())).unwrap();
-    pharos_mesh::save_peer(
-        &mesh,
-        &MeshPeerRecord {
+    // Simulate corrupted/legacy on-disk input; the public writer rejects it.
+    std::fs::write(
+        mesh.join("peers.json"),
+        serde_json::to_vec(&vec![MeshPeerRecord {
             device_id: "peer".into(),
             endpoint_id: "invalid".into(),
             display_name: "Peer".into(),
             roles: vec![],
             endpoint_addr_json: None,
             tcp_address: None,
-        },
+        }])
+        .unwrap(),
     )
     .unwrap();
     state.hosts.upsert_host(pharos_api::HostDescriptor {

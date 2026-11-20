@@ -66,11 +66,16 @@ async fn real_backend_reuses_pairing_and_registers_peers_as_unreachable_until_co
         serde_json::to_vec(&owner).unwrap(),
     )
     .unwrap();
+    let (_, peer_signing) = init_node(&dir.path().join("peer-fixture"), "Other Mac").unwrap();
     save_peer(
         &mesh_dir,
         &MeshPeerRecord {
             device_id: "trusted-peer".into(),
-            endpoint_id: "endpoint".into(),
+            endpoint_id: pharos_mesh::EndpointId::from_bytes(
+                peer_signing.verifying_key().as_bytes(),
+            )
+            .unwrap()
+            .to_string(),
             display_name: "Other Mac".into(),
             roles: vec!["host".into()],
             endpoint_addr_json: None,

@@ -4,6 +4,12 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Latest pairing persistence prerequisite — 2026-11-20
+
+Known public keys are now pinned in the existing replica store through `pin_device_identity`; metadata updates cannot replace a key. Paired directory writes also pin canonical endpoint/device association, reject aliases/invalid input and serialize atomic private-file replacement. Retained RED tests prove the former overwrite/alias failures. Concurrent registrations/writers, reopening and ordinary HTTP composition pass. Replica31 (+parent-invoked ignored crash child), HTTP3+4, mesh5+4+2, strict lint, registered Machines6/6 and drift4 pass. Native TCP/Iroh API-enrolled Chat regressions still pass with independently matched snapshots; no new physical/provider claim. Current source/owned helper compile against the renamed Rust API.
+
+Next: complete invitation receipts/replay/crash reconciliation and ordinary CLI/API pairing/live activation. The standalone diagnostic node serve entry also needs the shared singleton guard. User daemon below stays on6c4880b; do not auto-upgrade/restart it. Details and raw evidence pointers are in the latest cross-device plan checkpoint.
+
 ## In-flight product pairing prerequisite — 2026-11-20
 
 Signed pairing admission now rejects wrong acceptance protocol versions, roles outside the invitation and self-pairing. Three correctly signed/constructed adversarial regressions failed before the fix;6 pairing checks and5 identity/2 store/2 TCP configuration checks pass. Input shape/role/nonce/lifetime validation is closed, with no new wire fields. New shared offline registry check: `shared.machines_inventory_quota.pairing_admission`. Product CLI/API pairing and live activation remain open; next work must add persistence/replay/key-pinning and ordinary command paths, not promote these primitive tests to product acceptance. Keep raw red evidence. The user daemon below stays running at6c4880b; do not auto-replace/restart it.

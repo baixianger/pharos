@@ -190,7 +190,7 @@ fn init_node_locked(
         .upsert_trust_group(&trust_group_id, 1, "{}")
         .map_err(|e| MeshError::Replica(e.to_string()))?;
     store
-        .upsert_device_identity(
+        .pin_device_identity(
             &device_id,
             &identity.signing_public_key_b64,
             &serde_json::json!({
@@ -224,21 +224,85 @@ pub fn load_signing_key(
 }
 
 pub fn save_peer(data_dir: &std::path::Path, peer: &MeshPeerRecord) -> Result<(), MeshError> {
+    let canonical = validate_peer_record(peer)?;
+    let _lock = lock_identity(data_dir)?;
+    if data_dir.join("node-identity.json").exists()
+        && load_identity(data_dir)?.device_id == peer.device_id
+    {
+        return Err(MeshError::Replica(
+            "cannot register this node as its own peer".into(),
+        ));
+    }
+    let path = data_dir.join("peers.json");
+    let mut peers = load_peers(data_dir)?;
+    let mut owners = std::collections::BTreeSet::new();
+    let mut endpoints = std::collections::BTreeSet::new();
+    for known in &peers {
+        let endpoint = validate_peer_record(known)?;
+        if !owners.insert(known.device_id.as_str()) || !endpoints.insert(endpoint.clone()) {
+            return Err(MeshError::Replica(
+                "ambiguous paired directory requires explicit reconciliation".into(),
+            ));
+        }
+        if known.device_id == peer.device_id && endpoint != canonical {
+            return Err(MeshError::Replica(
+                "paired endpoint identity changed; explicit recovery required".into(),
+            ));
+        }
+        if known.device_id != peer.device_id && endpoint == canonical {
+            return Err(MeshError::Replica(
+                "paired endpoint already belongs to another device".into(),
+            ));
+        }
+    }
+    let mut peer = peer.clone();
+    peer.endpoint_id = canonical;
+    peers.retain(|p| p.device_id != peer.device_id);
+    peers.push(peer);
+    // Serialize writers and atomically replace a complete, private snapshot.
+    // Never truncate the last valid directory before the new one is durable.
+    let temporary = data_dir.join(format!("peers.{}.tmp", uuid::Uuid::new_v4().simple()));
+    write_new_identity_file(&temporary, &serde_json::to_vec_pretty(&peers)?)?;
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary); // Only our create_new-owned file.
+        return Err(error.into());
+    }
+    std::fs::File::open(data_dir)?.sync_all()?;
+    Ok(())
+}
+
+fn validate_peer_record(peer: &MeshPeerRecord) -> Result<String, MeshError> {
+    if peer.device_id.trim().is_empty()
+        || peer.device_id.trim() != peer.device_id
+        || peer.device_id == "local"
+        || peer.device_id.len() > 512
+        || peer.device_id.chars().any(char::is_control)
+    {
+        return Err(MeshError::Replica("invalid paired device identity".into()));
+    }
+    let endpoint_id = peer
+        .endpoint_id
+        .parse::<EndpointId>()
+        .map_err(|_| MeshError::Replica("invalid paired endpoint identity".into()))?;
     if let Some(address) = &peer.tcp_address {
         address
             .validate()
             .map_err(|e| MeshError::Replica(e.to_string()))?;
     }
-    let path = data_dir.join("peers.json");
-    let mut peers: Vec<MeshPeerRecord> = if path.exists() {
-        serde_json::from_slice(&std::fs::read(&path)?)?
-    } else {
-        Vec::new()
-    };
-    peers.retain(|p| p.device_id != peer.device_id);
-    peers.push(peer.clone());
-    std::fs::write(path, serde_json::to_vec_pretty(&peers)?)?;
-    Ok(())
+    let addr = peer
+        .endpoint_addr_json
+        .as_deref()
+        .map(serde_json::from_str::<EndpointAddr>)
+        .transpose()
+        .map_err(|_| MeshError::Replica("invalid paired endpoint address".into()))?;
+    PeerDial {
+        endpoint_id,
+        addr,
+        tcp_address: peer.tcp_address.clone(),
+    }
+    .validated_addr()
+    .map_err(|_| MeshError::Replica("paired address targets another endpoint".into()))?;
+    Ok(endpoint_id.to_string())
 }
 
 pub fn load_peers(data_dir: &std::path::Path) -> Result<Vec<MeshPeerRecord>, MeshError> {
