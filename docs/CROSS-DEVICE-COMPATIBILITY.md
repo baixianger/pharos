@@ -1,12 +1,12 @@
 ---
-summary: Mini/Air 经普通配对和 Iroh 完成 Codex 主频道及双 Thread 的真实读取、回复、隔离与同 Session 重启；离线发送、其他路由和边缘迁移仍待验收，原始红项保留。
+summary: Mini/Air 经普通配对和 Iroh 完成 Codex 主频道及双 Thread 的真实读取、回复、隔离与同 Session 重启；另有拥有方离线 CLI/API 拒绝和同 Session 重连实证；其他路由、边缘迁移及早期取消原因仍待完成，原始红项保留。
 ---
 
 # 跨端功能兼容与联调证据表
 
 更新：2026-11-20。范围仅 CLI / API / Rust Core；Web、Swift UI 不在本轮。此表记录具体场景的已知结果，不将某个 Provider 或旧构建的成功推广到全部版本。执行队列见[跨端计划](2026-11-19_cross-device-core-plan.md)，Provider 版本、协议及回归入口见[Provider 支持表](providers/SUPPORT-AUDIT.md)。
 
-**当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 已两轮通过；离线发送、其他路由及边缘组合仍未验收完，不能宣布全面部署就绪。**
+**当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 已两轮通过；拥有方离线发送及重连已另有 E19 证据；其他路由及边缘组合仍未验收完，不能宣布全面部署就绪。**
 
 “实机验证”指不同物理机器；“原生夹具”可能是在一台机器上运行两个 Core 端点，使用 Fake Provider；“待验收”不代表不支持。所有结论限于对应冻结源码和构建，后续源码变更需要针对性回归。
 
@@ -32,17 +32,21 @@ summary: Mini/Air 经普通配对和 Iroh 完成 Codex 主频道及双 Thread �
 | 主 Channel + 两个 Thread 全流程 | Mini/Air、普通配对、Iroh、Codex0.167.0/Terra；两轮各70项，原生7回合、8次自主CLI读/回复、3/6/3条消息、重复安全、重启后同原生Session和旧上下文；默认关闭诊断重跑通过 | 尚未证明 TCP/Bonjour 同组合、拥有方离线发送、其他Provider；无跨机AI概要或UI验收 | E17、E18；原始失败保留 |
 | Grok bot 边缘节点 / Iroh | Linux x86_64 的 d3984b9 构建完成，20 项配对/收据测试及 CLI 启动通过；406 个源码哈希与两个 ELF 产物已独立复核 | 首轮 rustup 失败、第二轮职责拒绝保留；第三轮经用户重发后执行。联合预检确认产物尚未安装进 PATH、没有 daemon/节点身份；普通 Agent 独立入口已批准、未配置。Iroh/UDP、daemon 部署、换宿主重连仍待验收；新身份修复尚未加入该 Linux 构建；自建 relay 待确认 | [Linux 独立检查](../internal/evidence/2026-11-20_edge-node/edge-owner-build-20261120-135332-72e948cc/independent-linux-inspection.json)、[实际预检回复](../internal/evidence/2026-11-20_edge-node/edge-human-proxy-20261120-132529-cee649a4/agent-reply.md)、[首轮失败](../internal/evidence/2026-11-20_edge-node/edge-linux-build-20261120-133645-9177f988/agent-reply.md)、[职责拒绝](../internal/evidence/2026-11-20_edge-node/edge-linux-build-v2-20261120-134330-1d24ab06/agent-reply.md) |
 
+E19 在 Mini 自有后端关闭时分别请求 CLI/API，两者返回502 backendUnreachable；旧快照保留 Session/nativeId 和 sampledAt，重连后同原生 Session 回忆旧上下文。Air 的生命周期库没有本地 Session/turn，Mini 仅有两次成功发送和一次 revive 收据，原生记录无离线请求，未自动补发。此轮诊断已开启；它证明该场景，不消除其他首回合取消/观测超时。
+
 ## Provider 的跨机控制边界
 
 | Provider | 本轮真实跨机证据 | 尚未证明 |
 |---|---|---|
 | Claude Code 2.1.328 / `claude-opus-5-5` | Mini、Air 客户端控制 Pro Session；Mini child A 的自主 CLI 上下文与回复；拥有方后端重启后恢复同原生 Session | 完整 main/双 child、物理 Iroh、完整离线/去重/重连 |
-| Codex0.167.0 / `gpt-6.1-terra` | Air → Mini，普通 CLI 配对及 Iroh；重复首请求仅一个回合；拥有方重启后 remote revive、原生 ID 不变、回忆旧上下文；原生记录与 SQLite 两回合相符 | 主频道/双 child 已通过 E17/E18；Session 拥有方离线发送拒绝、其他传输组合、Codex0.169.0 仍未验收；运行配置没有 Fast override，原生回合未返回 service tier |
+| Codex0.167.0 / `gpt-6.1-terra` | Air → Mini，普通 CLI 配对及 Iroh；重复首请求仅一个回合；拥有方重启后 remote revive、原生 ID 不变、回忆旧上下文；原生记录与 SQLite 两回合相符 | 主频道/双 child 已通过 E17/E18；Session 拥有方离线发送拒绝与快照/重连见 E19；其他传输组合、Codex0.169.0 仍未验收；运行配置没有 Fast override，原生回合未返回 service tier |
 | dsh、agy、Cursor、OpenCode | 本轮未给出同等跨机执行验收；本地和历史支持程度查 Provider 表 | 不能用 Claude 的跨机结果或库存发现，推断这些 Provider 已完成跨机执行验收 |
 
 Thread 历史不主动塞进唤醒请求。Agent 自行决定调用概要、最近消息窗口或全文读取；概要使用独立模型 API，本次跨机 Claude 证据只证明实际调用的最近消息与回复，不扩展为跨机 AI 概要验收。
 
 E17/E18 使用三个独立 Session，先由 owner 建立明确、受限的测试授权，再处理保持 untrusted 标记的 Chat 内容。Agent 自主按需取上下文；没有主动投递历史。A 重启后只读最近两条，原生记录证明读取结果不含旧值，但回复仍回忆旧值。读取主频道历史不带 `--as`；带 `--as` 的远端成员收件箱路径尚未暴露，曾返回404。原生审批按 threadId 精确归属已修复，缺失或歧义不借用其他 Session 权限；当前实机只验证命令审批，问答归属仅单测。
+
+Core 的实时审批／问题回答还会在移除待办前校验精确 Session：错误 Session 不消耗请求、不写原生回复；旧实现两项 RED，新实现 HTTP 库177项与严格 lint 通过。证据见 [Core 回答归属核对](../internal/evidence/2026-11-19_cross-machine-core/native-answer-session-verification.json)。该检查针对当前 pending frame，不能当成任意 durable NativeRef 的独立授权证明。
 
 ## 保留的红项
 
@@ -52,6 +56,8 @@ E17/E18 使用三个独立 Session，先由 owner 建立明确、受限的测试
 - **E11 裸公钥 Iroh Thread 红**：原生上下文原4场景3通过、1场景地址发现失败；另加的已知地址 E12 场景通过，保留两者区别。尚未区分地址发布时间与解析/网络服务因素。
 
 - **本轮 Codex 保留失败**：`owned-product-pairing-20261120-*` 中早期 preflight/CLI 观测超时、25ms cancelled 回合原因未明；不会把这些问题称为已修复。另有重复入组、untrusted-only 任务拒绝、审批命令解析、`read --as`404 和沙箱网络失败的测试诊断；各原始报告保留。真实审批错归属见 `214634-7549ae50/question-attribution-independent-inspection.json`，修复后有定向 RED/GREEN 与两轮实机证明。
+
+- **225149-58cc3c38 离线用例未进入离线阶段**：真实首回合26.232ms后记为 cancelled，原生记录无完成事件。原因未明，未重发，两个测试自有后端均已停止；[独立取消记录](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-225149-58cc3c38/cancelled-native-inspection.json)。不能据此称离线发送通过。
 
 ## 证据索引与维护
 
@@ -75,9 +81,9 @@ E17/E18 使用三个独立 Session，先由 owner 建立明确、受限的测试
 | E14 | [普通配对源码、日志与独立结果核对](../internal/evidence/2026-11-19_cross-machine-core/live-pairing-verification.json)；[原生配对源码及二进制](../internal/evidence/2026-11-19_cross-machine-core/pairing-cli-native-final-v3-inspection.json) |
 | E15 | [普通配对实机41项及独立数据库/源码核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-194049-abf81184/independent-inspection.json) |
 | E16 | [Codex 实机48项、原生记录/收据/生命周期独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-194526-de148b97/independent-inspection.json) |
-
 | E17 | [主频道双Thread：诊断启用实机70项及独立原生/SQL核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-223238-409dd130/chat-independent-inspection.json) |
 | E18 | [主频道双Thread：默认关闭诊断实机70项及独立原生/SQL核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-223639-65c3cb02/chat-independent-inspection.json) |
+| E19 | [实机离线Session：CLI/API拒绝、旧快照及同原生Session重连38项；原生/收据/源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-225655-dcad3f11/offline-independent-inspection.json) |
 
 每次联调更新对应行，记录机器、路线、Provider/模型版本、冻结构建、原始结果及独立解释。失败与 unknown 保留；有新证据才提升状态。Provider 表继续作为版本和回归命令的权威来源，此表负责跨机组合场景。
 

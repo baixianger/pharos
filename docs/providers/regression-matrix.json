@@ -157,9 +157,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Physical ordinary product route: duplicate first request produces one persisted turn/receipt; restart owning daemon, explicit remote revive, same native ID, recalled pre-restart test word; two final turns and three action receipts independently inspected. New run does not re-verify queue or steer."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-225655-dcad3f11/offline-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Mini/Air ordinary pairing/Iroh, Codex0.167.0/Terra:38 checks; CLI/API reject offline owner, cache remains explicitly stale with original sample/identities, same native Session recovers; native/SQL prove no local fallback or replay. Diagnostics enabled; prior26ms cancelled turn unexplained."
             }
           ],
-          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Provider0.169.0 remains unverified."
+          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified."
         },
         "channel_thread": {
           "implementationPaths": [
@@ -2607,6 +2613,16 @@
       "cargoPackage": "pharos-codex-adapter",
       "cargoTarget": "lib",
       "testFilter": "native_question_attribution_tests"
+    },
+    {
+      "id": "shared.hitl.native_answer_session_scope",
+      "provider": "all",
+      "transport": "all",
+      "capability": "hitl",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-http",
+      "cargoTarget": "lib",
+      "testFilter": "rejects_wrong_session_without_consuming_request"
     }
   ]
 }
