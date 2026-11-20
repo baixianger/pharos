@@ -8,7 +8,7 @@ use std::{
     path::Path,
     process::ExitCode,
 };
-pub(crate) const HELP: &str = "pharos pairing status|activate; pharos pairing invite --out PRIVATE_FILE [--roles host,replica] [--lifetime-ms 600000]; pharos pairing join --invitation-file PRIVATE_FILE --out PRIVATE_FILE; pharos pairing publish --invitation-file PRIVATE_FILE --acceptance-file PRIVATE_JOIN_RESULT --out PRIVATE_FILE. All require --owner-token-file PATH, optional --base-url URL / --data-dir PATH. Files are absolute, private and never overwritten. Activation is not reachability. Never automatically replay an unknown outcome.";
+pub(crate) const HELP: &str = "pharos pairing status|activate; pharos pairing route --machine ID [--transport iroh | --transport tcp --host HOST --port PORT]; pharos pairing invite --out PRIVATE_FILE [--roles host,replica] [--lifetime-ms 600000]; pharos pairing join --invitation-file PRIVATE_FILE --out PRIVATE_FILE; pharos pairing publish --invitation-file PRIVATE_FILE --acceptance-file PRIVATE_JOIN_RESULT --out PRIVATE_FILE. All require --owner-token-file PATH, optional --base-url URL / --data-dir PATH. Files are absolute, private and never overwritten. Activation is not reachability. Never automatically replay an unknown outcome.";
 fn options() -> OpenOptions {
     let mut options = OpenOptions::new();
     #[cfg(unix)]
@@ -78,6 +78,7 @@ fn execute(args: Vec<String>) -> Result<Value, (u8, String)> {
     }
     let permitted: &[&str] = match operation.as_str() {
         "status" | "activate" => &[],
+        "route" => &["--machine", "--transport", "--host", "--port"],
         "invite" => &["--out", "--roles", "--lifetime-ms"],
         "join" => &["--invitation-file", "--out"],
         "publish" => &["--invitation-file", "--acceptance-file", "--out"],
@@ -113,6 +114,40 @@ fn execute(args: Vec<String>) -> Result<Value, (u8, String)> {
         }
     }
     let body = match operation.as_str() {
+        "route" => {
+            let machine = required(&flags, "--machine")?;
+            let route = match flags.get("--transport").map(String::as_str) {
+                Some("tcp") => {
+                    let host = required(&flags, "--host")?;
+                    let port = required(&flags, "--port")?
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|v| *v > 0)
+                        .ok_or_else(|| (2, "TCP port must be between1 and65535".into()))?;
+                    if host.len() > 253
+                        || host
+                            .chars()
+                            .any(|c| c.is_whitespace() || c.is_control() || "/@?#".contains(c))
+                    {
+                        return Err((2, "invalid TCP address hint".into()));
+                    }
+                    json!({"transport":"tcp","host":host,"port":port})
+                }
+                Some("iroh") | None => {
+                    if flags.contains_key("--host") || flags.contains_key("--port") {
+                        return Err((2, "TCP address requires --transport tcp".into()));
+                    }
+                    json!({"transport":"iroh"})
+                }
+                _ => {
+                    return Err((
+                        2,
+                        "transport must be tcp or iroh; no automatic fallback".into(),
+                    ));
+                }
+            };
+            json!({"machineId":machine,"route":route})
+        }
         "invite" => {
             let roles: Vec<_> = flags
                 .get("--roles")
@@ -167,14 +202,22 @@ fn execute(args: Vec<String>) -> Result<Value, (u8, String)> {
                 })
         })
         .transpose()?;
-    let method = if operation == "status" { "GET" } else { "POST" };
+    let route_read = operation == "route" && !flags.contains_key("--transport");
+    let method = if operation == "status" || route_read {
+        "GET"
+    } else {
+        "POST"
+    };
     let endpoint = if operation == "invite" {
         "invitations"
     } else {
         operation
     };
-    let response =
-        crate::owner_api::request(method, &["pairing".into(), endpoint.into()], body, &flags)?;
+    let mut path = vec!["pairing".into(), endpoint.into()];
+    if route_read {
+        path.push(flags["--machine"].clone());
+    }
+    let response = crate::owner_api::request(method, &path, body, &flags)?;
     if let Some(file) = output.as_mut() {
         let data = serde_json::to_vec_pretty(&response)
             .map_err(|_| (1, "cannot encode private result".into()))?;

@@ -256,6 +256,202 @@ async fn ordinary_cli_pairing_activates_existing_consumers_and_revokes_removed_r
             .iroh_outbound_completions
             > 0
     );
+    // Explicit product route changes reuse the paired owner/endpoint and the
+    // same durable idempotency receipt, without a second Session registry.
+    let identity_before = std::fs::read(a.join("mesh/node-identity.json")).unwrap();
+    let peers_before = read_json(&a.join("mesh/peers.json"));
+    let configured = ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &["pairing", "route", "--machine", &owner],
+        )
+        .await,
+    );
+    assert_eq!(configured["route"]["transport"], "iroh");
+    let denied = reqwest::Client::new()
+        .post(format!("{ua}/api/v1/pairing/route"))
+        .bearer_auth("unrelated-member-token")
+        .json(
+            &json!({"machineId":owner,"route":{"transport":"tcp","host":"127.0.0.1","port":12345}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(denied.status().is_client_error());
+    assert_eq!(read_json(&a.join("mesh/peers.json")), peers_before);
+    let invalid = reqwest::Client::new()
+        .post(format!("{ua}/api/v1/pairing/route"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"machineId":owner,"route":{"transport":"iroh","host":"must-not-be-ignored"}}))
+        .send()
+        .await
+        .unwrap();
+    assert!(invalid.status().is_client_error());
+    assert_eq!(read_json(&a.join("mesh/peers.json")), peers_before);
+    let port = cb
+        .status()
+        .await
+        .transport
+        .unwrap()
+        .tcp_local_address
+        .unwrap()
+        .port()
+        .to_string();
+    let selected = ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &[
+                "pairing",
+                "route",
+                "--machine",
+                &owner,
+                "--transport",
+                "tcp",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port,
+            ],
+        )
+        .await,
+    );
+    assert_eq!(selected["route"]["transport"], "tcp");
+    assert_eq!(selected["runtime"]["state"], "active");
+    let configured = ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &["pairing", "route", "--machine", &owner],
+        )
+        .await,
+    );
+    assert_eq!(configured["route"], selected["route"]);
+    for field in ["deviceId", "endpointId", "roles", "displayName"] {
+        assert_eq!(
+            read_json(&a.join("mesh/peers.json"))[0][field],
+            peers_before[0][field]
+        );
+    }
+    for _ in 0..2 {
+        ok_json(
+            &cli(
+                &ua,
+                &token,
+                root.path(),
+                &[
+                    "session",
+                    "send",
+                    "--session",
+                    &remote,
+                    "--text",
+                    "PAIRING_TCP_MARKER",
+                    "--request-id",
+                    "pairing-tcp-once",
+                ],
+            )
+            .await,
+        );
+    }
+    assert_eq!(
+        sb.sessions
+            .list_history(&target.session_id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(sa.sessions.get_session(&target.session_id).await.is_err());
+    let after_tcp = ca.status().await;
+    assert!(
+        after_tcp
+            .transport
+            .as_ref()
+            .unwrap()
+            .tcp_outbound_completions
+            > 0
+    );
+    assert_eq!(
+        after_tcp
+            .transport
+            .as_ref()
+            .unwrap()
+            .iroh_outbound_completions,
+        after_traffic
+            .transport
+            .as_ref()
+            .unwrap()
+            .iroh_outbound_completions
+    );
+    assert_eq!(after_tcp.endpoint_id, initial.endpoint_id);
+    assert_eq!(
+        after_tcp.transport.as_ref().unwrap().tcp_local_address,
+        initial.transport.as_ref().unwrap().tcp_local_address
+    );
+    ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &[
+                "pairing",
+                "route",
+                "--machine",
+                &owner,
+                "--transport",
+                "iroh",
+            ],
+        )
+        .await,
+    );
+    // Replay across transports must find the original receipt, not execute twice.
+    ok_json(
+        &cli(
+            &ua,
+            &token,
+            root.path(),
+            &[
+                "session",
+                "send",
+                "--session",
+                &remote,
+                "--text",
+                "PAIRING_TCP_MARKER",
+                "--request-id",
+                "pairing-tcp-once",
+            ],
+        )
+        .await,
+    );
+    assert_eq!(
+        sb.sessions
+            .list_history(&target.session_id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let after_restored = ca.status().await;
+    assert!(
+        after_restored
+            .transport
+            .as_ref()
+            .unwrap()
+            .iroh_outbound_completions
+            > after_tcp
+                .transport
+                .as_ref()
+                .unwrap()
+                .iroh_outbound_completions
+    );
+    assert_eq!(
+        std::fs::read(a.join("mesh/node-identity.json")).unwrap(),
+        identity_before
+    );
     // The existing API server/worker state clones must see removal without
     // rebuilding a router. Controlled file removal is a fixture, not a revoke CLI.
     std::fs::write(a.join("mesh/peers.json"), b"[]").unwrap();
@@ -275,10 +471,34 @@ async fn ordinary_cli_pairing_activates_existing_consumers_and_revokes_removed_r
         .success()
     );
     assert!(sa.hosts.get_host(&owner).is_err());
+    assert!(
+        !cli(
+            &ua,
+            &token,
+            root.path(),
+            &[
+                "pairing",
+                "route",
+                "--machine",
+                &owner,
+                "--transport",
+                "tcp",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port
+            ]
+        )
+        .await
+        .status
+        .success()
+    );
+    assert_eq!(read_json(&a.join("mesh/peers.json")), json!([]));
+    assert_eq!(ca.status().await.state, "active");
     if let Some(export) = std::env::var_os("PHAROS_PAIRING_EVIDENCE_DIR") {
         let export = PathBuf::from(export);
         std::fs::create_dir_all(&export).unwrap();
-        private_file(&export.join("pairing-product-proof.json"),&serde_json::to_vec_pretty(&json!({"owner":owner,"session":remote,"initialRuntime":initial,"callerAfterPairing":read_json(&receipt)["runtime"],"callerAfterTraffic":after_traffic,"joinRuntime":read_json(&accepted)["runtime"],"history":history,"inventory":inventory,"providerTurns":1,"automaticReplay":false,"physicalMachines":1,"provider":"controlled FakeSessionService"})).unwrap());
+        private_file(&export.join("pairing-product-proof.json"),&serde_json::to_vec_pretty(&json!({"owner":owner,"session":remote,"initialRuntime":initial,"callerAfterPairing":read_json(&receipt)["runtime"],"callerAfterTraffic":after_traffic,"joinRuntime":read_json(&accepted)["runtime"],"history":history,"inventory":inventory,"callerAfterTcp":after_tcp,"callerAfterIrohRestored":after_restored,"providerTurns":2,"automaticReplay":false,"physicalMachines":1,"provider":"controlled FakeSessionService"})).unwrap());
     }
     ca.shutdown().await.unwrap();
     cb.shutdown().await.unwrap();

@@ -136,7 +136,7 @@ impl RemoteMachineSource for MeshMachineSource {
 #[path = "machine_pairing.rs"]
 mod pairing;
 pub(crate) use pairing::routes as pairing_routes;
-pub use pairing::{PairingChange, PairingContact};
+pub use pairing::{PairingChange, PairingContact, PeerRoute, PeerRouteStatus};
 
 /// One process-owned endpoint and one serialized publication path. The owner
 /// state intentionally has no controller reference, preventing a strong cycle.

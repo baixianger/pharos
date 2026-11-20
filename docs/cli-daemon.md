@@ -80,3 +80,21 @@ Pairing currently exchanges Iroh contact hints. An explicitly configured TCP hin
 For remote main-stream history, use `pharos channel read --channel ID --token-file PRIVATE_FILE --origin-machine OWNER --limit 20`; omit `--as`, which selects the distinct member inbox route and is not exposed by the current remote history relay. Child history uses `pharos thread recent --channel ID --thread THREAD --token-file PRIVATE_FILE --origin-machine OWNER --limit 20`. Pass the owning local daemon's `--data-dir` where needed. Pairing does not grant these scopes. Thread history stays on demand; it is not automatically injected into wake messages. Trusted task authorization must be established separately from untrusted Chat contents.
 
 `PHAROS_CODEX_TRACE_TURN_STATUS=1` enables native thread/turn ID and status metadata on stderr for debugging thread/read polling. It is disabled by default and does not log message bodies or token values. It does not repair or guarantee recovery from provider cancellation. Native approvals/questions are attributed only by an exact unique provider threadId match; uncorrelated requests must not be treated as another Session's request.
+
+## Select an existing paired route
+
+Read or explicitly change the transport for an already paired machine through the running owner API:
+
+```sh
+pharos pairing route --machine PEER_ID --owner-token-file /private/path/owner-token
+pharos pairing route --machine PEER_ID --transport tcp --host peer.local --port 43127 --owner-token-file /private/path/owner-token
+pharos pairing route --machine PEER_ID --transport iroh --owner-token-file /private/path/owner-token
+```
+
+`--host` may name a Bonjour `.local` host or a registered Tailscale address. Obtain the actual remote TCP port from that owner's `pairing status` response (`transport.tcpLocalAddress`). The existing `<data-dir>/mesh/tcp-listen.json` configuration can fix its listener port; an ephemeral listener may change after restart. This explicit command does not discover or automatically refresh addresses. Bonjour service advertising/discovery remains separate work.
+
+The command updates the existing paired record's address hint and republishes the current shared Session/Chat/Machines routes. It preserves the pinned endpoint, device identity, group, roles, listener and existing action receipts. Unknown or removed machines cannot be enrolled through this command. New requests use the selected route; already accepted work keeps its original route once. Changing routes never retries a task, and a configured route is not proof of connectivity.
+
+Owner API: `POST /api/v1/pairing/route` with `{"machineId":"PEER_ID","route":{"transport":"tcp","host":"peer.local","port":43127}}`, or `route:{"transport":"iroh"}`. `GET /api/v1/pairing/route/{machineId}` reads committed configuration and runtime activation state. Unknown fields and invalid addresses are rejected. These endpoints use the existing owner bearer policy and return `Cache-Control: no-store`.
+
+If route persistence succeeds but activation fails, the response reports `activationError` and the CLI exits unsuccessfully. Read the route and runtime state before explicit reconciliation with `pairing activate`. Do not replay an action whose outcome is unknown. Routes and group permissions are independent; this command does not grant Channel/Thread access.

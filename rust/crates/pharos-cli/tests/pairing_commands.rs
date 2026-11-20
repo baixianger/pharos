@@ -275,3 +275,106 @@ async fn redirect_is_not_followed_or_replayed_and_reservation_remains_private() 
     assert_eq!(std::fs::metadata(&out).unwrap().len(), 0);
     assert!(!String::from_utf8_lossy(&output.stderr).contains("OWNED_PRIVATE_ERROR_SENTINEL"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paired_route_uses_existing_owner_api_and_validates_before_submission() {
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("token");
+    private_file(&token, TOKEN.as_bytes());
+    let (url, api, _server) = serve(json!({"machineId":"paired-owner","transport":"tcp","runtime":{"state":"active"},"activationError":null}), false).await;
+    let output = cli(
+        root.path(),
+        args(
+            "route",
+            &url,
+            &token,
+            &[
+                "--machine",
+                "paired-owner",
+                "--transport",
+                "tcp",
+                "--host",
+                "peer.local",
+                "--port",
+                "43127",
+            ],
+        ),
+    )
+    .await;
+    assert!(
+        output.status.success(),
+        "ordinary paired TCP route command missing"
+    );
+    let output = cli(
+        root.path(),
+        args(
+            "route",
+            &url,
+            &token,
+            &["--machine", "paired-owner", "--transport", "iroh"],
+        ),
+    )
+    .await;
+    assert!(output.status.success());
+    let output = cli(
+        root.path(),
+        args("route", &url, &token, &["--machine", "paired-owner"]),
+    )
+    .await;
+    assert!(output.status.success());
+    let requests = api.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2]["method"], "GET");
+    assert_eq!(requests[2]["uri"], "/api/v1/pairing/route/paired-owner");
+    assert_eq!(
+        requests[0],
+        json!({"method":"POST","uri":"/api/v1/pairing/route","body":{"machineId":"paired-owner","route":{"transport":"tcp","host":"peer.local","port":43127}}})
+    );
+    assert_eq!(
+        requests[1]["body"],
+        json!({"machineId":"paired-owner","route":{"transport":"iroh"}})
+    );
+    for extra in [
+        vec![
+            "--machine",
+            "paired-owner",
+            "--transport",
+            "tcp",
+            "--host",
+            "peer.local",
+        ],
+        vec![
+            "--machine",
+            "paired-owner",
+            "--transport",
+            "tcp",
+            "--host",
+            "peer.local",
+            "--port",
+            "0",
+        ],
+        vec![
+            "--machine",
+            "paired-owner",
+            "--transport",
+            "tcp",
+            "--host",
+            "peer.local/path",
+            "--port",
+            "12",
+        ],
+        vec![
+            "--machine",
+            "paired-owner",
+            "--transport",
+            "iroh",
+            "--host",
+            "peer.local",
+        ],
+        vec!["--machine", "paired-owner", "--transport", "auto"],
+    ] {
+        let output = cli(root.path(), args("route", &url, &token, &extra)).await;
+        assert_eq!(output.status.code(), Some(2));
+    }
+    assert_eq!(api.requests.lock().unwrap().len(), 3);
+}
