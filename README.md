@@ -2,7 +2,7 @@
 summary: Pharos 是个人 Agent 工作台；Session 管上下文，Channel 管长期协作，Thread 管子话题；新协作模型处于计划执行阶段。
 ---
 
-**CLI + daemon:** `pharos serve` runs the Rust Core without a UI. One daemon per machine; CLI, future Web and Swift interfaces share its state. See [CLI/daemon setup](docs/cli-daemon.md) and [current cross-device acceptance](docs/2026-11-19_cross-device-core-plan.md).
+**CLI + daemon:** `pharos serve` runs the Rust Core without a UI. One daemon per machine; CLI, future Web and Swift interfaces share its state. See [CLI/daemon setup](docs/cli-daemon.md) and [cross-device compatibility and evidence](docs/CROSS-DEVICE-COMPATIBILITY.md).
 
 **Collaboration design update:** [Channel + Thread](docs/2026-11-17_channel-thread-design.md) defines a Channel main stream and separate child discussions. [Implementation status and handoff](docs/handoff-channels-threads.md) distinguishes the target from the current group-level Thread source.
 

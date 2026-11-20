@@ -1,0 +1,65 @@
+---
+summary: 跨机 Session 和单个 Thread 的真实 Claude 通路已验证；完整产品配对、多路由和主频道加双 Thread 验收尚未完成，原始红项保留。
+---
+
+# 跨端功能兼容与联调证据表
+
+更新：2026-11-20。范围仅 CLI / API / Rust Core；Web、Swift UI 不在本轮。此表记录具体场景的已知结果，不将某个 Provider 或旧构建的成功推广到全部版本。执行队列见[跨端计划](2026-11-19_cross-device-core-plan.md)，Provider 版本、协议及回归入口见[Provider 支持表](providers/SUPPORT-AUDIT.md)。
+
+**当前效果：Mini 和 Air 能操作 Pro 上的真实 Claude Session；Mini 的一个子 Thread 能唤醒 Pro Claude，让它自主调用 CLI 取上下文并回复。重启拥有 Session 的测试后端后，仍恢复同一个原生 Session。尚不能宣布跨端功能全面部署就绪。**
+
+“实机验证”指不同物理机器；“原生夹具”可能是在一台机器上运行两个 Core 端点，使用 Fake Provider；“待验收”不代表不支持。所有结论限于对应冻结源码和构建，后续源码变更需要针对性回归。
+
+## 功能与传输
+
+| 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
+|---|---|---|---|
+| Machines：远端 Session 发现、硬件、额度 | Mini ↔ Air 实机 49/49；原生库存、可用额度、断开缓存、双方重启重连和身份保持 | 额度按账号来源报告；Claude、部分远端 AGY 不可用，不能算全部 Provider 额度成功 | E1 |
+| TCP / Tailscale：普通后端及 CLI | Mini ↔ Air 实机 13/13；库存保留原生身份，离线标记明确，实际 RPC 观察为 TCP | 显式登记地址；不等于自动发现或自动选择路由 | E2 |
+| 远端 Session 发送与恢复 | Mini、Air → Pro Claude；两次真实完成回合，中间重启拥有方后端，Air 发起 revive，原生 Session ID 不变 | TCP/Tailscale；Core 工具配对；完整测试报告仍红，见下文 | E3 |
+| 子 Thread 唤醒、按需上下文、回复 | Mini → Pro Claude；两轮共 4 次真实 Agent CLI 调用；2 次回复、2 次消费；重启后同原生 Session | 只对 child A 完成真实 Agent 回合；main、child B 是隔离哨兵；完整测试报告仍红 | E4 |
+| Thread 隔离、分页窗口、反向回复、重复同步 | Mini ↔ Air 实机 Core 同步 19/19；父级与 sibling 保持隔离 | 一次性 Core 同步夹具；不是普通常驻后端的完整 Agent 工作流验收 | E5 |
+| 未配对端拒绝同步 | 实机负向验证通过；未泄露消息、未插入 Channel | 此结论对应同步权限；机器配对本身不授予任意 Channel/Thread 权限 | E6 |
+| TCP + Iroh：普通 Chat 绑定、唤醒、上下文、回复去重 | 两条路线均通过原生夹具；各 1 个 Fake 回合、1 个回复、1 个消费；目标无源 Chat 副本 | 同一台 Mini 的两个 Core 端点；不是物理跨机真实 Provider 验收 | E7 |
+| Iroh：物理跨机 | Mini ↔ Air Machines 库存、额度、重启重连已验证 | 真实远端 Provider 的 Session / Thread 完整 Iroh 场景待验收 | E1；E7 不替代此缺口 |
+| 局域网 TCP / Bonjour / 多路由 | 独立 TCP 与 Iroh 实现已保留 | Bonjour 自动发现、实际 LAN 路径、选路诊断和换路不重复执行仍待完成 | [计划](2026-11-19_cross-device-core-plan.md#confirmed-transport-scope--2026-11-20) |
+| 产品配对与固定身份 | 签名准入、设备公钥和 endpoint 绑定、并发持久化回归通过；登记 Machines 回归 6/6 | 普通 CLI/API 配对、票据一次性/幂等收据、崩溃协调、在线生效；替换计算资源后的身份迁移与冲突 fencing 待完成 | E8 |
+| 一机一个 daemon | `pharos serve` 无 UI；CLI、旧入口、诊断节点均拒绝第二实例，数据目录未创建，已有服务健康 | 当前用户实测；跨 OS 用户并发未验收；本机锁不等于跨机重复身份 fencing | E9、E10 |
+| 主 Channel + 两个 Thread 全流程 | 单 child 真实 Agent 与 Core 隔离已有分别证据 | 三条会话线均有真实 Agent 交流、普通通路的重复/离线/重连、各传输路线整体验收仍待完成 | E4、E5、E7；不能合并为完整通过 |
+
+## Provider 的跨机控制边界
+
+| Provider | 本轮真实跨机证据 | 尚未证明 |
+|---|---|---|
+| Claude Code 2.1.328 / `claude-opus-5-5` | Mini、Air 客户端控制 Pro Session；Mini child A 的自主 CLI 上下文与回复；拥有方后端重启后恢复同原生 Session | 完整 main/双 child、物理 Iroh、完整离线/去重/重连 |
+| Codex、dsh、agy、Cursor、OpenCode | 本轮未给出同等跨机执行验收；本地和历史支持程度查 Provider 表 | 不能用 Claude 的跨机结果或库存发现，推断这些 Provider 已完成跨机执行验收 |
+
+Thread 历史不主动塞进唤醒请求。Agent 自行决定调用概要、最近消息窗口或全文读取；概要使用独立模型 API，本次跨机 Claude 证据只证明实际调用的最近消息与回复，不扩展为跨机 AI 概要验收。
+
+## 保留的红项
+
+- **E3 原始总报告红**：执行期间操作方更新了交接文档，触发工作区不变断言。独立检查归因到确切补丁，确认两次真实回合及恢复；不改写原报告。
+- **E4 原始总报告红**：两轮 Agent 工作完成后，SQLite 只读备份导出失败。停止的源库通过 immutable 方式恢复、哈希和独立完整性检查；没有重发 Provider 请求。确切 OS/文件系统根因仍未查明。
+
+## 证据索引与维护
+
+以下均为项目本地证据，位于 Git 忽略的 `internal/`，不是随 checkout 发布的文件。本次逐项读取并计算 SHA256 的清单：[`2026-11-20_compatibility-evidence-index.json`](../internal/evidence/2026-11-19_cross-machine-core/2026-11-20_compatibility-evidence-index.json)。它是历史产物复核，不是今天重新执行全部测试的声明。各测试目录保留原始报告、独立检查、冻结源码/构建身份及失败记录。
+
+| 编号 | 权威产物 |
+|---|---|
+| E1 | [实机 Machines 49/49](../internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261118-223704-a193ff2d/result.json) |
+| E2 | [实机 TCP 独立检查](../internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261120-091918-1bfc1ab1/tcp-independent-inspection.json) |
+| E3 | [三机 Claude Session 独立检查](../internal/evidence/2026-11-19_cross-machine-core/claude-tri-independent-inspection.json) |
+| E4 | [实机 Claude Thread 独立检查](../internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261120-124732-d99cf708/independent-inspection.json)；[恢复检查](../internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261120-124732-d99cf708/recovery-inspection.json) |
+| E5 | [实机 Core Thread 同步独立检查](../internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261119-194003-71267319/independent-inspection.json) |
+| E6 | [实机未配对拒绝独立检查](../internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261119-201036-8e28b407/independent-inspection.json) |
+| E7 | [TCP/Iroh 原生夹具独立检查](../internal/evidence/2026-11-19_cross-machine-core/pairing-persistence-independent-inspection.json) |
+| E8 | [Machines 六项回归报告](../internal/evidence/2026-11-19_cross-machine-core/pairing-persistence-regression/report.json) |
+| E9 | [三个入口拒绝第二实例](../internal/evidence/2026-11-19_cross-machine-core/daemon-all-entry-refusal.json) |
+| E10 | [已运行 daemon 启动验收](../internal/run/pharos-daemon/acceptance.json) |
+
+每次联调更新对应行，记录机器、路线、Provider/模型版本、冻结构建、原始结果及独立解释。失败与 unknown 保留；有新证据才提升状态。Provider 表继续作为版本和回归命令的权威来源，此表负责跨机组合场景。
+
+当前运行的用户 daemon 固定为 `6c4880b` 构建；后续源码构建未自动替换它。这里的历史测试使用已退出的自有测试后端，并非已给默认 daemon 配对远端机器。
+
+本次单实例代码检查点：`a713b9b`（本地提交，未推送）。构建、严格 lint 和 50 项 CLI/后端回归通过；[回归原始日志](../internal/evidence/2026-11-19_cross-machine-core/daemon-all-entry-regression.log)保留。未为重跑正向启动测试而停止用户 daemon。

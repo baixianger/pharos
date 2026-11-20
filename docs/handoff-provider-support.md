@@ -4,11 +4,15 @@ summary: Claude and agy local Thread/backend restart and OpenCode Go summary pas
 
 # Provider 支持交接 — 2026-11-19
 
+## Current cross-device report — 2026-11-20
+
+The maintained [cross-device compatibility table](CROSS-DEVICE-COMPATIBILITY.md) records feature, route, Provider boundary and ten hashed evidence references. Physical Claude Session/child-A functionality is verified, with both original harness red gates retained. Full main/two-child, product pairing and per-route recovery acceptance remain open. The shared host singleton now also guards diagnostic node serving; all three executable entries refuse against the existing healthy user daemon without creating alternate data. The running pinned build remains unchanged.
+
 ## Latest pairing persistence prerequisite — 2026-11-20
 
 Known public keys are now pinned in the existing replica store through `pin_device_identity`; metadata updates cannot replace a key. Paired directory writes also pin canonical endpoint/device association, reject aliases/invalid input and serialize atomic private-file replacement. Retained RED tests prove the former overwrite/alias failures. Concurrent registrations/writers, reopening and ordinary HTTP composition pass. Replica31 (+parent-invoked ignored crash child), HTTP3+4, mesh5+4+2, strict lint, registered Machines6/6 and drift4 pass. Native TCP/Iroh API-enrolled Chat regressions still pass with independently matched snapshots; no new physical/provider claim. Current source/owned helper compile against the renamed Rust API.
 
-Next: complete invitation receipts/replay/crash reconciliation and ordinary CLI/API pairing/live activation. The standalone diagnostic node serve entry also needs the shared singleton guard. User daemon below stays on6c4880b; do not auto-upgrade/restart it. Details and raw evidence pointers are in the latest cross-device plan checkpoint.
+Next: complete invitation receipts/replay/crash reconciliation and ordinary CLI/API pairing/live activation. The standalone diagnostic node serve entry now uses the shared singleton guard; occupied-host refusal is recorded in the compatibility table. User daemon below stays on6c4880b; do not auto-upgrade/restart it. Details and raw evidence pointers are in the latest cross-device plan checkpoint.
 
 ## In-flight product pairing prerequisite — 2026-11-20
 
