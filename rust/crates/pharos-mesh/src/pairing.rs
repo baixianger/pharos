@@ -155,7 +155,8 @@ pub fn accept_invitation(
     accepter_endpoint_id: &str,
     accepter_roles: Vec<String>,
 ) -> Result<TrustAcceptance, PairingError> {
-    verify_invitation(invitation)?;
+    let now = now_ms();
+    verify_invitation_at(invitation, now)?;
     validate_acceptance_claims(
         invitation,
         accepter_device_id,
@@ -163,7 +164,6 @@ pub fn accept_invitation(
         &accepter_roles,
     )?;
     let digest = invitation_digest(invitation)?;
-    let now = now_ms();
     let mut acceptance = TrustAcceptance {
         protocol_version: 1,
         trust_group_id: invitation.trust_group_id.clone(),
@@ -186,7 +186,21 @@ pub fn verify_acceptance(
     invitation: &TrustInvitation,
     acceptance: &TrustAcceptance,
 ) -> Result<(), PairingError> {
-    verify_invitation(invitation)?;
+    verify_acceptance_at(invitation, acceptance, now_ms())
+}
+
+fn verify_acceptance_at(
+    invitation: &TrustInvitation,
+    acceptance: &TrustAcceptance,
+    observed_at_ms: i64,
+) -> Result<(), PairingError> {
+    verify_invitation_at(invitation, observed_at_ms)?;
+    if acceptance.accepted_at_ms < invitation.issued_at_ms
+        || acceptance.accepted_at_ms >= invitation.expires_at_ms
+        || acceptance.accepted_at_ms > observed_at_ms
+    {
+        return Err(PairingError::Invalid("acceptance time".into()));
+    }
     if acceptance.protocol_version != invitation.protocol_version {
         return Err(PairingError::Invalid("acceptance protocol version".into()));
     }
@@ -224,7 +238,10 @@ pub fn verify_acceptance(
     Ok(())
 }
 
-fn verify_invitation(invitation: &TrustInvitation) -> Result<(), PairingError> {
+fn verify_invitation_at(
+    invitation: &TrustInvitation,
+    observed_at_ms: i64,
+) -> Result<(), PairingError> {
     if invitation.protocol_version != 1 {
         return Err(PairingError::Invalid("protocol version".into()));
     }
@@ -249,7 +266,10 @@ fn verify_invitation(invitation: &TrustInvitation) -> Result<(), PairingError> {
     if decode_b64(&invitation.nonce_b64)?.len() != 32 {
         return Err(PairingError::Invalid("invitation nonce".into()));
     }
-    if now_ms() > invitation.expires_at_ms {
+    if observed_at_ms < invitation.issued_at_ms {
+        return Err(PairingError::Invalid("invitation is not yet valid".into()));
+    }
+    if observed_at_ms >= invitation.expires_at_ms {
         return Err(PairingError::Expired);
     }
     let key_bytes = decode_b64(&invitation.inviter_signing_public_key_b64)?;
@@ -413,6 +433,61 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn signed_future_invitation_cannot_be_used_before_issuance() {
+        let issuer = SigningKey::generate(&mut rand::rngs::OsRng);
+        let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+        let mut invitation = invitation_for(&issuer);
+        invitation.issued_at_ms = now_ms() + 60_000;
+        invitation.expires_at_ms = invitation.issued_at_ms + 60_000;
+        invitation.signature_b64 = b64(&issuer
+            .sign(&unsigned_invitation_bytes(&invitation).unwrap())
+            .to_bytes());
+        assert!(
+            accept_invitation(
+                &invitation,
+                &receiver,
+                "receiver",
+                "receiver-endpoint",
+                vec!["host".into()]
+            )
+            .is_err(),
+            "future-issued invitation must not authorize pairing now"
+        );
+    }
+
+    #[test]
+    fn signed_acceptance_time_must_be_inside_invitation_and_not_in_the_future() {
+        let issuer = SigningKey::generate(&mut rand::rngs::OsRng);
+        let receiver = SigningKey::generate(&mut rand::rngs::OsRng);
+        let invitation = invitation_for(&issuer);
+        let valid = accept_invitation(
+            &invitation,
+            &receiver,
+            "receiver",
+            "receiver-endpoint",
+            vec!["host".into()],
+        )
+        .unwrap();
+        verify_acceptance(&invitation, &valid).unwrap();
+        for timestamp in [
+            invitation.issued_at_ms - 1,
+            invitation.expires_at_ms,
+            invitation.expires_at_ms + 1,
+            now_ms() + 30_000,
+        ] {
+            let mut acceptance = valid.clone();
+            acceptance.accepted_at_ms = timestamp;
+            acceptance.signature_b64 = b64(&receiver
+                .sign(&unsigned_acceptance_bytes(&acceptance).unwrap())
+                .to_bytes());
+            assert!(
+                verify_acceptance(&invitation, &acceptance).is_err(),
+                "correctly signed out-of-window acceptance time {timestamp} was admitted"
+            );
+        }
     }
 
     #[test]
