@@ -1,6 +1,8 @@
 ---
-summary: Rust 单后端继续持有状态；Channel 和 Thread 共用 pharos-chat，schema v3 与 contract 0.2.0 的迁移由新专项计划执行。
+summary: Historical backend design RFC-007-rust-backend.md; current Rust CLI/API/Core setup and acceptance are defined by cli-daemon.md, CLIENT-API.md and CROSS-DEVICE-COMPATIBILITY.md.
 ---
+
+> **Historical backend document.** Preserve the rationale below, but do not treat its old Broker/Swift roles, helper commands, phase status or pass counts as current setup. Use [CLI/daemon](cli-daemon.md), [API contracts](CLIENT-API.md) and [current evidence](CROSS-DEVICE-COMPATIBILITY.md). Human-interface design and unrelated retained invariants are not changed by this supersession notice.
 
 # RFC-007: Unified Rust Backend (inventory & plan)
 

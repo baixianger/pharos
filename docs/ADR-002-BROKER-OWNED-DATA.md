@@ -1,6 +1,12 @@
+---
+summary: Historical backend design ADR-002-BROKER-OWNED-DATA.md; current Rust CLI/API/Core setup and acceptance are defined by cli-daemon.md, CLIENT-API.md and CROSS-DEVICE-COMPATIBILITY.md.
+---
+
+> **Historical backend document.** Preserve the rationale below, but do not treat its old Broker/Swift roles, helper commands, phase status or pass counts as current setup. Use [CLI/daemon](cli-daemon.md), [API contracts](CLIENT-API.md) and [current evidence](CROSS-DEVICE-COMPATIBILITY.md). Human-interface design and unrelated retained invariants are not changed by this supersession notice.
+
 # ADR-002: Make the Broker the project-data authority
 
-**Status:** Accepted
+**Status:** Historical; backend setup superseded by the shared Rust CLI/API/Core contract linked above.
 
 **Date:** 2026-07-16
 

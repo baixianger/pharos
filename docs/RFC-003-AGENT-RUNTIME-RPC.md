@@ -1,3 +1,9 @@
+---
+summary: Historical backend design RFC-003-AGENT-RUNTIME-RPC.md; current Rust CLI/API/Core setup and acceptance are defined by cli-daemon.md, CLIENT-API.md and CROSS-DEVICE-COMPATIBILITY.md.
+---
+
+> **Historical backend document.** Preserve the rationale below, but do not treat its old Broker/Swift roles, helper commands, phase status or pass counts as current setup. Use [CLI/daemon](cli-daemon.md), [API contracts](CLIENT-API.md) and [current evidence](CROSS-DEVICE-COMPATIBILITY.md). Human-interface design and unrelated retained invariants are not changed by this supersession notice.
+
 # RFC-003: Agent Runtime RPC and Persistent Conversations
 
 > Update (2026-11-03): the External fallback named below (tmux / SSH as the

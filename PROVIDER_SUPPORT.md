@@ -1,10 +1,10 @@
 ---
-summary: Historical HITL protocol detail; current provider implementation and acceptance are tracked in docs/BACKEND-MATRIX.md.
+summary: Historical HITL protocol detail; current provider implementation and acceptance are tracked in docs/providers/SUPPORT-AUDIT.md.
 ---
 
 # Provider support — agent-initiated questions & permission approvals
 
-**Current status:** Use the [backend integration matrix](docs/BACKEND-MATRIX.md)
+**Current status:** Use the [backend integration matrix](docs/providers/SUPPORT-AUDIT.md)
 for current transport and verified-provider scope. The round-based text below is
 historical and does not reflect later Claude and OpenCode live Session tests or
 the current Channel/Thread implementation. In particular, “Claude CLI not
