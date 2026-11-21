@@ -115,11 +115,13 @@ Candidates expose addresses, TCP port, observation time, runtime instance and du
 
 ## Preserve identity during edge recovery
 
+A registered node generates its machine identity once and reuses it thereafter. Put `--data-dir` on a persistent volume or in the cloud snapshot; restoring only the project checkout is insufficient. Resource and IP replacement do not change that persisted identity. The accepted edge workflow has one active copy at a time and introduces no online ownership authority.
+
 Back up the complete stopped Pharos data directory, including mesh identity/signing/transport keys, paired records, journals, stores and receipt ledgers. Provider-native Session data has its own persistence requirements; a machine identity backup alone cannot restore an Agent's conversation.
 
 Once a persisted transport profile has been opened, a missing `mesh/iroh-secret.key` causes an explicit recovery error rather than generating another endpoint identity. Corrupt keys and dangling key links also fail without replacement. A crash after creating the endpoint lease but before writing the first key requires explicit recovery. Restore the original key from a verified backup; do not delete the persistent `iroh-endpoint.lock` to force regeneration. First key creation uses a private exclusive file and syncs its contents before binding.
 
-Existing valid key files continue to work, including when moved with the stopped profile to a different directory or host. This local safeguard cannot detect loss of both the lease evidence and key, nor can it fence a second host carrying a complete cloned identity. Local host/profile locks do not provide cross-host mutual exclusion. Do not run both copies during compute replacement; distributed duplicate-identity fencing remains a separate unverified gate.
+Existing valid key files continue to work, including when moved with the stopped profile to a different directory or host. This local safeguard cannot detect loss of both the lease evidence and key, nor can it fence a second host carrying a complete cloned identity. Local host/profile locks do not provide cross-host mutual exclusion. Do not run both copies during compute replacement; distributed duplicate-identity fencing is not implemented and is outside the accepted one-active-copy recovery workflow.
 
 ## Discovered historical Session recovery
 
