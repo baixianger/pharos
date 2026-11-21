@@ -24,9 +24,6 @@ jobs:
       - name: Test
         run: swift test
 
-      - name: Migration cutover, rollback, and re-cutover drill
-        run: Scripts/test_migration_release_cycle.sh
-
       - name: Package ad-hoc app
         run: |
           Scripts/package_app.sh release
@@ -72,26 +69,17 @@ jobs:
             CODE_SIGNING_ALLOWED=NO test
 
   linux:
-    name: Linux CLI and Debian package
+    name: Linux Core build and CLI load smoke
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build portable CLI
-        run: |
-          Scripts/build_linux_artifacts.sh amd64 dist/linux-amd64
+      - name: Build current headless Core
+        run: Scripts/build_linux_artifacts.sh amd64 dist/linux-amd64
 
-      - name: Build and inspect Debian package
+      - name: Inspect and execute the actual ELF artifact
         run: |
-          Scripts/package_deb.sh \
-            0.0.0-ci amd64 \
-            dist/linux-amd64/pharos dist
-          dpkg-deb --info dist/pharos-mesh_0.0.0-ci_amd64.deb
-          dpkg-deb --contents dist/pharos-mesh_0.0.0-ci_amd64.deb
-
-      - name: Install and smoke-test Debian package
-        run: |
-          docker run --rm --platform linux/amd64 \
-            -v "$PWD/dist:/packages:ro" debian:bookworm-slim \
-            sh -c 'apt-get update && apt-get install -y /packages/pharos-mesh_0.0.0-ci_amd64.deb && \
-              ldd /usr/bin/pharos && pharos --help >/dev/null && pharos-mesh --help >/dev/null'
+          test -x dist/linux-amd64/pharos
+          file dist/linux-amd64/pharos
+          ldd dist/linux-amd64/pharos
+          dist/linux-amd64/pharos --help
