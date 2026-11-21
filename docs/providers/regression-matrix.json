@@ -2667,6 +2667,16 @@
       "cargoPackage": "pharos-mesh",
       "cargoTarget": "lib",
       "testFilter": "lan_discovery::tests"
+    },
+    {
+      "id": "shared.machines_inventory_quota.transport_identity_recovery",
+      "provider": "all",
+      "transport": "all",
+      "capability": "machines_inventory_quota",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-iroh",
+      "cargoTarget": "lib",
+      "testFilter": "persisted_identity_tests"
     }
   ]
 }

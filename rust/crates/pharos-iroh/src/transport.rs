@@ -74,7 +74,7 @@ pub struct MeshIrohEndpoint {
     router: Router,
     secret_key: SecretKey,
     handler: Arc<Mutex<Option<MeshRequestHandler>>>,
-    lease: std::sync::Mutex<Option<std::fs::File>>,
+    lease: std::sync::Mutex<Option<EndpointLease>>,
 }
 
 #[derive(Clone)]
@@ -147,7 +147,7 @@ impl MeshIrohEndpoint {
         relay_disabled: bool,
     ) -> Result<Self, MeshIrohError> {
         let lease = acquire_endpoint_lease(data_dir)?;
-        let secret_key = load_or_create_secret(data_dir)?;
+        let secret_key = load_or_create_secret(data_dir, lease.as_ref())?;
         let mut builder = Endpoint::builder(presets::N0);
         builder = builder.secret_key(secret_key.clone());
         if relay_disabled {
@@ -277,33 +277,72 @@ fn response_exchange(frame: MeshStreamFrame) -> Result<MeshTransportExchange, Me
 
 /// Exactly one process may bind a persisted transport identity. A lock file
 /// remains on disk, but the OS releases its lease on close/process exit.
-fn acquire_endpoint_lease(data_dir: Option<&Path>) -> Result<Option<std::fs::File>, MeshIrohError> {
+struct EndpointLease {
+    _file: std::fs::File,
+    first_open: bool,
+}
+
+fn acquire_endpoint_lease(data_dir: Option<&Path>) -> Result<Option<EndpointLease>, MeshIrohError> {
     let Some(dir) = data_dir else {
         return Ok(None);
     };
     std::fs::create_dir_all(dir)?;
+    let path = dir.join("iroh-endpoint.lock");
     let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options.read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options.open(dir.join("iroh-endpoint.lock"))?;
+    let (file, first_open) = match options.create_new(true).open(&path) {
+        Ok(file) => (file, true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !std::fs::symlink_metadata(&path)?.is_file() {
+                return Err(MeshIrohError::Iroh(
+                    "invalid persisted endpoint lease file".into(),
+                ));
+            }
+            (
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)?,
+                false,
+            )
+        }
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata()?.nlink() != 1 {
+            return Err(MeshIrohError::Iroh(
+                "invalid persisted endpoint lease file".into(),
+            ));
+        }
+    }
     file.try_lock().map_err(|_| {
         MeshIrohError::Iroh(
             "persisted mesh endpoint is already owned or its lease is unavailable".into(),
         )
     })?;
-    Ok(Some(file))
+    Ok(Some(EndpointLease {
+        _file: file,
+        first_open,
+    }))
 }
 
-fn load_or_create_secret(data_dir: Option<&Path>) -> Result<SecretKey, MeshIrohError> {
-    if let Some(dir) = data_dir {
-        std::fs::create_dir_all(dir)?;
-        let path = dir.join("iroh-secret.key");
-        if path.exists() {
-            let bytes = std::fs::read(&path)?;
+fn load_or_create_secret(
+    data_dir: Option<&Path>,
+    lease: Option<&EndpointLease>,
+) -> Result<SecretKey, MeshIrohError> {
+    let Some(dir) = data_dir else {
+        return Ok(SecretKey::generate());
+    };
+    let path = dir.join("iroh-secret.key");
+    match std::fs::read(&path) {
+        Ok(bytes) => {
             if bytes.len() != 32 {
                 return Err(MeshIrohError::Iroh(format!(
                     "iroh-secret.key must be 32 bytes, got {}",
@@ -312,18 +351,42 @@ fn load_or_create_secret(data_dir: Option<&Path>) -> Result<SecretKey, MeshIrohE
             }
             let mut key = [0u8; 32];
             key.copy_from_slice(&bytes);
-            return Ok(SecretKey::from_bytes(&key));
+            Ok(SecretKey::from_bytes(&key))
         }
-        let key = SecretKey::generate();
-        std::fs::write(&path, key.to_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // An existing lease inode proves this profile has already been opened.
+            // Never rotate a lost key, including after an interrupted first write.
+            // lstat distinguishes a missing file from a link to a missing volume.
+            match std::fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(_) => {
+                    return Err(MeshIrohError::Iroh(
+                        "transport key requires explicit recovery".into(),
+                    ));
+                }
+            }
+            if !lease.is_some_and(|lease| lease.first_open) {
+                return Err(MeshIrohError::Iroh(
+                    "transport key requires explicit recovery".into(),
+                ));
+            }
+            let key = SecretKey::generate();
+            let mut options = std::fs::OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&path)?;
+            use std::io::Write;
+            file.write_all(&key.to_bytes())?;
+            file.sync_all()?;
+            Ok(key)
         }
-        return Ok(key);
+        Err(error) => Err(error.into()),
     }
-    Ok(SecretKey::generate())
 }
 
 #[cfg(test)]
@@ -365,6 +428,76 @@ mod tests {
         drop(lease);
         assert!(dir.path().join("iroh-endpoint.lock").is_file());
         assert!(acquire_endpoint_lease(Some(dir.path())).is_ok());
+    }
+
+    mod persisted_identity_tests {
+        use super::*;
+
+        fn open_key(dir: &Path) -> Result<SecretKey, MeshIrohError> {
+            let lease = acquire_endpoint_lease(Some(dir))?;
+            load_or_create_secret(Some(dir), lease.as_ref())
+        }
+
+        #[test]
+        fn restart_preserves_key_and_missing_key_requires_recovery() {
+            let dir = tempfile::tempdir().unwrap();
+            let first = open_key(dir.path()).unwrap().public();
+            assert_eq!(open_key(dir.path()).unwrap().public(), first);
+            std::fs::remove_file(dir.path().join("iroh-secret.key")).unwrap();
+            assert!(
+                open_key(dir.path()).is_err(),
+                "lost key must not mint a different endpoint"
+            );
+            assert!(!dir.path().join("iroh-secret.key").exists());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn dangling_key_link_does_not_create_replacement_at_its_target() {
+            let dir = tempfile::tempdir().unwrap();
+            let external = tempfile::tempdir().unwrap();
+            let target = external.path().join("missing-secret");
+            std::os::unix::fs::symlink(&target, dir.path().join("iroh-secret.key")).unwrap();
+            assert!(
+                open_key(dir.path()).is_err(),
+                "dangling key link requires explicit recovery"
+            );
+            assert!(!target.exists());
+            assert!(dir.path().join("iroh-secret.key").is_symlink());
+        }
+
+        #[test]
+        fn interrupted_first_open_requires_recovery_without_a_new_key() {
+            let dir = tempfile::tempdir().unwrap();
+            drop(acquire_endpoint_lease(Some(dir.path())).unwrap());
+            assert!(open_key(dir.path()).is_err());
+            assert!(!dir.path().join("iroh-secret.key").exists());
+        }
+
+        #[test]
+        fn moving_preserved_key_to_a_new_directory_keeps_endpoint_identity() {
+            let old = tempfile::tempdir().unwrap();
+            let new = tempfile::tempdir().unwrap();
+            let original = open_key(old.path()).unwrap().public();
+            std::fs::copy(
+                old.path().join("iroh-secret.key"),
+                new.path().join("iroh-secret.key"),
+            )
+            .unwrap();
+            assert_eq!(open_key(new.path()).unwrap().public(), original);
+            assert_eq!(open_key(new.path()).unwrap().public(), original);
+        }
+
+        #[test]
+        fn corrupt_key_is_preserved_without_replacement() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("iroh-secret.key"), b"damaged").unwrap();
+            assert!(open_key(dir.path()).is_err());
+            assert_eq!(
+                std::fs::read(dir.path().join("iroh-secret.key")).unwrap(),
+                b"damaged"
+            );
+        }
     }
 
     #[tokio::test]

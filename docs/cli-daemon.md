@@ -111,3 +111,12 @@ Owner API: `POST /api/v1/machines/discovery` with `{"waitMs":2000}`. The default
 An active mesh runtime advertises `_pharos._tcp.local.` using its existing machine ID, pinned Iroh endpoint key and TCP listener. The service instance is new for each discovery runtime; it is not the persistent machine identity. Unpaired discovery alone starts a browser, not a mesh endpoint or an advertisement. Multicast availability and firewall policy can prevent discovery without disabling the existing authenticated routes.
 
 Candidates expose addresses, TCP port, observation time, runtime instance and duplicate identity conflicts. They always report `authenticated:false` and `reachability:unverified`. `pairingMatch:matchesPairedRecord` only compares an advertised key against the current directory; the actual transport handshake must still authenticate it. Discovery neither enrolls peers nor changes routes, roles or Channel/Thread scopes. Select a candidate explicitly with `pairing route`; stale service-cache entries are not proof that the owner is online. `windowComplete` means the bounded scan finished, not that every LAN node was found.
+
+
+## Preserve identity during edge recovery
+
+Back up the complete stopped Pharos data directory, including mesh identity/signing/transport keys, paired records, journals, stores and receipt ledgers. Provider-native Session data has its own persistence requirements; a machine identity backup alone cannot restore an Agent's conversation.
+
+Once a persisted transport profile has been opened, a missing `mesh/iroh-secret.key` causes an explicit recovery error rather than generating another endpoint identity. Corrupt keys and dangling key links also fail without replacement. A crash after creating the endpoint lease but before writing the first key requires explicit recovery. Restore the original key from a verified backup; do not delete the persistent `iroh-endpoint.lock` to force regeneration. First key creation uses a private exclusive file and syncs its contents before binding.
+
+Existing valid key files continue to work, including when moved with the stopped profile to a different directory or host. This local safeguard cannot detect loss of both the lease evidence and key, nor can it fence a second host carrying a complete cloned identity. Local host/profile locks do not provide cross-host mutual exclusion. Do not run both copies during compute replacement; distributed duplicate-identity fencing remains a separate unverified gate.
