@@ -4,13 +4,19 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — sequential physical host replacement verified — 2026-11-21
+## Current checkpoint — Docker Linux edge verified E44 — 2026-11-21
+
+Owner directly approved replacing Grok edge execution with a fresh Docker edge; no more Grok build/run/webhook requests. NativeLinux/arm64 Rust1.99 fixed-image build verifies419 source files, produces two actual ELF binaries, and passes59 targeted tests with3 explicit ignores. Ordinary container↔physicalMini CLI/API/Iroh acceptance passes39 checks:225 exact context IDs/order/windows, scoped refusals and reverse read, machine inventory, then a new container restores the same machine/key/pairing and reads the same source. Closed stores containMini227/Linux1 messages and no managed Session/turn/receipt or source mirror; actual Iroh/noTCP, unchanged MiniWIP and owned process/container exit independently verified. Evidence E44 in compatibility table.
+
+Retain amd64 Rosetta refusal before compilation, Python3.11 tarfile fixture incompatibility and missing remote parent-directory bootstrap failure. No Rust product change. This is local Linux virtual-edge acceptance, not x86_64, physical WAN, cloud replacement or distributed clone fencing. Next: Linux edge initiating a real provider turn on a paired Mac, then remaining requirement audit. All UI and automatic transport fallback stay outside the approved implementation.
+
+## Previous checkpoint — sequential physical host replacement verified — 2026-11-21
 
 E43: current419 Rust files/aaac449b binary, source961c890, stopped provider-none nodes fromE41 move to fresh roots on the opposite physical Mini/Air.24 checks and independent source/build/private archive/CLI/SQL/WIP/process inspection prove original device IDs, signing/Iroh key hashes, active endpoint IDs, pairing and messages follow their owners. Original files remain byte-identical. Both directions use actual Iroh with zero TCP attempts;225 original context IDs/order/window, reverse1 and summary-source3 remain intact; destination owner stores contain230/1 messages, no mirror or managed Session/turn/action receipt. An expired readonly grant still fails403; normal owner CLI issues fresh scoped grants, and a live sibling grant cannot read another child.
 
 Three earlier whole-case failures remain: pre-start control SSH closure, correctly expired3600-second read grant and fixture stop-order causing truthful offline inventory. Subsequent case uses independently verified registered Bonjour LAN SSH only for control, runs both inventories before stopping either node, and does not weaken expiry or mutate old results. This is physical sequential compute replacement, not parallel-clone fencing, cloud power cycling, Docker/WAN or native Session transfer across OSes.
 
-The Grok build and read-only observer now returned: reported no current cloud build directory/process and relayed an owner request to stop Grok edge work/use Docker. Stop further Grok calls; do not infer current-thread Docker authorization from that external note. Concrete Docker proposal is internal/reviews/2026-11-21_docker-edge-validation-proposal.md; confirmation requested, pending. Existing OrbStack context is installed but socket absent; no engine/app started. Continue independent accepted core work until answered.
+The owner directly confirmed the superseding instruction in this conversation: stop all Grok edge build/run/webhook requests; use an owned Docker container on Mac Pro or another owned machine. This approves the Docker adjustment in internal/reviews/2026-11-21_docker-edge-validation-proposal.md. OrbStack was started with its official CLI; existing Kubernetes workloads auto-resumed and were not modified/stopped. The first linux/amd64 image execution failed in Rosetta before any Pharos compilation; retain that failure. A fresh linux/arm64 build container now uses Rust1.99.0 with a fixed image digest, locked dependencies, frozen419-source verification and2 CPU/6GB limits. The subsequent E44 checkpoint above completes scoped Linux/arm64 build and provider-none runtime acceptance; physical WAN/cloud replacement and distributed fencing remain open.
 
 ## Previous checkpoint — remote real-model summary verified; edge preflight returned — 2026-11-21
 

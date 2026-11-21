@@ -1,14 +1,18 @@
 ---
-summary: 当前双Mac停止后互换宿主24项通过，固定ID/endpoint/配对/消息保留；Grok云构建未启动且要求停止调用，Docker改计划待确认；旧失败保留。
+summary: 当前双Mac停止后互换宿主24项通过，固定ID/endpoint/配对/消息保留；Grok云构建未启动且禁止再调用；Docker Linux/arm64构建59测试与边缘联调39项通过；旧失败保留。
 ---
 
 # Pharos 跨端交接 — 2026-11-21
 
-需要确认的问题：是否批准 internal/reviews/2026-11-21_docker-edge-validation-proposal.md 的Docker Linux边缘替代方案并启动OrbStack？已通过async询问，尚无本会话答复。Grok外部回执转述Owner要求改Docker，不作为本会话授权；此前用户要求改计划先确认。当前Docker context=orbstack但socket不存在，未启动任何应用/容器。Iroh研究已完成，自适应路由仍仅研究，TCP优先/手动fallback也只是讨论；分布式fencing仍需具体方案和确认。
+当前执行决定：用户直接批准 Docker Linux 边缘替代，禁止再调用 Grok edge build/run/Webhook。E44已完成：Mac Pro原生Linux/arm64固定Rust1.99镜像构建，59定向测试通过/3显式忽略；容器↔物理Mini普通CLI/API/Iroh39项与重建同身份通过，关闭SQL/日志/二进制/清理已独立核对。测试容器和Mini owned后端均退出，现有WIP未变。下一步为Linux边缘发起远端真实Provider回合和剩余需求审计；真实WAN、x86_64、分布式fencing及自动换路仍未验收。
 
 ## 当前状态与范围
 
 执行机mac-pro；项目 `/Users/baixianger/personal/pharos`；分支 `work/channel-thread-core-2026-11-17`。当前代码 **42efcfd7da54489ab5bf688c9c563ca0fade73c6**，文档检查点9f914ca；本轮无Rust改动。E36/E37 sourceCommit为fd41310848a6d0909dcf85f36f545d5bd7af63de；E38为cd87b9e1b5898ea2c04c915ba4f9a28b9049f1f5，419份Rust源码与已验证构建完全相同。完整目标active，仅CLI/API/shared Rust Core，排除全部UI。没有push、默认部署或凭据变更。
+
+## 当前Linux容器边缘通过 E44
+
+构建 `internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/build-independent-inspection.json`：419源码一致，两个ELF64/AArch64产物；Linux CLI SHA256 9c302a88b0175c2794dda0cec917cb1a6a57bc00a21c29ab03c4d0bec0f74869；59测试通过/3忽略。运行 `internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/owned-product-pairing-docker-20261121-151921-f1952c7f/edge-independent-inspection.json`：39项、225全文/offset/start/授权隔离、反向1条、库存、重建同ID/密钥/配对。Mini227源消息，Linux1反向消息，无镜像/Session/turn/receipt；双向Iroh，TCP0；两个运行容器保留但停止，Mini进程已退出，WIP一致。amd64 Rosetta拒绝、Python脚本兼容失败及远端父目录失败均原件保留；无Rust修改。现有OrbStack由官方CLI启动，已有K8s自动恢复，未改/停它们；不要停止整个引擎。
 
 ## 当前顺序换宿主通过 E43
 
@@ -22,7 +26,7 @@ summary: 当前双Mac停止后互换宿主24项通过，固定ID/endpoint/配对
 
 `internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/grok-response-observation.json` 与EVIDENCE.md/SHA256SUMS记录一次新Webhook及Grok预检。报告当前云grok-bot100.103.111.70、Debian13 x86_64；Tailscale Running但Self.Online=false，通过Air/LAN向Mini回传。仅d3984b9 Linux旧产物，无PATH/默认data/daemon；所有dirty旧checkout保留。Grok因routine规则拒绝Mac Pro跨Session回信，没有送达Codex。不能据Tailscale状态推断Iroh失败；Linux产物也不应要求与Mac aaac449b二进制同hash，只对比冻结419源码与各平台构建。
 
-云端构建请求 edge-current-build-20261121-121142-9257cee4 已报告未启动（done-file转述Owner拒绝），readonly observer grok-edge-status-20261121-122407-33e3ceff报告无任务目录/进程，并说明原触发因无法访问Mini而未执行。两份14:01:46UTC reply-poll记录保存在各自internal/evidence/2026-11-20_edge-node目录。没有独立云端raw ps/log导出；按reported blocker记录，不夸大为实机编译证据。外部回执要求停止Grok edge调用并改Docker，已停止继续调用；Docker方案只读预检完成、待本会话确认。source53fd6a3/419、archive802eba319f35ff2d9278c039ef0c94f680175e566d68ba8ae8ea9ab3acf744dc仍可供后续被批准的Linux构建。禁止重发旧请求。
+云端构建请求 edge-current-build-20261121-121142-9257cee4 已报告未启动（done-file转述Owner拒绝），readonly observer grok-edge-status-20261121-122407-33e3ceff报告无任务目录/进程，并说明原触发因无法访问Mini而未执行。两份14:01:46UTC reply-poll记录保存在各自internal/evidence/2026-11-20_edge-node目录。没有独立云端raw ps/log导出；按reported blocker记录，不夸大为实机编译证据。外部回执要求停止Grok edge调用并改Docker，已停止继续调用；Docker方案已由E44完成provider-none基础验收。source53fd6a3/419、archive802eba319f35ff2d9278c039ef0c94f680175e566d68ba8ae8ea9ab3acf744dc仍可供后续被批准的Linux构建。禁止重发旧请求。
 
 ## 当前Iroh真实Agent Chat两轮通过 E39/E40
 
@@ -70,7 +74,7 @@ E24旧Bonjour→显式LAN TCP main/双child84、E17/E18旧Iroh各70、E21 Tailsc
 
 1. **真实Agent原生停滞与当前验收。** E38 LAN、E39/E40 Iroh开/关诊断均通过；不再无意义反复运行同一组合。E36停滞根因未知并保留；新case不是旧wake重放，成功也不是旧停滞根因。采集原生status/请求method元数据，不记录params/秘密或读取推理内容。live-native-status脚本现须显式CASE参数并以唯一时间文件保存元数据，已在E38实测；recovery脚本仍硬编码E36目录，重用前须改成显式CASE参数，不能重启旧profile。
 2. **其余需求审计/保留失败。** 原始物理child73a71191已由E30四库/原二进制诊断为重复mesh目录；既有2d89e56修复及规范位置2项回归通过。旧225149的26ms cancelled、单Mac裸Iroh ID无address仍原因unknown，不改取消语义、不盲重放。AI概要使用独立endpoint，跨机真实summary调用已由E41补齐；长文本多chunk真实模型质量仍另验。
-3. **边缘入口/迁移/fencing。** E43顺序物理宿主迁移已通过；Docker替代方案待本会话确认。 旧100.111.88.82不可达，E42由Grok报告当前100.103.111.70，直接Mac可达性/Iroh仍unknown；`internal/evidence/2026-11-20_edge-node/edge-readonly-20261121-010419/`。Linux d3984b9旧暂存产物不等于当前部署。已冻结新Linux源包；云构建已报告未执行且后续调用停止，Docker替代方案待本会话确认，再准备该环境的身份/备份和资源替换方案；不自行销毁资源或加协调设施。既有完整node key被跨宿主复制的分布式fencing尚未实现，需具体提案。
+3. **边缘入口/迁移/fencing。** E43顺序物理宿主迁移已通过；Docker替代方案已由E44完成provider-none基础验收。 旧100.111.88.82不可达，E42由Grok报告当前100.103.111.70，直接Mac可达性/Iroh仍unknown；`internal/evidence/2026-11-20_edge-node/edge-readonly-20261121-010419/`。Linux d3984b9旧暂存产物不等于当前部署。已冻结新Linux源包；云构建已报告未执行且后续调用停止，Docker替代方案已由E44完成provider-none基础验收，再准备该环境的身份/备份和资源替换方案；不自行销毁资源或加协调设施。既有完整node key被跨宿主复制的分布式fencing尚未实现，需具体提案。
 
 ## 执行约束与工具
 
