@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "auditedDate": "2026-11-20",
+  "auditedDate": "2026-11-21",
   "note": "Machine-readable per-provider, per-transport, per-capability audit and regression registry. Drives docs/providers/SUPPORT-AUDIT.md (verified by rust/crates/pharos-hitl/tests/provider_matrix_doc.rs) and scripts/provider-regression.py. Never conflate simulated/offline tests, older CLI versions, HTTP 200 responses, or upstream tests with current-version live Pharos acceptance.",
   "capabilities": [
     {
@@ -206,9 +206,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "f22cd3f physical Mini/Air ordinary pairing/Iroh, auto adapter and deployed pinned Magpie reader: native CLI-created Codex0.167.0/Terra history discovered, remotely revived with native ID preserved, prior context recalled, duplicate executed once and owner-backend restart recovered. Independent53 checks, three native task_complete replies, two Pharos turns/four receipts. Reader provider health remains explicit unknown/partial. Original physical404 and two instrument REDs retained."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-104747-3a2d6b40/history-iroh-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "11d9f16: Mini/Air ordinary pairing, auto, pinned Magpie reader and Iroh57 physical checks. CLI config before recovery is read-only, reports revive capability without mode/model invention or promotion; owner-offline config explicitly fails502. Native historical recovery, duplicate-once and backend-restart context/native identity remain verified:3 native completions,2 Pharos turns,4 receipts. Frozen build/reader manifests and419 committed source hashes independently checked; WIP unchanged, owned processes absent."
             }
           ],
-          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback. On f22cd3f, native CLI historical discovery through Magpie plus auto-provider remote Iroh recovery/restart passes53 physical checks. Canonical Pharos history contains the two Pharos turns; the original native seed is retained by Codex, not imported as a canonical turn."
+          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback. On f22cd3f, native CLI historical discovery through Magpie plus auto-provider remote Iroh recovery/restart passes53 physical checks. Canonical Pharos history contains the two Pharos turns; the original native seed is retained by Codex, not imported as a canonical turn. On 11d9f16, historical read-only recovery capability via CLI/API and explicit offline query failure pass57 physical Iroh checks, alongside native-history recovery/restart. This is protocol capability, not a login or completion guarantee."
         },
         "channel_thread": {
           "implementationPaths": [

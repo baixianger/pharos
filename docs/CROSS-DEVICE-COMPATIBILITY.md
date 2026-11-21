@@ -14,7 +14,7 @@ summary: 普通配对与 CLI 显式路线已实机证明 Iroh、Tailscale TCP �
 
 | 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
 |---|---|---|---|
-| 历史 Session 恢复能力只读查询 | 现有 `session config` / API / typed owner桥接返回只读配置及实际adapter的revive能力；拒绝歧义/foreign；288项/strict lint/build通过 | 本查询实机重跑待验；capability不是登录/完成保证，不主动恢复或导入原生历史 | E31 |
+| 历史 Session 恢复能力只读查询 | 现有 `session config` / API / typed owner桥接返回只读配置及实际adapter的revive能力；288项/strict lint/build，Mini/Air auto/Iroh57项通过；离线查询明确502 | Codex0.167.0/Terra；query不恢复/不promote、不编造mode/model；flag是协议能力，不保证登录/完成；其他provider单一/auto/none及foreign/歧义以定向测试为界 | E31、E32 |
 | 历史 Session 的自动 provider 路由 | 复用 Magpie 身份/只读语义；285项及strict lint/build通过；Mini/Air ordinary pairing/Iroh、auto、原生CLI历史→发现→远端恢复/续聊→拥有方重启53项通过，同nativeID且记住旧上下文 | Codex0.167.0/Terra；上游health unknown明确保留partial/stale；Pharos规范历史仅含两次Pharos回合，未导入原生seed；其他provider/版本/路线另验 | E27、E28、E29 |
 | 持久传输身份恢复 | 既有lease仍在时，密钥缺失明确要求恢复；悬空链接/损坏不替换；有效密钥迁目录保持公钥；旧代码两项RED、修复后35项及实机Iroh48项 | 丢失key和lease两者无法判别首次使用；完整身份被复制到不同宿主时没有分布式fencing；云端旧地址当前不可达 | E25、E26 |
 | Machines：远端 Session 发现、硬件、额度 | Mini ↔ Air 实机 49/49；原生库存、可用额度、断开缓存、双方重启重连和身份保持 | 额度按账号来源报告；Claude、部分远端 AGY 不可用，不能算全部 Provider 额度成功 | E1 |
@@ -64,7 +64,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 
 - **本轮 Codex 保留失败**：`owned-product-pairing-20261120-*` 中早期 preflight/CLI 观测超时、25ms cancelled 回合原因未明；不会把这些问题称为已修复。另有重复入组、untrusted-only 任务拒绝、审批命令解析、`read --as`404 和沙箱网络失败的测试诊断；各原始报告保留。真实审批错归属见 `214634-7549ae50/question-attribution-independent-inspection.json`，修复后有定向 RED/GREEN 与两轮实机证明。
 
-- **225149-58cc3c38 离线用例未进入离线阶段**：真实首回合26.232ms后记为 cancelled，原生记录无完成事件。原因未明，未重发，两个测试自有后端均已停止；[独立取消记录](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-225149-58cc3c38/cancelled-native-inspection.json)。不能据此称离线发送通过。
+- **225149-58cc3c38 离线用例未进入离线阶段**：真实首回合26.232ms后记为 cancelled，原生记录无完成事件。原因未明，未重发，两个测试自有后端均已停止；[独立取消记录](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-225149-58cc3c38/cancelled-native-inspection.json)。不能据此称离线发送通过。 补读旧owned app-server stderr仅有project trust warning，与完成轮225655的stderr去掉时间/任务目录后相同，不能据此归因；[对比记录](../internal/evidence/2026-11-19_cross-machine-core/cancelled-stderr-comparison.json)。
 
 - **232001-d8b972d9 LAN 原报告红**：旧热身回合被脚本误判为新回合完成，清理时打断真实等待审批的回调；[turn ID 独立定位](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-232001-d8b972d9/warmup-misclassification-inspection.json)。修正后新case通过 E22；没有重发旧任务。原生输出首个上下文出现于 CommandExecution aggregated_output 的测量修正也保留，不是主动注入历史。
 
@@ -105,6 +105,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E29 | [Mini/Air原生CLI历史→Magpie发现→auto/Iroh远端恢复、去重、重启及旧上下文53项；native/SQLite/源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-093258-398ce2ee/history-iroh-independent-inspection.json) |
 | E30 | [原始物理child转移73a71191：原机双库、原始0条响应、匹配二进制及当前位置回归的独立诊断](../internal/evidence/2026-11-19_cross-machine-core/original-child-store-diagnosis/independent-inspection.json) |
 | E31 | [历史恢复能力查询：本地404/远端UnknownSession旧RED、14针对性及完整288项/419源码核对](../internal/evidence/2026-11-19_cross-machine-core/historical-capabilities-independent-inspection.json) |
+| E32 | [Mini/Air恢复前CLI能力查询、离线查询502、历史恢复/去重/重启57项；冻结manifest/native/SQL及进程独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-104747-3a2d6b40/history-iroh-independent-inspection.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 

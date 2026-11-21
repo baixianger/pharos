@@ -4,6 +4,14 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
+## Current checkpoint — physical read-only historical capabilities — 2026-11-21
+
+Code11d9f16 and binaryca40427ecfa98eae1b71ebf310ed39843fc68ce47aee79a9c4c23d3e685ba689 pass57 physical Mini/Air checks (E32): ordinary signed pairing, auto, deployed pinned Magpie reader, CLI config before recovery, actual native-history recovery/duplicate/restart/context. The configuration is read-only with no invented mode/model, reports revive support and leaves provenance discovered/stopped. Owning backend offline produces explicit502 backendUnreachable for config; inventory remains a timestamp-preserving stale snapshot.
+
+Independent inspection verifies419 committed source files against the frozen archive and build manifest, frozen reader manifest, provider executable fingerprint,3 native task_complete/Terra contexts,2 Pharos turns,4 receipts, zero caller local Session/turns and actual Iroh with zero TCP attempts. Exact WIP fingerprints match; native lsof/profile postflight show owned processes absent. Full288 and strict lint/fmt/build remain the current source gate. Registry78 (72offline/6live), generated matrix4 pass. Query support is protocol capability, not authentication/completion proof; native CLI seed transcript was not imported into Pharos canonical history.
+
+Original physical child failure is diagnosed in E30. Remaining audit keeps native historical read boundaries, earlier cancelled/native-addressing unknowns and edge entry/compute replacement/fencing open. Old cancelled stderr matches the succeeding owned case after time/path normalization, so its trust warning does not establish cause; no old request was replayed. Full goal stays active, all UI excluded, no push/default deployment/credential change.
+
 ## Current checkpoint — historical recovery capability query — 2026-11-21
 
 The existing CLI `session config` and HTTP/typed remote SessionConfig now accept known owner-qualified discovered histories without promoting them. A read-only unsupported-config view exposes only the selected adapter's truthful recovery flag; it does not invent a current mode/model or imply login/completion. Single-provider mismatch, explicit read-only records, missing providers and backend-none report revive=false. The remote bridge reuses stored owner validation for config and explicit Revive; other operations retain managed-summary checks. No new route/field, registry or UI.
