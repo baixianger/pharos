@@ -6,7 +6,7 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 
 更新：2026-11-21。范围仅 CLI / API / Rust Core；Web、Swift UI 不在本轮。此表记录具体场景的已知结果，不将某个 Provider 或旧构建的成功推广到全部版本。执行队列见[跨端计划](2026-11-19_cross-device-core-plan.md)，Provider 版本、协议及回归入口见[Provider 支持表](providers/SUPPORT-AUDIT.md)。
 
-**当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 在旧检查点两轮通过；当前 fd41310 复验在 child A 原生回合超时，同源码Iroh新开诊断/默认两轮70项通过（E39/E40），旧E36停滞仍保留；LAN84项通过（E38）；拥有方离线发送及重连已另有 E19 证据；其他路由及边缘组合仍未验收完，不能宣布全面部署就绪。**
+**当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 在旧检查点两轮通过；当前 fd41310 复验在 child A 原生回合超时，同源码Iroh新开诊断/默认两轮70项通过（E39/E40），旧E36停滞仍保留；LAN84项通过（E38）；拥有方离线发送及重连已另有 E19 证据；当前Tailscale复验已补齐诊断开启和默认关闭各42项（E53/E54）；首轮恢复取消保留E52。此表证明约定CLI/API/Core通路的具体组合，不是所有Provider/版本、自动换路或全面部署声明。**
 
 “实机验证”指不同物理机器；“原生夹具”可能是在一台机器上运行两个 Core 端点，使用 Fake Provider；“待验收”不代表不支持。所有结论限于对应冻结源码和构建，后续源码变更需要针对性回归。
 
@@ -15,8 +15,9 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 | 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
 |---|---|---|---|
 | 手动 TCP / Iroh 切换与离线恢复 | Mini/Air当前构建55项；同一调用方日志10次TCP及12次Iroh完成；已完成请求跨路由精确重放仅一份收据；拥有方重启仍同native，续聊记住此前上下文；离线快照保留身份和采样时间 | 显式手动切换，不是自动fallback或断网模拟；SQL/API核对，无独立原生文件导出；未改Tailscale | E50 |
+| 当前源码 Tailscale TCP Session / 恢复 | Mini/Air普通配对，诊断开启及默认关闭两轮各42项；每轮2原生完成/2规范回合/3动作收据；离线CLI/API502、旧采样快照、重启同native并记住旧上下文；默认15次TCP完成/0Iroh，WIP和owned清理核对 | Codex0.167.0/Terra及当前419源码；首轮26项中恢复回合约4ms取消，原生仅开始无终态，原因未知；两轮成功不证明已修复该问题，不证明Tailscale底层direct/DERP性能 | E52、E53、E54 |
 | Pro/Air Tailscale 替代验收 | 只读确认两端tailnet在线；当前构建在Pro启动即因已有日常daemon被单实例规则拒绝，0业务请求/0新Session存储，测试子进程清理有记录 | **环境阻碍**：未停既有daemon、未绕过单实例，不把网络在线或预期拒绝当作Tailscale业务通路通过 | E51 |
-| 当前源码 Tailscale TCP 复验 | Mini/Air普通配对和显式TCP路由13项通过；首个远端send明确502，关闭SQL双方0回合/0动作收据，WIP/owned清理核对 | **环境阻碍**：随后只读确认Mini Tailscale Stopped/Offline，Air Running/Online；原包级失败原因未捕获，不重启用户网络、不重放；旧E21成功不提升为当前通过 | E47 |
+| 先前 Tailscale TCP 环境阻碍 | Mini/Air普通配对和显式TCP路由13项通过；首个远端send明确502，关闭SQL双方0回合/0动作收据，WIP/owned清理核对 | **保留历史阻碍**：随后只读确认Mini Tailscale Stopped/Offline，Air Running/Online；原包级失败原因未捕获，不重启用户网络、不重放；旧E21成功不提升为当前通过 | E47 |
 | Linux 边缘主频道与双 Thread 真实 Agent | Linux/arm64容器为消息拥有方，Mini Codex0.167/Terra按需读取并回复；71项、7原生完成/8CLI/8次allowedOnce审批；主/子消息3/6/3、4完成wake；Mini重启同native，源容器重建消息/身份保留 | Mini无Chat镜像、Linux无本地Agent回合；只证明该虚拟边缘组合，不证明物理WAN、自动换路或并行身份仲裁；旧E36未知失败保留 | E48 |
 | Linux 边缘调用真实远端 Session | Docker Linux/arm64→物理Mini Codex0.167/Terra：真实两回合、重复请求一次、离线CLI/API拒绝与原sample快照；owner重启和caller容器重建后显式revive同native且记住旧上下文；owner2回合/3收据、caller0 | 原fixture因native记录目录查错保留false；正确目录native/关闭SQL独立核对功能，不重放；不证明Thread回调、WAN或其他Provider版本 | E45 |
 | 相同节点镜像并行启动防护 | 已复现两个独立容器使用同machine ID、密钥和endpoint均可启动；原测试源未变，未发远端动作，owned进程/容器退出 | **严格分布式仲裁未实现**；本机singleton不等于跨OS互斥，用户选定一次生成并持久化、单活副本恢复；在线仲裁提案已撤下 | E46 |
@@ -88,7 +89,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 
 以下均为项目本地证据，位于 Git 忽略的 `internal/`，不是随 checkout 发布的文件。本次逐项读取并计算 SHA256 的清单：[`2026-11-20_compatibility-evidence-index.json`](../internal/evidence/2026-11-19_cross-machine-core/2026-11-20_compatibility-evidence-index.json)。它是历史产物复核，不是今天重新执行全部测试的声明。 E11/E12 以各自的新清单为准，不属于旧索引的重跑声明。各测试目录保留原始报告、独立检查、冻结源码/构建身份及失败记录。
 
-2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v10.json)：E1–E51唯一索引、本地链接和JSON可读；当前六组物理Mac证据及新增Linux构建/容器证据分别核对。审计自身链接排除；不是重新执行全部测试或完成目标的声明。
+2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v11.json)：E1–E54唯一索引、本地链接和JSON可读；当前六组物理Mac证据及新增Linux构建/容器证据分别核对。审计自身链接排除；不是重新执行全部测试或完成目标的声明。
 
 | 编号 | 权威产物 |
 |---|---|
@@ -143,6 +144,9 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E49 | [Linux源6条真实4段概要32项、原文不变、零动作收据及无依据receipt文本质量限制](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/owned-product-pairing-docker-20261121-163312-5fb829c2/long-summary-independent-inspection.json) |
 | E50 | [双物理机手动LAN TCP/Iroh切换55项、完成请求去重、离线快照和同native恢复的原始记录/关闭SQL独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-164513-4e10738d/manual-route-independent-inspection.json) |
 | E51 | [Pro/Air替代Tailscale验收启动被单实例正确拒绝；原结果false、无业务请求及owned清理独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-170835-71709397/pro-singleton-blocker-independent-inspection.json) |
+| E52 | [当前Tailscale首轮恢复取消：25前缀通过/全例false，原生开始无终态、根因未知](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-181206-b9e349a5/tailscale-recovery-independent-inspection.json) |
+| E53 | [当前Tailscale开启诊断42项，原生/SQL/HTTP/CLI/路由/离线/恢复独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-181354-fed4eb04/tailscale-recovery-independent-inspection.json) |
+| E54 | [当前Tailscale默认关闭诊断42项，同native上下文恢复、离线拒绝/去重和清理；三例WIP来源对照](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-181537-f60af68a/tailscale-recovery-independent-inspection.json)；[三例独立来源对照](../internal/evidence/2026-11-19_cross-machine-core/tailscale-current-route-comparison.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 
