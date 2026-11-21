@@ -51,7 +51,7 @@ fn replay_turn(
         .as_array()
         .expect("fixture notifications")
     {
-        server = server.with_notification(notification.clone());
+        server = server.notify_after("turn/start", notification.clone());
     }
     let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
     let started = adapter

@@ -51,7 +51,12 @@ fn recorded_thread_read(turn_status: &str, items: Value) -> Value {
 /// Adapter whose `turn/start` returns `TURN_ID` and whose `thread/read`
 /// always replays `thread_read`.
 fn adapter_with_thread_read(thread_read: Value) -> CodexSessionAdapter {
+    let turn = thread_read["thread"]["turns"][0].clone();
     let transport = RecordedAppServer::new()
+        .notify_after(
+            "turn/start",
+            json!({"method":"turn/completed","params":{"threadId":THREAD_ID,"turn":turn}}),
+        )
         .respond(
             "turn/start",
             json!({"turn": {"id": TURN_ID, "status": "inProgress", "items": []}}),
@@ -124,11 +129,14 @@ fn dispatch_completed_turn_uses_only_final_answer() {
         .expect("prompt text");
     assert!(prompt.contains("[Pharos Mesh delivery"));
     assert!(prompt.contains("Reply exactly PHAROS_FINAL_ANSWER."));
-    assert!(
-        recorded.requests().iter().any(
-            |request| request.method == "thread/read" && request.params["includeTurns"] == true
-        ),
-        "wait_turn must read the thread with includeTurns=true"
+    assert_eq!(
+        recorded
+            .methods()
+            .iter()
+            .filter(|method| **method == "turn/start")
+            .count(),
+        1,
+        "terminal delivery must never re-submit the request"
     );
 }
 
@@ -336,4 +344,201 @@ fn session_poll_propagates_broken_observation_instead_of_slow_turn_timeout() {
         !error.is_pre_send(),
         "submitted work must never be automatically replayed"
     );
+}
+
+fn submitted_turn_with_terminal_event(
+    event_thread: Option<&str>,
+    event_turn: &str,
+    event_status: &str,
+) -> CodexSessionAdapter {
+    let mut params = json!({"turn":{"id":event_turn,"status":event_status,"items":[
+        {"type":"agentMessage","id":"event-final","phase":"final_answer","text":"NATIVE_FINAL"}
+    ]}});
+    if let Some(thread) = event_thread {
+        params["threadId"] = json!(thread);
+    }
+    let transport = RecordedAppServer::new()
+        .respond("thread/start", json!({"thread":{"id":THREAD_ID}}))
+        .respond(
+            "thread/read",
+            recorded_thread_read("interrupted", json!([])),
+        )
+        .respond("turn/start", json!({"turn":{"id":TURN_ID}}))
+        .notify_after(
+            "turn/start",
+            json!({"method":"turn/completed","params":params}),
+        );
+    let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(transport));
+    let session = adapter
+        .start_session(StartSessionRequest {
+            workspace_path: "/tmp/pharos-recorded".into(),
+            model: None,
+            mode: None,
+        })
+        .unwrap();
+    adapter
+        .send_prompt(
+            &session.session_id,
+            "synthetic request",
+            pharos_codex_adapter::PromptMode::Queue,
+        )
+        .unwrap();
+    adapter
+}
+
+#[test]
+fn native_terminal_event_wins_over_reconstructed_interruption() {
+    let mut adapter = submitted_turn_with_terminal_event(Some(THREAD_ID), TURN_ID, "completed");
+    let outcome = adapter
+        .wait_turn(THREAD_ID, TURN_ID, std::time::Duration::from_millis(20))
+        .unwrap();
+    assert_eq!(outcome.status, pharos_codex_adapter::TurnStatus::Completed);
+    assert_eq!(outcome.assistant_text, "NATIVE_FINAL");
+}
+
+#[test]
+fn foreign_missing_and_unmatched_terminal_events_cannot_finish_a_submitted_turn() {
+    for (thread, turn) in [
+        (Some("foreign-thread"), TURN_ID),
+        (None, TURN_ID),
+        (Some(THREAD_ID), "foreign-turn"),
+    ] {
+        let mut adapter = submitted_turn_with_terminal_event(thread, turn, "completed");
+        let error = adapter
+            .wait_turn(THREAD_ID, TURN_ID, std::time::Duration::from_millis(20))
+            .expect_err("unconfirmed interrupted history cannot terminalize submitted work");
+        assert!(error.message.contains("timed out"));
+        assert_eq!(
+            adapter
+                .transport()
+                .as_recorded()
+                .unwrap()
+                .methods()
+                .iter()
+                .filter(|m| **m == "turn/start")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn explicit_native_interrupted_and_failed_events_remain_non_success() {
+    for (raw, status) in [
+        ("interrupted", pharos_codex_adapter::TurnStatus::Interrupted),
+        ("failed", pharos_codex_adapter::TurnStatus::Failed),
+    ] {
+        let mut adapter = submitted_turn_with_terminal_event(Some(THREAD_ID), TURN_ID, raw);
+        assert_eq!(
+            adapter
+                .wait_turn(THREAD_ID, TURN_ID, std::time::Duration::from_millis(20))
+                .unwrap()
+                .status,
+            status
+        );
+    }
+}
+
+#[test]
+fn read_turns_keeps_unconfirmed_live_history_nonterminal() {
+    let mut adapter = submitted_turn_with_terminal_event(None, TURN_ID, "completed");
+    let turns = adapter.read_turns(THREAD_ID).unwrap();
+    assert_eq!(
+        turns[0].status,
+        pharos_codex_adapter::TurnStatus::InProgress
+    );
+    assert_eq!(turns[0].raw_status, "interrupted");
+}
+
+#[test]
+fn interrupt_ack_waits_for_exact_native_terminal() {
+    let transport=RecordedAppServer::new()
+        .respond("thread/start",json!({"thread":{"id":THREAD_ID}}))
+        .respond("thread/read",recorded_thread_read("inProgress",json!([])))
+        .respond("turn/start",json!({"turn":{"id":TURN_ID}}))
+        .respond("turn/interrupt",json!({}))
+        .notify_after("turn/interrupt",json!({"method":"turn/completed","params":{"threadId":THREAD_ID,"turn":{"id":TURN_ID,"status":"interrupted","items":[]}}}));
+    let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(transport));
+    adapter
+        .start_session(StartSessionRequest {
+            workspace_path: "/tmp/pharos-recorded".into(),
+            model: None,
+            mode: None,
+        })
+        .unwrap();
+    adapter
+        .send_prompt(
+            THREAD_ID,
+            "synthetic request",
+            pharos_codex_adapter::PromptMode::Queue,
+        )
+        .unwrap();
+    let result = adapter.interrupt(THREAD_ID).unwrap();
+    assert_eq!(
+        result.turn_status,
+        Some(pharos_codex_adapter::TurnStatus::Interrupted)
+    );
+}
+
+#[test]
+fn summary_terminal_uses_only_matching_native_final_answer() {
+    let transport=RecordedAppServer::new()
+        .respond("thread/start",json!({"thread":{"id":THREAD_ID}}))
+        .respond("thread/read",recorded_thread_read("interrupted",json!([])))
+        .respond("turn/start",json!({"turn":{"id":TURN_ID}}))
+        .notify_after("turn/start",json!({"method":"item/completed","params":{"threadId":THREAD_ID,"turnId":TURN_ID,"item":{"type":"agentMessage","id":"own-final","phase":"final_answer","text":"OWN_FINAL"}}}))
+        .notify_after("turn/start",json!({"method":"item/completed","params":{"threadId":"foreign-thread","turnId":TURN_ID,"item":{"type":"agentMessage","id":"foreign-final","phase":"final_answer","text":"FOREIGN_TEXT"}}}))
+        .notify_after("turn/start",json!({"method":"turn/completed","params":{"threadId":THREAD_ID,"turn":{"id":TURN_ID,"status":"completed","items":[]}}}));
+    let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(transport));
+    adapter
+        .start_session(StartSessionRequest {
+            workspace_path: "/tmp/pharos-recorded".into(),
+            model: None,
+            mode: None,
+        })
+        .unwrap();
+    adapter
+        .send_prompt(
+            THREAD_ID,
+            "synthetic request",
+            pharos_codex_adapter::PromptMode::Queue,
+        )
+        .unwrap();
+    let outcome = adapter
+        .wait_turn(THREAD_ID, TURN_ID, std::time::Duration::from_millis(20))
+        .unwrap();
+    assert_eq!(outcome.assistant_text, "OWN_FINAL");
+    let history = adapter.read_turns(THREAD_ID).unwrap();
+    assert_eq!(
+        history[0].status,
+        pharos_codex_adapter::TurnStatus::Completed
+    );
+    assert_eq!(history[0].assistant_text, "OWN_FINAL");
+}
+
+#[test]
+fn conflicting_outer_and_inner_native_turn_ids_cannot_complete_work() {
+    let transport=RecordedAppServer::new()
+        .respond("thread/start",json!({"thread":{"id":THREAD_ID}}))
+        .respond("thread/read",recorded_thread_read("interrupted",json!([])))
+        .respond("turn/start",json!({"turn":{"id":TURN_ID}}))
+        .notify_after("turn/start",json!({"method":"turn/completed","params":{"threadId":THREAD_ID,"turnId":TURN_ID,"turn":{"id":"different-turn","status":"completed","items":[]}}}));
+    let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(transport));
+    adapter
+        .start_session(StartSessionRequest {
+            workspace_path: "/tmp/pharos-recorded".into(),
+            model: None,
+            mode: None,
+        })
+        .unwrap();
+    adapter
+        .send_prompt(
+            THREAD_ID,
+            "synthetic request",
+            pharos_codex_adapter::PromptMode::Queue,
+        )
+        .unwrap();
+    adapter
+        .wait_turn(THREAD_ID, TURN_ID, std::time::Duration::from_millis(20))
+        .expect_err("conflicting native IDs must remain unconfirmed");
 }

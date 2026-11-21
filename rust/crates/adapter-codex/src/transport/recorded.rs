@@ -24,6 +24,7 @@ pub struct RecordedAppServer {
     requests: Vec<RecordedRequest>,
     native_questions: VecDeque<(Value, String, Value)>,
     closed: bool,
+    after_request: HashMap<String, Vec<Value>>,
 }
 
 impl RecordedAppServer {
@@ -40,6 +41,15 @@ impl RecordedAppServer {
     /// Script an App Server error (JSON-RPC `error.message`) for `method`.
     pub fn respond_error(mut self, method: impl Into<String>, message: impl Into<String>) -> Self {
         self.errors.insert(method.into(), message.into());
+        self
+    }
+
+    /// Emit frames only when a particular RPC is issued (protocol ordering tests).
+    pub fn notify_after(mut self, method: impl Into<String>, frame: Value) -> Self {
+        self.after_request
+            .entry(method.into())
+            .or_default()
+            .push(frame);
         self
     }
 
@@ -92,6 +102,9 @@ impl AppServerTransport for RecordedAppServer {
             method: method.to_owned(),
             params,
         });
+        if let Some(frames) = self.after_request.remove(method) {
+            self.notifications.extend(frames);
+        }
         if let Some(message) = self.errors.get(method) {
             return Err(AdapterError::new(message.clone()));
         }

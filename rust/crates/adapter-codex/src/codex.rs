@@ -40,6 +40,9 @@ pub struct CodexSessionAdapter {
     turn_parts: HashMap<String, CodexTurnParts>,
     /// Insertion order of `turn_parts` for bounded eviction.
     turn_parts_order: VecDeque<String>,
+    /// Native terminal events, correlated by both provider Thread and Turn ID.
+    terminal_events: HashMap<(String, String), Value>,
+    terminal_order: VecDeque<(String, String)>,
 }
 
 /// Bounded surface-ingest item buffer drained by the session layer.
@@ -68,6 +71,8 @@ impl CodexSessionAdapter {
             surface_thread_fingerprints: HashMap::new(),
             turn_parts: HashMap::new(),
             turn_parts_order: VecDeque::new(),
+            terminal_events: HashMap::new(),
+            terminal_order: VecDeque::new(),
         })
     }
 
@@ -84,6 +89,8 @@ impl CodexSessionAdapter {
             surface_thread_fingerprints: HashMap::new(),
             turn_parts: HashMap::new(),
             turn_parts_order: VecDeque::new(),
+            terminal_events: HashMap::new(),
+            terminal_order: VecDeque::new(),
         })
     }
 
@@ -99,6 +106,8 @@ impl CodexSessionAdapter {
             surface_thread_fingerprints: HashMap::new(),
             turn_parts: HashMap::new(),
             turn_parts_order: VecDeque::new(),
+            terminal_events: HashMap::new(),
+            terminal_order: VecDeque::new(),
         })
     }
 
@@ -113,6 +122,8 @@ impl CodexSessionAdapter {
             surface_thread_fingerprints: HashMap::new(),
             turn_parts: HashMap::new(),
             turn_parts_order: VecDeque::new(),
+            terminal_events: HashMap::new(),
+            terminal_order: VecDeque::new(),
         }
     }
 
@@ -233,6 +244,57 @@ impl CodexSessionAdapter {
             .and_then(Value::as_str)
             .or_else(|| params.pointer("/turn/id").and_then(Value::as_str))
             .map(str::to_owned);
+        if method == "turn/completed" {
+            let (Some(thread), Some(turn_id), Some(turn)) = (
+                params.get("threadId").and_then(Value::as_str),
+                turn_id.as_deref(),
+                params.get("turn"),
+            ) else {
+                return;
+            };
+            // Never infer terminal ownership from a single connected Session.
+            let owned = self.sessions.iter().any(|(session, native)| {
+                native == thread
+                    && self
+                        .active_turns
+                        .get(session)
+                        .is_some_and(|active| active == turn_id)
+            });
+            if !owned
+                || turn.get("id").and_then(Value::as_str) != Some(turn_id)
+                || !TurnStatus::parse(turn.get("status").and_then(Value::as_str).unwrap_or(""))
+                    .is_terminal()
+            {
+                return;
+            }
+            let key = (thread.to_owned(), turn_id.to_owned());
+            if self.terminal_events.contains_key(&key) {
+                return;
+            }
+            self.terminal_events.insert(key.clone(), turn.clone());
+            self.terminal_order.push_back(key);
+            while self.terminal_order.len() > MAX_CACHED_TURN_PARTS {
+                if let Some(key) = self.terminal_order.pop_front() {
+                    self.terminal_events.remove(&key);
+                }
+            }
+        }
+        if let Some(turn_id) = turn_id.as_deref()
+            && !params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .is_some_and(|thread| {
+                    self.sessions.iter().any(|(session, known)| {
+                        known == thread
+                            && self
+                                .active_turns
+                                .get(session)
+                                .is_some_and(|active| active == turn_id)
+                    })
+                })
+        {
+            return;
+        }
         match method {
             "item/started" | "item/updated" | "item/completed" => {
                 let (Some(turn_id), Some(item)) = (turn_id, params.get("item")) else {
@@ -292,6 +354,48 @@ impl CodexSessionAdapter {
             }
             _ => {}
         }
+    }
+
+    fn native_terminal_outcome(
+        &mut self,
+        session_id: &str,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Option<TurnOutcome> {
+        let turn = self
+            .terminal_events
+            .get(&(thread_id.to_owned(), turn_id.to_owned()))?
+            .clone();
+        let mut outcome = self.parse_turns(&json!({"turns":[turn]})).pop()?;
+        // Codex terminal notifications often carry summary items only. The
+        // matching final-answer item already observed on the stream fills text.
+        if outcome.assistant_text.is_empty() {
+            outcome.assistant_text = self
+                .turn_parts
+                .get(turn_id)
+                .and_then(|parts| parts.final_text.clone())
+                .unwrap_or_default();
+        }
+        if outcome.status != TurnStatus::Completed
+            || std::env::var_os("PHAROS_CODEX_TRACE_TURN_STATUS").is_some()
+        {
+            eprintln!(
+                "pharos_codex_terminal {}",
+                json!({
+                    "source":"native_event", "threadId":thread_id,
+                    "turnId":turn_id, "status":outcome.raw_status,
+                    "vendorErrorPresent":outcome.vendor_error.is_some()
+                })
+            );
+        }
+        if self
+            .active_turns
+            .get(session_id)
+            .is_some_and(|active| active == turn_id)
+        {
+            self.active_turns.remove(session_id);
+        }
+        Some(outcome)
     }
 
     fn read_thread(&mut self, thread_id: &str, include_turns: bool) -> Result<Value, AdapterError> {
@@ -1323,7 +1427,8 @@ impl SessionAdapter for CodexSessionAdapter {
             Err(error) if error.message.contains("no active turn to interrupt") => {}
             Err(error) => return Err(error),
         }
-        self.active_turns.remove(session_id);
+        // An interrupt ACK is not a terminal event. Retain ownership until the
+        // exact native terminal can be correlated by wait_turn.
         // Observe terminal status; must not be Completed.
         let outcome = self
             .wait_turn(session_id, &turn_id, Duration::from_secs(60))
@@ -1351,7 +1456,16 @@ impl SessionAdapter for CodexSessionAdapter {
         let deadline = Instant::now() + timeout;
         let mut last_error: Option<String> = None;
         while Instant::now() < deadline {
-            match self.read_thread(&thread_id, true) {
+            self.drain_notifications_for_surface();
+            if let Some(outcome) = self.native_terminal_outcome(session_id, &thread_id, turn_id) {
+                return Ok(outcome);
+            }
+            let read = self.read_thread(&thread_id, true);
+            self.drain_notifications_for_surface();
+            if let Some(outcome) = self.native_terminal_outcome(session_id, &thread_id, turn_id) {
+                return Ok(outcome);
+            }
+            match read {
                 Ok(thread) => {
                     // Fold notifications that arrived while the read was in flight
                     // before building the outcome, so the final deltas/usage are not
@@ -1361,6 +1475,10 @@ impl SessionAdapter for CodexSessionAdapter {
                     let turns = self.parse_turns(&thread);
                     if let Some(found) = turns.into_iter().find(|t| t.turn_id == turn_id)
                         && found.status.is_terminal()
+                        // Historical reads can reconstruct a just-started turn
+                        // as interrupted before its native task begins. Only a
+                        // matching native terminal event can finish submitted work.
+                        && !self.active_turns.get(session_id).is_some_and(|active| active == turn_id)
                     {
                         if found.status != TurnStatus::Completed {
                             // Keep failure attribution even when optional verbose
@@ -1411,7 +1529,22 @@ impl SessionAdapter for CodexSessionAdapter {
         let thread = self.read_thread(&thread_id, true)?;
         self.ingest_thread_for_surface(session_id, &thread);
         self.drain_notifications_for_surface();
-        Ok(self.parse_turns(&thread))
+        let mut turns = self.parse_turns(&thread);
+        for turn in &mut turns {
+            if let Some(native) =
+                self.native_terminal_outcome(session_id, &thread_id, &turn.turn_id)
+            {
+                *turn = native;
+            } else if self
+                .active_turns
+                .get(session_id)
+                .is_some_and(|active| active == &turn.turn_id)
+            {
+                // Retain raw history for diagnosis without terminalizing work.
+                turn.status = TurnStatus::InProgress;
+            }
+        }
+        Ok(turns)
     }
 
     fn peek_turn(&mut self, session_id: &str) -> Option<TurnOutcome> {
@@ -1718,6 +1851,26 @@ mod tests {
         let server =
             RecordedAppServer::new().respond("thread/start", json!({"thread": {"id": "thr-1"}}));
         CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
+    }
+
+    #[test]
+    fn reading_cached_terminal_does_not_clear_a_newer_active_turn() {
+        let mut adapter = adapter();
+        adapter.sessions.insert("s".into(), "native".into());
+        adapter.active_turns.insert("s".into(), "new-turn".into());
+        adapter.terminal_events.insert(
+            ("native".into(), "old-turn".into()),
+            json!({"id":"old-turn","status":"completed","items":[]}),
+        );
+        assert!(
+            adapter
+                .native_terminal_outcome("s", "native", "old-turn")
+                .is_some()
+        );
+        assert_eq!(
+            adapter.active_turns.get("s").map(String::as_str),
+            Some("new-turn")
+        );
     }
 
     #[test]
