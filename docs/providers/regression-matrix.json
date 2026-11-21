@@ -26,7 +26,7 @@
     {
       "id": "context_summary",
       "label": "Context Summary",
-      "description": "On-demand rolling AI overview via independent Chat Completions endpoint (`pharos thread context --summary`)."
+      "description": "On-demand rolling AI overview via independent Chat Completions endpoint (`pharos thread summary`)."
     },
     {
       "id": "machines_inventory_quota",
@@ -235,7 +235,7 @@
             { "package": "pharos-cli", "target": "test:chat_commands", "filter": "" }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "blocked",
+          "liveStatus": "live_verified_older_version",
           "recordedVersion": "0.167.0",
           "liveDate": "2026-11-21",
           "evidence": [
@@ -274,9 +274,21 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Current-source cd87b9e, same419 Rust files/aaac449b, Bonjour discovery then explicit LAN TCP84 checks;7 native completions/8 scoped CLI tools, exact3/6/3 messages,4 wake receipts,8 allowedOnce approvals2/4/2, same-native restart/context recall; source/build/native/SQL/WIP/process independently verified. Tracing enabled; does not explain earlier Iroh stall or prove automatic fallback."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124604-bff99582/chat-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Current-source9f914ca/419 files/aaac449b, ordinary paired physical Mini/Air Iroh70 checks; tracing enabled;7 native completions,8 scoped CLI tools,3/6/3 messages,4 completed wake receipts,8 exact allowedOnce approvals and same-native restart/context recall. Frozen source/build/native/SQL/WIP/process postflight independently verified. Fresh case, no old wake replay; E36 root cause remains unknown."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124858-89ba9444/chat-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Current-source9f914ca/419 files/aaac449b, ordinary paired physical Mini/Air Iroh70 checks; tracing disabled;7 native completions,8 scoped CLI tools,3/6/3 messages,4 completed wake receipts,8 exact allowedOnce approvals and same-native restart/context recall. Frozen source/build/native/SQL/WIP/process postflight independently verified. Fresh case, no old wake replay; E36 root cause remains unknown."
             }
           ],
-          "summary": "Current-source cd87b9e Bonjour/explicit LAN TCP rerun passes84 with7 native completions,8 scoped CLI tools and same-native restart; tracing enabled. Earlier Iroh stall remains unresolved, so the combined capability stays blocked. Latest-source fd41310 Iroh rerun is blocked: main completed two real scoped CLI tools, but child A stayed native-working without tools/completion for240s until owned cleanup aborted it. Native/store evidence retains4 completed turns and1 in_progress,1 completed/1 pending wake receipt; no replay. Mini WAL export refusal is separately recovered from pristine copies. Current Iroh full Agent Chat is not accepted; E37 provider-none225-message read proof is a different capability. Historical checkpoints: Ordinary Mini/Air Iroh main/two-child passes twice; LAN .local TCP passes74 checks. Bonjour service discovery plus explicit selection passes84 physical checks on7656179: seven completed native turns, eight scoped CLI calls, exact isolation/duplicates and same-native child restart. Native context first appears in tool output. Other versions/providers, remote AI summaries and automatic fallback remain unverified; earlier cancellations/timeouts retained."
+          "summary": "Current-source9f914ca ordinary Mini/Air Iroh main/two-child passes twice70: diagnostics enabled then default disabled; each7 native completed turns,8 scoped CLI tools, exact3/6/3 source messages,4 completed wake receipts,8 allowedOnce approvals and same-native restart/context recall. Same419 Rust files/aaac449b binary as LAN84 and retained E36 failure. E36 child native turn stalled before first observed CLI tool request; root cause unknown, no old-wake replay. Real-provider acceptance is bounded to Codex0.167.0/Terra;0.169, other providers, automatic fallback and edge migration remain separate. Historical checkpoints and blocked_probe evidence retained."
         },
         "context_summary": {
           "implementationPaths": [
@@ -1511,7 +1523,7 @@
           "offlineStatus": "passed",
           "liveStatus": "live_verified",
           "recordedVersion": "opencode-go/deepseek-v4.1-flash",
-          "liveDate": "2026-11-19",
+          "liveDate": "2026-11-21",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-17_channel-thread-implementation/task10-context-owned/independent-inspection.json",
@@ -1530,9 +1542,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Real independent Go summary completed; messageCount=3, modelCalls=1, snapshot matched. Owned fixture backend stopped via parent handle. Earlier pay-as-you-go HTTP 402 and Go-without-session-header HTTP 400 retained separately."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-125240-880ea5c3/context-reads-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Current-source9f914ca, ordinary paired physical Mini/Air/Iroh46 checks include actual read-only remote3-message CLI summary through OpenCode Go/deepseek-v4.1-flash, one model call, exact scope/snapshot and unchanged source. Frozen419 Rust/build/helper/CLI/SQL/WIP/process checks verified. No managed Agent execution or long multi-chunk quality claim."
             }
           ],
-          "summary": "Independent CLI summary completed one real Go model call over a synthetic three-message Thread, preserving decisions and uncertainty; correct Go endpoint and stable x-opencode-session header required. This is not managed OpenCode Agent or Thread-delivery acceptance."
+          "summary": "Independent CLI summary now verified over ordinary paired physical Mini/Air Iroh: real Go/deepseek-v4.1-flash summary of a separate3-message remote Thread, one model call, exact scoped snapshot and unchanged original messages;46 checks include225-message context/window/isolation proof. Current419 source/build/CLI/SQL/WIP and process inspection. Preserves release decision, feature_flag=false and unapproved canary uncertainty in this sample. Earlier local3-message success retained. This is not managed OpenCode Agent delivery, long multi-chunk real-model acceptance or exhaustive quality."
         },
         "machines_inventory_quota": {
           "implementationPaths": [

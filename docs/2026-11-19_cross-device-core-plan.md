@@ -4,7 +4,19 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — current-source LAN Chat passed; Iroh stall remains unresolved — 2026-11-21
+## Current checkpoint — remote real-model summary verified; edge preflight returned — 2026-11-21
+
+E41: source9f914ca, same419 Rust files/aaac449b, ordinary paired physical Mini/Air and Iroh pass46 checks: repeat225-message full read/windows/scope refusal plus an actual CLI summary of a separate3-message remote Thread through OpenCode Go/deepseek-v4.1-flash. One model call reported; summary preserves SAPPHIRE-42, feature_flag=false and the unapproved canary decision. Exact owner/scope/source snapshot and unchanged source messages independently checked in CLI/closed stores; Air230 own messages, Mini1 reverse-owned message, no mirror/Session/turn/action receipts. Registry injection runs on the reader with no credential transfer. Frozen helper/source/build/WIP/identity and owned-process postflights pass. Long multi-chunk real-model compression and exhaustive quality remain unproved; existing simulated chunk tests are distinct.
+
+E42: one new authorized Grok webhook status request accepted; correlated done-file and evidence returned. Grok reports Debian13/x86_64 current cloud entry100.103.111.70, oldd3984b9 staged binaries only, no PATH installation/default data/daemon, dirty historical checkouts preserved; its route to Mini works through Air/LAN while Tailscale Self.Online=false. Cross-session reply was declined by that routine's Mac Pro access rule: no delivered Codex message is claimed. This is reported remote preflight, not independent Iroh/runtime acceptance. Different Linux/Mac binary hashes are expected; readiness requires matching frozen source/build manifest, not matching the Mac executable hash. Tailscale offline alone does not prove Iroh unusable. Next prepare current-source owned Linux build; new edge registration/identity and lifecycle changes remain separately reviewable, no defaults deployed.
+
+## Previous checkpoint — current-source Iroh Chat passes traced and default runs — 2026-11-21
+
+E39/E40: source9f914ca, same419 committed Rust files/aaac449b binary, ordinary Mini/Air pairing and Iroh pass two fresh70-check main/two-child runs: diagnostics enabled, then default disabled. Each independently verifies7 completed native turns,8 scoped CLI tools,3/6/3 source messages and no caller mirror,4 completed wake receipts,8 allowedOnce approvals2/4/2, and same-native child recovery retaining old context after owner restart. Frozen source/build/native/SQL/WIP/identity and owned-process postflights pass. Neither case replays the old wake.
+
+The retained E36 child stall is localized to native turn start before any recorded CLI tool request, hence no child context-read command was observed; its root cause is still unknown. Identical-source fresh LAN/Iroh successes do not prove causal transport or diagnostic effects. Provider Channel/Thread status returns to live_verified_older_version for the explicitly tested Codex0.167.0, retaining the blocked_probe and all failure evidence. No0.169 acceptance, automatic failover, direct/relay classification or edge migration is claimed. Next: remote real summary and current edge entry preflight.
+
+## Previous checkpoint — current-source LAN Chat passed; Iroh stall remains unresolved — 2026-11-21
 
 E38: cd87b9e, same419 committed Rust files and aaac449b binary, ordinary paired Mini/Air Bonjour discovery then explicit LAN TCP selection passes84 checks. Codex0.167.0/Terra completes7 native turns and8 scoped read/reply CLI tools, with exact3/6/3 owner messages, zero recipient mirror,4 completed wake receipts and exact allowedOnce approval counts2/4/2. After owner restart child A retains native identity, reads only the recent2 and recalls prior context. Frozen build/source/native/SQL/approvals, WIP/identity and native process postflights independently verified. Diagnostics enabled. This proves the LAN route; the earlier E36 Iroh stall remains unknown, and this is not automatic failover or proof that transport caused that stall.
 

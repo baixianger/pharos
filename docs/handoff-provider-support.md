@@ -1,5 +1,5 @@
 ---
-summary: 当前源码Bonjour/LAN真实Chat84项通过；Iroh子Thread停滞仍未解释，225条上下文40项通过，继续Iroh诊断和边缘通路。
+summary: 当前LAN84/Iroh两轮70及远端真实AI概要46项通过；旧停滞根因未知保留；Grok返回新云入口和旧构建，下一步冻结Linux构建与身份方案。
 ---
 
 # Pharos 跨端交接 — 2026-11-21
@@ -8,13 +8,27 @@ summary: 当前源码Bonjour/LAN真实Chat84项通过；Iroh子Thread停滞仍�
 
 ## 当前状态与范围
 
-执行机mac-pro；项目 `/Users/baixianger/personal/pharos`；分支 `work/channel-thread-core-2026-11-17`。当前代码 **42efcfd7da54489ab5bf688c9c563ca0fade73c6**，文档检查点cd87b9e；本轮无Rust改动。E36/E37 sourceCommit为fd41310848a6d0909dcf85f36f545d5bd7af63de；E38为cd87b9e1b5898ea2c04c915ba4f9a28b9049f1f5，419份Rust源码与已验证构建完全相同。完整目标active，仅CLI/API/shared Rust Core，排除全部UI。没有push、默认部署或凭据变更。
+执行机mac-pro；项目 `/Users/baixianger/personal/pharos`；分支 `work/channel-thread-core-2026-11-17`。当前代码 **42efcfd7da54489ab5bf688c9c563ca0fade73c6**，文档检查点9f914ca；本轮无Rust改动。E36/E37 sourceCommit为fd41310848a6d0909dcf85f36f545d5bd7af63de；E38为cd87b9e1b5898ea2c04c915ba4f9a28b9049f1f5，419份Rust源码与已验证构建完全相同。完整目标active，仅CLI/API/shared Rust Core，排除全部UI。没有push、默认部署或凭据变更。
+
+## 当前远端真实概要通过 E41；边缘预检返回 E42
+
+`internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-125240-880ea5c3/context-reads-independent-inspection.json` 46项通过。Mini/Air普通配对/Iroh，额外3条synthetic消息通过真实Go/deepseek-v4.1-flash产生1次CLI概要，决策SAPPHIRE-42/feature_flag=false及canary未批准均保留；scope/snapshot精确、原始3消息不变。225条分页/窗口和授权隔离同时复验。Air230消息、Mini1反向源消息，零源副本/Session/turn/action receipt；419源/冻结build/helper/WIP/identity和owned进程清理独立核对。无长文本多chunk真实模型或全面概要质量声明。
+
+`internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/grok-response-observation.json` 与EVIDENCE.md/SHA256SUMS记录一次新Webhook及Grok预检。报告当前云grok-bot100.103.111.70、Debian13 x86_64；Tailscale Running但Self.Online=false，通过Air/LAN向Mini回传。仅d3984b9 Linux旧产物，无PATH/默认data/daemon；所有dirty旧checkout保留。Grok因routine规则拒绝Mac Pro跨Session回信，没有送达Codex。不能据Tailscale状态推断Iroh失败；Linux产物也不应要求与Mac aaac449b二进制同hash，只对比冻结419源码与各平台构建。
+
+下一步：准备新的owned current-source Linux bundle/build请求，引用已确认的工作route；不部署默认profile/重启或销毁云资源。先形成edge首次产品身份、持久化/备份与独占运行的具体方案；旧11-17 keys仅确认存在，不读不复用、不猜已配对。
+
+## 当前Iroh真实Agent Chat两轮通过 E39/E40
+
+两轮目录 `internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124604-bff99582`（诊断开）、`internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124858-89ba9444`（默认关）。各自chat-independent-inspection.json核对70项、419源码/build/aaac449b、7原生完成/8CLI、消息3/6/3、4完成wake、审批2/4/2、重启同native且记得旧上下文。两端WIP/identity无变化，owned进程退出。source9f914ca，无Rust改动。`internal/evidence/2026-11-19_cross-machine-core/current-chat-route-comparison.json` 比较四轮同419源码与二进制；旧E36 native A确有第二turn_context而无custom tool call，停在首次CLI读取之前，原因仍unknown。新成功不能反推旧根因，也没有重放旧wake。
+
+综合Channel/Thread状态恢复为live_verified_older_version，仅Codex0.167.0/Terra；旧blocked_probe保留。0.169、其他Provider、Iroh内部direct/relay和自动换路仍未验收。
 
 ## 当前LAN真实Agent Chat通过 E38
 
 `internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124113-532a3d92/bonjour-chat-independent-inspection.json` 独立核对84项，source cd87b9e、419Rust源码及aaac449b构建一致。普通Mini/Air配对、Bonjour发现后显式LAN TCP，诊断开启；Codex0.167.0/Terra完成7原生回合、8次自主CLI读/回复，owner消息3/6/3、caller0副本、4完成wake收据。实际FileApprovalService审批8项全部allowedOnce且归属2/4/2；重启后child A同native，recent2不含旧值但回复仍记得旧上下文。73条实际TCP完成日志，Iroh attempts0。固定身份/WIP未变，native lsof及profile检查owned进程均退出。没有改Rust，也未关闭Tailscale。
 
-这证明当前源码的LAN路线，不能解释E36 Iroh停滞或宣称自动换路。Codex Channel/Thread综合liveStatus仍保留blocked边界并追加本次成功证据。
+这证明当前源码的LAN路线，不能解释E36 Iroh停滞或宣称自动换路。该LAN证据与后续E39/E40 Iroh证据分别记载；旧E36不清除。
 
 ## 当前真实Agent Chat复验未过 E36
 
@@ -26,7 +40,7 @@ summary: 当前源码Bonjour/LAN真实Chat84项通过；Iroh子Thread停滞仍�
 - Mini原导出器因非空replica WAL拒绝只拷贝主库。`wal-snapshot-recovery.json` 保存原DB/WAL/SHM哈希与原件不变证明；原件无file holders，只在独立working副本使用SQLite rw recovery/backup，得到完整规范备份。原报告保留failed及failureEvidenceErrors。
 - 三份owned native records、419提交源码/冻结源/build/binary、恢复后的十个SQLite库、两端WIP/identity/key和native lsof均核对。原有WIP无变化，owned backend/provider进程已退出。源码未按未明原因做推测性修补。
 
-Provider支持表的Codex Channel/Thread liveStatus现为 **blocked**：当前LAN路线已通过，但当前Iroh整轮未完成。这个字段不是整个goal被标记blocked；完整goal继续active且有独立工作。
+本段记录E36当时blocked结论；后续E38–E40当前源码成功后，能力状态恢复为live_verified_older_version，旧失败仍保留，完整goal继续active。
 
 ## 新补齐的只读远端上下文 E37
 
@@ -42,20 +56,20 @@ Provider支持表的Codex Channel/Thread liveStatus现为 **blocked**：当前LA
 
 E35（42efcfd）历史Session原生CLI→Magpie发现→auto/Iroh远端能力查询、native-history unsupported、显式恢复、去重、离线502/stale、重启同native/上下文60项通过。完整290（HTTP187、Session70、remote API18、pairing4、CLI5、location2、matrix4）、strict all-target Clippy/fmt/build保持对应419源有效；本轮无Rust改变，不无意义重跑。registry78（72offline/6显式live），不声称78项全在本轮执行。
 
-CLI SHA256 `aaac449b68f7b2670ef6b5b43f7631e81f2136d726858986850de30cbd60917e`。E35 reader `f1289298538e21016cd93a943e1c43e186a5662798e1c8d8a9afb58d209d5053`，upstream88b65d7584a542222dd6314298a467375c6823af。新context case不运行Magpie/Provider。原生seed全文不导入规范history；Provider健康unknown保持partial/stale；capability不等于登录/完成。Codex0.169.0、其他Provider/路线和AI概要必须另验；不声称service tier遥测、Iroh direct/relay或自动TCP↔Iroh fallback。
+CLI SHA256 `aaac449b68f7b2670ef6b5b43f7631e81f2136d726858986850de30cbd60917e`。E35 reader `f1289298538e21016cd93a943e1c43e186a5662798e1c8d8a9afb58d209d5053`，upstream88b65d7584a542222dd6314298a467375c6823af。新context case不运行Magpie/Provider。原生seed全文不导入规范history；Provider健康unknown保持partial/stale；capability不等于登录/完成。Codex0.169.0、其他Provider/路线和长文本多chunk真实概要必须另验；不声称service tier遥测、Iroh direct/relay或自动TCP↔Iroh fallback。
 
 E24旧Bonjour→显式LAN TCP main/双child84、E17/E18旧Iroh各70、E21 Tailscale Session52、E22 LAN main/双child74、E19离线/同native重连38有各自检查点证据；不能替代当前E36的失败。
 
 ## 仍开放与下一步队列
 
-1. **真实Agent原生停滞。** 当前E36是未完成门槛；继续检查直接观测。上述LAN诊断轮已完成为E38；下一步可在全新Iroh case保留诊断比较，不能据跨轮成功断言因果。新case不是旧wake重放；traced成功也不是旧停滞根因。采集原生status/请求method元数据，不记录params/秘密或读取推理内容。live-native-status脚本现须显式CASE参数并以唯一时间文件保存元数据，已在E38实测；recovery脚本仍硬编码E36目录，重用前须改成显式CASE参数，不能重启旧profile。
-2. **其余需求审计/保留失败。** 原始物理child73a71191已由E30四库/原二进制诊断为重复mesh目录；既有2d89e56修复及规范位置2项回归通过。旧225149的26ms cancelled、单Mac裸Iroh ID无address仍原因unknown，不改取消语义、不盲重放。AI压缩仅本地/既有独立endpoint证据，跨机真实summary调用尚未补。
-3. **边缘入口/迁移/fencing。** 旧100.111.88.82不可达，当前云入口unknown；`internal/evidence/2026-11-20_edge-node/edge-readonly-20261121-010419/`。Linux d3984b9旧暂存产物不等于当前部署。先通过已授权Grok协调取得当前云状态/入口，再准备备份和资源替换；不自行销毁资源或加协调设施。既有完整node key被跨宿主复制的分布式fencing尚未实现，需具体提案。
+1. **真实Agent原生停滞与当前验收。** E38 LAN、E39/E40 Iroh开/关诊断均通过；不再无意义反复运行同一组合。E36停滞根因未知并保留；新case不是旧wake重放，成功也不是旧停滞根因。采集原生status/请求method元数据，不记录params/秘密或读取推理内容。live-native-status脚本现须显式CASE参数并以唯一时间文件保存元数据，已在E38实测；recovery脚本仍硬编码E36目录，重用前须改成显式CASE参数，不能重启旧profile。
+2. **其余需求审计/保留失败。** 原始物理child73a71191已由E30四库/原二进制诊断为重复mesh目录；既有2d89e56修复及规范位置2项回归通过。旧225149的26ms cancelled、单Mac裸Iroh ID无address仍原因unknown，不改取消语义、不盲重放。AI概要使用独立endpoint，跨机真实summary调用已由E41补齐；长文本多chunk真实模型质量仍另验。
+3. **边缘入口/迁移/fencing。** 旧100.111.88.82不可达，E42由Grok报告当前100.103.111.70，直接Mac可达性/Iroh仍unknown；`internal/evidence/2026-11-20_edge-node/edge-readonly-20261121-010419/`。Linux d3984b9旧暂存产物不等于当前部署。已通过一次新Grok只读预检取得报告；下一步冻结新Linux构建，再准备身份/备份和资源替换方案；不自行销毁资源或加协调设施。既有完整node key被跨宿主复制的分布式fencing尚未实现，需具体提案。
 
 ## 执行约束与工具
 
 - 默认daemon不动，`internal/run/pharos-daemon/pharos`本轮复核SHA仍f5bd136f3289c6f97e8bdd6830ba2301bf712981a4c8ad3ad64119be4012336f。上一健康18790=200/contract0.2.4本轮未刷新。不动DSH3080、token/ipc.sock及8787/18791。
 - 不push/改凭据/重启用户应用，只停owned进程。git add/commit需工具escalation；作者Pai <baixianger@gmail.com>；禁止读 `~/.ssh/id_*`。凭据用中央credential-registry，SSH aliases已登记。
 - native helper `internal/scripts/2026-11-20_native_pairing_cli.py UNIQUE-STEM --matrix-only|--history-tests|--history-verification` 经注册Mini→Pro SSH；运行时不改Rust。Cargo绝对路径 `/Users/baixianger/.cargo/bin/cargo`；workspace fmt用`--all`。
-- 产品harness所有historical/chat/context modes强制传已验证build-inspection，冻结419源码与真实二进制；每轮新目录。`--context-reads`不运行Provider。完整context checker `internal/scripts/2026-11-21_inspect_remote_context_reads.py`目前硬编码成功case；不得用新case覆盖旧证据。postflight tcp/key旧脚本名只代表进程检查，不代表当前路线。
+- 产品harness所有historical/chat/context modes强制传已验证build-inspection，冻结419源码与真实二进制；每轮新目录。`--context-reads`不运行Provider。完整context checker `internal/scripts/2026-11-21_inspect_remote_context_reads.py`现须显式CASE参数，分别检查可选真实summary并拒绝覆盖旧证明；新summary case已由E41实测。postflight tcp/key旧脚本名只代表进程检查，不代表当前路线。
 - Grok普通Agent，备用领导仅显式切换；中央grok-chat-with-codex优先本地、SSH fallback。消息给出发/回机、Session/cwd，不启动第二个app-server，已有ACK/probe不重发。中央codebase-design/credential-registry已读；bsearch曾失败，未声称登记成功；没有项目技能副本。
