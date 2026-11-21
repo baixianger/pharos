@@ -4,7 +4,17 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — native-history read boundary proved physically — 2026-11-21
+## Current checkpoint — remote full context verified; real-Agent Chat rerun incomplete — 2026-11-21
+
+E36: fd41310 (same419 Rust files/binary aaac449b as42efcfd) passes the main real Codex callback, exact read/reply approvals, duplicate safety and scoped negative reads, but child A stays native-working without tools/completion for240s. Owned cleanup aborts it. Native/SQL independently retain4 completed turns and1 in_progress, plus1 completed/1 pending wake receipt. No wake/revive replay. Full current main/two-child acceptance is blocked; older passing checkpoints remain separately bounded. Provider Channel/Thread live status is now blocked, not a goal-status change.
+
+The failed run's Mini snapshot exporter separately rejected a nonempty replica WAL. All original DB/WAL/SHM bytes were preserved, file holders absent, and SQLite backup ran only on disposable copies; original hashes match before/after. Recovered stores, native records,419 committed sources/frozen build and both WIP/identity postflights are independently checked. No production code was changed based on the unresolved stall.
+
+E37: ordinary paired Mini/Air provider-none Core passes40 physical Iroh checks in both directions. Actual CLI read-all returns225 messages across the200-message page bound with exact scope/snapshot; recent offset and inclusive start select exact windows. Parent/sibling caps cannot read child A; foreign-scope anchor404 and read-only reply403; channel-only members need an explicit child read grant and gain no child binding. Independent stores show227 messages on Air and1 reverse-owned message on Mini, no source mirrors, no Session/turn/action receipt creation. Source/build/CLI/store/WIP/owned process proof matches the same419 files. This is not AI compression or Agent callback acceptance.
+
+Four context-fixture failures remain retained: nonmember grant correctly400; failed output reservation reused; exact ConversationRef kind omitted; one-way callee outbound counters misinterpreted. Fixture corrections and a real reverse context read produced E37. Preexisting WIP remains identical; Air additions are independently mapped to known owned case paths. No original RED was rewritten green. Continue native stall diagnosis, remaining requirement audit and edge entry/migration/fencing; all UI excluded.
+
+## Historical checkpoint — native-history read boundary proved physically — 2026-11-21
 
 E35: code42efcfd and binary aaac449b68f7b2670ef6b5b43f7631e81f2136d726858986850de30cbd60917e pass60 physical Mini/Air checks with ordinary serve/signed pairing, auto provider routing, deployed pinned Magpie reader and actual Iroh (zero TCP attempts). Before recovery, CLI reports502 unsupportedOperation and API explains that native history is not imported; config remains read-only with truthful revive support. Both reads leave history discovered/stopped. Explicit recovery, duplicate-once, owner-backend offline query failure/stale snapshot and restart retain native identity and context.
 

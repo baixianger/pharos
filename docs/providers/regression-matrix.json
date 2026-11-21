@@ -235,7 +235,7 @@
             { "package": "pharos-cli", "target": "test:chat_commands", "filter": "" }
           ],
           "offlineStatus": "passed",
-          "liveStatus": "live_verified_older_version",
+          "liveStatus": "blocked",
           "recordedVersion": "0.167.0",
           "liveDate": "2026-11-21",
           "evidence": [
@@ -262,9 +262,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Mini/Air Bonjour advertisements discovered through ordinary owner CLI; explicit LAN TCP route, no discovery enrollment/route change;84 checks, seven completed native turns, eight scoped CLI calls,3/6/3 messages, no cross-scope context or history injection, same-native child restart.419 frozen Rust files independently match7656179 despite dirty base checkout. Actual FileApprovalService eight allowedOnce grants and provider-child process cleanup checked. Earlier Air bootstrap failure remains unknown."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-111738-5121d01f/current-chat-failure-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "blocked_probe",
+              "note": "fd41310 current-source real Codex0.167.0/Terra Iroh full Chat rerun incomplete:27 checks pass through main read/reply/duplicates; child A native turn has commentary but no tools/completion for240s, then owned cleanup aborts it. Exact419 source/build/archive/native/SQL/WIP proof; source3/2/1 messages, canonical4 completed/1 in_progress and1 completed/1 pending receipt. No unknown wake replay. Root cause unknown; old passing checkpoints retained."
             }
           ],
-          "summary": "Ordinary Mini/Air Iroh main/two-child passes twice; LAN .local TCP passes74 checks. Bonjour service discovery plus explicit selection passes84 physical checks on7656179: seven completed native turns, eight scoped CLI calls, exact isolation/duplicates and same-native child restart. Native context first appears in tool output. Other versions/providers, remote AI summaries and automatic fallback remain unverified; earlier cancellations/timeouts retained."
+          "summary": "Latest-source fd41310 Iroh rerun is blocked: main completed two real scoped CLI tools, but child A stayed native-working without tools/completion for240s until owned cleanup aborted it. Native/store evidence retains4 completed turns and1 in_progress,1 completed/1 pending wake receipt; no replay. Mini WAL export refusal is separately recovered from pristine copies. Current full Agent Chat is not accepted; E37 provider-none225-message read proof is a different capability. Historical checkpoints: Ordinary Mini/Air Iroh main/two-child passes twice; LAN .local TCP passes74 checks. Bonjour service discovery plus explicit selection passes84 physical checks on7656179: seven completed native turns, eight scoped CLI calls, exact isolation/duplicates and same-native child restart. Native context first appears in tool output. Other versions/providers, remote AI summaries and automatic fallback remain unverified; earlier cancellations/timeouts retained."
         },
         "context_summary": {
           "implementationPaths": [
