@@ -4,7 +4,17 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — Bonjour service discovery and physical Channel/Threads — 2026-11-21
+## Current checkpoint — transport key recovery safeguard — 2026-11-21
+
+Code7f55d6a corrects an identity-loss defect: old exists()+write() silently minted another Iroh endpoint after key loss and followed a dangling key link to create a replacement. Two deterministic REDs are retained. Existing endpoint-lease evidence now refuses a missing key; exclusive private first creation syncs key bytes, and valid restored keys retain identity across directory relocation. An interrupted first creation requires explicit recovery. This does not solve loss of both lease/key evidence or fence complete clones across hosts.
+
+E25: strict all-target lint, native transport14, persistent machine identity8, ordinary pairing4, CLI5, matrix4 (35 tests). Registry75 (69 offline/6 opt-in live), five deterministic key-recovery regressions. E26: current419-source tree independently matches7f55d6a, binaryfb6c724afd07e74170ffea6c8d3351053489924c6feac5207bd38c5b2a20766d; Mini/Air ordinary pairing/Iroh/Codex0.167.0/Terra48 checks, two completed native turns/three receipts, duplicate once, both backends restarted, native ID and prior context retained, inventory explicitly stale while owner unavailable. Trace metadata enabled; this success does not explain the retained earlier26ms cancellation. Remote WIP/keys unchanged, owned backend/provider processes absent afterward. No current-code main/two-child revalidation claim beyond the earlier7656179 E24.
+
+Cloud read-only refresh: old100.111.88.82 SSH timed out and no matching Peer entry appears in Mini's running Tailscale backend. Current cloud address/lifecycle is unknown; no compute operation or webhook replay occurred. Evidence under `internal/evidence/2026-11-20_edge-node/edge-readonly-20261121-010419/`. Distributed clone fencing needs a reviewed ownership/availability design; local locks and Bonjour duplicate observations are not that mechanism.
+
+Current queue remains edge lifecycle/clone fencing, retained cancellation diagnosis and complete requirement audit. UI/default deployment/push/automatic cross-transport fallback remain excluded. Following checkpoints and old queues are historical; this checkpoint supersedes them.
+
+## Historical checkpoint — Bonjour service discovery and physical Channel/Threads — 2026-11-21
 
 Code7656179 adds mdns-sd0.22.0 advertisement on the existing identity/key/TCP listener and bounded owner `machine discover` / POST `/api/v1/machines/discovery`. Unpaired scans do not bind a mesh endpoint; candidates never authenticate, enroll or select routes. Duplicate claims, scan cancellation/concurrency and acknowledged shutdown are covered. Final native batch: HTTP178, pairing4, CLI5, Bonjour5 including the explicit native test, matrix4; strict all-target lint and12 regression-runner tests pass. Registry74 (68 offline/6 opt-in live); the new offline claim check does not count multicast acceptance. Evidence E23.
 
