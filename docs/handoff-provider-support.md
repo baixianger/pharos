@@ -4,7 +4,7 @@ summary: 当前LAN84/Iroh两轮70及远端真实AI概要46项通过；旧停滞�
 
 # Pharos 跨端交接 — 2026-11-21
 
-需要确认的问题：暂无。自适应路由仅研究；分布式fencing须先形成所有权/可用性提案，再确认计划。
+需要确认的问题：暂无。用户已明确委派Iroh研究，Agent报告及父级源码复核完成（internal/research/2026-11-21_iroh-routing-study.md）；自适应路由仍仅研究；分布式fencing须先形成所有权/可用性提案，再确认计划。
 
 ## 当前状态与范围
 
@@ -16,7 +16,7 @@ summary: 当前LAN84/Iroh两轮70及远端真实AI概要46项通过；旧停滞�
 
 `internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/grok-response-observation.json` 与EVIDENCE.md/SHA256SUMS记录一次新Webhook及Grok预检。报告当前云grok-bot100.103.111.70、Debian13 x86_64；Tailscale Running但Self.Online=false，通过Air/LAN向Mini回传。仅d3984b9 Linux旧产物，无PATH/默认data/daemon；所有dirty旧checkout保留。Grok因routine规则拒绝Mac Pro跨Session回信，没有送达Codex。不能据Tailscale状态推断Iroh失败；Linux产物也不应要求与Mac aaac449b二进制同hash，只对比冻结419源码与各平台构建。
 
-下一步：准备新的owned current-source Linux bundle/build请求，引用已确认的工作route；不部署默认profile/重启或销毁云资源。先形成edge首次产品身份、持久化/备份与独占运行的具体方案；旧11-17 keys仅确认存在，不读不复用、不猜已配对。
+当前已冻结并发送新的owned Linux构建请求：internal/evidence/2026-11-20_edge-node/edge-current-build-20261121-121142-9257cee4/，source53fd6a3/419文件，archive802eba319f35ff2d9278c039ef0c94f680175e566d68ba8ae8ea9ab3acf744dc。Webhook已接受runUuid f6c54433-e4ea-4a39-a223-3d2cfc279cf5，仅接收证明；尚未核实云端job/process，禁止重发。请求复用旧owned1.99工具链，在新目录编译/测试，不访问Mac Pro、不安装默认服务或处理身份。下一步读Mini同ID done-file及handoffs导出，核对PID/原始日志/源码与各平台二进制；不部署默认profile/重启或销毁云资源。先形成edge首次产品身份、持久化/备份与独占运行的具体方案；旧11-17 keys仅确认存在，不读不复用、不猜已配对。
 
 ## 当前Iroh真实Agent Chat两轮通过 E39/E40
 

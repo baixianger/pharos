@@ -33,3 +33,14 @@ Observe actual Iroh path metadata before and after a controlled route interrupti
 An offline owner must remain offline; a healthy local backend cannot replace the remote owner or its native Session. Owner identity and scoped authorization must remain invariant across any future route change.
 
 Research status: source-verified behavior and candidate approaches only. Physical network-switch continuity, fallback timing and an implementation recommendation remain open.
+
+## Follow-up research — explicit user delegation — 2026-11-21
+
+A dedicated research Agent examined stability, LAN, Tailscale, NAT traversal and relay using the locked1.4.1 and netwatch0.19.3 source plus official upstream releases. Parent review independently checked the selector, N0 preset, Pkarr relay-only publisher and local-address enumeration. Detailed report: [routing study](../internal/research/2026-11-21_iroh-routing-study.md). No implementation, dependency upgrade, default-profile or network change was performed.
+
+- Iroh supports candidate IP/direct and relay paths, but the default does not enforce LAN > Tailscale > NAT traversal > relay. All IP paths share the primary tier; relay is backup. See the [exact1.4.1 selector](https://raw.githubusercontent.com/n0-computer/iroh/v1.4.1/iroh/src/socket/biased_rtt_path_selector.rs).
+- Same-LAN direct connectivity is possible once an appropriate address is known. The [N0 preset](https://raw.githubusercontent.com/n0-computer/iroh/v1.4.1/iroh/src/endpoint/presets.rs) installs DNS/Pkarr and relays, not mDNS. Default Pkarr publication is relay-only; initial offline-LAN discovery therefore needs explicit address exchange or added local lookup. Existing Bonjour TCP advertisements are not automatically Iroh UDP addresses.
+- netwatch0.19.3 includes an up, OS-enumerated Tailscale100.x IPv4 as an ordinary candidate in principle; no Tailscale-specific discovery or priority is present in that enumeration. This is source inference, not a Mac utun candidate/path measurement. IPv6 ULA may be excluded when regular addresses exist. A Tailscale path may itself use its relay, so Iroh direct-IP does not establish a physically direct path.
+- Current upstream stable [1.5.0](https://github.com/n0-computer/iroh/releases/tag/v1.5.0), dated Nov19, adds path/stream controls and fixes. Those release notes do not prove stability on Pharos or resolve retained native-provider stalls;1.4.1 stays pinned pending a separately verified upgrade decision.
+
+Recommendation remains to verify whether unified Iroh meets the product need before proposing removal of independent TCP. Required evidence is actual selected path/events, cold-start LAN discovery, Tailscale candidate inclusion and route, NAT/direct/relay-only cases, path loss/restore, and durable request receipts with no unknown-write replay. Existing RPC counters and repeated real-provider success do not substitute for those tests.
