@@ -1,5 +1,5 @@
 ---
-summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真实远端3消息AI概要46项通过；当前LAN84与Iroh两轮70真实Chat通过，旧子Thread原生停滞原因仍未知，顺序物理换宿主24项通过，Linux容器边缘39项通过；真实WAN/云资源替换与clone防护仍开放。
+summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真实远端3消息AI概要46项通过；当前LAN84与Iroh两轮70真实Chat通过，旧子Thread原生停滞原因仍未知，顺序物理换宿主24项通过，Linux容器边缘39项通过；Linux→Mini真实Session恢复已独立核对；复制同一身份可同时启动的限制已复现，严格仲裁仍未实现。
 ---
 
 # 跨端功能兼容与联调证据表
@@ -14,6 +14,9 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 
 | 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
 |---|---|---|---|
+| 当前源码 Tailscale TCP 复验 | Mini/Air普通配对和显式TCP路由13项通过；首个远端send明确502，关闭SQL双方0回合/0动作收据，WIP/owned清理核对 | **环境阻碍**：随后只读确认Mini Tailscale Stopped/Offline，Air Running/Online；原包级失败原因未捕获，不重启用户网络、不重放；旧E21成功不提升为当前通过 | E47 |
+| Linux 边缘调用真实远端 Session | Docker Linux/arm64→物理Mini Codex0.167/Terra：真实两回合、重复请求一次、离线CLI/API拒绝与原sample快照；owner重启和caller容器重建后显式revive同native且记住旧上下文；owner2回合/3收据、caller0 | 原fixture因native记录目录查错保留false；正确目录native/关闭SQL独立核对功能，不重放；不证明Thread回调、WAN或其他Provider版本 | E45 |
+| 相同节点镜像并行启动防护 | 已复现两个独立容器使用同machine ID、密钥和endpoint均可启动；原测试源未变，未发远端动作，owned进程/容器退出 | **严格分布式仲裁未实现**；本机singleton不等于跨OS互斥，先连接者保留/后连接者拒绝为待确认方案 | E46 |
 | Linux Docker 边缘节点 / Iroh | Mac Pro原生Linux/arm64构建，59测试通过/3显式忽略；容器↔物理Mini普通配对39项，225全文/窗口/授权、反向读取、库存；容器重建后同机器ID/密钥/配对 | provider-none，不证明真实Agent完成；不是x86_64、物理WAN或云机替换；首轮Rosetta及脚本失败保留，owned容器/进程已停止 | E44 |
 | 当前构建 Bonjour/LAN 真实 Agent Chat | 普通双Mac配对、发现后显式TCP84项；原生7回合、8次CLI读/回复；3/6/3消息、4完成wake、审批2/4/2；重启同native且记住旧上下文 | 诊断开启；只证明此路线/版本，不解释E36 Iroh停滞，不证明自动换路 | E38 |
 | 当前构建 Iroh 真实 Agent Chat | 普通Mini/Air配对，两轮各70项，诊断开/关；原生7完成、8CLI工具，3/6/3消息，4wake完成，审批2/4/2；重启同native且记得旧上下文 | Codex0.167.0/Terra；两轮均新case，不重放旧wake；旧E36根因仍unknown，不证明自动换路 | E39、E40 |
@@ -81,7 +84,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 
 以下均为项目本地证据，位于 Git 忽略的 `internal/`，不是随 checkout 发布的文件。本次逐项读取并计算 SHA256 的清单：[`2026-11-20_compatibility-evidence-index.json`](../internal/evidence/2026-11-19_cross-machine-core/2026-11-20_compatibility-evidence-index.json)。它是历史产物复核，不是今天重新执行全部测试的声明。 E11/E12 以各自的新清单为准，不属于旧索引的重跑声明。各测试目录保留原始报告、独立检查、冻结源码/构建身份及失败记录。
 
-2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v5.json)：E1–E44唯一索引、本地链接和JSON可读；当前六组物理Mac证据及新增Linux构建/容器证据分别核对。审计自身链接排除；不是重新执行全部测试或完成目标的声明。
+2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v6.json)：E1–E47唯一索引、本地链接和JSON可读；当前六组物理Mac证据及新增Linux构建/容器证据分别核对。审计自身链接排除；不是重新执行全部测试或完成目标的声明。
 
 | 编号 | 权威产物 |
 |---|---|
@@ -129,6 +132,9 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E42 | [Grok当前边缘只读预检回执与哈希](../internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/grok-response-observation.json)；[上报环境/入口/旧产物](../internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/EVIDENCE.md) |
 | E43 | [Mini/Air停止后互换物理宿主24项、固定机器与endpoint身份/消息/配对及原件保留独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-migrate-20261121-150103-e42b2673/identity-migration-independent-inspection.json) |
 | E44 | [当前419源码Linux/arm64构建、ELF与59通过/3忽略测试独立核对](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/build-independent-inspection.json)；[Docker↔物理Mini双向Iroh、225条上下文及重建同身份39项独立核对](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/owned-product-pairing-docker-20261121-151921-f1952c7f/edge-independent-inspection.json) |
+| E45 | [Linux容器经Iroh调用Mini真实Codex、重复/离线/同native恢复的独立核对（原fixture false保留）](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/owned-product-pairing-docker-20261121-160946-8d5df168/real-session-independent-inspection.json) |
+| E46 | [同一测试身份在双容器并行启动的限制、源未变及停止独立核对](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/duplicate-edge-identity-20261121-161434-9fd36a03/duplicate-identity-independent-inspection.json) |
+| E47 | [当前419源码Tailscale复验502、零回合/收据、Mini tailnet停止及WIP独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-161835-7c9b4ef5/tailscale-blocker-independent-inspection.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 
@@ -143,3 +149,5 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 Grok bot 的默认产品身份是普通 Agent 成员：webhook 唤醒，使用其所在机器的 CLI 按作用域读取/回复；云端电脑可承载边缘节点。它也可作为可选备用协调者，通过 CLI 派活，但须显式委派/切换并保留一个 Channel 一个活跃领导的约束。GitHub/PR 等事件是可配置触发来源；备用协调和自动接管尚未实现/启用，不能从 webhook200 推断这些功能已完成。
 
 边缘目标按用户在本会话的直接决定改为独立Docker容器，不再请求Grok build/run/Webhook。E44中首轮amd64在Rosetta拒绝执行（产品未编译），首轮arm64脚本使用Python3.11不支持的tarfile filter参数，首次联调因远端父目录缺失未启动后端；原始日志/result均保留在同级独立目录。修正测试环境后使用新目录/容器，不改旧失败或Pharos源码。独立检查器最初查错transport日志字段，已改按实际route字段核对原件，无产品重放。
+
+并行恢复的节点实例是否采用在线仲裁，见[所有权边界与待确认方案](2026-11-21_node-ownership-fencing-proposal.md)。用户提出先连接者保留、后来者拒绝，以及运行密钥只存内存；这些为讨论中的规则，不是已启用的产品功能。
