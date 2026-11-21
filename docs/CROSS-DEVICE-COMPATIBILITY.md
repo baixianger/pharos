@@ -1,5 +1,5 @@
 ---
-summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真实远端3消息AI概要46项通过；当前LAN84与Iroh两轮70真实Chat通过，旧子Thread原生停滞原因仍未知，顺序物理换宿主24项通过，Linux容器边缘39项通过；Linux→Mini真实Session恢复已独立核对；复制同一身份可同时启动的限制已复现，严格仲裁仍未实现。
+summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真实远端3消息AI概要46项通过；当前LAN84与Iroh两轮70真实Chat通过，旧子Thread原生停滞原因仍未知，顺序物理换宿主24项通过，Linux容器边缘39项通过；Linux→Mini真实Session恢复与主频道/双Thread71项已独立核对；复制同一身份可同时启动的限制已复现，严格仲裁仍未实现。
 ---
 
 # 跨端功能兼容与联调证据表
@@ -15,6 +15,7 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 | 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
 |---|---|---|---|
 | 当前源码 Tailscale TCP 复验 | Mini/Air普通配对和显式TCP路由13项通过；首个远端send明确502，关闭SQL双方0回合/0动作收据，WIP/owned清理核对 | **环境阻碍**：随后只读确认Mini Tailscale Stopped/Offline，Air Running/Online；原包级失败原因未捕获，不重启用户网络、不重放；旧E21成功不提升为当前通过 | E47 |
+| Linux 边缘主频道与双 Thread 真实 Agent | Linux/arm64容器为消息拥有方，Mini Codex0.167/Terra按需读取并回复；71项、7原生完成/8CLI/8次allowedOnce审批；主/子消息3/6/3、4完成wake；Mini重启同native，源容器重建消息/身份保留 | Mini无Chat镜像、Linux无本地Agent回合；只证明该虚拟边缘组合，不证明物理WAN、自动换路或并行身份仲裁；旧E36未知失败保留 | E48 |
 | Linux 边缘调用真实远端 Session | Docker Linux/arm64→物理Mini Codex0.167/Terra：真实两回合、重复请求一次、离线CLI/API拒绝与原sample快照；owner重启和caller容器重建后显式revive同native且记住旧上下文；owner2回合/3收据、caller0 | 原fixture因native记录目录查错保留false；正确目录native/关闭SQL独立核对功能，不重放；不证明Thread回调、WAN或其他Provider版本 | E45 |
 | 相同节点镜像并行启动防护 | 已复现两个独立容器使用同machine ID、密钥和endpoint均可启动；原测试源未变，未发远端动作，owned进程/容器退出 | **严格分布式仲裁未实现**；本机singleton不等于跨OS互斥，先连接者保留/后连接者拒绝为待确认方案 | E46 |
 | Linux Docker 边缘节点 / Iroh | Mac Pro原生Linux/arm64构建，59测试通过/3显式忽略；容器↔物理Mini普通配对39项，225全文/窗口/授权、反向读取、库存；容器重建后同机器ID/密钥/配对 | provider-none，不证明真实Agent完成；不是x86_64、物理WAN或云机替换；首轮Rosetta及脚本失败保留，owned容器/进程已停止 | E44 |
@@ -84,7 +85,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 
 以下均为项目本地证据，位于 Git 忽略的 `internal/`，不是随 checkout 发布的文件。本次逐项读取并计算 SHA256 的清单：[`2026-11-20_compatibility-evidence-index.json`](../internal/evidence/2026-11-19_cross-machine-core/2026-11-20_compatibility-evidence-index.json)。它是历史产物复核，不是今天重新执行全部测试的声明。 E11/E12 以各自的新清单为准，不属于旧索引的重跑声明。各测试目录保留原始报告、独立检查、冻结源码/构建身份及失败记录。
 
-2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v6.json)：E1–E47唯一索引、本地链接和JSON可读；当前六组物理Mac证据及新增Linux构建/容器证据分别核对。审计自身链接排除；不是重新执行全部测试或完成目标的声明。
+2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v7.json)：E1–E48唯一索引、本地链接和JSON可读；当前六组物理Mac证据及新增Linux构建/容器证据分别核对。审计自身链接排除；不是重新执行全部测试或完成目标的声明。
 
 | 编号 | 权威产物 |
 |---|---|
@@ -135,6 +136,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E45 | [Linux容器经Iroh调用Mini真实Codex、重复/离线/同native恢复的独立核对（原fixture false保留）](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/owned-product-pairing-docker-20261121-160946-8d5df168/real-session-independent-inspection.json) |
 | E46 | [同一测试身份在双容器并行启动的限制、源未变及停止独立核对](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/duplicate-edge-identity-20261121-161434-9fd36a03/duplicate-identity-independent-inspection.json) |
 | E47 | [当前419源码Tailscale复验502、零回合/收据、Mini tailnet停止及WIP独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-161835-7c9b4ef5/tailscale-blocker-independent-inspection.json) |
+| E48 | [Linux容器→Mini真实主频道/双Thread71项、按需上下文/审批/回复/重启及SQL/原生元数据独立核对](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/owned-product-pairing-docker-20261121-162621-bcfca111/linux-chat-independent-inspection.json)；[隔离配置无service_tier覆盖，实际每回合tier未暴露](../internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/owned-product-pairing-docker-20261121-162621-bcfca111/tier-config-postflight.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 

@@ -292,9 +292,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Current-source9f914ca/419 files/aaac449b, ordinary paired physical Mini/Air Iroh70 checks; tracing disabled;7 native completions,8 scoped CLI tools,3/6/3 messages,4 completed wake receipts,8 exact allowedOnce approvals and same-native restart/context recall. Frozen source/build/native/SQL/WIP/process postflight independently verified. Fresh case, no old wake replay; E36 root cause remains unknown."
+            },
+            {
+              "path": "internal/evidence/2026-11-20_edge-node/docker-edge-20261121-151434-716a9f17-arm64-v2/owned-product-pairing-docker-20261121-162621-bcfca111/linux-chat-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Linux/arm64 Docker source and physical Mini Codex0.167/Terra owner over Iroh:71 ordinary CLI/API checks,7 native completions/8 autonomous context-read/reply tools/8 exact allowedOnce approvals, source main/A/B3/6/3 and Agent recipient0 mirrored messages;4 completed wake receipts. Owner restart same native recalls older A outside recent2; source container recreation keeps messages/identity. Sanitized native metadata verifies first context word comes from successful scoped tool read, other-scope words/capability values absent; closed SQL/WIP/lsof/container states independently checked. No physical WAN, automatic failover, distributed fencing or0.169 acceptance; E36 failure remains unknown."
             }
           ],
-          "summary": "Current-source9f914ca ordinary Mini/Air Iroh main/two-child passes twice70: diagnostics enabled then default disabled; each7 native completed turns,8 scoped CLI tools, exact3/6/3 source messages,4 completed wake receipts,8 allowedOnce approvals and same-native restart/context recall. Same419 Rust files/aaac449b binary as LAN84 and retained E36 failure. E36 child native turn stalled before first observed CLI tool request; root cause unknown, no old-wake replay. Real-provider acceptance is bounded to Codex0.167.0/Terra;0.169, other providers, automatic fallback and edge migration remain separate. Historical checkpoints and blocked_probe evidence retained."
+          "summary": "Current-source9f914ca ordinary Mini/Air Iroh main/two-child passes twice70: diagnostics enabled then default disabled; each7 native completed turns,8 scoped CLI tools, exact3/6/3 source messages,4 completed wake receipts,8 allowedOnce approvals and same-native restart/context recall. Same419 Rust files/aaac449b binary as LAN84 and retained E36 failure. E36 child native turn stalled before first observed CLI tool request; root cause unknown, no old-wake replay. Real-provider acceptance is bounded to Codex0.167.0/Terra;0.169, other providers, automatic fallback and edge migration remain separate. Historical checkpoints and blocked_probe evidence retained. Linux/arm64 source-container plus physical Mini Agent-owner Iroh main/two-child acceptance passes71 checks with7 real native completions and8 CLI tools/approvals; source recreation and owner-native recovery retain exact messages/context. This is virtual Linux edge acceptance, not physical WAN or distributed ownership arbitration."
         },
         "context_summary": {
           "implementationPaths": [
