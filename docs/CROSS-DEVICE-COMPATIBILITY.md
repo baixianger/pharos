@@ -1,5 +1,5 @@
 ---
-summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真实远端3消息AI概要46项通过；当前LAN84与Iroh两轮70真实Chat通过，旧子Thread原生停滞原因仍未知，边缘迁移等仍开放。
+summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真实远端3消息AI概要46项通过；当前LAN84与Iroh两轮70真实Chat通过，旧子Thread原生停滞原因仍未知，顺序物理换宿主24项通过，云边缘与clone防护仍开放。
 ---
 
 # 跨端功能兼容与联调证据表
@@ -22,7 +22,8 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 | 原生历史与规范回合的读取边界 | 已知未受管历史明确502 unsupportedOperation拒绝原生全文读取，不再404；typed owner桥接先验证拥有方；290项/严格lint/build通过 | 不导入原生全文，不隐式恢复；首轮实机错误类型丢失已修复；Mini/Air auto/Iroh60项通过，读取不promote；没有原生全文导入 | E33、E34、E35 |
 | 历史 Session 恢复能力只读查询 | 现有 `session config` / API / typed owner桥接返回只读配置及实际adapter的revive能力；290项/strict lint/build，Mini/Air auto/Iroh60项通过；离线查询明确502 | Codex0.167.0/Terra；query不恢复/不promote、不编造mode/model；flag是协议能力，不保证登录/完成；其他provider单一/auto/none及foreign/歧义以定向测试为界 | E31、E32、E35 |
 | 历史 Session 的自动 provider 路由 | 复用 Magpie 身份/只读语义；290项及strict lint/build通过；Mini/Air ordinary pairing/Iroh、auto、原生CLI历史→发现→能力与历史边界查询→远端恢复/续聊→拥有方重启60项通过，同nativeID且记住旧上下文 | Codex0.167.0/Terra；上游health unknown明确保留partial/stale；Pharos规范历史仅含两次Pharos回合，未导入原生seed；其他provider/版本/路线另验 | E27、E28、E29、E35 |
-| 持久传输身份恢复 | 既有lease仍在时，密钥缺失明确要求恢复；悬空链接/损坏不替换；有效密钥迁目录保持公钥；旧代码两项RED、修复后35项及实机Iroh48项 | 丢失key和lease两者无法判别首次使用；完整身份被复制到不同宿主时没有分布式fencing；云端旧地址当前不可达 | E25、E26 |
+| 停止节点后跨物理宿主迁移 | Mini/Air两节点互换资源，24项；机器ID/签名/Iroh endpoint/配对及消息保留，双向Iroh读取、scope和授权过期规则不变；源文件/WIP未改，测试进程退出 | provider-none；未移动用户登录或native Session；不是并行克隆fencing、云机销毁或Docker/WAN验收 | E43 |
+| 持久传输身份恢复 | 既有lease仍在时，密钥缺失明确要求恢复；悬空链接/损坏不替换；有效密钥迁目录保持公钥；旧代码两项RED、修复后35项及实机Iroh48项 | 丢失key和lease两者无法判别首次使用；完整身份被复制到不同宿主时没有分布式fencing；旧云地址失效，当前云Iroh/部署未验收 | E25、E26 |
 | Machines：远端 Session 发现、硬件、额度 | Mini ↔ Air 实机 49/49；原生库存、可用额度、断开缓存、双方重启重连和身份保持 | 额度按账号来源报告；Claude、部分远端 AGY 不可用，不能算全部 Provider 额度成功 | E1 |
 | TCP / Tailscale：普通后端及 CLI | E2 库存13项；普通签名配对及 route CLI 后，真实 Codex/Terra52项通过：去重、双方重启、同原生Session及旧上下文、离线库存；实际TCP且0 Iroh RPC | 显式地址配置；未量测 Tailscale 内部 direct/relay，不代表自动选路或其他Provider | E2、E20、E21 |
 | 远端 Session 发送与恢复 | Mini、Air → Pro Claude；两次真实完成回合，中间重启拥有方后端，Air 发起 revive，原生 Session ID 不变 | TCP/Tailscale；Core 工具配对；完整测试报告仍红，见下文 | E3 |
@@ -36,7 +37,7 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 | 在线传输权限更新 | 原生85项及 Machines16/16通过；TCP/Iroh 三场景验证暂停、撤权、epoch/group 变更、发布失败与恢复；已接收查询只完成一次，ID/端口不变 | 一台 Mac 多端点夹具；普通配对控制器及联合发布见 E14，实机组合仍待验收 | E13 |
 | 普通配对 CLI/API 与在线激活 | 私有文件 invite/join/publish；已有 API/worker 消费者即时使用新路由；失败恢复、撤权拒绝旧回执及关闭延迟创建端点通过；204 离线项及6原生场景通过 | 夹具 E14 后已补实机普通配对 E15、Codex E16、主频道双 Thread E17/E18 及离线 E19；Bonjour组合已由E24补齐；边缘等仍待完成，跨传输自动换路仅研究 | E14 |
 | Iroh：已知地址与自动寻址 | 当前地址认证后，原生 Thread 唤醒、按需上下文及回复通过；双方各13次 Iroh 完成，0 TCP；独立库核对1/3/1消息与单次消费/回复 | 原裸公钥 Thread 案例仍失败：No addressing information available；已知地址成功不替代自动发现、物理 WAN 或真实 Provider 验收 | E11、E12 |
-| 产品配对与固定身份 | 签名准入及时间窗口、公钥/endpoint 固定；签发方票据一次使用、原子公钥/收据、精确重放通过；双方保留既有身份，接受方四处、签发方三处进程退出后恢复；冲突/撤权/缺失收据拒绝，已完成配对重放不恢复旧权限；301 项相关测试及 Machines13/13 | 普通 CLI/API 配对及在线生效见 E14–E16；替换计算资源后的身份迁移与冲突 fencing 待完成 | E8；[新收据验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-receipts-verification.json)、[身份残缺验证](../internal/evidence/2026-11-19_cross-machine-core/identity-residual-verification.json)、[接受方恢复验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-join-verification.json)、[签发方发布验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-publication-verification.json) |
+| 产品配对与固定身份 | 签名准入及时间窗口、公钥/endpoint 固定；签发方票据一次使用、原子公钥/收据、精确重放通过；双方保留既有身份，接受方四处、签发方三处进程退出后恢复；冲突/撤权/缺失收据拒绝，已完成配对重放不恢复旧权限；301 项相关测试及 Machines13/13 | 普通 CLI/API 配对及在线生效见 E14–E16；顺序换宿主见E43；云端资源迁移与冲突fencing待完成 | E8；[新收据验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-receipts-verification.json)、[身份残缺验证](../internal/evidence/2026-11-19_cross-machine-core/identity-residual-verification.json)、[接受方恢复验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-join-verification.json)、[签发方发布验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-publication-verification.json) |
 | 一机一个 daemon | `pharos serve` 无 UI；CLI、旧入口、诊断节点均拒绝第二实例，数据目录未创建，已有服务健康 | 当前用户实测；跨 OS 用户并发未验收；本机锁不等于跨机重复身份 fencing | E9、E10 |
 | 主 Channel + 两个 Thread 全流程 | Mini/Air、普通配对、Iroh、Codex0.167.0/Terra；两轮各70项，原生7回合、8次自主CLI读/回复、3/6/3条消息、重复安全、重启后同原生Session和旧上下文；默认关闭诊断重跑通过 | 局域网 .local/TCP 同组合已由 E22 证明；其他Provider/UI尚未验收；独立跨机AI概要见E41；Bonjour组合见E24；旧fd41310复验E36在child A超时，当前同源码新E39/E40两轮通过 | E17、E18、E22、E36、E39、E40；原始失败保留 |
 | Grok bot 边缘节点 / Iroh | Linux x86_64 的 d3984b9 构建完成，20 项配对/收据测试及 CLI 启动通过；406 个源码哈希与两个 ELF 产物已独立复核 | 首轮 rustup 失败、第二轮职责拒绝保留；第三轮经用户重发后执行。联合预检确认产物尚未安装进 PATH、没有 daemon/节点身份；普通 Agent 独立入口已批准、未配置。Iroh/UDP、daemon 部署、换宿主重连仍待验收；新身份修复尚未加入该 Linux 构建；自建 relay 待确认 | [Linux 独立检查](../internal/evidence/2026-11-20_edge-node/edge-owner-build-20261120-135332-72e948cc/independent-linux-inspection.json)、[实际预检回复](../internal/evidence/2026-11-20_edge-node/edge-human-proxy-20261120-132529-cee649a4/agent-reply.md)、[首轮失败](../internal/evidence/2026-11-20_edge-node/edge-linux-build-20261120-133645-9177f988/agent-reply.md)、[职责拒绝](../internal/evidence/2026-11-20_edge-node/edge-linux-build-v2-20261120-134330-1d24ab06/agent-reply.md) |
@@ -79,7 +80,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 
 以下均为项目本地证据，位于 Git 忽略的 `internal/`，不是随 checkout 发布的文件。本次逐项读取并计算 SHA256 的清单：[`2026-11-20_compatibility-evidence-index.json`](../internal/evidence/2026-11-19_cross-machine-core/2026-11-20_compatibility-evidence-index.json)。它是历史产物复核，不是今天重新执行全部测试的声明。 E11/E12 以各自的新清单为准，不属于旧索引的重跑声明。各测试目录保留原始报告、独立检查、冻结源码/构建身份及失败记录。
 
-2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v3.json)：42条唯一索引、67个本地链接可读、其中JSON产物均可解析；当前五组实机证明的1,894个原始产物哈希一致。修正五条索引误入功能表的问题，不改变验收状态。审计自身链接从哈希清单排除，避免自引用；不是重新执行测试或完成全部目标的声明。
+2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v4.json)：43条唯一索引、71个本地链接可读、其中JSON产物均可解析；当前六组实机证明和两份迁移私有状态包的原始产物哈希逐项核对，419份源码一致。修正五条索引误入功能表的问题，不改变验收状态。审计自身链接从哈希清单排除，避免自引用；不是重新执行测试或完成全部目标的声明。
 
 | 编号 | 权威产物 |
 |---|---|
@@ -125,8 +126,11 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E40 | [当前源码Iroh默认关闭诊断对照70项及重启同native独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124858-89ba9444/chat-independent-inspection.json)；[同源码四轮比较与旧停滞边界](../internal/evidence/2026-11-19_cross-machine-core/current-chat-route-comparison.json) |
 | E41 | [双Mac普通配对Iroh225条上下文＋真实OpenCode Go远端3消息概要46项、原文不变及419源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-125240-880ea5c3/context-reads-independent-inspection.json) |
 | E42 | [Grok当前边缘只读预检回执与哈希](../internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/grok-response-observation.json)；[上报环境/入口/旧产物](../internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/EVIDENCE.md) |
+| E43 | [Mini/Air停止后互换物理宿主24项、固定机器与endpoint身份/消息/配对及原件保留独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-migrate-20261121-150103-e42b2673/identity-migration-independent-inspection.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
+
+迁移保留三轮失败：[控制SSH断开、未创建目标数据且owned清理](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-migrate-20261121-132738-c04e77cb/failure-independent-inspection.json)；[3600秒只读授权已过期，正确403](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-migrate-20261121-145602-b33a0816/expired-capability-independent-inspection.json)；[fixture先停止Mini再查库存，正确offline/stale](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-migrate-20261121-145906-a39ab1a8/inventory-ordering-independent-inspection.json)。E43使用正常新授权和正确停止顺序，旧false未改true。
 
 每次联调更新对应行，记录机器、路线、Provider/模型版本、冻结构建、原始结果及独立解释。失败与 unknown 保留；有新证据才提升状态。Provider 表继续作为版本和回归命令的权威来源，此表负责跨机组合场景。
 

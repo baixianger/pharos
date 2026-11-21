@@ -4,7 +4,15 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — remote real-model summary verified; edge preflight returned — 2026-11-21
+## Current checkpoint — sequential physical host replacement verified — 2026-11-21
+
+E43: current419 Rust files/aaac449b binary, source961c890, stopped provider-none nodes fromE41 move to fresh roots on the opposite physical Mini/Air.24 checks and independent source/build/private archive/CLI/SQL/WIP/process inspection prove original device IDs, signing/Iroh key hashes, active endpoint IDs, pairing and messages follow their owners. Original files remain byte-identical. Both directions use actual Iroh with zero TCP attempts;225 original context IDs/order/window, reverse1 and summary-source3 remain intact; destination owner stores contain230/1 messages, no mirror or managed Session/turn/action receipt. An expired readonly grant still fails403; normal owner CLI issues fresh scoped grants, and a live sibling grant cannot read another child.
+
+Three earlier whole-case failures remain: pre-start control SSH closure, correctly expired3600-second read grant and fixture stop-order causing truthful offline inventory. Subsequent case uses independently verified registered Bonjour LAN SSH only for control, runs both inventories before stopping either node, and does not weaken expiry or mutate old results. This is physical sequential compute replacement, not parallel-clone fencing, cloud power cycling, Docker/WAN or native Session transfer across OSes.
+
+The Grok build and read-only observer now returned: reported no current cloud build directory/process and relayed an owner request to stop Grok edge work/use Docker. Stop further Grok calls; do not infer current-thread Docker authorization from that external note. Concrete Docker proposal is internal/reviews/2026-11-21_docker-edge-validation-proposal.md; confirmation requested, pending. Existing OrbStack context is installed but socket absent; no engine/app started. Continue independent accepted core work until answered.
+
+## Previous checkpoint — remote real-model summary verified; edge preflight returned — 2026-11-21
 
 E41: source9f914ca, same419 Rust files/aaac449b, ordinary paired physical Mini/Air and Iroh pass46 checks: repeat225-message full read/windows/scope refusal plus an actual CLI summary of a separate3-message remote Thread through OpenCode Go/deepseek-v4.1-flash. One model call reported; summary preserves SAPPHIRE-42, feature_flag=false and the unapproved canary decision. Exact owner/scope/source snapshot and unchanged source messages independently checked in CLI/closed stores; Air230 own messages, Mini1 reverse-owned message, no mirror/Session/turn/action receipts. Registry injection runs on the reader with no credential transfer. Frozen helper/source/build/WIP/identity and owned-process postflights pass. Long multi-chunk real-model compression and exhaustive quality remain unproved; existing simulated chunk tests are distinct.
 
