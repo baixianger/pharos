@@ -15,15 +15,10 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 | 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
 |---|---|---|---|
 | 当前构建 Bonjour/LAN 真实 Agent Chat | 普通双Mac配对、发现后显式TCP84项；原生7回合、8次CLI读/回复；3/6/3消息、4完成wake、审批2/4/2；重启同native且记住旧上下文 | 诊断开启；只证明此路线/版本，不解释E36 Iroh停滞，不证明自动换路 | E38 |
-| E39 | [当前源码Iroh诊断开启主频道双Thread70项及原生/SQL/419源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124604-bff99582/chat-independent-inspection.json) |
-| E40 | [当前源码Iroh默认关闭诊断对照70项及重启同native独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124858-89ba9444/chat-independent-inspection.json)；[同源码四轮比较与旧停滞边界](../internal/evidence/2026-11-19_cross-machine-core/current-chat-route-comparison.json) |
-| E41 | [双Mac普通配对Iroh225条上下文＋真实OpenCode Go远端3消息概要46项、原文不变及419源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-125240-880ea5c3/context-reads-independent-inspection.json) |
-| E42 | [Grok当前边缘只读预检回执与哈希](../internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/grok-response-observation.json)；[上报环境/入口/旧产物](../internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/EVIDENCE.md) |
 | 当前构建 Iroh 真实 Agent Chat | 普通Mini/Air配对，两轮各70项，诊断开/关；原生7完成、8CLI工具，3/6/3消息，4wake完成，审批2/4/2；重启同native且记得旧上下文 | Codex0.167.0/Terra；两轮均新case，不重放旧wake；旧E36根因仍unknown，不证明自动换路 | E39、E40 |
 | 保留的 Iroh 真实 Agent Chat 失败 | 主频道实际2次CLI读/回复完成；错scope读取及主频道去重通过，原生/SQL/419源码已核对 | child A原生working240s无工具/完成，清理时中止；4完成+1in_progress、1completed+1pending收据；原因unknown，未重放；当前整轮未过 | E36 |
 | 跨机独立 AI 概要 | Mini从Air按授权读取单独3条测试消息，真实OpenCode Go/deepseek-v4.1-flash完成1次概要；scope/snapshot精确，原文未变；含225条分页/窗口共46项 | 概要模型独立于Session Agent；不证明长文本多轮真实压缩或全面质量；无跨域上下文、Session执行或本地源副本 | E41 |
 | 只读 Thread 全文、窗口及双向读取 | Mini/Air普通配对/Iroh40项：实际read-all225条、200条跨页、offset/start、精确scope/snapshot；反向1条；父/sibling授权拒绝、外域anchor404、只读回复403 | provider-none Core验证；不授予子Thread成员/绑定，无Session/回合/本地源副本；不代表AI概要或真实Agent回调完成 | E37 |
-| E38 | [当前源码Mini/Air Bonjour发现→显式LAN TCP主频道双Thread84项、7原生完成/8CLI/重启同native独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124113-532a3d92/bonjour-chat-independent-inspection.json)；[8项真实审批存储](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124113-532a3d92/approval-store-independent-inspection.json) |
 | 原生历史与规范回合的读取边界 | 已知未受管历史明确502 unsupportedOperation拒绝原生全文读取，不再404；typed owner桥接先验证拥有方；290项/严格lint/build通过 | 不导入原生全文，不隐式恢复；首轮实机错误类型丢失已修复；Mini/Air auto/Iroh60项通过，读取不promote；没有原生全文导入 | E33、E34、E35 |
 | 历史 Session 恢复能力只读查询 | 现有 `session config` / API / typed owner桥接返回只读配置及实际adapter的revive能力；290项/strict lint/build，Mini/Air auto/Iroh60项通过；离线查询明确502 | Codex0.167.0/Terra；query不恢复/不promote、不编造mode/model；flag是协议能力，不保证登录/完成；其他provider单一/auto/none及foreign/歧义以定向测试为界 | E31、E32、E35 |
 | 历史 Session 的自动 provider 路由 | 复用 Magpie 身份/只读语义；290项及strict lint/build通过；Mini/Air ordinary pairing/Iroh、auto、原生CLI历史→发现→能力与历史边界查询→远端恢复/续聊→拥有方重启60项通过，同nativeID且记住旧上下文 | Codex0.167.0/Terra；上游health unknown明确保留partial/stale；Pharos规范历史仅含两次Pharos回合，未导入原生seed；其他provider/版本/路线另验 | E27、E28、E29、E35 |
@@ -84,6 +79,8 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 
 以下均为项目本地证据，位于 Git 忽略的 `internal/`，不是随 checkout 发布的文件。本次逐项读取并计算 SHA256 的清单：[`2026-11-20_compatibility-evidence-index.json`](../internal/evidence/2026-11-19_cross-machine-core/2026-11-20_compatibility-evidence-index.json)。它是历史产物复核，不是今天重新执行全部测试的声明。 E11/E12 以各自的新清单为准，不属于旧索引的重跑声明。各测试目录保留原始报告、独立检查、冻结源码/构建身份及失败记录。
 
+2026-11-21补充[证据索引与当前产物复核](../internal/evidence/2026-11-19_cross-machine-core/2026-11-21_compatibility-evidence-audit-v3.json)：42条唯一索引、67个本地链接可读、其中JSON产物均可解析；当前五组实机证明的1,894个原始产物哈希一致。修正五条索引误入功能表的问题，不改变验收状态。审计自身链接从哈希清单排除，避免自引用；不是重新执行测试或完成全部目标的声明。
+
 | 编号 | 权威产物 |
 |---|---|
 | E1 | [实机 Machines 49/49](../internal/evidence/2026-11-18_machines-core-api/two-host-acceptance/owned-machines-20261118-223704-a193ff2d/result.json) |
@@ -123,6 +120,11 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E35 | [Mini/Air原生历史读取边界、恢复前能力查询、显式恢复/去重/离线/重启60项；native/SQL/冻结源与构建/进程独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-111115-5d1101d6/history-iroh-independent-inspection.json) |
 | E36 | [当前Iroh主频道完成、child A原生超时及未完成收据；冻结源/构建/native/WAL副本/SQL/WIP独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-111738-5121d01f/current-chat-failure-independent-inspection.json) |
 | E37 | [Mini/Air双向只读全文225条、offset/start、授权与无绑定/回合40项独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-113649-d324436c/context-reads-independent-inspection.json)；[保留四轮fixture失败及WIP归属](../internal/evidence/2026-11-19_cross-machine-core/context-fixture-failures-independent-inspection.json) |
+| E38 | [当前源码Mini/Air Bonjour发现→显式LAN TCP主频道双Thread84项、7原生完成/8CLI/重启同native独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124113-532a3d92/bonjour-chat-independent-inspection.json)；[8项真实审批存储](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124113-532a3d92/approval-store-independent-inspection.json) |
+| E39 | [当前源码Iroh诊断开启主频道双Thread70项及原生/SQL/419源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124604-bff99582/chat-independent-inspection.json) |
+| E40 | [当前源码Iroh默认关闭诊断对照70项及重启同native独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124858-89ba9444/chat-independent-inspection.json)；[同源码四轮比较与旧停滞边界](../internal/evidence/2026-11-19_cross-machine-core/current-chat-route-comparison.json) |
+| E41 | [双Mac普通配对Iroh225条上下文＋真实OpenCode Go远端3消息概要46项、原文不变及419源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-125240-880ea5c3/context-reads-independent-inspection.json) |
+| E42 | [Grok当前边缘只读预检回执与哈希](../internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/grok-response-observation.json)；[上报环境/入口/旧产物](../internal/evidence/2026-11-20_edge-node/grok-edge-status-20261121-114738-b92e6738/EVIDENCE.md) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 
