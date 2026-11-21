@@ -4,12 +4,14 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 
 # 跨端功能兼容与联调证据表
 
-更新：2026-11-21。范围仅 CLI / API / Rust Core；Web、Swift UI 不在本轮。此表记录具体场景的已知结果，不将某个 Provider 或旧构建的成功推广到全部版本。执行队列见[跨端计划](2026-11-19_cross-device-core-plan.md)，Provider 版本、协议及回归入口见[Provider 支持表](providers/SUPPORT-AUDIT.md)。
+更新：2026-11-22。范围仅 CLI / API / Rust Core；Web、Swift UI 不在本轮。此表记录具体场景的已知结果，不将某个 Provider 或旧构建的成功推广到全部版本。执行队列见[跨端计划](2026-11-19_cross-device-core-plan.md)，Provider 版本、协议及回归入口见[Provider 支持表](providers/SUPPORT-AUDIT.md)。
 
 **当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 在旧检查点两轮通过；当前 fd41310 复验在 child A 原生回合超时，同源码Iroh新开诊断/默认两轮70项通过（E39/E40），旧E36停滞仍保留；LAN84项通过（E38）；拥有方离线发送及重连已另有 E19 证据；当前Tailscale复验已补齐诊断开启和默认关闭各42项（E53/E54）；首轮恢复取消保留E52。此表证明约定CLI/API/Core通路的具体组合，不是所有Provider/版本、自动换路或全面部署声明。**
 
-2026-11-21晚间补充：`2a26ff6` 修复了 Codex 读取期限、Session 历史分页兜底及故障观测的无限等待；[独立检查](../internal/evidence/2026-11-21_agent-turn-reliability/independent-inspection.json)核对420个Rust文件、141项离线回归和Mini新建Session的9个原生完成回合/6次重连。同时保留了新一例“历史显示 interrupted、原生仅 task_started”的失败，尚未修复终态误判；不能用新成功轮次消除它或E36/E52。下表跨机器路线证据仍对应各自冻结构建，新增补丁尚未重新验收全部路线。
+2026-11-21晚间补充：`2a26ff6` 修复了 Codex 读取期限、Session 历史分页兜底及故障观测的无限等待；[独立检查](../internal/evidence/2026-11-21_agent-turn-reliability/independent-inspection.json)核对420个Rust文件、141项离线回归和Mini新建Session的9个原生完成回合/6次重连。同时保留了新一例“历史显示 interrupted、原生仅 task_started”的失败，该检查点尚未修复终态误判；后续批准的修复及新证据见下段，旧失败仍保留。
 
+
+2026-11-22补充：`4c75d65` 按批准方案以精确Thread/Turn原生终态为准，历史仅补充，断线unknown、不自动重发。149项离线回归及严格lint通过；Mini新建9回合/6次恢复逐条核对原生完成，实测历史先interrupted、随后原生completed，新逻辑未误取消。相同420源码/构建在Mini/Air默认诊断关闭的Tailscale TCP再通过42项，15次TCP完成/0Iroh，重启同native且记住旧上下文；离线拒绝、旧快照、去重和进程清理均独立核对。E36/E52及旧fresh失败不重放、原因仍unknown；不据此声称所有停滞已修复。相同构建的Iroh主频道/双Thread再通过70项，7原生完成、8次CLI工具及8项精确审批，重启仍同native并保留上下文；见E55–E57。
 
 “实机验证”指不同物理机器；“原生夹具”可能是在一台机器上运行两个 Core 端点，使用 Fake Provider；“待验收”不代表不支持。所有结论限于对应冻结源码和构建，后续源码变更需要针对性回归。
 
@@ -152,6 +154,11 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E52 | [当前Tailscale首轮恢复取消：25前缀通过/全例false，原生开始无终态、根因未知](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-181206-b9e349a5/tailscale-recovery-independent-inspection.json) |
 | E53 | [当前Tailscale开启诊断42项，原生/SQL/HTTP/CLI/路由/离线/恢复独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-181354-fed4eb04/tailscale-recovery-independent-inspection.json) |
 | E54 | [当前Tailscale默认关闭诊断42项，同native上下文恢复、离线拒绝/去重和清理；三例WIP来源对照](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-181537-f60af68a/tailscale-recovery-independent-inspection.json)；[三例独立来源对照](../internal/evidence/2026-11-19_cross-machine-core/tailscale-current-route-comparison.json) |
+
+| E55 | [原生终态修复：149项/严格lint/冻结构建核对](../internal/evidence/2026-11-21_agent-turn-reliability/terminal-authority-independent-inspection.json)；[Mini9原生完成/6恢复及历史误取消实证](../internal/evidence/2026-11-21_agent-turn-reliability/terminal-cache-native-inspection.json) |
+| E56 | [4c75d65双物理机Tailscale TCP42项、原生/关闭SQL/离线/重启/去重及420源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261122-002752-913c32e3/tailscale-recovery-independent-inspection.json) |
+
+| E57 | [4c75d65双物理机Iroh主频道/双Thread70项、7原生完成/8CLI/同native重启及420源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261122-002910-9410d7ee/chat-independent-inspection.json)；[8项真实审批](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261122-002910-9410d7ee/approval-store-independent-inspection.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 

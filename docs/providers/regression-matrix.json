@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "auditedDate": "2026-11-21",
+  "auditedDate": "2026-11-22",
   "note": "Machine-readable per-provider, per-transport, per-capability audit and regression registry. Drives docs/providers/SUPPORT-AUDIT.md (verified by rust/crates/pharos-hitl/tests/provider_matrix_doc.rs) and scripts/provider-regression.py. Never conflate simulated/offline tests, older CLI versions, HTTP 200 responses, or upstream tests with current-version live Pharos acceptance.",
   "capabilities": [
     {
@@ -170,7 +170,7 @@
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
           "recordedVersion": "0.167.0",
-          "liveDate": "2026-11-21",
+          "liveDate": "2026-11-22",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_sessions_independent_codex_reconnect.json",
@@ -243,9 +243,21 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Same current419-source/build, fresh ordinary Mini/Air Tailscale TCP42 checks with default diagnostics off: two native completions and same-native recalled context, duplicate-once, offline refusal/stale,15 TCP completed exchanges/0Iroh, WIP and cleanup independently checked. Prior4ms cancellation remains unknown; no0.169 or blanket reliability claim."
+            },
+            {
+              "path": "internal/evidence/2026-11-21_agent-turn-reliability/terminal-cache-native-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Approved native-event-first patch: nine fresh Codex0.167/Terra turns, six adapter restarts, exact native replies/task_complete, absent process group. Interrupted history followed by matching native completion was observed; no unknown request replay."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261122-002752-913c32e3/tailscale-recovery-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "4c75d65/420 frozen Rust files, Mini/Air ordinary Tailscale TCP42 checks;2 native completed turns, same-native context after restart,15TCP/0Iroh, offline502/stale and dedup, unchanged WIP and owned cleanup independently inspected."
             }
           ],
-          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback. On f22cd3f, native CLI historical discovery through Magpie plus auto-provider remote Iroh recovery/restart passes53 physical checks. Canonical Pharos history contains the two Pharos turns; the original native seed is retained by Codex, not imported as a canonical turn. On 11d9f16, historical read-only recovery capability via CLI/API and explicit offline query failure pass57 physical Iroh checks, alongside native-history recovery/restart. This is protocol capability, not a login or completion guarantee. On 42efcfd,60 physical checks additionally prove CLI unsupportedOperation plus explanatory API failure for unimported native history, no implicit recovery/promotion and unchanged real-provider recovery/restart. The original failed generic operationFailed receipt is retained; full current290/strict lint/build pass. Linux/arm64 virtual edge to physical Mini additionally verifies two actual Codex0.167.0/Terra turns, completed-request dedup, offline refusal/stale sample and owner/caller restart with the same native context. Original recorder-path failure is retained; independent native/SQL inspection verifies behavior without re-execution. Current-source Tailscale TCP now has traced and default42-check real recovery passes (Codex0.167.0/Terra); retain the separate first resumed-turn4ms cancellation as failed/root unknown, not a repaired bug."
+          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback. On f22cd3f, native CLI historical discovery through Magpie plus auto-provider remote Iroh recovery/restart passes53 physical checks. Canonical Pharos history contains the two Pharos turns; the original native seed is retained by Codex, not imported as a canonical turn. On 11d9f16, historical read-only recovery capability via CLI/API and explicit offline query failure pass57 physical Iroh checks, alongside native-history recovery/restart. This is protocol capability, not a login or completion guarantee. On 42efcfd,60 physical checks additionally prove CLI unsupportedOperation plus explanatory API failure for unimported native history, no implicit recovery/promotion and unchanged real-provider recovery/restart. The original failed generic operationFailed receipt is retained; full current290/strict lint/build pass. Linux/arm64 virtual edge to physical Mini additionally verifies two actual Codex0.167.0/Terra turns, completed-request dedup, offline refusal/stale sample and owner/caller restart with the same native context. Original recorder-path failure is retained; independent native/SQL inspection verifies behavior without re-execution. Current-source Tailscale TCP now has traced and default42-check real recovery passes (Codex0.167.0/Terra); retain the separate first resumed-turn4ms cancellation as failed/root unknown, not a repaired bug. Native terminal attribution now requires matching Thread and active Turn IDs; nine fresh Mini Codex0.167/Terra turns and six restarts pass with exact native completion, including interrupted history later confirmed completed. Interrupt ACK is not terminal proof; disconnect stays unknown without automatic replay. Retained E36/E52 and prior fresh failed request remain unknown. This adapter check does not replace physical acceptance or prove all stalls fixed. Follow-up physical Mini/Air Tailscale TCP42 checks pass on4c75d65/420 frozen Rust files, including native/closed-SQL confirmation of same-native context recovery and offline refusal."
         },
         "channel_thread": {
           "implementationPaths": [
@@ -261,7 +273,7 @@
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
           "recordedVersion": "0.167.0",
-          "liveDate": "2026-11-21",
+          "liveDate": "2026-11-22",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_gate_g_providers_e2e.json",
@@ -316,9 +328,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Linux/arm64 Docker source and physical Mini Codex0.167/Terra owner over Iroh:71 ordinary CLI/API checks,7 native completions/8 autonomous context-read/reply tools/8 exact allowedOnce approvals, source main/A/B3/6/3 and Agent recipient0 mirrored messages;4 completed wake receipts. Owner restart same native recalls older A outside recent2; source container recreation keeps messages/identity. Sanitized native metadata verifies first context word comes from successful scoped tool read, other-scope words/capability values absent; closed SQL/WIP/lsof/container states independently checked. No physical WAN, automatic failover, distributed fencing or0.169 acceptance; E36 failure remains unknown."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261122-002910-9410d7ee/chat-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "4c75d65/420 frozen Rust files, Mini/Air ordinary Iroh70 checks, default diagnostics off;7 native completions,8 successful scoped CLI tools,8 allowedOnce approvals,3/6/3 exact source messages,4 completed wake receipts, same-native child restart/context. Native/closed-SQL/source and process postflight independently inspected."
             }
           ],
-          "summary": "Current-source9f914ca ordinary Mini/Air Iroh main/two-child passes twice70: diagnostics enabled then default disabled; each7 native completed turns,8 scoped CLI tools, exact3/6/3 source messages,4 completed wake receipts,8 allowedOnce approvals and same-native restart/context recall. Same419 Rust files/aaac449b binary as LAN84 and retained E36 failure. E36 child native turn stalled before first observed CLI tool request; root cause unknown, no old-wake replay. Real-provider acceptance is bounded to Codex0.167.0/Terra;0.169, other providers, automatic fallback and edge migration remain separate. Historical checkpoints and blocked_probe evidence retained. Linux/arm64 source-container plus physical Mini Agent-owner Iroh main/two-child acceptance passes71 checks with7 real native completions and8 CLI tools/approvals; source recreation and owner-native recovery retain exact messages/context. This is virtual Linux edge acceptance, not physical WAN or distributed ownership arbitration."
+          "summary": "Current-source9f914ca ordinary Mini/Air Iroh main/two-child passes twice70: diagnostics enabled then default disabled; each7 native completed turns,8 scoped CLI tools, exact3/6/3 source messages,4 completed wake receipts,8 allowedOnce approvals and same-native restart/context recall. Same419 Rust files/aaac449b binary as LAN84 and retained E36 failure. E36 child native turn stalled before first observed CLI tool request; root cause unknown, no old-wake replay. Real-provider acceptance is bounded to Codex0.167.0/Terra;0.169, other providers, automatic fallback and edge migration remain separate. Historical checkpoints and blocked_probe evidence retained. Linux/arm64 source-container plus physical Mini Agent-owner Iroh main/two-child acceptance passes71 checks with7 real native completions and8 CLI tools/approvals; source recreation and owner-native recovery retain exact messages/context. This is virtual Linux edge acceptance, not physical WAN or distributed ownership arbitration. Native-event-first4c75d65 follow-up passes70 physical Mini/Air Iroh checks with default diagnostics off:7 completed native turns,8 scoped tools/approvals and same-native child restart/context. Old E36 remains unknown and unreplayed."
         },
         "context_summary": {
           "implementationPaths": [
