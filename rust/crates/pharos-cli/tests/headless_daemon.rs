@@ -151,3 +151,18 @@ fn one_host_daemon_serves_without_ui_rejects_other_profiles_and_recovers_after_e
         }
     }
 }
+
+#[test]
+fn version_is_available_without_starting_a_daemon_or_creating_state() {
+    let home = tempfile::tempdir().unwrap();
+    for flag in ["--version", "-V"] {
+        let result = command(home.path()).arg(flag).output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap().trim(),
+            format!("pharos {}", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(result.stderr.is_empty());
+    }
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}

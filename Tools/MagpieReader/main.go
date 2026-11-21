@@ -53,6 +53,20 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "--help", "-h":
+			fmt.Println("pharos-magpie-reader: private Pharos metadata IPC adapter")
+			fmt.Println("Usage: pharos-magpie-reader --profile /absolute/private/profile")
+			fmt.Println(`Read one JSON request from stdin: {"payloadVersion":1,"limit":5}`)
+			fmt.Println(`Quota mode: --quota-profile /absolute/private/profile; stdin: {"payloadVersion":1,"refresh":false}`)
+			fmt.Println("--version prints upstream provenance; no profile or provider data is read by help/version.")
+			return nil
+		case "--version", "-V":
+			fmt.Println("pharos-magpie-reader (Magpie " + revision + ")")
+			return nil
+		}
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--quota-profile" {
 		return quotaBootstrap(os.Args[2])
 	}

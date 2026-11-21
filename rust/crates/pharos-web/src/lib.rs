@@ -179,7 +179,7 @@ fn open_approval_store(data_dir: &Path) -> Result<FileApprovalService, String> {
     })?;
     info!(
         store = %store_path.display(),
-        "pending approvals persisted to disk"
+        "file-backed pending approvals enabled; snapshot is written on mutation"
     );
     Ok(approvals)
 }
@@ -198,7 +198,7 @@ fn open_question_store(data_dir: &Path) -> Result<FileQuestionService, String> {
     })?;
     info!(
         store = %store_path.display(),
-        "pending questions persisted to disk"
+        "file-backed pending questions enabled; snapshot is written on mutation"
     );
     Ok(questions)
 }

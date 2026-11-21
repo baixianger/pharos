@@ -25,7 +25,7 @@ Build the immutable Magpie reader and JavaScript bundle with `Scripts/build_magp
 ## Inspect and start manually
 
 1. Verify the archive checksum, extract it to a fresh versioned directory, then verify `SHA256SUMS` inside it. Keep `bin/pharos-magpie-reader*` and `bin/pharos-magpie-quota-js/` beside `bin/pharos`.
-2. Check `bin/pharos --help`. A provider login or a successful help command alone is not daemon acceptance.
+2. Check `bin/pharos --help` and `bin/pharos --version`. The CLI component version is distinct from the archive release label and source commit in `MANIFEST.json`. A provider login or a successful help command alone is not daemon acceptance.
 3. Preserve the existing Pharos data directory and identity during an upgrade. A clean directory creates a new logical node; copying another node's identity can produce duplicate logical identities. Run only one copy of a persisted identity and only one daemon per host.
 4. Obtain the private owner-token file through the credential registry. Start the service only after the owner has approved replacing any existing daemon:
 
@@ -38,8 +38,21 @@ bin/pharos serve --addr 127.0.0.1:18790 \
 
 Use the same state and configuration for rollback; retain the old executable and back up the data before changing a deployment. Packaging does not authorize stopping an existing daemon, modifying account credentials, changing pairing or starting on another machine. No service auto-enablement is included.
 
+## Native reader protocol
+
+The native reader is a private JSON IPC adapter, separate from the JavaScript quota reader. For passive Session inventory, provide an absolute private profile path and a bounded Session limit:
+
+```sh
+printf '%s\n' '{"payloadVersion":1,"limit":5}' | \
+  bin/pharos-magpie-reader --profile /absolute/private/reader-profile
+```
+
+The Session request does not accept `refresh`; a missing `limit` or unknown field is rejected with a redacted error. Native quota uses `--quota-profile` with `{"payloadVersion":1,"refresh":false}`. New reader builds expose `--help` and `--version` without touching a profile; previously packaged reader builds do not. An `unavailable` response proves neither a loader failure nor successful Session discovery; retain the exact invocation and use the correct request schema.
+
 ## Error records
 
 The daemon writes tracing/error output to stderr. A supervisor must retain and rotate that output (for example journald on Linux or private log files managed by launchd on macOS). The executable does not currently create a rotating log file or upload crash/error reports. Some failures occur before tracing initializes, so capture plain stderr too.
 
 Session history stores canonical turn outcomes; durable remote-action receipts record pending/known outcomes and request identity. A completed receipt means the result was stored, not that a provider succeeded. `cancelled`, `unknown` and pending outcomes must remain explicit; do not blindly retry an uncertain action. Optional Codex status tracing is documented in `docs/cli-daemon.md`; it is not a cancellation fix. Logs and data stores may contain personal information: keep them private and do not include them in a public release archive.
+
+Empty approval/question stores may have no snapshot file until the first mutation. Startup enables file-backed storage; it does not prove an approval/question was written. Use an actual pending item, its persisted snapshot and restart recovery to verify durability.

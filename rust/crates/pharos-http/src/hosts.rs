@@ -82,7 +82,7 @@ impl HostRegistry {
     pub fn with_local_host() -> Self {
         let mut hosts = HashMap::new();
         let hostname = detect_hostname();
-        let display_name = hostname.clone().unwrap_or_else(|| "This Mac".to_string());
+        let display_name = hostname.clone().unwrap_or_else(default_local_display_name);
         hosts.insert(
             LOCAL_HOST_ID.to_string(),
             HostDescriptor {
@@ -119,7 +119,7 @@ impl HostRegistry {
     /// Open the existing mesh owner and paired-peer inventory. Registration
     /// alone never proves peer reachability; transport must establish that.
     pub fn open(mesh_dir: &Path) -> Result<Self, ApiError> {
-        let name = detect_hostname().unwrap_or_else(|| "This Mac".into());
+        let name = detect_hostname().unwrap_or_else(default_local_display_name);
         let identity = pharos_mesh::load_or_init_node(mesh_dir, &name)
             .map_err(|error| ApiError::backend_error(format!("open machine identity: {error}")))?;
         let peers = pharos_mesh::load_peers(mesh_dir)
@@ -872,21 +872,39 @@ fn rfc3339_now() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
 }
 
+fn default_local_display_name() -> String {
+    if cfg!(target_os = "macos") {
+        "This Mac"
+    } else {
+        "This machine"
+    }
+    .into()
+}
+
 fn detect_hostname() -> Option<String> {
-    std::env::var("HOSTNAME")
+    if let Ok(value) = std::env::var("HOSTNAME") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
+    }
+    // Linux services commonly start without HOSTNAME in their environment.
+    // Read the kernel's name without requiring an extra CLI package.
+    #[cfg(target_os = "linux")]
+    if let Ok(value) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
+    }
+    Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
         .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            Command::new("scutil")
-                .args(["--get", "ComputerName"])
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .and_then(|out| String::from_utf8(out.stdout).ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
 }
 
 fn home_dir() -> PathBuf {

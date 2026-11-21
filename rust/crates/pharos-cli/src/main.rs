@@ -24,6 +24,10 @@ fn main() -> ExitCode {
     }
     let cmd = args.remove(0);
     match cmd.as_str() {
+        "--version" | "-V" if args.is_empty() => {
+            println!("pharos {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         "serve" => pharos_web::daemon::run_cli(args),
         "channel" => chat_commands::run(false, args),
         "thread" => chat_commands::run(true, args),
@@ -58,6 +62,9 @@ fn usage(detail: &str) -> ExitCode {
 }
 
 fn print_usage() {
+    eprintln!(
+        "pharos --version (-V): CLI component version; archive release/source identity is in MANIFEST.json"
+    );
     eprintln!(
         "pharos serve [--addr 127.0.0.1:18790] [--data-dir PATH] [--session-adapter PROVIDER] [--owner-token-file PATH]"
     );
