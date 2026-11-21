@@ -1,12 +1,12 @@
 ---
-summary: 跨机Session恢复与只读能力有实证；225条全文/窗口和双向只读上下文40项通过；当前真实Agent Chat复验在child A超时，旧通过保留，边缘迁移等仍开放。
+summary: 跨机Session恢复与只读能力有实证；225条全文/窗口和双向只读上下文40项通过；当前LAN真实Agent Chat84项通过，Iroh复验child A超时仍保留，边缘迁移等仍开放。
 ---
 
 # 跨端功能兼容与联调证据表
 
 更新：2026-11-21。范围仅 CLI / API / Rust Core；Web、Swift UI 不在本轮。此表记录具体场景的已知结果，不将某个 Provider 或旧构建的成功推广到全部版本。执行队列见[跨端计划](2026-11-19_cross-device-core-plan.md)，Provider 版本、协议及回归入口见[Provider 支持表](providers/SUPPORT-AUDIT.md)。
 
-**当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 在旧检查点两轮通过；当前 fd41310 复验在 child A 原生回合超时，完整当前验收阻塞（E36）；拥有方离线发送及重连已另有 E19 证据；其他路由及边缘组合仍未验收完，不能宣布全面部署就绪。**
+**当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 在旧检查点两轮通过；当前 fd41310 复验在 child A 原生回合超时，当前Iroh整轮未过（E36），同源码LAN完整84项已通过（E38）；拥有方离线发送及重连已另有 E19 证据；其他路由及边缘组合仍未验收完，不能宣布全面部署就绪。**
 
 “实机验证”指不同物理机器；“原生夹具”可能是在一台机器上运行两个 Core 端点，使用 Fake Provider；“待验收”不代表不支持。所有结论限于对应冻结源码和构建，后续源码变更需要针对性回归。
 
@@ -14,8 +14,10 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口和双
 
 | 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
 |---|---|---|---|
-| 当前构建真实 Agent Chat 复验 | 主频道实际2次CLI读/回复完成；错scope读取及主频道去重通过，原生/SQL/419源码已核对 | child A原生working240s无工具/完成，清理时中止；4完成+1in_progress、1completed+1pending收据；原因unknown，未重放；当前整轮未过 | E36 |
+| 当前构建 Bonjour/LAN 真实 Agent Chat | 普通双Mac配对、发现后显式TCP84项；原生7回合、8次CLI读/回复；3/6/3消息、4完成wake、审批2/4/2；重启同native且记住旧上下文 | 诊断开启；只证明此路线/版本，不解释E36 Iroh停滞，不证明自动换路 | E38 |
+| 当前构建 Iroh 真实 Agent Chat 复验 | 主频道实际2次CLI读/回复完成；错scope读取及主频道去重通过，原生/SQL/419源码已核对 | child A原生working240s无工具/完成，清理时中止；4完成+1in_progress、1completed+1pending收据；原因unknown，未重放；当前整轮未过 | E36 |
 | 只读 Thread 全文、窗口及双向读取 | Mini/Air普通配对/Iroh40项：实际read-all225条、200条跨页、offset/start、精确scope/snapshot；反向1条；父/sibling授权拒绝、外域anchor404、只读回复403 | provider-none Core验证；不授予子Thread成员/绑定，无Session/回合/本地源副本；不代表AI概要或真实Agent回调完成 | E37 |
+| E38 | [当前源码Mini/Air Bonjour发现→显式LAN TCP主频道双Thread84项、7原生完成/8CLI/重启同native独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124113-532a3d92/bonjour-chat-independent-inspection.json)；[8项真实审批存储](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124113-532a3d92/approval-store-independent-inspection.json) |
 | 原生历史与规范回合的读取边界 | 已知未受管历史明确502 unsupportedOperation拒绝原生全文读取，不再404；typed owner桥接先验证拥有方；290项/严格lint/build通过 | 不导入原生全文，不隐式恢复；首轮实机错误类型丢失已修复；Mini/Air auto/Iroh60项通过，读取不promote；没有原生全文导入 | E33、E34、E35 |
 | 历史 Session 恢复能力只读查询 | 现有 `session config` / API / typed owner桥接返回只读配置及实际adapter的revive能力；290项/strict lint/build，Mini/Air auto/Iroh60项通过；离线查询明确502 | Codex0.167.0/Terra；query不恢复/不promote、不编造mode/model；flag是协议能力，不保证登录/完成；其他provider单一/auto/none及foreign/歧义以定向测试为界 | E31、E32、E35 |
 | 历史 Session 的自动 provider 路由 | 复用 Magpie 身份/只读语义；290项及strict lint/build通过；Mini/Air ordinary pairing/Iroh、auto、原生CLI历史→发现→能力与历史边界查询→远端恢复/续聊→拥有方重启60项通过，同nativeID且记住旧上下文 | Codex0.167.0/Terra；上游health unknown明确保留partial/stale；Pharos规范历史仅含两次Pharos回合，未导入原生seed；其他provider/版本/路线另验 | E27、E28、E29、E35 |

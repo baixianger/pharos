@@ -1,5 +1,5 @@
 ---
-summary: 当前真实Agent Chat复验停在child A，已下调该能力live状态为blocked并保留原始失败；225条全文/offset/start及双向只读上下文40项通过，继续查原生停滞与边缘通路。
+summary: 当前源码Bonjour/LAN真实Chat84项通过；Iroh子Thread停滞仍未解释，225条上下文40项通过，继续Iroh诊断和边缘通路。
 ---
 
 # Pharos 跨端交接 — 2026-11-21
@@ -8,7 +8,13 @@ summary: 当前真实Agent Chat复验停在child A，已下调该能力live状�
 
 ## 当前状态与范围
 
-执行机mac-pro；项目 `/Users/baixianger/personal/pharos`；分支 `work/channel-thread-core-2026-11-17`。当前代码 **42efcfd7da54489ab5bf688c9c563ca0fade73c6**，文档检查点fd41310；本轮无Rust改动。所有新实机记录sourceCommit为fd41310848a6d0909dcf85f36f545d5bd7af63de，419份Rust源码与已验证构建完全相同。完整目标active，仅CLI/API/shared Rust Core，排除全部UI。没有push、默认部署或凭据变更。
+执行机mac-pro；项目 `/Users/baixianger/personal/pharos`；分支 `work/channel-thread-core-2026-11-17`。当前代码 **42efcfd7da54489ab5bf688c9c563ca0fade73c6**，文档检查点cd87b9e；本轮无Rust改动。E36/E37 sourceCommit为fd41310848a6d0909dcf85f36f545d5bd7af63de；E38为cd87b9e1b5898ea2c04c915ba4f9a28b9049f1f5，419份Rust源码与已验证构建完全相同。完整目标active，仅CLI/API/shared Rust Core，排除全部UI。没有push、默认部署或凭据变更。
+
+## 当前LAN真实Agent Chat通过 E38
+
+`internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-124113-532a3d92/bonjour-chat-independent-inspection.json` 独立核对84项，source cd87b9e、419Rust源码及aaac449b构建一致。普通Mini/Air配对、Bonjour发现后显式LAN TCP，诊断开启；Codex0.167.0/Terra完成7原生回合、8次自主CLI读/回复，owner消息3/6/3、caller0副本、4完成wake收据。实际FileApprovalService审批8项全部allowedOnce且归属2/4/2；重启后child A同native，recent2不含旧值但回复仍记得旧上下文。73条实际TCP完成日志，Iroh attempts0。固定身份/WIP未变，native lsof及profile检查owned进程均退出。没有改Rust，也未关闭Tailscale。
+
+这证明当前源码的LAN路线，不能解释E36 Iroh停滞或宣称自动换路。Codex Channel/Thread综合liveStatus仍保留blocked边界并追加本次成功证据。
 
 ## 当前真实Agent Chat复验未过 E36
 
@@ -20,7 +26,7 @@ summary: 当前真实Agent Chat复验停在child A，已下调该能力live状�
 - Mini原导出器因非空replica WAL拒绝只拷贝主库。`wal-snapshot-recovery.json` 保存原DB/WAL/SHM哈希与原件不变证明；原件无file holders，只在独立working副本使用SQLite rw recovery/backup，得到完整规范备份。原报告保留failed及failureEvidenceErrors。
 - 三份owned native records、419提交源码/冻结源/build/binary、恢复后的十个SQLite库、两端WIP/identity/key和native lsof均核对。原有WIP无变化，owned backend/provider进程已退出。源码未按未明原因做推测性修补。
 
-Provider支持表的Codex Channel/Thread liveStatus现为 **blocked**：旧通过仍有证据，但最新源的整轮未完成。这个字段不是整个goal被标记blocked；完整goal继续active且有独立工作。
+Provider支持表的Codex Channel/Thread liveStatus现为 **blocked**：当前LAN路线已通过，但当前Iroh整轮未完成。这个字段不是整个goal被标记blocked；完整goal继续active且有独立工作。
 
 ## 新补齐的只读远端上下文 E37
 
@@ -42,7 +48,7 @@ E24旧Bonjour→显式LAN TCP main/双child84、E17/E18旧Iroh各70、E21 Tailsc
 
 ## 仍开放与下一步队列
 
-1. **真实Agent原生停滞。** 当前E36是未完成门槛；继续检查直接观测。下一新owned case可用 `run_product_pairing_acceptance.py --chat --trace-status --tcp-lan --bonjour --build-inspection historical-history-type-verification-v1`。新case不是旧wake重放；traced成功也不是旧停滞根因。采集原生status/请求method元数据，不记录params/秘密或读取推理内容。现有live-native-status/recovery脚本硬编码E36目录，重用前改成显式CASE参数，不能重启旧profile。
+1. **真实Agent原生停滞。** 当前E36是未完成门槛；继续检查直接观测。上述LAN诊断轮已完成为E38；下一步可在全新Iroh case保留诊断比较，不能据跨轮成功断言因果。新case不是旧wake重放；traced成功也不是旧停滞根因。采集原生status/请求method元数据，不记录params/秘密或读取推理内容。live-native-status脚本现须显式CASE参数并以唯一时间文件保存元数据，已在E38实测；recovery脚本仍硬编码E36目录，重用前须改成显式CASE参数，不能重启旧profile。
 2. **其余需求审计/保留失败。** 原始物理child73a71191已由E30四库/原二进制诊断为重复mesh目录；既有2d89e56修复及规范位置2项回归通过。旧225149的26ms cancelled、单Mac裸Iroh ID无address仍原因unknown，不改取消语义、不盲重放。AI压缩仅本地/既有独立endpoint证据，跨机真实summary调用尚未补。
 3. **边缘入口/迁移/fencing。** 旧100.111.88.82不可达，当前云入口unknown；`internal/evidence/2026-11-20_edge-node/edge-readonly-20261121-010419/`。Linux d3984b9旧暂存产物不等于当前部署。先通过已授权Grok协调取得当前云状态/入口，再准备备份和资源替换；不自行销毁资源或加协调设施。既有完整node key被跨宿主复制的分布式fencing尚未实现，需具体提案。
 

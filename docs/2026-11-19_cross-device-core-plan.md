@@ -4,7 +4,11 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — remote full context verified; real-Agent Chat rerun incomplete — 2026-11-21
+## Current checkpoint — current-source LAN Chat passed; Iroh stall remains unresolved — 2026-11-21
+
+E38: cd87b9e, same419 committed Rust files and aaac449b binary, ordinary paired Mini/Air Bonjour discovery then explicit LAN TCP selection passes84 checks. Codex0.167.0/Terra completes7 native turns and8 scoped read/reply CLI tools, with exact3/6/3 owner messages, zero recipient mirror,4 completed wake receipts and exact allowedOnce approval counts2/4/2. After owner restart child A retains native identity, reads only the recent2 and recalls prior context. Frozen build/source/native/SQL/approvals, WIP/identity and native process postflights independently verified. Diagnostics enabled. This proves the LAN route; the earlier E36 Iroh stall remains unknown, and this is not automatic failover or proof that transport caused that stall.
+
+## Previous checkpoint — remote full context verified; real-Agent Chat rerun incomplete — 2026-11-21
 
 E36: fd41310 (same419 Rust files/binary aaac449b as42efcfd) passes the main real Codex callback, exact read/reply approvals, duplicate safety and scoped negative reads, but child A stays native-working without tools/completion for240s. Owned cleanup aborts it. Native/SQL independently retain4 completed turns and1 in_progress, plus1 completed/1 pending wake receipt. No wake/revive replay. Full current main/two-child acceptance is blocked; older passing checkpoints remain separately bounded. Provider Channel/Thread live status is now blocked, not a goal-status change.
 
