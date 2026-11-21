@@ -56,7 +56,13 @@ impl MultiProviderAdapter {
             return Ok(owner.clone());
         }
         if let Some(lifecycle) = self.lifecycle.as_ref() {
-            if let Ok(Some(meta)) = lifecycle.get_session_metadata(session_or_vendor_id) {
+            let storage_error = |error: pharos_session::SessionError| {
+                AdapterError::new(error.to_string()).with_code("storageFailed")
+            };
+            if let Some(meta) = lifecycle
+                .get_session_metadata(session_or_vendor_id)
+                .map_err(storage_error)?
+            {
                 let normalized = normalize_provider_key(&meta.agent_type);
                 if self.adapters.contains_key(&normalized) {
                     return Ok(normalized);
@@ -67,8 +73,10 @@ impl MultiProviderAdapter {
                 ))
                 .with_code("unsupportedOperation"));
             }
-            if let Ok(matches) = lifecycle.list_session_metadata_by_native_id(session_or_vendor_id)
             {
+                let matches = lifecycle
+                    .list_session_metadata_by_native_id(session_or_vendor_id)
+                    .map_err(storage_error)?;
                 if matches.len() > 1 {
                     return Err(AdapterError::new(format!(
                         "native session id {session_or_vendor_id} is ambiguous across {} sessions",
@@ -87,6 +95,33 @@ impl MultiProviderAdapter {
                     ))
                     .with_code("unsupportedOperation"));
                 }
+            }
+            let discovered = lifecycle
+                .resolve_discovered_session(session_or_vendor_id)
+                .map_err(|error| {
+                    let code = if matches!(error, pharos_session::SessionError::InvalidRequest(_)) {
+                        "ambiguousSessionId"
+                    } else {
+                        "storageFailed"
+                    };
+                    AdapterError::new(error.to_string()).with_code(code)
+                })?;
+            if let Some(record) = discovered {
+                if record.is_read_only_history() {
+                    return Err(AdapterError::new(
+                        "discovered history is read-only and has no resume contract",
+                    )
+                    .with_code("unsupportedOperation"));
+                }
+                let provider = normalize_provider_key(&record.agent);
+                if self.adapters.contains_key(&provider) {
+                    return Ok(provider);
+                }
+                return Err(AdapterError::new(format!(
+                    "provider {:?} for discovered session is unavailable on this host",
+                    record.agent
+                ))
+                .with_code("unsupportedOperation"));
             }
         }
         Err(AdapterError::new(format!(
@@ -578,6 +613,241 @@ mod tests {
             })
         }
         fn close(&mut self) {}
+    }
+
+    fn historical_record(
+        agent: &str,
+        native: &str,
+        read_only: bool,
+    ) -> pharos_session::DiscoveredSessionRecord {
+        pharos_session::DiscoveredSessionRecord {
+            agent: agent.into(),
+            machine_id: "owner".into(),
+            native_id: native.into(),
+            cwd: "/repo".into(),
+            title: "History".into(),
+            model: None,
+            updated_at: "2026-11-21T00:00:00Z".into(),
+            source_path: "/history".into(),
+            size: 1,
+            mtime: 1,
+            parse_offset: 1,
+            tokens_used: 0,
+            resume_command: (!read_only).then(|| format!("{agent} resume {native}")),
+            resume_command_known: true,
+        }
+    }
+
+    fn historical_router(store: Arc<LifecycleStore>) -> MultiProviderAdapter {
+        let mut entries: HashMap<String, Box<dyn SessionAdapter>> = HashMap::new();
+        entries.insert(
+            "codex".into(),
+            Box::new(StubAdapter {
+                kind: AdapterKind::Codex,
+                label: "codex-history",
+            }),
+        );
+        entries.insert(
+            "dsh".into(),
+            Box::new(StubAdapter {
+                kind: AdapterKind::Dsh,
+                label: "wrong-default",
+            }),
+        );
+        MultiProviderAdapter::new(entries, "dsh").with_lifecycle_store(store)
+    }
+
+    fn historical_request() -> StartSessionRequest {
+        StartSessionRequest {
+            workspace_path: "/repo".into(),
+            model: None,
+            mode: None,
+        }
+    }
+
+    #[test]
+    fn historical_resume_routes_to_discovered_owner_not_default_provider() {
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        store
+            .upsert_discovered_session(&historical_record("codex", "native-history", false))
+            .unwrap();
+        let mut router = historical_router(store);
+        let id = "discovered:codex:owner:native-history";
+        assert!(router.supports_resume_for_session(id));
+        let resumed = router
+            .resume_session_for(id, historical_request(), "native-history")
+            .unwrap();
+        assert_eq!(resumed.session_id, "resumed-codex-history");
+        assert_eq!(resumed.vendor_thread_id, "native-history");
+    }
+
+    #[test]
+    fn historical_resume_unavailable_provider_is_explicitly_unsupported() {
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        store
+            .upsert_discovered_session(&historical_record("claude", "native-history", false))
+            .unwrap();
+        let mut router = historical_router(store);
+        let error = router
+            .resume_session_for(
+                "discovered:claude:owner:native-history",
+                historical_request(),
+                "native-history",
+            )
+            .unwrap_err();
+        assert_eq!(error.code, Some("unsupportedOperation"));
+    }
+
+    #[test]
+    fn historical_resume_rejects_ambiguous_native_alias_but_accepts_exact_owner() {
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        for agent in ["codex", "dsh"] {
+            store
+                .upsert_discovered_session(&historical_record(agent, "shared-history", false))
+                .unwrap();
+        }
+        let mut router = historical_router(store);
+        let error = router
+            .resume_session_for("shared-history", historical_request(), "shared-history")
+            .unwrap_err();
+        assert_eq!(error.code, Some("ambiguousSessionId"));
+        let resumed = router
+            .resume_session_for(
+                "discovered:codex:owner:shared-history",
+                historical_request(),
+                "shared-history",
+            )
+            .unwrap();
+        assert_eq!(resumed.session_id, "resumed-codex-history");
+    }
+
+    #[test]
+    fn historical_resume_read_only_record_does_not_advertise_or_start_control() {
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        store
+            .upsert_discovered_session(&historical_record("codex", "editor-history", true))
+            .unwrap();
+        let mut router = historical_router(store);
+        let id = "discovered:codex:owner:editor-history";
+        assert!(!router.supports_resume_for_session(id));
+        let error = router
+            .resume_session_for(id, historical_request(), "editor-history")
+            .unwrap_err();
+        assert_eq!(error.code, Some("unsupportedOperation"));
+    }
+
+    #[test]
+    fn historical_resume_store_error_does_not_guess_from_discovered_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle.db");
+        let store = Arc::new(LifecycleStore::open_path(&path).unwrap());
+        store
+            .upsert_discovered_session(&historical_record("codex", "native-history", false))
+            .unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE session_metadata")
+            .unwrap();
+        let mut router = historical_router(store);
+        let error = router
+            .resume_session_for(
+                "discovered:codex:owner:native-history",
+                historical_request(),
+                "native-history",
+            )
+            .unwrap_err();
+        assert_eq!(error.code, Some("storageFailed"));
+    }
+
+    #[tokio::test]
+    async fn historical_resume_http_preserves_owner_native_identity_and_refuses_read_only() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        for record in [
+            historical_record("codex", "history", false),
+            historical_record("codex", "readonly", true),
+            historical_record("claude", "unavailable", false),
+            historical_record("codex", "ambiguous", false),
+            historical_record("dsh", "ambiguous", false),
+        ] {
+            store.upsert_discovered_session(&record).unwrap();
+        }
+        let events = crate::EventBus::new(16);
+        let service = crate::RealSessionService::with_live_adapter_on_host(
+            "owner",
+            Box::new(historical_router(store.clone())),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),
+            events.clone(),
+            "auto",
+        )
+        .with_lifecycle_store(store.clone());
+        let app = crate::api_router(crate::AppState::new(
+            Arc::new(crate::SqliteChatStore::open_in_memory().unwrap()),
+            Arc::new(service),
+            events,
+        ));
+        let id = "discovered:codex:owner:history";
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/sessions/{id}/revive"))
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(body["sessionId"], id);
+        let meta = store.get_session_metadata(id).unwrap().unwrap();
+        assert_eq!(meta.agent_type, "codex");
+        assert_eq!(meta.host_id, "owner");
+        assert_eq!(meta.native_id.as_deref(), Some("history"));
+        for (target, status, code) in [
+            (
+                "discovered:codex:owner:readonly",
+                StatusCode::BAD_GATEWAY,
+                "unsupportedOperation",
+            ),
+            (
+                "discovered:claude:owner:unavailable",
+                StatusCode::BAD_GATEWAY,
+                "unsupportedOperation",
+            ),
+            ("ambiguous", StatusCode::BAD_REQUEST, "invalidRequest"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/sessions/{target}/revive"))
+                        .header("content-type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let actual_status = response.status();
+            let body: serde_json::Value =
+                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                    .unwrap();
+            assert_eq!(actual_status, status, "{body}");
+            assert_eq!(body["error"]["code"], code);
+            assert!(store.get_session_metadata(target).unwrap().is_none());
+        }
+        assert_eq!(store.list_session_metadata().unwrap().len(), 1);
     }
 
     #[test]

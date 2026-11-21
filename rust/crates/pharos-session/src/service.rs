@@ -308,7 +308,7 @@ impl AdapterSessionService {
         if let Some((ref summary, _, _)) = existing
             && summary.status != SessionActivityStatus::Stopped
         {
-            if !self.supports_resume() {
+            if !self.supports_resume_for_session(session_id) {
                 return Err(SessionError::UnsupportedOperation {
                     operation: "revive".into(),
                     message: format!(
@@ -347,18 +347,14 @@ impl AdapterSessionService {
                     compatible,
                     meta.agent_type,
                 )
-            } else if let Some(disc) = self
-                .lifecycle
-                .list_discovered_sessions(None)?
-                .into_iter()
-                .find(|rec| {
-                    rec.native_id == session_id
-                        || format!(
-                            "discovered:{}:{}:{}",
-                            rec.agent, rec.machine_id, rec.native_id
-                        ) == session_id
-                })
-            {
+            } else if let Some(disc) = self.lifecycle.resolve_discovered_session(session_id)? {
+                if disc.is_read_only_history() {
+                    return Err(SessionError::UnsupportedOperation {
+                        operation: "revive".into(),
+                        message: "discovered history is read-only and has no resume contract"
+                            .into(),
+                    });
+                }
                 let compatible = normalize_agent_label(&self.agent_type) == "auto"
                     || normalize_agent_label(&disc.agent)
                         == normalize_agent_label(&self.agent_type);
@@ -377,7 +373,7 @@ impl AdapterSessionService {
                 )));
             };
 
-        if !self.supports_resume() {
+        if !self.supports_resume_for_session(session_id) {
             return Err(SessionError::UnsupportedOperation {
                 operation: "revive".into(),
                 message: format!(
@@ -409,7 +405,7 @@ impl AdapterSessionService {
                     },
                     &resume_target,
                 )
-                .map_err(|e| SessionError::Adapter(e.to_string()))?
+                .map_err(|error| Self::map_adapter_lifecycle_error("revive", session_id, error))?
         };
 
         let now = rfc3339_now();
@@ -544,6 +540,7 @@ impl AdapterSessionService {
                 message: error.message,
             },
             Some("unknownSession") => SessionError::new(format!("session not found: {session_id}")),
+            Some("ambiguousSessionId") => SessionError::InvalidRequest(error.message),
             _ => SessionError::Adapter(error.to_string()),
         }
     }
@@ -741,15 +738,7 @@ impl AdapterSessionService {
         } else {
             let discovered = self
                 .lifecycle
-                .list_discovered_sessions(None)?
-                .into_iter()
-                .find(|rec| {
-                    rec.native_id == session_id
-                        || format!(
-                            "discovered:{}:{}:{}",
-                            rec.agent, rec.machine_id, rec.native_id
-                        ) == session_id
-                })
+                .resolve_discovered_session(session_id)?
                 .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?;
             let agent_type = provider
                 .map(str::trim)
@@ -2800,6 +2789,91 @@ mod tests {
         }
 
         fn close(&mut self) {}
+    }
+
+    #[test]
+    fn historical_resume_ambiguous_native_alias_never_calls_a_single_provider() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        for agent in ["claude", "codex"] {
+            store
+                .upsert_discovered_session(&crate::DiscoveredSessionRecord {
+                    agent: agent.into(),
+                    machine_id: "local".into(),
+                    native_id: "shared-native".into(),
+                    cwd: "/repo".into(),
+                    title: "History".into(),
+                    model: None,
+                    updated_at: "2026-11-21T00:00:00Z".into(),
+                    source_path: "/history".into(),
+                    size: 1,
+                    mtime: 1,
+                    parse_offset: 1,
+                    tokens_used: 0,
+                    resume_command: Some("provider resume shared-native".into()),
+                    resume_command_known: true,
+                })
+                .unwrap();
+        }
+        let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let service = AdapterSessionService::new(
+            Box::new(ResumableFakeAdapter {
+                resumed: resumed.clone(),
+                rotated_native: Arc::new(std::sync::Mutex::new(None)),
+            }),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),
+            Arc::new(RecordingEventSink::new()),
+            "local",
+            "claude",
+        )
+        .with_lifecycle_store(store);
+        assert!(matches!(
+            service.revive_existing_session("shared-native", None),
+            Err(SessionError::InvalidRequest(_))
+        ));
+        assert!(resumed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn historical_resume_read_only_discovery_never_calls_the_adapter() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        store
+            .upsert_discovered_session(&crate::DiscoveredSessionRecord {
+                agent: "claude".into(),
+                machine_id: "local".into(),
+                native_id: "read-only-native".into(),
+                cwd: "/repo".into(),
+                title: "History only".into(),
+                model: None,
+                updated_at: "2026-11-21T00:00:00Z".into(),
+                source_path: "/history".into(),
+                size: 1,
+                mtime: 1,
+                parse_offset: 1,
+                tokens_used: 0,
+                resume_command: None,
+                resume_command_known: true,
+            })
+            .unwrap();
+        let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let service = AdapterSessionService::new(
+            Box::new(ResumableFakeAdapter {
+                resumed: resumed.clone(),
+                rotated_native: Arc::new(std::sync::Mutex::new(None)),
+            }),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),
+            Arc::new(RecordingEventSink::new()),
+            "local",
+            "claude",
+        )
+        .with_lifecycle_store(store);
+        let error = service
+            .revive_existing_session("discovered:claude:local:read-only-native", None)
+            .unwrap_err();
+        assert!(matches!(error, SessionError::UnsupportedOperation { .. }));
+        assert!(resumed.lock().unwrap().is_empty());
+        assert!(service.list_sessions().unwrap().is_empty());
     }
 
     #[test]

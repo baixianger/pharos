@@ -340,18 +340,9 @@ impl RealSessionService {
                 return Ok(());
             }
             if store
-                .list_discovered_sessions(None)
-                .map_err(|e| PharosApiError::OperationFailed {
-                    message: e.to_string(),
-                })?
-                .into_iter()
-                .any(|rec| {
-                    rec.native_id == session_id
-                        || format!(
-                            "discovered:{}:{}:{}",
-                            rec.agent, rec.machine_id, rec.native_id
-                        ) == session_id
-                })
+                .resolve_discovered_session(session_id)
+                .map_err(map_session_error)?
+                .is_some()
             {
                 return Ok(());
             }
@@ -1779,16 +1770,8 @@ impl SessionService for RealSessionService {
                 }
             } else {
                 let discovered = store
-                    .list_discovered_sessions(None)
+                    .resolve_discovered_session(session_id)
                     .map_err(map_session_error)?
-                    .into_iter()
-                    .find(|rec| {
-                        rec.native_id == session_id
-                            || format!(
-                                "discovered:{}:{}:{}",
-                                rec.agent, rec.machine_id, rec.native_id
-                            ) == session_id
-                    })
                     .ok_or_else(|| PharosApiError::SessionNotFound {
                         id: session_id.to_owned(),
                     })?;

@@ -1,10 +1,18 @@
 ---
-summary: 7f55d6a修复持久Iroh密钥丢失后的静默换身份；35项与Mini/Air真实Iroh Codex48项通过，旧Bonjour84项证据保留；云端旧地址当前不可达，继续边缘fencing/取消诊断/完整审计。
+summary: 历史Session provider路由及只读拒绝已补齐，保留5RED、当前284项与strict lint通过；下一步真实历史provider/远端拥有方验收；边缘与旧取消问题仍开放。
 ---
 
 # Pharos 跨端交接 — 2026-11-21
 
 需要确认的问题：暂无。自适应路由/Iroh相关发言是研究问题，不是用户的论断，也不是批准实现自动故障切换。
+
+## 当前历史 Session 路由检查点（E27）
+
+本轮在7a9db02上补齐Magpie发现记录到Pharos恢复路由：复用既有provider/native/read-only字段，无Go/parser改动、不执行resume shell文本。shared resolver按存储身份选精确qualified ID、拒绝跨provider/机器歧义、过滤已删除记录；Core/API和auto adapter共用。显式只读不进入适配器，不可用provider/数据库错误不走默认provider。
+
+旧HTTP4RED和Core只读1RED保留；最终12针对性测试、完整284项（HTTP184/Session69/remote API18/pairing4/CLI5/matrix4）、strict all-target Clippy及fmt通过。419源码和实际日志结果已核对；证据 `internal/evidence/2026-11-19_cross-machine-core/history-resume-independent-inspection.json`；Magpie归档源码核对 `history-magpie-source-inspection.json`。registry77（71offline/6live）。所有本轮native handle terminal。
+
+先继续真实provider原生历史Session的发现→普通CLI/API恢复→远端拥有方路由，使用owned profiles、不手改受管元数据伪造历史、不触碰默认daemon。现在仅Core/Stub/实际HTTP组合验证；此前物理实机都是受管Session，不能据此声称历史恢复已实机完成。后续边缘/fencing/旧取消诊断仍开放，完整目标active。
 
 ## 当前状态
 

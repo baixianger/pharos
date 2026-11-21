@@ -44,6 +44,18 @@ pub struct DiscoveredSessionRecord {
     pub resume_command_known: bool,
 }
 
+impl DiscoveredSessionRecord {
+    /// An explicit upstream read-only/no-resume verdict. Unknown legacy
+    /// metadata still requires the configured adapter to prove capability.
+    pub fn is_read_only_history(&self) -> bool {
+        self.resume_command_known
+            && self
+                .resume_command
+                .as_deref()
+                .is_none_or(|command| command.trim().is_empty())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionMetadataRecord {
     pub session_id: String,
@@ -629,6 +641,38 @@ impl LifecycleStore {
         )
         .optional()
         .map_err(|error| SessionError::new(format!("lifecycle get_discovered_session: {error}")))
+    }
+
+    /// Resolve a stored discovery identity, never infer ownership from its text.
+    /// Exact qualified IDs win over native aliases; ambiguous aliases fail closed.
+    /// Reuses the discovery table and its existing deletion filtering.
+    pub fn resolve_discovered_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<DiscoveredSessionRecord>, SessionError> {
+        let mut records = self.list_discovered_sessions(None)?;
+        let qualified = |record: &DiscoveredSessionRecord| {
+            format!(
+                "discovered:{}:{}:{}",
+                record.agent, record.machine_id, record.native_id
+            ) == session_id
+        };
+        let exact = records.iter().any(qualified);
+        records.retain(|record| {
+            if exact {
+                qualified(record)
+            } else {
+                record.native_id == session_id
+            }
+        });
+        match records.len() {
+            0 => Ok(None),
+            1 => Ok(records.pop()),
+            _ => Err(SessionError::InvalidRequest(
+                "ambiguous discovered session identity; use an exact owner-qualified session ID"
+                    .into(),
+            )),
+        }
     }
 
     pub fn list_discovered_sessions(
@@ -1790,6 +1834,108 @@ pub fn read_agy_conversation_summaries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn history_identity(agent: &str, machine: &str, native: &str) -> DiscoveredSessionRecord {
+        DiscoveredSessionRecord {
+            agent: agent.into(),
+            machine_id: machine.into(),
+            native_id: native.into(),
+            cwd: "/repo".into(),
+            title: "History".into(),
+            model: None,
+            updated_at: "2026-11-21T00:00:00Z".into(),
+            source_path: "/history".into(),
+            size: 1,
+            mtime: 1,
+            parse_offset: 1,
+            tokens_used: 0,
+            resume_command: None,
+            resume_command_known: false,
+        }
+    }
+
+    #[test]
+    fn historical_resume_qualified_reference_wins_over_a_conflicting_native_alias() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let correct = history_identity("codex", "owner", "native");
+        let conflicting = history_identity("claude", "other", "discovered:codex:owner:native");
+        store.upsert_discovered_session(&correct).unwrap();
+        store.upsert_discovered_session(&conflicting).unwrap();
+        assert_eq!(
+            store
+                .resolve_discovered_session("discovered:codex:owner:native")
+                .unwrap(),
+            Some(correct)
+        );
+        assert!(
+            store
+                .resolve_discovered_session("missing")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn historical_resume_raw_reference_requires_one_provider_and_machine_identity() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        for (agent, machine) in [("codex", "one"), ("codex", "two"), ("claude", "one")] {
+            store
+                .upsert_discovered_session(&history_identity(agent, machine, "shared"))
+                .unwrap();
+        }
+        assert!(matches!(
+            store.resolve_discovered_session("shared"),
+            Err(SessionError::InvalidRequest(_))
+        ));
+        let exact = store
+            .resolve_discovered_session("discovered:codex:two:shared")
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.agent, "codex");
+        assert_eq!(exact.machine_id, "two");
+    }
+
+    #[test]
+    fn historical_resume_deleted_discovery_is_not_resolved() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        store
+            .upsert_discovered_session(&history_identity("codex", "owner", "native"))
+            .unwrap();
+        store
+            .mark_deleted(
+                "discovered:codex:owner:native",
+                "owner",
+                "codex",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            store
+                .resolve_discovered_session("native")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .resolve_discovered_session("discovered:codex:owner:native")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn historical_resume_explicit_no_resume_is_read_only_but_legacy_unknown_is_not() {
+        let mut record = history_identity("codex", "owner", "native");
+        assert!(!record.is_read_only_history());
+        record.resume_command_known = true;
+        assert!(record.is_read_only_history());
+        record.resume_command = Some("  ".into());
+        assert!(record.is_read_only_history());
+        record.resume_command = Some("codex resume native".into());
+        assert!(!record.is_read_only_history());
+    }
 
     #[test]
     fn legacy_discovery_metadata_upgrade_preserves_identity_and_unsupported_resume() {

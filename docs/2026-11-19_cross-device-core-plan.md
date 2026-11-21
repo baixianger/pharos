@@ -4,6 +4,14 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
+## Current checkpoint — historical Session provider routing — 2026-11-21
+
+Magpie pinned88b65d75 already supplies provider/native identity and read-only/resume metadata. Its unchanged upstream sessions.go and our reader overlay were checked against the build archive/manifest (`history-magpie-source-inspection.json`). The defect was Pharos integration: auto routing only considered managed metadata, while Core could resume explicit read-only history. No upstream parser rewrite or execution of its resume shell text was added.
+
+Shared stored-discovery resolution now selects an exact qualified ID before bare aliases, rejects ambiguous identities and honors tombstones. Core/API/provider routing reuse it; recovery goes only to the registered owner adapter, with explicit read-only/unsupported/storage errors and no default fallback. Five original RED failures remain. Twelve targeted cases and the full native284 (HTTP184, Session69, remote API18, pairing4, CLI5, matrix4) pass; strict all-target Clippy and formatting pass. Registry77 (71offline/6opt-in live); E27 records exact source/log hashes. These are controlled/Fake-provider checks, not real historical-provider or physical cross-host acceptance.
+
+Next: exercise real provider-native historical discovery/recovery through the ordinary CLI/API in owned profiles, then remote owner routing. Existing managed-Session physical evidence does not close this case. Edge entry/fencing, retained cancellation diagnosis and remaining provider/version combinations stay open. No UI, push, default deployment or credential changes.
+
 ## Current checkpoint — transport key recovery safeguard — 2026-11-21
 
 Code7f55d6a corrects an identity-loss defect: old exists()+write() silently minted another Iroh endpoint after key loss and followed a dangling key link to create a replacement. Two deterministic REDs are retained. Existing endpoint-lease evidence now refuses a missing key; exclusive private first creation syncs key bytes, and valid restored keys retain identity across directory relocation. An interrupted first creation requires explicit recovery. This does not solve loss of both lease/key evidence or fence complete clones across hosts.

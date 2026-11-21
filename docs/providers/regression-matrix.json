@@ -2297,6 +2297,26 @@
       "testFilter": ""
     },
     {
+      "id": "shared.session.historical_resume.core_identity_and_readonly",
+      "provider": "all",
+      "transport": "all",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-session",
+      "cargoTarget": "lib",
+      "testFilter": "historical_resume"
+    },
+    {
+      "id": "shared.session.historical_resume.provider_owner_and_http",
+      "provider": "all",
+      "transport": "all",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-http",
+      "cargoTarget": "lib",
+      "testFilter": "historical_resume"
+    },
+    {
       "id": "shared.surface.capabilities_doc",
       "provider": "all",
       "transport": "all",
