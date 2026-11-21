@@ -2362,6 +2362,16 @@
       "testFilter": ""
     },
     {
+      "id": "shared.channel_thread.canonical_replica_location",
+      "provider": "all",
+      "transport": "all",
+      "capability": "channel_thread",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-mesh",
+      "cargoTarget": "test:replica_store_location",
+      "testFilter": ""
+    },
+    {
       "id": "shared.channel_thread.routing_and_context",
       "provider": "all",
       "transport": "all",

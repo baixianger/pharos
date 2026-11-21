@@ -12,7 +12,7 @@ summary: f22cd3f补齐远端历史恢复bridge；285项及strict lint/build、Mi
 
 这轮发现并修复两个接入遗漏，未改Magpie parser：auto router此前只查受管metadata，Core还可能恢复显式只读历史；随后实机发现远端SessionOwnerHandler先要求受管summary，导致历史revive在本地恢复逻辑之前404。现在共用已有LifecycleStore发现身份，优先精确qualified ID，拒绝歧义/foreign/嵌套peer。bridge只为显式Revive接受本拥有方的历史记录，本地适配器继续检查只读/provider能力；不可用provider或存储错误不猜默认provider。无新Session注册表，不执行Magpie的resume shell文本。
 
-13项针对性及完整285项通过（HTTP185、Session69、remote API18、pairing4、CLI5、matrix4），strict all-target Clippy、fmt和CLI build通过。registry77（71offline/6显式live）。`history-owner-bridge-verification-v1-inspection.json` 冻结419源码和实际测试二进制；`history-owner-bridge-independent-inspection.json` 保留原始确定性RED。
+13项针对性及完整285项通过（HTTP185、Session69、remote API18、pairing4、CLI5、matrix4），strict all-target Clippy、fmt和CLI build通过。registry78（72offline/6显式live）。`history-owner-bridge-verification-v1-inspection.json` 冻结419源码和实际测试二进制；`history-owner-bridge-independent-inspection.json` 保留原始确定性RED。
 
 ## 最新实机证据 E29
 
@@ -31,6 +31,10 @@ summary: f22cd3f补齐远端历史恢复bridge；285项及strict lint/build、Mi
 - E24：Mini/Air Bonjour服务发现→显式LAN TCP，Codex0.167.0/Terra主频道/双子Thread84项；7完成回合、8实际按需CLI调用、8精确Session审批，3/6/3消息，同native child重启和旧上下文。首个上下文值在成功工具输出出现，无主动历史注入或跨scope泄漏，源码7656179。
 - E25/E26：7f55d6a拒绝已有endpoint lease下丢失的Iroh key，损坏/悬空不替换；旧2RED、新35项及Mini/Air Iroh真实Codex48项。丢失key和lease两者无法判断首次使用；完整跨宿主克隆没有fencing。
 - E19：拥有方离线时CLI/API502拒绝、原采样时间的stale snapshot、同native重连38项。E21为Tailscale TCP52项；E22为LAN hostname TCP主频道双Thread74项。E3/E4早期Claude成功回合及整轮失败边界仍保留。
+
+## 原始物理 child 转移诊断 E30
+
+已只读检查原始73a71191的两台Mac、匹配归档的三个二进制及四个停止后的数据库。Mini HTTP库1/2/3，误开的nested mesh库0/0/0，Air两个库全空；原始RPC返回全0并随后context404。是旧存储路径重复mesh，而非鉴权/网络丢消息。原始结果仍红，已有2d89e56修复；当前两项位置/旧库保护回归通过，并加入registry。独立证据 `internal/evidence/2026-11-19_cross-machine-core/original-child-store-diagnosis/independent-inspection.json`。原完整源码freeze缺失，未用sourceCommit冒充完整源码证明；实际二进制和库路径独立匹配。这个物理失败已诊断，E11的单Mac裸ID寻址失败仍未知；两者不要混为一项。
 
 ## 下一步队列
 

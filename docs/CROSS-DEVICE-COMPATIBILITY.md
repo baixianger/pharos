@@ -54,6 +54,8 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 
 ## 保留的红项
 
+- **原始物理 child 转移73a71191已定位**：HTTP向 `data/mesh/replica.sqlite3` 写入1个Channel/2个Thread/3条消息，传输误开 `data/mesh/mesh/replica.sqlite3` 且内容全空，pull因此返回0条、随后context404。原机器停止库及匹配二进制已只读核对；2d89e56此前已修正路径，当前两项位置回归通过并加入registry。原报告仍红，不与E11单Mac裸ID寻址失败混同。见E30。
+
 - **E3 原始总报告红**：执行期间操作方更新了交接文档，触发工作区不变断言。独立检查归因到确切补丁，确认两次真实回合及恢复；不改写原报告。
 - **E4 原始总报告红**：两轮 Agent 工作完成后，SQLite 只读备份导出失败。停止的源库通过 immutable 方式恢复、哈希和独立完整性检查；没有重发 Provider 请求。确切 OS/文件系统根因仍未查明。
 
@@ -100,6 +102,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E27 | [历史恢复路由：旧5项RED、修复后12项与完整284项、419源码及日志核对](../internal/evidence/2026-11-19_cross-machine-core/history-resume-independent-inspection.json) |
 | E28 | [远端历史恢复的实机404、确定性RED与修复后13项/完整285项及strict lint/build](../internal/evidence/2026-11-19_cross-machine-core/history-owner-bridge-independent-inspection.json)；其后实机重跑见E29 |
 | E29 | [Mini/Air原生CLI历史→Magpie发现→auto/Iroh远端恢复、去重、重启及旧上下文53项；native/SQLite/源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-093258-398ce2ee/history-iroh-independent-inspection.json) |
+| E30 | [原始物理child转移73a71191：原机双库、原始0条响应、匹配二进制及当前位置回归的独立诊断](../internal/evidence/2026-11-19_cross-machine-core/original-child-store-diagnosis/independent-inspection.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 
