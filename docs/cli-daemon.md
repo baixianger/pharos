@@ -115,7 +115,7 @@ Candidates expose addresses, TCP port, observation time, runtime instance and du
 
 ## Preserve identity during edge recovery
 
-A registered node generates its machine identity once and reuses it thereafter. Put `--data-dir` on a persistent volume or in the cloud snapshot; restoring only the project checkout is insufficient. Resource and IP replacement do not change that persisted identity. The accepted edge workflow has one active copy at a time and introduces no online ownership authority.
+A registered node generates its machine identity once and reuses it thereafter. An offline runtime keeps its registration, pairing and timestamped stale observations; it is not automatically forgotten or assigned a new ID on reconnect. Put `--data-dir` on a persistent volume or in the cloud snapshot; restoring only the project checkout is insufficient. Resource and IP replacement do not change that persisted identity. The accepted edge workflow has one active copy at a time and introduces no online ownership authority.
 
 Back up the complete stopped Pharos data directory, including mesh identity/signing/transport keys, paired records, journals, stores and receipt ledgers. Provider-native Session data has its own persistence requirements; a machine identity backup alone cannot restore an Agent's conversation.
 
