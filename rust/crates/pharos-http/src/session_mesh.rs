@@ -13,7 +13,7 @@ use pharos_protocol::host_session::{
     HostSessionQueryResponse,
 };
 use pharos_session::{
-    ArchivedFilter,
+    ArchivedFilter, LifecycleStore, SessionError,
     remote::{approval_decision_from_wire, session_summary_to_wire, turn_to_wire},
 };
 use std::sync::Arc;
@@ -21,13 +21,19 @@ use std::sync::Arc;
 pub(crate) struct SessionOwnerHandler {
     owner: HostDescriptor,
     local: Arc<dyn SessionService>,
+    lifecycle: Arc<LifecycleStore>,
     runtime: tokio::runtime::Handle,
 }
 impl SessionOwnerHandler {
-    pub(crate) fn new(owner: HostDescriptor, local: Arc<dyn SessionService>) -> Self {
+    pub(crate) fn new(
+        owner: HostDescriptor,
+        local: Arc<dyn SessionService>,
+        lifecycle: Arc<LifecycleStore>,
+    ) -> Self {
         Self {
             owner,
             local,
+            lifecycle,
             runtime: tokio::runtime::Handle::current(),
         }
     }
@@ -41,6 +47,41 @@ impl SessionOwnerHandler {
             ));
         }
         Ok(())
+    }
+    async fn validate_action_target(
+        &self,
+        request: &HostSessionActionRequest,
+    ) -> Result<(), HostSessionFault> {
+        match self.summary(&request.session_id).await {
+            Ok(_) => Ok(()),
+            Err(HostSessionFault::UnknownSession(_))
+                if matches!(&request.action, HostSessionActionPayload::Revive) =>
+            {
+                // A historical Session is not managed yet. Reuse this owner's
+                // stored discovery identity only for explicit recovery; the
+                // local service still decides provider/read-only capability.
+                let record = self
+                    .lifecycle
+                    .resolve_discovered_session(&request.session_id)
+                    .map_err(|error| match error {
+                        SessionError::InvalidRequest(message) => {
+                            HostSessionFault::InvalidRequest(message)
+                        }
+                        other => HostSessionFault::Internal(other.to_string()),
+                    })?
+                    .ok_or_else(|| HostSessionFault::UnknownSession(request.session_id.clone()))?;
+                if record.machine_id != self.owner.host_id
+                    && record.machine_id != "local"
+                    && self.owner.hostname.as_deref() != Some(record.machine_id.as_str())
+                {
+                    return Err(HostSessionFault::InvalidRequest(
+                        "discovered Session belongs to another owner".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
     async fn summary(&self, id: &str) -> Result<SessionSummary, HostSessionFault> {
         let mut value = self.local.get_session(id).await.map_err(fault)?;
@@ -122,7 +163,7 @@ impl HostSessionHandler for SessionOwnerHandler {
             .map_err(|e| HostSessionFault::InvalidRequest(e.message))?;
         self.validate_owner(&request.host_device_id, Some(&request.session_id))?;
         self.runtime.block_on(async {
-            self.summary(&request.session_id).await?;
+            self.validate_action_target(&request).await?;
             let mut response = HostSessionActionResponse::new(
                 &request.action_id,
                 &request.host_device_id,

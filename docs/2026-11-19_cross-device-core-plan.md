@@ -4,6 +4,12 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
+## Current checkpoint — historical owner bridge — 2026-11-21
+
+Physical Mini/Air ordinary pairing, auto adapter and deployed Magpie reader found a native Codex CLI-created history with correct owner/provider/native identity. Remote revive failed404 before any provider recovery: the owning bridge required a managed summary before calling the historical-aware local service. E28 retains that product RED plus a deterministic bridge UnknownSession RED. Two earlier harness failures were measurement errors: a Codex feature warning was counted as a tool, then upstream health-unknown/partial was incorrectly expected to be fresh. Original artifacts remain; no product health uncertainty was suppressed.
+
+The bridge now consults the same owner's existing LifecycleStore discovery only for explicit Revive when no managed summary exists. Foreign owners, nested peer IDs and ambiguous records are rejected; provider/read-only capability remains in the local service. No new registry or general bypass. Thirteen targeted and285 full native tests, strict lint and CLI build pass with419 frozen sources. Physical real historical recovery rerun is next; no success claimed yet. Remaining edge/fencing/cancellation/UI boundaries below remain unchanged.
+
 ## Current checkpoint — historical Session provider routing — 2026-11-21
 
 Magpie pinned88b65d75 already supplies provider/native identity and read-only/resume metadata. Its unchanged upstream sessions.go and our reader overlay were checked against the build archive/manifest (`history-magpie-source-inspection.json`). The defect was Pharos integration: auto routing only considered managed metadata, while Core could resume explicit read-only history. No upstream parser rewrite or execution of its resume shell text was added.

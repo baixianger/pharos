@@ -6,6 +6,12 @@ summary: 历史Session provider路由及只读拒绝已补齐，保留5RED、当
 
 需要确认的问题：暂无。自适应路由/Iroh相关发言是研究问题，不是用户的论断，也不是批准实现自动故障切换。
 
+## 新发现及修复：远端历史恢复前置检查（E28）
+
+普通Mini/Air配对+auto+真实Magpie reader发现原生Codex历史，但远端revive在SessionOwnerHandler的受管summary前置检查处404，尚未调用provider。实机RED `owned-product-pairing-20261121-084856-afd99f00`，同根因确定性RED `history-owner-bridge-red-v1`。bridge现对明确Revive复用相同LifecycleStore解析本拥有方发现记录；拒绝foreign/歧义/嵌套peer，本地仍检查只读/provider能力。无新注册表。13针对性、285完整native、strict lint/build通过，binary45dff7521b078585a9db6a65711a316ea8016304b003bd405421a36556e34789；独立核对 `history-owner-bridge-independent-inspection.json`。下一步真实历史恢复重新验收，未声称通过。
+
+保留此前两次测量错误：084602把feature warning计作工具调用；084723把Magpie明确的provider-health unknown/partial期望成fresh。已修测量，不抹去unknown。三轮owned backend均停止、原生seed完成、源/日志/SQLite/native保留。没有重放旧操作。
+
 ## 当前历史 Session 路由检查点（E27）
 
 本轮在7a9db02上补齐Magpie发现记录到Pharos恢复路由：复用既有provider/native/read-only字段，无Go/parser改动、不执行resume shell文本。shared resolver按存储身份选精确qualified ID、拒绝跨provider/机器歧义、过滤已删除记录；Core/API和auto adapter共用。显式只读不进入适配器，不可用provider/数据库错误不走默认provider。

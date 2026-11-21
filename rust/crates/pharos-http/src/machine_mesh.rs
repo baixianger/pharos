@@ -246,6 +246,7 @@ impl MachineMeshController {
                     crate::session_mesh::SessionOwnerHandler::new(
                         self.owner_state.hosts.get_host(LOCAL_HOST_ID)?,
                         local_sessions.clone(),
+                        self.owner_state.hosts.lifecycle().clone(),
                     ),
                 )),
                 host_machine_handler: Some(Arc::new(MachineOwnerHandler::new(

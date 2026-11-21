@@ -759,6 +759,117 @@ mod tests {
         assert_eq!(error.code, Some("storageFailed"));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn historical_resume_owner_bridge_accepts_only_owned_recovery_targets() {
+        use pharos_mesh::{HostSessionFault, HostSessionHandler};
+        use pharos_protocol::host_session::{HostSessionActionPayload, HostSessionActionRequest};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        let mut foreign = historical_record("codex", "foreign", false);
+        foreign.machine_id = "another-machine".into();
+        for record in [
+            historical_record("codex", "history", false),
+            historical_record("codex", "readonly", true),
+            historical_record("claude", "unavailable", false),
+            historical_record("codex", "ambiguous", false),
+            historical_record("dsh", "ambiguous", false),
+            foreign,
+        ] {
+            store.upsert_discovered_session(&record).unwrap();
+        }
+        let events = crate::EventBus::new(16);
+        let service = crate::RealSessionService::with_live_adapter_on_host(
+            "owner",
+            Box::new(historical_router(store.clone())),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),
+            events.clone(),
+            "auto",
+        )
+        .with_lifecycle_store(store.clone());
+        let state = crate::AppState::new(
+            Arc::new(crate::SqliteChatStore::open_in_memory().unwrap()),
+            Arc::new(service),
+            events,
+        );
+        let mut owner = state.hosts.get_host("local").unwrap();
+        owner.host_id = "owner".into();
+        let handler = Arc::new(crate::session_mesh::SessionOwnerHandler::new(
+            owner,
+            state.sessions,
+            store.clone(),
+        ));
+        let invoke = |owner: &str, id: &str, action: HostSessionActionPayload| {
+            let handler = handler.clone();
+            let request = HostSessionActionRequest::new(
+                "history-owned-action",
+                owner,
+                id,
+                format!("key-{owner}-{id}"),
+                action,
+            );
+            tokio::task::spawn_blocking(move || handler.action(request))
+        };
+        let id = "discovered:codex:owner:history";
+        let response = invoke("owner", id, HostSessionActionPayload::Revive)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.session_id, id);
+        assert_eq!(
+            store
+                .get_session_metadata(id)
+                .unwrap()
+                .unwrap()
+                .native_id
+                .as_deref(),
+            Some("history")
+        );
+        for id in [
+            "discovered:codex:owner:readonly",
+            "discovered:claude:owner:unavailable",
+        ] {
+            assert!(matches!(
+                invoke("owner", id, HostSessionActionPayload::Revive)
+                    .await
+                    .unwrap(),
+                Err(HostSessionFault::Unsupported(_))
+            ));
+        }
+        for (owner, id) in [
+            ("another-machine", id),
+            ("owner", "peer:another-machine:history"),
+            ("owner", "discovered:codex:another-machine:foreign"),
+            ("owner", "ambiguous"),
+        ] {
+            assert!(matches!(
+                invoke(owner, id, HostSessionActionPayload::Revive)
+                    .await
+                    .unwrap(),
+                Err(HostSessionFault::InvalidRequest(_))
+            ));
+        }
+        assert!(matches!(
+            invoke("owner", "missing", HostSessionActionPayload::Revive)
+                .await
+                .unwrap(),
+            Err(HostSessionFault::UnknownSession(_))
+        ));
+        assert!(matches!(
+            invoke(
+                "owner",
+                "discovered:codex:owner:readonly",
+                HostSessionActionPayload::SendMessage {
+                    text: "must not start".into(),
+                    request_id: None
+                }
+            )
+            .await
+            .unwrap(),
+            Err(HostSessionFault::UnknownSession(_))
+        ));
+        assert_eq!(store.list_session_metadata().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn historical_resume_http_preserves_owner_native_identity_and_refuses_read_only() {
         use axum::{

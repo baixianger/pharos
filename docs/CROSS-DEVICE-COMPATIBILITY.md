@@ -98,6 +98,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E25 | [持久传输密钥缺失/悬空链接旧代码RED，修复后35项及严格lint、419源码核对](../internal/evidence/2026-11-19_cross-machine-core/edge-key-independent-inspection.json) |
 | E26 | [修复后Mini/Air真实Iroh Codex48项：去重、双方重启、同nativeID及上下文、库存离线快照](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-011032-eea042f0/key-iroh-independent-inspection.json) |
 | E27 | [历史恢复路由：旧5项RED、修复后12项与完整284项、419源码及日志核对](../internal/evidence/2026-11-19_cross-machine-core/history-resume-independent-inspection.json) |
+| E28 | [远端历史恢复的实机404、确定性RED与修复后13项/完整285项及strict lint/build](../internal/evidence/2026-11-19_cross-machine-core/history-owner-bridge-independent-inspection.json)；真实历史恢复重跑待验收 |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 
