@@ -8,7 +8,12 @@ summary: 跨机Session恢复与只读能力有实证；225条全文/窗口及真
 
 **当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 在旧检查点两轮通过；当前 fd41310 复验在 child A 原生回合超时，同源码Iroh新开诊断/默认两轮70项通过（E39/E40），旧E36停滞仍保留；LAN84项通过（E38）；拥有方离线发送及重连已另有 E19 证据；当前Tailscale复验已补齐诊断开启和默认关闭各42项（E53/E54）；首轮恢复取消保留E52。此表证明约定CLI/API/Core通路的具体组合，不是所有Provider/版本、自动换路或全面部署声明。**
 
+2026-11-21晚间补充：`2a26ff6` 修复了 Codex 读取期限、Session 历史分页兜底及故障观测的无限等待；[独立检查](../internal/evidence/2026-11-21_agent-turn-reliability/independent-inspection.json)核对420个Rust文件、141项离线回归和Mini新建Session的9个原生完成回合/6次重连。同时保留了新一例“历史显示 interrupted、原生仅 task_started”的失败，尚未修复终态误判；不能用新成功轮次消除它或E36/E52。下表跨机器路线证据仍对应各自冻结构建，新增补丁尚未重新验收全部路线。
+
+
 “实机验证”指不同物理机器；“原生夹具”可能是在一台机器上运行两个 Core 端点，使用 Fake Provider；“待验收”不代表不支持。所有结论限于对应冻结源码和构建，后续源码变更需要针对性回归。
+
+Linux AMD64 发布包补充：拥有者提供的[Debian13实机报告](../internal/releases/core-release-20261121-185006-510e557/linux-amd64-run-verification-20261121.md)记录原包SHA匹配、daemon健康、machine list/pairing status正常和退出清理。实际系统glibc2.41；GLIBC_2.34是ELF所需最高符号版本，不是已实测的最低系统。该轮未配对、未运行真实Provider；原生reader使用了错误请求协议，正确Session协议的外部验证仍待补。此报告不替代内部Mac/ARM容器证据或新补丁验收。
 
 ## 功能与传输
 
