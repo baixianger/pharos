@@ -1061,12 +1061,36 @@ impl SessionService for RealSessionService {
     }
 
     async fn session_config(&self, session_id: &str) -> Result<SessionConfigView, PharosApiError> {
-        // Unknown session (also every session in unconfigured mode) is an
-        // honest 404 rather than an invented configuration.
-        let _ = self.get_session(session_id).await?;
-        // A live, existing session does have a real mode control (dsh maps
-        // safe/yolo onto its permission presets); only the model is omitted.
-        self.session_mode_config(session_id).await
+        match self.get_session(session_id).await {
+            Ok(_) => self.session_mode_config(session_id).await,
+            Err(error @ PharosApiError::SessionNotFound { .. }) => {
+                let Ok(store) = self.queue_store() else {
+                    return Err(error);
+                };
+                if store
+                    .resolve_discovered_session(session_id)
+                    .map_err(map_session_error)?
+                    .is_none()
+                {
+                    return Err(error);
+                }
+                // Discovery supplies identity, not a fabricated current mode or
+                // writable config. Report recovery capability without attaching.
+                let mut view = SessionConfigView::unsupported(session_id);
+                if self.live.is_some() {
+                    let id = session_id.to_owned();
+                    view.capabilities.revive = self
+                        .on_live(move |service| {
+                            service
+                                .can_resume_discovered_session(&id)
+                                .map_err(map_session_error)
+                        })
+                        .await?;
+                }
+                Ok(view)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn update_session_config(

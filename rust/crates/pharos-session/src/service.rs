@@ -649,6 +649,22 @@ impl AdapterSessionService {
             .lifecycle_capabilities_for_session(session_id)
     }
 
+    /// Protocol recovery capability for cached history, without attaching it.
+    /// This is not proof of provider login, native availability or completion.
+    pub fn can_resume_discovered_session(&self, session_id: &str) -> Result<bool, SessionError> {
+        let record = self
+            .lifecycle
+            .resolve_discovered_session(session_id)?
+            .ok_or_else(|| SessionError::new(format!("session not found: {session_id}")))?;
+        if record.is_read_only_history()
+            || (normalize_agent_label(&self.agent_type) != "auto"
+                && normalize_agent_label(&record.agent) != normalize_agent_label(&self.agent_type))
+        {
+            return Ok(false);
+        }
+        Ok(self.supports_resume_for_session(session_id))
+    }
+
     pub fn supports_resume_for_session(&self, session_id: &str) -> bool {
         self.adapter.lock().supports_resume_for_session(session_id)
     }

@@ -759,6 +759,114 @@ mod tests {
         assert_eq!(error.code, Some("storageFailed"));
     }
 
+    #[tokio::test]
+    async fn historical_resume_config_is_read_only_and_matches_the_configured_provider() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        for backend in ["auto", "codex", "none"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+            for record in [
+                historical_record("codex", "history", false),
+                historical_record("dsh", "dsh-history", false),
+                historical_record("codex", "readonly", true),
+                historical_record("claude", "unavailable", false),
+                historical_record("codex", "ambiguous", false),
+                historical_record("dsh", "ambiguous", false),
+            ] {
+                store.upsert_discovered_session(&record).unwrap();
+            }
+            let events = crate::EventBus::new(16);
+            let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
+            let service = match backend {
+                "auto" => crate::RealSessionService::with_live_adapter_on_host(
+                    "owner",
+                    Box::new(historical_router(store.clone())),
+                    goals,
+                    events.clone(),
+                    "auto",
+                ),
+                "codex" => crate::RealSessionService::with_live_adapter_on_host(
+                    "owner",
+                    Box::new(StubAdapter {
+                        kind: AdapterKind::Codex,
+                        label: "single-codex",
+                    }),
+                    goals,
+                    events.clone(),
+                    "codex",
+                ),
+                _ => crate::RealSessionService::unconfigured(goals, events.clone()),
+            }
+            .with_lifecycle_store(store.clone());
+            let app = crate::api_router(crate::AppState::new(
+                Arc::new(crate::SqliteChatStore::open_in_memory().unwrap()),
+                Arc::new(service),
+                events,
+            ));
+            for (agent, native, expected) in [
+                ("codex", "history", backend != "none"),
+                ("dsh", "dsh-history", backend == "auto"),
+                ("codex", "readonly", false),
+                ("claude", "unavailable", false),
+            ] {
+                let id = format!("discovered:{agent}:owner:{native}");
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("/api/v1/sessions/{id}/config"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{backend}/{native}");
+                let value: serde_json::Value = serde_json::from_slice(
+                    &response.into_body().collect().await.unwrap().to_bytes(),
+                )
+                .unwrap();
+                assert_eq!(value["sessionId"], id);
+                assert_eq!(value["supported"], false);
+                assert_eq!(value["readonly"], true);
+                assert_eq!(value["supportedFields"], serde_json::json!([]));
+                assert_eq!(
+                    value["capabilities"]["revive"], expected,
+                    "{backend}/{native}"
+                );
+                assert_eq!(value["capabilities"]["stop"], false);
+                assert!(value.get("mode").is_none());
+                assert!(value.get("model").is_none());
+            }
+            for (id, status) in [
+                ("ambiguous", StatusCode::BAD_REQUEST),
+                ("missing", StatusCode::NOT_FOUND),
+            ] {
+                assert_eq!(
+                    app.clone()
+                        .oneshot(
+                            Request::builder()
+                                .uri(format!("/api/v1/sessions/{id}/config"))
+                                .body(Body::empty())
+                                .unwrap()
+                        )
+                        .await
+                        .unwrap()
+                        .status(),
+                    status
+                );
+            }
+            assert!(
+                store.list_session_metadata().unwrap().is_empty(),
+                "read-only query must not attach or resume"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn historical_resume_owner_bridge_accepts_only_owned_recovery_targets() {
         use pharos_mesh::{HostSessionFault, HostSessionHandler};
@@ -809,6 +917,43 @@ mod tests {
             );
             tokio::task::spawn_blocking(move || handler.action(request))
         };
+        for (id, expected) in [
+            ("discovered:codex:owner:history", true),
+            ("discovered:codex:owner:readonly", false),
+        ] {
+            let query_handler = handler.clone();
+            let query =
+                pharos_protocol::host_session::HostSessionQueryRequest::session_config("owner", id);
+            let result = tokio::task::spawn_blocking(move || query_handler.query(query))
+                .await
+                .unwrap()
+                .unwrap();
+            let pharos_protocol::host_session::HostSessionQueryData::Config { config } =
+                result.data
+            else {
+                panic!("wrong config response")
+            };
+            assert_eq!(config.session_id, id);
+            assert_eq!(config.capabilities.revive, expected);
+            assert!(config.readonly);
+        }
+        for (owner, id) in [
+            ("another-machine", "discovered:codex:owner:history"),
+            ("owner", "discovered:codex:another-machine:foreign"),
+            ("owner", "peer:another-machine:history"),
+            ("owner", "ambiguous"),
+        ] {
+            let query_handler = handler.clone();
+            let query =
+                pharos_protocol::host_session::HostSessionQueryRequest::session_config(owner, id);
+            assert!(matches!(
+                tokio::task::spawn_blocking(move || query_handler.query(query))
+                    .await
+                    .unwrap(),
+                Err(HostSessionFault::InvalidRequest(_))
+            ));
+        }
+        assert!(store.list_session_metadata().unwrap().is_empty());
         let id = "discovered:codex:owner:history";
         let response = invoke("owner", id, HostSessionActionPayload::Revive)
             .await

@@ -6,6 +6,12 @@ summary: f22cd3f补齐远端历史恢复bridge；285项及strict lint/build、Mi
 
 需要确认的问题：暂无。自适应路由只研究，尚未批准实现；分布式fencing的所有权/可用性方案仍需形成具体提案。
 
+## 本轮能力查询修复：实机重跑待验
+
+既有 `session config` / API / typed SessionConfig对known历史现为只读查询：无虚构mode/model，无可写字段；Core按record read-only、configured provider兼容和实际adapter支持给revive flag。backend-none/unavailable/只读/不匹配均false。remote配置查询复用cached owner验证，其他控制仍要受管summary。查询不attach、不启动provider。不新增协议字段/路由/registry/UI；flag不等于登录或执行保证。
+
+保留本地404/bridge UnknownSession两个RED；14针对性及完整288项、strict lint/fmt/build通过。419源码和binary ca40427ecfa98eae1b71ebf310ed39843fc68ce47aee79a9c4c23d3e685ba689已核对，证据 `historical-capabilities-independent-inspection.json`。接下来跑 `--historical --trace-status --build-inspection historical-capabilities-verification-v1`，加入恢复前CLI config及离线config502；旧E29不能代替本轮实机证明。
+
 ## 当前状态
 
 执行机mac-pro，项目 `/Users/baixianger/personal/pharos`，分支 `work/channel-thread-core-2026-11-17`。最新代码 **f22cd3fe157de0241195dea2be844d6a937a6da0**；上一历史路由修复20c9a61，持久密钥修复7f55d6a，Bonjour7656179。完整目标active，只做CLI/API/shared Rust Core，排除Web/Swift/Widget/UI。没有push或默认部署。

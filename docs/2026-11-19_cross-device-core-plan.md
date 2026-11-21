@@ -4,6 +4,12 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
+## Current checkpoint — historical recovery capability query — 2026-11-21
+
+The existing CLI `session config` and HTTP/typed remote SessionConfig now accept known owner-qualified discovered histories without promoting them. A read-only unsupported-config view exposes only the selected adapter's truthful recovery flag; it does not invent a current mode/model or imply login/completion. Single-provider mismatch, explicit read-only records, missing providers and backend-none report revive=false. The remote bridge reuses stored owner validation for config and explicit Revive; other operations retain managed-summary checks. No new route/field, registry or UI.
+
+Two old-code REDs demonstrate local404 and remote UnknownSession. Fourteen targeted cases and the complete current288 (HTTP186, Session69, remote API18, pairing4, CLI5, location2, matrix4), strict Clippy/fmt and CLI build pass, with419 source hashes and actual executable recorded in `historical-capabilities-independent-inspection.json`. Physical recovery/capability-query/offline-query rerun is next; E29 remains the previous f22cd3f native-history recovery proof, not a claim this query already passed physically.
+
 ## Current checkpoint — original physical child failure independently diagnosed — 2026-11-21
 
 E30 rereads the original stopped Mini/Air case73a71191 rather than replaying it: HTTP source database contains1 Channel/2 Threads/3 messages, nested transport database is empty; both target databases are empty. The original pull reported0/0/0/0, then CLI context404. Archive members and deployed binary hashes match the original result, and integrity/hash checks preserve all four databases. The old source call chain appends mesh twice. Existing fix2d89e56 uses explicit open_mesh_dir; current two location/reconciliation tests pass and are now registered (78 checks:72offline/6live). This confirms the original physical transfer diagnosis already recorded by Step1; E11 is a different, single-Mac bare-ID addressing issue and remains unknown.

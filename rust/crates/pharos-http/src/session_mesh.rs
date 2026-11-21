@@ -48,28 +48,23 @@ impl SessionOwnerHandler {
         }
         Ok(())
     }
-    async fn validate_action_target(
-        &self,
-        request: &HostSessionActionRequest,
-    ) -> Result<(), HostSessionFault> {
-        match self.summary(&request.session_id).await {
+    async fn validate_known_target(&self, id: &str) -> Result<(), HostSessionFault> {
+        match self.summary(id).await {
             Ok(_) => Ok(()),
-            Err(HostSessionFault::UnknownSession(_))
-                if matches!(&request.action, HostSessionActionPayload::Revive) =>
-            {
-                // A historical Session is not managed yet. Reuse this owner's
-                // stored discovery identity only for explicit recovery; the
-                // local service still decides provider/read-only capability.
+            Err(HostSessionFault::UnknownSession(_)) => {
+                // Only read-only config and explicit recovery call this seam.
+                // Reuse stored owner identity; the local service still decides
+                // configuration and provider/read-only recovery capability.
                 let record = self
                     .lifecycle
-                    .resolve_discovered_session(&request.session_id)
+                    .resolve_discovered_session(id)
                     .map_err(|error| match error {
                         SessionError::InvalidRequest(message) => {
                             HostSessionFault::InvalidRequest(message)
                         }
                         other => HostSessionFault::Internal(other.to_string()),
                     })?
-                    .ok_or_else(|| HostSessionFault::UnknownSession(request.session_id.clone()))?;
+                    .ok_or_else(|| HostSessionFault::UnknownSession(id.to_owned()))?;
                 if record.machine_id != self.owner.host_id
                     && record.machine_id != "local"
                     && self.owner.hostname.as_deref() != Some(record.machine_id.as_str())
@@ -113,7 +108,7 @@ impl HostSessionHandler for SessionOwnerHandler {
             let data = match request.query_kind {
                 HostSessionQueryKind::SessionConfig => {
                     let id = request.session_id.as_deref().unwrap();
-                    self.summary(id).await?;
+                    self.validate_known_target(id).await?;
                     let config = self.local.session_config(id).await.map_err(fault)?;
                     if config.session_id != id {
                         return Err(HostSessionFault::Internal(
@@ -163,7 +158,11 @@ impl HostSessionHandler for SessionOwnerHandler {
             .map_err(|e| HostSessionFault::InvalidRequest(e.message))?;
         self.validate_owner(&request.host_device_id, Some(&request.session_id))?;
         self.runtime.block_on(async {
-            self.validate_action_target(&request).await?;
+            if matches!(&request.action, HostSessionActionPayload::Revive) {
+                self.validate_known_target(&request.session_id).await?;
+            } else {
+                self.summary(&request.session_id).await?;
+            }
             let mut response = HostSessionActionResponse::new(
                 &request.action_id,
                 &request.host_device_id,
