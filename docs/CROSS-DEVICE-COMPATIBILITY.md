@@ -14,7 +14,7 @@ summary: 普通配对与 CLI 显式路线已实机证明 Iroh、Tailscale TCP �
 
 | 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
 |---|---|---|---|
-| 历史 Session 的自动 provider 路由 | 沿用 Magpie provider/native/read-only 信息，恢复交给已注册的所属适配器；拒绝只读、歧义、不可用 provider 和存储错误后的猜测；原生批次284项、strict lint通过 | 新增12项为纯Core/Stub及实际HTTP组合验证，尚未实测真实历史provider或跨宿主历史恢复；既有实机受管Session证据不能替代 | E27 |
+| 历史 Session 的自动 provider 路由 | 复用 Magpie 身份/只读语义；285项及strict lint/build通过；Mini/Air ordinary pairing/Iroh、auto、原生CLI历史→发现→远端恢复/续聊→拥有方重启53项通过，同nativeID且记住旧上下文 | Codex0.167.0/Terra；上游health unknown明确保留partial/stale；Pharos规范历史仅含两次Pharos回合，未导入原生seed；其他provider/版本/路线另验 | E27、E28、E29 |
 | 持久传输身份恢复 | 既有lease仍在时，密钥缺失明确要求恢复；悬空链接/损坏不替换；有效密钥迁目录保持公钥；旧代码两项RED、修复后35项及实机Iroh48项 | 丢失key和lease两者无法判别首次使用；完整身份被复制到不同宿主时没有分布式fencing；云端旧地址当前不可达 | E25、E26 |
 | Machines：远端 Session 发现、硬件、额度 | Mini ↔ Air 实机 49/49；原生库存、可用额度、断开缓存、双方重启重连和身份保持 | 额度按账号来源报告；Claude、部分远端 AGY 不可用，不能算全部 Provider 额度成功 | E1 |
 | TCP / Tailscale：普通后端及 CLI | E2 库存13项；普通签名配对及 route CLI 后，真实 Codex/Terra52项通过：去重、双方重启、同原生Session及旧上下文、离线库存；实际TCP且0 Iroh RPC | 显式地址配置；未量测 Tailscale 内部 direct/relay，不代表自动选路或其他Provider | E2、E20、E21 |
@@ -98,7 +98,8 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E25 | [持久传输密钥缺失/悬空链接旧代码RED，修复后35项及严格lint、419源码核对](../internal/evidence/2026-11-19_cross-machine-core/edge-key-independent-inspection.json) |
 | E26 | [修复后Mini/Air真实Iroh Codex48项：去重、双方重启、同nativeID及上下文、库存离线快照](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-011032-eea042f0/key-iroh-independent-inspection.json) |
 | E27 | [历史恢复路由：旧5项RED、修复后12项与完整284项、419源码及日志核对](../internal/evidence/2026-11-19_cross-machine-core/history-resume-independent-inspection.json) |
-| E28 | [远端历史恢复的实机404、确定性RED与修复后13项/完整285项及strict lint/build](../internal/evidence/2026-11-19_cross-machine-core/history-owner-bridge-independent-inspection.json)；真实历史恢复重跑待验收 |
+| E28 | [远端历史恢复的实机404、确定性RED与修复后13项/完整285项及strict lint/build](../internal/evidence/2026-11-19_cross-machine-core/history-owner-bridge-independent-inspection.json)；其后实机重跑见E29 |
+| E29 | [Mini/Air原生CLI历史→Magpie发现→auto/Iroh远端恢复、去重、重启及旧上下文53项；native/SQLite/源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-093258-398ce2ee/history-iroh-independent-inspection.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 

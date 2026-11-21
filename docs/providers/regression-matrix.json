@@ -140,12 +140,31 @@
           "implementationPaths": [
             "rust/crates/adapter-codex/src/codex.rs",
             "rust/crates/adapter-codex/src/transport/stdio.rs",
-            "rust/crates/pharos-session/src/service.rs"
+            "rust/crates/pharos-session/src/service.rs",
+            "rust/crates/pharos-http/src/session_mesh.rs",
+            "rust/crates/pharos-http/src/services/multi_provider.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-codex-adapter", "target": "lib", "filter": "steer_accepts_success_without_a_new_turn_object" },
-            { "package": "pharos-codex-adapter", "target": "lib", "filter": "disconnected_idle_probe_proves_prompt_was_not_sent" },
-            { "package": "pharos-codex-adapter", "target": "lib", "filter": "transport::stdio" }
+            {
+              "package": "pharos-codex-adapter",
+              "target": "lib",
+              "filter": "steer_accepts_success_without_a_new_turn_object"
+            },
+            {
+              "package": "pharos-codex-adapter",
+              "target": "lib",
+              "filter": "disconnected_idle_probe_proves_prompt_was_not_sent"
+            },
+            {
+              "package": "pharos-codex-adapter",
+              "target": "lib",
+              "filter": "transport::stdio"
+            },
+            {
+              "package": "pharos-http",
+              "target": "lib",
+              "filter": "historical_resume"
+            }
           ],
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
@@ -181,9 +200,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "After7f55d6a transport-key recovery safeguard: physical Mini/Air ordinary pairing/Iroh48 checks, Codex0.167.0/Terra two completed native turns, duplicate once, both daemon restarts, same native ID/context, explicit stale inventory.419 source hashes match committed tree; key/state/WIP unchanged and owned provider children absent. Trace enabled, old cancellation unexplained; not cloud replacement or clone fencing."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-093258-398ce2ee/history-iroh-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "f22cd3f physical Mini/Air ordinary pairing/Iroh, auto adapter and deployed pinned Magpie reader: native CLI-created Codex0.167.0/Terra history discovered, remotely revived with native ID preserved, prior context recalled, duplicate executed once and owner-backend restart recovered. Independent53 checks, three native task_complete replies, two Pharos turns/four receipts. Reader provider health remains explicit unknown/partial. Original physical404 and two instrument REDs retained."
             }
           ],
-          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback."
+          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback. On f22cd3f, native CLI historical discovery through Magpie plus auto-provider remote Iroh recovery/restart passes53 physical checks. Canonical Pharos history contains the two Pharos turns; the original native seed is retained by Codex, not imported as a canonical turn."
         },
         "channel_thread": {
           "implementationPaths": [

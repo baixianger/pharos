@@ -1,73 +1,51 @@
 ---
-summary: 历史Session provider路由及只读拒绝已补齐，保留5RED、当前284项与strict lint通过；下一步真实历史provider/远端拥有方验收；边缘与旧取消问题仍开放。
+summary: f22cd3f补齐远端历史恢复bridge；285项及strict lint/build、Mini/Air原生Codex历史auto/Iroh53项通过，native/SQL/源码已核对；下一步完整能力/历史审计、旧取消及边缘fencing。
 ---
 
 # Pharos 跨端交接 — 2026-11-21
 
-需要确认的问题：暂无。自适应路由/Iroh相关发言是研究问题，不是用户的论断，也不是批准实现自动故障切换。
-
-## 新发现及修复：远端历史恢复前置检查（E28）
-
-普通Mini/Air配对+auto+真实Magpie reader发现原生Codex历史，但远端revive在SessionOwnerHandler的受管summary前置检查处404，尚未调用provider。实机RED `owned-product-pairing-20261121-084856-afd99f00`，同根因确定性RED `history-owner-bridge-red-v1`。bridge现对明确Revive复用相同LifecycleStore解析本拥有方发现记录；拒绝foreign/歧义/嵌套peer，本地仍检查只读/provider能力。无新注册表。13针对性、285完整native、strict lint/build通过，binary45dff7521b078585a9db6a65711a316ea8016304b003bd405421a36556e34789；独立核对 `history-owner-bridge-independent-inspection.json`。下一步真实历史恢复重新验收，未声称通过。
-
-保留此前两次测量错误：084602把feature warning计作工具调用；084723把Magpie明确的provider-health unknown/partial期望成fresh。已修测量，不抹去unknown。三轮owned backend均停止、原生seed完成、源/日志/SQLite/native保留。没有重放旧操作。
-
-## 当前历史 Session 路由检查点（E27）
-
-本轮在7a9db02上补齐Magpie发现记录到Pharos恢复路由：复用既有provider/native/read-only字段，无Go/parser改动、不执行resume shell文本。shared resolver按存储身份选精确qualified ID、拒绝跨provider/机器歧义、过滤已删除记录；Core/API和auto adapter共用。显式只读不进入适配器，不可用provider/数据库错误不走默认provider。
-
-旧HTTP4RED和Core只读1RED保留；最终12针对性测试、完整284项（HTTP184/Session69/remote API18/pairing4/CLI5/matrix4）、strict all-target Clippy及fmt通过。419源码和实际日志结果已核对；证据 `internal/evidence/2026-11-19_cross-machine-core/history-resume-independent-inspection.json`；Magpie归档源码核对 `history-magpie-source-inspection.json`。registry77（71offline/6live）。所有本轮native handle terminal。
-
-先继续真实provider原生历史Session的发现→普通CLI/API恢复→远端拥有方路由，使用owned profiles、不手改受管元数据伪造历史、不触碰默认daemon。现在仅Core/Stub/实际HTTP组合验证；此前物理实机都是受管Session，不能据此声称历史恢复已实机完成。后续边缘/fencing/旧取消诊断仍开放，完整目标active。
+需要确认的问题：暂无。自适应路由只研究，尚未批准实现；分布式fencing的所有权/可用性方案仍需形成具体提案。
 
 ## 当前状态
 
-执行机mac-pro，项目 `/Users/baixianger/personal/pharos`，分支 `work/channel-thread-core-2026-11-17`。最新代码检查点 **7f55d6add4ceaddb75b0a33be43302de39d6f397**；Bonjour检查点7656179；研究文档独立提交a16a3d5。范围仅CLI/API/shared Rust Core；Web/Swift/Widget/UI排除。完整目标保持active。
+执行机mac-pro，项目 `/Users/baixianger/personal/pharos`，分支 `work/channel-thread-core-2026-11-17`。最新代码 **f22cd3fe157de0241195dea2be844d6a937a6da0**；上一历史路由修复20c9a61，持久密钥修复7f55d6a，Bonjour7656179。完整目标active，只做CLI/API/shared Rust Core，排除Web/Swift/Widget/UI。没有push或默认部署。
 
-Bonjour复用已有Machine ID、Iroh key和TCP listener，`machine discover --wait-ms` / owner POST `/api/v1/machines/discovery`，250–10000ms。候选始终未认证、reachability未验证；不入组、不改路线/角色/Thread权限。未配对扫描只开browser。实际传输仍要认证；服务缓存不是在线证明。
+这轮发现并修复两个接入遗漏，未改Magpie parser：auto router此前只查受管metadata，Core还可能恢复显式只读历史；随后实机发现远端SessionOwnerHandler先要求受管summary，导致历史revive在本地恢复逻辑之前404。现在共用已有LifecycleStore发现身份，优先精确qualified ID，拒绝歧义/foreign/嵌套peer。bridge只为显式Revive接受本拥有方的历史记录，本地适配器继续检查只读/provider能力；不可用provider或存储错误不猜默认provider。无新Session注册表，不执行Magpie的resume shell文本。
 
-Bonjour检查点的最终同一源码原生批次：HTTP178、配对4、CLI5、Bonjour5（含显式native）、matrix4，共196；strict all-target Clippy通过。另12项Python registry测试通过。该检查点注册74项（68离线/6显式live）；没有把ignored native当离线通过。证据 `internal/evidence/2026-11-19_cross-machine-core/bonjour-final-independent-inspection.json`；原始 `bonjour-final-verification-v2.log` 和419文件hash保留。
+13项针对性及完整285项通过（HTTP185、Session69、remote API18、pairing4、CLI5、matrix4），strict all-target Clippy、fmt和CLI build通过。registry77（71offline/6显式live）。`history-owner-bridge-verification-v1-inspection.json` 冻结419源码和实际测试二进制；`history-owner-bridge-independent-inspection.json` 保留原始确定性RED。
 
-## 当前身份恢复检查点 E25/E26
+## 最新实机证据 E29
 
-旧代码两个RED复现：密钥丢失后生成另一个端点、悬空链接在目标创建替代文件。7f55d6a在既有endpoint lease存在时拒绝缺失密钥，首次创建exclusive/0600/sync；损坏/悬空不替换，有效密钥移目录保持身份。丢失key和lease两者无法判别首次使用，完整克隆无跨宿主fencing；不能删除lease强行“恢复”。CLI恢复说明已更新。
+`internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-093258-398ce2ee/history-iroh-independent-inspection.json` 独立核对53项。Mini原生CLI先创建Codex0.167.0/Terra历史；已部署的Magpie reader发现它；Air经普通签名配对、auto和Iroh显式恢复/续聊。重复send只执行一次；Mini后端重启后同nativeID，仍记得原生CLI中的旧词，续聊未重新注入旧词。
 
-`edge-key-independent-inspection.json`核对419源文件、旧2RED与新35pass/strictlint；注册75（69offline/6live），新增5项纯key回归。原生批次 `edge-key-verification-v1` 全terminal。
+三个native task_complete及三个Terra上下文、两次Pharos规范回合、四个已完成action receipts。Air没有本地受管Session/回合副本；两端Iroh计数非零且TCP attempts为零。419源码匹配f22cd3f，CLI SHA256 `45dff7521b078585a9db6a65711a316ea8016304b003bd405421a36556e34789`；reader SHA256 `f1289298538e21016cd93a943e1c43e186a5662798e1c8d8a9afb58d209d5053`，upstream88b65d7584a542222dd6314298a467375c6823af。源/二进制archive、HTTP/CLI回执、native及关闭SQLite均保留。两端WIP精确前后相同；限定root native lsof无backend/provider，owned backend已关闭。所有本轮工具handle terminal。
 
-实机 `owned-product-pairing-20261121-011032-eea042f0/key-iroh-independent-inspection.json`：Mini/Air ordinary pairing/Iroh，Codex0.167.0/Terra48项，去重、双方backend重启、相同nativeID和旧上下文、库存offline/stale采样时间。两次原生完成回复、三条receipt。sourceDirty基于e5fd590，但419文件与7f55d6a独立匹配，binaryfb6c724afd07e74170ffea6c8d3351053489924c6feac5207bd38c5b2a20766d。trace开启，成功不解释旧cancel。两端WIP/key不变，限定root CWD无backend/provider残留；所有工具handle已terminal。E24仍只证明7656179，不推称这次重跑了主频道双Thread。
+边界：Magpie不报告provider健康，仍明确unknown/partial/stale；实际控制能力只由本次owned Codex历史的完成证明。Pharos规范history只包含两次Pharos回合，没有导入原生CLI seed全文。其他provider/版本/路线另验。Iroh direct/relay未量测；未实现TCP↔Iroh自动fallback。
 
-云端只读刷新：旧100.111.88.82 SSH timeout，Mini Tailscale Running但Peer map没有该旧IP；当前云端位置/是否回收unknown。证据 `internal/evidence/2026-11-20_edge-node/edge-readonly-20261121-010419/`。没有关机/启动云资源或重发旧webhook。先恢复当前入口，才能继续真实edge/Iroh换宿主；独立Core审计仍可做。
+旧三轮记录保留：084602误把Codex feature warning计作工具；084723误要求upstream-health unknown变fresh；084856为真正产品404。见 `history-physical-red-inspection.json`、各轮native/SQLite及postflight。一次Air WIP读取SSH观察90s超时，之后进程确认不存在；后续baseline证明原有WIP未变，75新增文件均属于三轮owned任务目录。不能把该观察超时称为协议失败。
 
-## 前一物理检查点 E24
+## 已有物理检查点
 
-`internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-005731-3b2113df/`：Mini/Air普通serve/私有文件签名配对，双向实际Bonjour服务发现→显式LAN IPv4/TCP。84检查通过；Codex0.167.0 / gpt-6.1-terra，main/A/B三个独立Session；7完成回合含3policy warmup、8个实际按需读/回复CLI调用、8个精确Session allowedOnce审批。Air消息3/6/3，Mini无Chat副本，四个wake/回复去重；child A重启后同nativeID，最近两条不含旧值但回复仍记得旧上下文。原生首个上下文值出现在成功CommandExecution输出，未主动注入历史，无其他scope文本/能力token泄漏。
+完整版本/范围见[兼容表](CROSS-DEVICE-COMPATIBILITY.md)、[计划](2026-11-19_cross-device-core-plan.md)及[Provider支持表](providers/SUPPORT-AUDIT.md)，不把旧构建自动算作f22cd3f已重测。
 
-权威文件：`bonjour-chat-independent-inspection.json`、`approval-store-independent-inspection.json`、`native-{main,a,b}.jsonl`、关闭SQLite、源/二进制archive、每个HTTP/CLI事件。源码在a16a3d5基础dirty时冻结，419文件hash独立匹配已提交7656179；不能只拿base HEAD作为源码版本。二进制SHA256 `d62ed5fb65fae5ce2270648aaf2302b2e8f6ddb044e5c1147e40b9f20484ff95` 与最终原生批次相同。两端WIP、持久身份/密钥不变，测试后端已停止，native lsof CWD后检无其Provider子进程。所有本轮工具handle已terminal。
-
-旧E15–E22范围及失败解释见 [兼容表](CROSS-DEVICE-COMPATIBILITY.md) 和 [计划](2026-11-19_cross-device-core-plan.md)。Provider版本边界见 [支持表](providers/SUPPORT-AUDIT.md)。这不是Codex0.169.0或所有Provider/网络的验收。
-
-## 保留的失败与未知
-
-- 首个Bonjour物理轮 `owned-product-pairing-20261121-001631-0fe959b9` Air bootstrap非零，未开始配对/Provider请求。Mini已关闭；稍后Air文件hash完整、SSH/磁盘正常，原始stderr未保存，原因unknown；新harness保存stdout/stderr/exit。不得复用旧目录或把旧红改绿。
-- 原生配对组一次activation waiter超过现有30s，隔离19.8s和后两组6.9/11.2s成功，精确原因未知，不通过放宽时限掩盖。旧helper误把--help当stem，原始`--help.log`保留；已修help为只显示用法。
-- 初次core observing等待超时；status读scan try_lock的干扰已改AtomicBool，但旧source诊断也曾成功，不能断言找到旧失败根因。
-- 早期Codex25–26ms cancelled仍未解释，native无完成事件；成功trace不是根因证明，不重发未知操作、不擅改取消语义。裸Iroh ID发现旧失败也不能被已知地址成功自动解释。
-- 旧E3/E4真实Claude完成后的WIP/导出错误及LAN warmup测量错误均保留。具体边界/修复见兼容表；实际审批以FileApprovalService JSON为准，旧SQL approvals表不适用。
+- E24：Mini/Air Bonjour服务发现→显式LAN TCP，Codex0.167.0/Terra主频道/双子Thread84项；7完成回合、8实际按需CLI调用、8精确Session审批，3/6/3消息，同native child重启和旧上下文。首个上下文值在成功工具输出出现，无主动历史注入或跨scope泄漏，源码7656179。
+- E25/E26：7f55d6a拒绝已有endpoint lease下丢失的Iroh key，损坏/悬空不替换；旧2RED、新35项及Mini/Air Iroh真实Codex48项。丢失key和lease两者无法判断首次使用；完整跨宿主克隆没有fencing。
+- E19：拥有方离线时CLI/API502拒绝、原采样时间的stale snapshot、同native重连38项。E21为Tailscale TCP52项；E22为LAN hostname TCP主频道双Thread74项。E3/E4早期Claude成功回合及整轮失败边界仍保留。
 
 ## 下一步队列
 
-1. **边缘固定身份、换宿主、重复身份fencing。** 已只读刷新：旧地址SSH超时且Peer map无匹配，当前云端入口待恢复。旧Linux x86_64 d3984b9暂存/无daemon报告不能当成当前状态。更新测试产物不能覆盖别人的WIP。关机/资源回收前准备能核对的备份和恢复方案；关键或改计划操作再确认。不要盲目销毁云资源。
-2. **取消诊断。** 获取真正失败时的native状态/事件再改实现；不重放旧wake，不以多跑成功代替根因。
-3. **完整目标审计。** 对照原始CLI/API/Core要求逐条核对历史与可控制Session、unsupported错误、离线/幂等/恢复、Provider版本及网络组合。保持完整目标，不因本检查点完成而宣称全面部署。
+1. **完整需求审计。** 按原始目标核对能力呈现、历史/受管区分、unsupported、当前版本和路由组合；特别核对原生历史全文读取是否属于尚未覆盖的要求，不把“恢复保留上下文”说成“规范history已导入全文”。不能因E29而宣布全面部署。
+2. **保留失败的诊断。** 早期Codex25–26ms cancelled仍无完成事件，成功trace不是旧失败根因。裸Iroh ID发现的旧child失败仍为地址查找unknown，已知地址成功不能解释它。不盲目重放旧send/wake，不擅改取消语义；先找原生事件、地址/传输观测。
+3. **边缘入口/迁移/重复身份fencing。** 旧100.111.88.82 SSH超时，Mini运行中的Tailscale Peer map无旧IP；当前云端地址/是否回收unknown。证据 `internal/evidence/2026-11-20_edge-node/edge-readonly-20261121-010419/`。旧Linux d3984b9只是暂存产物，不能当当前部署。先恢复当前入口，再准备备份/恢复和换计算资源试验。fencing需具体所有权/可用性方案，不擅加协调设施或销毁云资源。
 
-自适应连接只研究：[transport research](2026-11-21_transport-adaptation-research.md) 已查Iroh1.4.1源码：biased RTT、IPv6偏好、5ms防抖、relay备用；Tailscale内部选路与Pharos跨TCP/Iroh切换是不同层。无自动fallback/任务重试实现，不把用户的问题当批准。
+自适应研究见 [transport research](2026-11-21_transport-adaptation-research.md)：Iroh1.4.1内部biased RTT、IPv6偏好、5ms防抖、relay备用，与Pharos跨TCP/Iroh切换是不同层。用户问句不是论断或实施批准。
 
-## 操作约束和复现
+## 操作与复现约束
 
-仅本地提交；不push、不部署默认配置、不改凭据、不重启用户应用。只停能证明归属的测试进程。未知send不能重发。默认Pro daemon仍是 `internal/run/pharos-daemon/pharos` SHA256 `f5bd136f3289c6f97e8bdd6830ba2301bf712981a4c8ad3ad64119be4012336f`，只读health200/contracts0.2.4，见 `bonjour-default-daemon-readonly.json`。不碰DSH3080、token/ipc.sock或8787/18791。
+仅本地提交；不push、不部署默认配置、不改凭据、不重启用户应用。只停止可证明归属的测试进程；未知send不能重放。默认Pro daemon仍固定 `internal/run/pharos-daemon/pharos` SHA256 `f5bd136f3289c6f97e8bdd6830ba2301bf712981a4c8ad3ad64119be4012336f`；此前只读health200/contracts0.2.4，非本轮重新量测。不碰DSH3080、token/ipc.sock或8787/18791。模型Terra、不Fast；测试配置无tier override，native不暴露实际tier，不能称实测tier。
 
-凭据走中央credential-registry；SSH aliases mac-mini/mac-air/mac-pro，禁止读 `~/.ssh/id_*`。模型明确Terra，不Fast；测试配置无tier override但native不暴露实际tier，不能声称实测tier。旧Grok ACK已有终态，不重发旧probe；Grok普通Agent，备用领导须显式切换；webhook协调要含发送/回复机、Session/cwd。central grok-chat-with-codex优先目标Mac本地、SSH fallback，不启动第二个app-server。密钥不在交接。
+凭据走中央credential-registry；SSH aliases mac-mini/mac-air/mac-pro，禁止读 `~/.ssh/id_*`。Grok普通Agent，备用领导须显式切换；已有ACK/probe不重发。webhook协调含发送/回复机、Session/cwd；central grok-chat-with-codex优先本地、SSH fallback，不启动第二个app-server。密钥不进记录。
 
-物理harness `internal/tests/machines-two-host-probe/run_product_pairing_acceptance.py --tcp-lan --bonjour --chat` 每轮新目录，使用实际候选、不手改peer文件；归档包含untracked非ignored Rust模块。native helper `internal/scripts/2026-11-20_native_pairing_cli.py UNIQUE-STEM --verification` 经注册Mini→Pro路径，冻结419源文件；运行中不改Rust。捕获/独立核对脚本在同目录，Bonjour检验器为 `2026-11-21_inspect_bonjour_chat.py`。所有本轮case已结束，不能重新发送旧请求。
+物理harness：`internal/tests/machines-two-host-probe/run_product_pairing_acceptance.py --historical --trace-status`；owned controller用auto，部署同一个reader，先原生CLI seed，不手改受管DB模拟历史。独立核对 `internal/scripts/2026-11-21_inspect_history_iroh.py CASE`；postflight沿用旧命名的tcp/key脚本，实际观测是通用CWD/owned profile，不代表使用TCP。每轮新目录，保留冻结harness。旧已完成case不能重发。
 
-central codebase-design已读；bsearch曾Collection not found/Operation not permitted，未声称登记成功。所有技能在中央库，没有项目副本。
+native helper `internal/scripts/2026-11-20_native_pairing_cli.py UNIQUE-STEM --history-verification` 经注册Mini→Pro路径，冻结419源码；运行中不改Rust。`--matrix-only`生成支持表。central codebase-design与credential-registry已读；bsearch曾Collection not found/EPERM，未声称技能登记成功；没有项目内技能副本。

@@ -4,7 +4,15 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — historical owner bridge — 2026-11-21
+## Current checkpoint — physical native historical recovery — 2026-11-21
+
+Code f22cd3f (419 source hashes) and binary45dff7521b078585a9db6a65711a316ea8016304b003bd405421a36556e34789 pass53 physical Mini/Air checks using ordinary serve/signed pairing, the auto adapter and deployed pinned Magpie reader. Codex0.167.0/Terra CLI first created the native Session; Air discovered its owner-qualified identity and explicitly revived it through Iroh. Both the first Pharos turn and post-owner-backend-restart turn recalled the original native word, without injecting that word again. Replay executed once; native ID and persistent machine identity stayed fixed, and offline inventory retained its original sample with owner_unreachable.
+
+E29 independently checks three native task_complete replies/model contexts, two canonical Pharos turns, four completed action receipts, zero caller-side managed Session/history, actual Iroh counters with zero TCP attempts, archives/source/binaries and remote WIP. Native lsof and profile postflight show no owned backend/provider process. No default deployment, user application restart or credential change. Canonical history does not import the original native CLI turn. Upstream provider-health unknown remains truthful partial/stale; successful control is proved only for this owned Codex history.
+
+E28's original404, two instrument REDs and90s WIP-observation timeout remain recorded. A later baseline comparison proves original remote WIP unchanged: Air's75 additions were files in the three owned task roots, not edits to pre-existing content. The normal successful run's exact before/after fingerprints match on both hosts. Remaining work: audit the complete capability/history/unsupported requirements and retained child transfer/cancellation evidence, then finish edge entry/compute replacement/fencing with approved ownership semantics. Other provider/version/transport combinations remain evidence-bounded. Full goal stays active; all UI excluded.
+
+## Historical checkpoint — historical owner bridge — 2026-11-21
 
 Physical Mini/Air ordinary pairing, auto adapter and deployed Magpie reader found a native Codex CLI-created history with correct owner/provider/native identity. Remote revive failed404 before any provider recovery: the owning bridge required a managed summary before calling the historical-aware local service. E28 retains that product RED plus a deterministic bridge UnknownSession RED. Two earlier harness failures were measurement errors: a Codex feature warning was counted as a tool, then upstream health-unknown/partial was incorrectly expected to be fresh. Original artifacts remain; no product health uncertainty was suppressed.
 
