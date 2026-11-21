@@ -365,8 +365,10 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
             serde_json::json!({
                 "operationId": "sessionHistory",
                 "responses": {
-                    "200": {"description": "CanonicalTurn[]"},
-                    "404": {"description": "sessionNotFound"}
+                    "200": {"description": "CanonicalTurn[] (Pharos-managed turns only)"},
+                    "400": {"description": "invalidRequest (including ambiguous native identity)"},
+                    "404": {"description": "sessionNotFound"},
+                    "502": {"description": "operationFailed (native transcript reading unsupported) or backendUnreachable"}
                 }
             }),
         ),

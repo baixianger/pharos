@@ -6,6 +6,12 @@ summary: 11d9f16历史恢复能力只读查询已完成；288项与Mini/Air auto
 
 需要确认的问题：暂无。自适应路由只研究，尚未批准实现；分布式fencing的所有权/可用性方案仍需形成具体提案。
 
+## 正在收尾：已知原生历史读取边界 E33
+
+发现已知未受管历史的history错误404；现保持原有HTTP502 operationFailed并说明native history未导入，typed owner返回Unsupported。读取不恢复、不promote；托管history仍只含Pharos规范回合。unknown/tombstone404、ambiguous400，foreign/nested拒绝。15定向及289完整回归、strict lint/fmt/build通过，419源码及binary eeff167fd71ce1cce001473ac308136c24b2dc09aa0e193a3c7353e56a01566d已核对。证据 historical-history-independent-inspection.json。
+
+下一步：`run_product_pairing_acceptance.py --historical --trace-status --build-inspection historical-history-verification-v1`；新增恢复前history明确拒绝及库存仍discovered两项，预计59项。独立检查加 `--require-capabilities --require-native-history-boundary`。不能用E32代替新增边界的实机验收。
+
 ## 最新能力查询与原生历史恢复检查点 E32
 
 代码11d9f167e80a170aebb1182ec110c9da2dbdce1d；288项回归、strict lint/fmt/build通过。Mini/Air普通配对+auto+Magpie+Iroh57项通过：Agent先用CLI config查询历史恢复能力，得到只读无虚构mode/model的view，历史仍为discovered/stopped；再显式恢复。Mini离线时配置查询502 backendUnreachable，不猜缓存能力；恢复/去重/重启后同nativeID及原生旧上下文仍通过。

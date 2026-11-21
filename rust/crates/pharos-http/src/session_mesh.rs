@@ -135,7 +135,7 @@ impl HostSessionHandler for SessionOwnerHandler {
                 }
                 HostSessionQueryKind::SessionHistory => {
                     let id = request.session_id.as_deref().unwrap();
-                    self.summary(id).await?;
+                    self.validate_known_target(id).await?;
                     let values = self.local.list_history(id).await.map_err(fault)?;
                     HostSessionQueryData::History {
                         turns: values.iter().map(turn_to_wire).collect(),

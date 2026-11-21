@@ -4,6 +4,12 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
+## Current checkpoint — explicit native-history read boundary — 2026-11-21
+
+Known discovered Sessions without managed history now report an explicit unsupported native-history read instead of SessionNotFound. Local HTTP keeps the existing502 operationFailed envelope with an explanatory reason; the paired owner validates stored ownership and returns typed Unsupported. Unknown/tombstoned IDs remain404, ambiguous aliases400, foreign/nested owner identities are rejected. A read never attaches or revives. Managed history remains only Pharos-recorded turns; native-context recovery is not full transcript import.
+
+E33 retains the old404/owner UnknownSession RED, the corrected HTTP-envelope fixture failure,15 targeted and289 full native passes, strict all-target lint/fmt/build and419 source hashes. The existing registered historical_resume filter includes this regression. Physical CLI pre-recovery history refusal/no-promotion rerun is next; E32 proves the previous source, not this change. No new route/schema/registry, transcript importer or UI. Current queue remains historical/unsupported audit, retained failure diagnosis and edge entry/migration/fencing.
+
 ## Current checkpoint — physical read-only historical capabilities — 2026-11-21
 
 Code11d9f16 and binaryca40427ecfa98eae1b71ebf310ed39843fc68ce47aee79a9c4c23d3e685ba689 pass57 physical Mini/Air checks (E32): ordinary signed pairing, auto, deployed pinned Magpie reader, CLI config before recovery, actual native-history recovery/duplicate/restart/context. The configuration is read-only with no invented mode/model, reports revive support and leaves provenance discovered/stopped. Owning backend offline produces explicit502 backendUnreachable for config; inventory remains a timestamp-preserving stale snapshot.
@@ -12,11 +18,11 @@ Independent inspection verifies419 committed source files against the frozen arc
 
 Original physical child failure is diagnosed in E30. Remaining audit keeps native historical read boundaries, earlier cancelled/native-addressing unknowns and edge entry/compute replacement/fencing open. Old cancelled stderr matches the succeeding owned case after time/path normalization, so its trust warning does not establish cause; no old request was replayed. Full goal stays active, all UI excluded, no push/default deployment/credential change.
 
-## Current checkpoint — historical recovery capability query — 2026-11-21
+## Historical checkpoint — historical recovery capability query — 2026-11-21
 
 The existing CLI `session config` and HTTP/typed remote SessionConfig now accept known owner-qualified discovered histories without promoting them. A read-only unsupported-config view exposes only the selected adapter's truthful recovery flag; it does not invent a current mode/model or imply login/completion. Single-provider mismatch, explicit read-only records, missing providers and backend-none report revive=false. The remote bridge reuses stored owner validation for config and explicit Revive; other operations retain managed-summary checks. No new route/field, registry or UI.
 
-Two old-code REDs demonstrate local404 and remote UnknownSession. Fourteen targeted cases and the complete current288 (HTTP186, Session69, remote API18, pairing4, CLI5, location2, matrix4), strict Clippy/fmt and CLI build pass, with419 source hashes and actual executable recorded in `historical-capabilities-independent-inspection.json`. Physical recovery/capability-query/offline-query rerun is next; E29 remains the previous f22cd3f native-history recovery proof, not a claim this query already passed physically.
+Two old-code REDs demonstrate local404 and remote UnknownSession. Fourteen targeted cases and the complete current288 (HTTP186, Session69, remote API18, pairing4, CLI5, location2, matrix4), strict Clippy/fmt and CLI build pass, with419 source hashes and actual executable recorded in `historical-capabilities-independent-inspection.json`. The subsequent physical recovery/capability-query/offline-query rerun passed57 checks in E32; E29 remains the previous f22cd3f recovery proof.
 
 ## Current checkpoint — original physical child failure independently diagnosed — 2026-11-21
 

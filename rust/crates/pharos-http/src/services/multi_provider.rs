@@ -867,6 +867,102 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn historical_resume_native_history_is_explicitly_unsupported_without_promotion() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        for live in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+            for record in [
+                historical_record("codex", "history", false),
+                historical_record("cursor", "readonly", true),
+                historical_record("claude", "unavailable", false),
+                historical_record("codex", "ambiguous", false),
+                historical_record("dsh", "ambiguous", false),
+            ] {
+                store.upsert_discovered_session(&record).unwrap();
+            }
+            let events = crate::EventBus::new(16);
+            let goals = pharos_goals::open_goals_db(dir.path()).unwrap();
+            let service = if live {
+                crate::RealSessionService::with_live_adapter_on_host(
+                    "owner",
+                    Box::new(historical_router(store.clone())),
+                    goals,
+                    events.clone(),
+                    "auto",
+                )
+            } else {
+                crate::RealSessionService::unconfigured(goals, events.clone())
+            }
+            .with_lifecycle_store(store.clone());
+            let app = crate::api_router(crate::AppState::new(
+                Arc::new(crate::SqliteChatStore::open_in_memory().unwrap()),
+                Arc::new(service),
+                events,
+            ));
+            for id in [
+                "discovered:codex:owner:history",
+                "discovered:cursor:owner:readonly",
+                "discovered:claude:owner:unavailable",
+            ] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("/api/v1/sessions/{id}/history"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::BAD_GATEWAY,
+                    "live={live}/{id}"
+                );
+                let value: serde_json::Value = serde_json::from_slice(
+                    &response.into_body().collect().await.unwrap().to_bytes(),
+                )
+                .unwrap();
+                assert_eq!(value["error"]["code"], "operationFailed");
+                assert!(
+                    value["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("native history")
+                );
+            }
+            for (id, status) in [
+                ("ambiguous", StatusCode::BAD_REQUEST),
+                ("missing", StatusCode::NOT_FOUND),
+            ] {
+                assert_eq!(
+                    app.clone()
+                        .oneshot(
+                            Request::builder()
+                                .uri(format!("/api/v1/sessions/{id}/history"))
+                                .body(Body::empty())
+                                .unwrap()
+                        )
+                        .await
+                        .unwrap()
+                        .status(),
+                    status
+                );
+            }
+            assert!(
+                store.list_session_metadata().unwrap().is_empty(),
+                "history query must not attach or resume"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn historical_resume_owner_bridge_accepts_only_owned_recovery_targets() {
         use pharos_mesh::{HostSessionFault, HostSessionHandler};
@@ -937,21 +1033,39 @@ mod tests {
             assert_eq!(config.capabilities.revive, expected);
             assert!(config.readonly);
         }
+        for id in [
+            "discovered:codex:owner:history",
+            "discovered:codex:owner:readonly",
+        ] {
+            let query_handler = handler.clone();
+            let query = pharos_protocol::host_session::HostSessionQueryRequest::session_history(
+                "owner", id,
+            );
+            assert!(matches!(
+                tokio::task::spawn_blocking(move || query_handler.query(query))
+                    .await
+                    .unwrap(),
+                Err(HostSessionFault::Unsupported(_))
+            ));
+        }
         for (owner, id) in [
             ("another-machine", "discovered:codex:owner:history"),
             ("owner", "discovered:codex:another-machine:foreign"),
             ("owner", "peer:another-machine:history"),
             ("owner", "ambiguous"),
         ] {
-            let query_handler = handler.clone();
-            let query =
-                pharos_protocol::host_session::HostSessionQueryRequest::session_config(owner, id);
-            assert!(matches!(
-                tokio::task::spawn_blocking(move || query_handler.query(query))
-                    .await
-                    .unwrap(),
-                Err(HostSessionFault::InvalidRequest(_))
-            ));
+            for query in [
+                pharos_protocol::host_session::HostSessionQueryRequest::session_config(owner, id),
+                pharos_protocol::host_session::HostSessionQueryRequest::session_history(owner, id),
+            ] {
+                let query_handler = handler.clone();
+                assert!(matches!(
+                    tokio::task::spawn_blocking(move || query_handler.query(query))
+                        .await
+                        .unwrap(),
+                    Err(HostSessionFault::InvalidRequest(_))
+                ));
+            }
         }
         assert!(store.list_session_metadata().unwrap().is_empty());
         let id = "discovered:codex:owner:history";

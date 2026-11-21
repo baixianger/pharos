@@ -843,14 +843,38 @@ impl SessionService for RealSessionService {
     }
 
     async fn list_history(&self, session_id: &str) -> Result<Vec<CanonicalTurn>, PharosApiError> {
-        if self.live.is_none() {
-            return Err(PharosApiError::SessionNotFound {
-                id: session_id.to_string(),
-            });
+        let result = if self.live.is_some() {
+            let id = session_id.to_owned();
+            self.on_live(move |service| service.list_history(&id).map_err(map_session_error))
+                .await
+        } else {
+            Err(PharosApiError::SessionNotFound {
+                id: session_id.to_owned(),
+            })
+        };
+        match result {
+            Err(error @ PharosApiError::SessionNotFound { .. }) => {
+                let Ok(store) = self.queue_store() else {
+                    return Err(error);
+                };
+                if store
+                    .resolve_discovered_session(session_id)
+                    .map_err(map_session_error)?
+                    .is_some()
+                {
+                    // Native discovery is not a transcript reader. Do not
+                    // attach/resume merely to satisfy a read, or fabricate an
+                    // empty canonical history for a known native Session.
+                    Err(unsupported_operation(
+                        "history",
+                        "native history is not imported into Pharos; only Pharos-managed turns are readable",
+                    ))
+                } else {
+                    Err(error)
+                }
+            }
+            result => result,
         }
-        let session_id = session_id.to_owned();
-        self.on_live(move |service| service.list_history(&session_id).map_err(map_session_error))
-            .await
     }
 
     async fn send_message(
