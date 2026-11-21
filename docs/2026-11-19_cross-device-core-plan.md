@@ -4,7 +4,15 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — preserve unsupported type through remote history — 2026-11-21
+## Current checkpoint — native-history read boundary proved physically — 2026-11-21
+
+E35: code42efcfd and binary aaac449b68f7b2670ef6b5b43f7631e81f2136d726858986850de30cbd60917e pass60 physical Mini/Air checks with ordinary serve/signed pairing, auto provider routing, deployed pinned Magpie reader and actual Iroh (zero TCP attempts). Before recovery, CLI reports502 unsupportedOperation and API explains that native history is not imported; config remains read-only with truthful revive support. Both reads leave history discovered/stopped. Explicit recovery, duplicate-once, owner-backend offline query failure/stale snapshot and restart retain native identity and context.
+
+Independent inspection matches419 committed sources/frozen archives/build and reader manifests/provider executable; native3 completed replies/Terra contexts, Pharos2 turns/4 receipts, zero caller-local managed state. Both worktrees are unchanged and owned backend/provider process checks clear. Full290 (HTTP187, Session70, remote API18, pairing4, CLI5, location2, matrix4), strict lint/fmt/build pass. Existing historical_resume registry filters cover the new regressions; no new registry or transcript importer. Original failed c29b820 physical read and all REDs remain retained.
+
+Next: current-build main/two-child route revalidation and remaining requirement audit; retained cancellation/bare-ID addressing unknowns and edge entry/compute replacement/fencing remain open. All UI excluded; no push/default deployment or credential change. Historical checkpoint next-step statements below are evidence of their date, superseded by this checkpoint and the active queue.
+
+## Historical checkpoint — preserve unsupported type through remote history — 2026-11-21
 
 The first physical E33 rerun (c29b820, case110400-54f2e7e7) refused the read, but CLI only displayed operationFailed. The history handler skipped the existing capability error classifier and remote RPC mapping wrapped the structured unsupported marker. Both are now connected: HTTP/CLI receive existing unsupportedOperation, while the API retains its explanation and the CLI continues to suppress raw remote message text. Generic legacy unsupported messages retain their existing mapping. No protocol or persistence change.
 

@@ -14,9 +14,9 @@ summary: 普通配对与 CLI 显式路线已实机证明 Iroh、Tailscale TCP �
 
 | 功能 | 已核实效果 | 边界 / 未完成 | 证据 |
 |---|---|---|---|
-| 原生历史与规范回合的读取边界 | 已知未受管历史明确502 unsupportedOperation拒绝原生全文读取，不再404；typed owner桥接先验证拥有方；290项/严格lint/build通过 | 不导入原生全文，不隐式恢复；首轮实机发现错误类型丢失，已修复；新构建实机重跑待验 | E33、E34 |
-| 历史 Session 恢复能力只读查询 | 现有 `session config` / API / typed owner桥接返回只读配置及实际adapter的revive能力；288项/strict lint/build，Mini/Air auto/Iroh57项通过；离线查询明确502 | Codex0.167.0/Terra；query不恢复/不promote、不编造mode/model；flag是协议能力，不保证登录/完成；其他provider单一/auto/none及foreign/歧义以定向测试为界 | E31、E32 |
-| 历史 Session 的自动 provider 路由 | 复用 Magpie 身份/只读语义；285项及strict lint/build通过；Mini/Air ordinary pairing/Iroh、auto、原生CLI历史→发现→远端恢复/续聊→拥有方重启53项通过，同nativeID且记住旧上下文 | Codex0.167.0/Terra；上游health unknown明确保留partial/stale；Pharos规范历史仅含两次Pharos回合，未导入原生seed；其他provider/版本/路线另验 | E27、E28、E29 |
+| 原生历史与规范回合的读取边界 | 已知未受管历史明确502 unsupportedOperation拒绝原生全文读取，不再404；typed owner桥接先验证拥有方；290项/严格lint/build通过 | 不导入原生全文，不隐式恢复；首轮实机错误类型丢失已修复；Mini/Air auto/Iroh60项通过，读取不promote；没有原生全文导入 | E33、E34、E35 |
+| 历史 Session 恢复能力只读查询 | 现有 `session config` / API / typed owner桥接返回只读配置及实际adapter的revive能力；290项/strict lint/build，Mini/Air auto/Iroh60项通过；离线查询明确502 | Codex0.167.0/Terra；query不恢复/不promote、不编造mode/model；flag是协议能力，不保证登录/完成；其他provider单一/auto/none及foreign/歧义以定向测试为界 | E31、E32、E35 |
+| 历史 Session 的自动 provider 路由 | 复用 Magpie 身份/只读语义；290项及strict lint/build通过；Mini/Air ordinary pairing/Iroh、auto、原生CLI历史→发现→能力与历史边界查询→远端恢复/续聊→拥有方重启60项通过，同nativeID且记住旧上下文 | Codex0.167.0/Terra；上游health unknown明确保留partial/stale；Pharos规范历史仅含两次Pharos回合，未导入原生seed；其他provider/版本/路线另验 | E27、E28、E29、E35 |
 | 持久传输身份恢复 | 既有lease仍在时，密钥缺失明确要求恢复；悬空链接/损坏不替换；有效密钥迁目录保持公钥；旧代码两项RED、修复后35项及实机Iroh48项 | 丢失key和lease两者无法判别首次使用；完整身份被复制到不同宿主时没有分布式fencing；云端旧地址当前不可达 | E25、E26 |
 | Machines：远端 Session 发现、硬件、额度 | Mini ↔ Air 实机 49/49；原生库存、可用额度、断开缓存、双方重启重连和身份保持 | 额度按账号来源报告；Claude、部分远端 AGY 不可用，不能算全部 Provider 额度成功 | E1 |
 | TCP / Tailscale：普通后端及 CLI | E2 库存13项；普通签名配对及 route CLI 后，真实 Codex/Terra52项通过：去重、双方重启、同原生Session及旧上下文、离线库存；实际TCP且0 Iroh RPC | 显式地址配置；未量测 Tailscale 内部 direct/relay，不代表自动选路或其他Provider | E2、E20、E21 |
@@ -109,6 +109,7 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E32 | [Mini/Air恢复前CLI能力查询、离线查询502、历史恢复/去重/重启57项；冻结manifest/native/SQL及进程独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-104747-3a2d6b40/history-iroh-independent-inspection.json) |
 | E33 | [已知原生历史读取边界：旧404/UnknownSession RED、15针对性及289完整回归、419源码/构建核对](../internal/evidence/2026-11-19_cross-machine-core/historical-history-independent-inspection.json) |
 | E34 | [跨机不支持类型贯通：实机原始分类失败、确定性RED、16针对性及290完整回归和419源码核对](../internal/evidence/2026-11-19_cross-machine-core/historical-history-type-independent-inspection.json) |
+| E35 | [Mini/Air原生历史读取边界、恢复前能力查询、显式恢复/去重/离线/重启60项；native/SQL/冻结源与构建/进程独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-111115-5d1101d6/history-iroh-independent-inspection.json) |
 
 保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 

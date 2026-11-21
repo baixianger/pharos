@@ -142,7 +142,8 @@
             "rust/crates/adapter-codex/src/transport/stdio.rs",
             "rust/crates/pharos-session/src/service.rs",
             "rust/crates/pharos-http/src/session_mesh.rs",
-            "rust/crates/pharos-http/src/services/multi_provider.rs"
+            "rust/crates/pharos-http/src/services/multi_provider.rs",
+            "rust/crates/pharos-session/src/remote.rs"
           ],
           "offlineTests": [
             {
@@ -212,9 +213,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "11d9f16: Mini/Air ordinary pairing, auto, pinned Magpie reader and Iroh57 physical checks. CLI config before recovery is read-only, reports revive capability without mode/model invention or promotion; owner-offline config explicitly fails502. Native historical recovery, duplicate-once and backend-restart context/native identity remain verified:3 native completions,2 Pharos turns,4 receipts. Frozen build/reader manifests and419 committed source hashes independently checked; WIP unchanged, owned processes absent."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-111115-5d1101d6/history-iroh-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "42efcfd, ordinary Mini/Air pairing, auto, pinned Magpie and Iroh60 checks: CLI unsupportedOperation/native-history API explanation without promotion; read-only recovery capability, explicit revive/native context, duplicate-once, offline502/stale and owner restart. Independent419 committed source/build/reader hashes, native3 completions, Pharos2 turns/4 receipts, zero caller state, WIP unchanged and owned processes absent. Codex0.167.0/Terra only; no transcript import."
             }
           ],
-          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback. On f22cd3f, native CLI historical discovery through Magpie plus auto-provider remote Iroh recovery/restart passes53 physical checks. Canonical Pharos history contains the two Pharos turns; the original native seed is retained by Codex, not imported as a canonical turn. On 11d9f16, historical read-only recovery capability via CLI/API and explicit offline query failure pass57 physical Iroh checks, alongside native-history recovery/restart. This is protocol capability, not a login or completion guarantee."
+          "summary": "Prior real queue/steer and CLI-kill recovery passed on0.167.0; 2026-11-20 physical Iroh duplicate-send and whole-backend restart/revive preserve one native Session and its prior context on0.167.0. Physical offline CLI/API502 refusal, stale snapshot and same-native reconnect pass38 checks with no failed-send replay; earlier26ms cancellation remains unexplained. Provider0.169.0 remains unverified. Ordinary paired Tailscale TCP Session/restart/duplicate acceptance passes52 checks; no automatic route fallback. On f22cd3f, native CLI historical discovery through Magpie plus auto-provider remote Iroh recovery/restart passes53 physical checks. Canonical Pharos history contains the two Pharos turns; the original native seed is retained by Codex, not imported as a canonical turn. On 11d9f16, historical read-only recovery capability via CLI/API and explicit offline query failure pass57 physical Iroh checks, alongside native-history recovery/restart. This is protocol capability, not a login or completion guarantee. On 42efcfd,60 physical checks additionally prove CLI unsupportedOperation plus explanatory API failure for unimported native history, no implicit recovery/promotion and unchanged real-provider recovery/restart. The original failed generic operationFailed receipt is retained; full current290/strict lint/build pass."
         },
         "channel_thread": {
           "implementationPaths": [
