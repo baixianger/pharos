@@ -193,7 +193,7 @@
           "offlineStatus": "passed",
           "liveStatus": "live_verified_older_version",
           "recordedVersion": "0.167.0",
-          "liveDate": "2026-11-20",
+          "liveDate": "2026-11-21",
           "evidence": [
             {
               "path": "internal/evidence/2026-11-16_gate_g_providers_e2e.json",
@@ -212,9 +212,15 @@
               "reachability": "local_artifact",
               "kind": "real_provider",
               "note": "Mini/Air ordinary pairing, explicit .local hostname TCP, Codex0.167.0/Terra74 checks. Main/two children3/6/3 messages, seven native turns including warmups, eight scoped CLI calls and correct allowedOnce approvals, no foreign context; same-native child restart. Not Bonjour service discovery. Prior warmup-misclassification RED preserved."
+            },
+            {
+              "path": "internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-005731-3b2113df/bonjour-chat-independent-inspection.json",
+              "reachability": "local_artifact",
+              "kind": "real_provider",
+              "note": "Mini/Air Bonjour advertisements discovered through ordinary owner CLI; explicit LAN TCP route, no discovery enrollment/route change;84 checks, seven completed native turns, eight scoped CLI calls,3/6/3 messages, no cross-scope context or history injection, same-native child restart.419 frozen Rust files independently match7656179 despite dirty base checkout. Actual FileApprovalService eight allowedOnce grants and provider-child process cleanup checked. Earlier Air bootstrap failure remains unknown."
             }
           ],
-          "summary": "Ordinary Mini/Air Iroh main/two-child passes twice; LAN .local TCP passes74 checks with scoped reads/replies, duplicate safety and same-native child restart. Native context first appears in tool output. Bonjour service discovery, other versions/providers and remote AI summaries remain unverified; earlier cancellations/timeouts retained."
+          "summary": "Ordinary Mini/Air Iroh main/two-child passes twice; LAN .local TCP passes74 checks. Bonjour service discovery plus explicit selection passes84 physical checks on7656179: seven completed native turns, eight scoped CLI calls, exact isolation/duplicates and same-native child restart. Native context first appears in tool output. Other versions/providers, remote AI summaries and automatic fallback remain unverified; earlier cancellations/timeouts retained."
         },
         "context_summary": {
           "implementationPaths": [

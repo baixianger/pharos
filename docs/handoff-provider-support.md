@@ -1,64 +1,49 @@
 ---
-summary: CLI/API/Core 已证明 Iroh、Tailscale TCP 和局域网 TCP 的真实 Codex 跨机通路；代码93ad786，兼容表E15–E22；继续 Bonjour 服务发现、边缘身份迁移/fencing和未解释的早期取消，不碰UI或默认daemon。
+summary: Bonjour CLI/API/Core已提交7656179；Mini/Air服务发现→显式LAN TCP真实Codex主频道双Thread84项及独立native/SQL/审批/清理核对通过；继续边缘身份迁移/fencing、早期取消诊断和完整目标审计，不碰UI或默认daemon。
 ---
 
-# Pharos 跨端交接 — 2026-11-20
+# Pharos 跨端交接 — 2026-11-21
 
-需要确认的问题：暂无。用户关于自适应路由/Iroh的提问是研究问题，不能当成批准实现自动故障切换。
+需要确认的问题：暂无。自适应路由/Iroh相关发言是研究问题，不是用户的论断，也不是批准实现自动故障切换。
 
-当前范围是 CLI / API / shared Rust Core。Web、Swift、Widget 和离线视觉设计都排除。完整目标保持 active；不要因下列检查点通过而宣布全面部署就绪。
+## 当前状态
 
-## 工作区和约束
+执行机mac-pro，项目 `/Users/baixianger/personal/pharos`，分支 `work/channel-thread-core-2026-11-17`。代码检查点 **7656179e27452df2b02cb85bf86a718b8481d811**；研究文档独立提交a16a3d5。范围仅CLI/API/shared Rust Core；Web/Swift/Widget/UI排除。完整目标保持active。
 
-- 当前执行机 mac-pro；项目 `/Users/baixianger/personal/pharos`，分支 `work/channel-thread-core-2026-11-17`。代码检查点 **93ad7868a0d527270a1244b17737268275fc582e**；随后文档提交不改变对应 Rust 树。继续前先读 `git status` 和最新提交，保留其他写入者 WIP。
-- 仅本地提交；不 push、不部署默认配置、不改凭据、不重启用户应用。测试只使用能证明归属的进程/目录，不停止别人的服务。未知发送结果不得自动重发。
-- 默认 Pro daemon 仍使用 `internal/run/pharos-daemon/pharos`，SHA256 `f5bd136f3289c6f97e8bdd6830ba2301bf712981a4c8ad3ad64119be4012336f`；本轮只读健康检查200、contracts0.2.4。它没有被换成新代码。证据：`internal/evidence/2026-11-19_cross-machine-core/paired-route-default-daemon-readonly.json`。
-- 不碰用户3080的DSH、token、ipc.sock；不使用8787/18791测试。凭据走中央 `credential-registry`，不用临时导出或输出密钥。注册 SSH alias 为 mac-pro/mac-mini/mac-air；禁止读 `~/.ssh/id_*`。
-- 模型测试明确使用 `gpt-6.1-terra`。测试隔离配置无 service_tier override；原生回合不暴露 tier，不能声称直接测得 Fast 状态。两台测试 Mac 的真实 Codex 为0.167.0；本机0.169.0不能借此标绿。
+Bonjour复用已有Machine ID、Iroh key和TCP listener，`machine discover --wait-ms` / owner POST `/api/v1/machines/discovery`，250–10000ms。候选始终未认证、reachability未验证；不入组、不改路线/角色/Thread权限。未配对扫描只开browser。实际传输仍要认证；服务缓存不是在线证明。
 
-## 已完成并核对的检查点
+最终同一源码原生批次：HTTP178、配对4、CLI5、Bonjour5（含显式native）、matrix4，共196；strict all-target Clippy通过。另12项Python registry测试通过。注册74项（68离线/6显式live）；没有把ignored native当离线通过。证据 `internal/evidence/2026-11-19_cross-machine-core/bonjour-final-independent-inspection.json`；原始 `bonjour-final-verification-v2.log` 和419文件hash保留。
 
-| 代码/场景 | 结果与权威证据 |
-|---|---|
-| 普通 serve / 私有文件签名配对 | E15实机41项；Iroh Codex Session去重/双方重启/同原生ID与旧上下文 E16实机48项。复用既有 Machines、identity、trust 和 ReplicaHandle。 |
-| Iroh主Channel与两个Thread | E17/E18两轮各70项，后一轮诊断关闭。三独立真实Session；按需读取/回复、作用域隔离、重复安全、子Session重启恢复。 |
-| e824ee2 | 原生审批原来随意归到第一个Session；改为唯一匹配payload.threadId，缺失/未知/歧义不借用其他会话身份。55库测试、11集成、严格lint及实机通过。 |
-| 71ee0a4 | 直接Core回答native approval/question前，原子校验精确非空Session，再移除pending。错误Session不消耗请求、不写原生回复；177库测试通过。不是任意外部durable NativeRef的独立授权声明。 |
-| 拥有方离线 | E19实机38项；CLI/API均502 backendUnreachable，旧库存保留sampledAt和身份；重连同原生Session，原生/收据无离线请求，调用端无本地误执行。 |
-| 93ad786显式路线CLI/API | `pairing route --machine ID`读取；加`--transport tcp --host HOST --port PORT`或`--transport iroh`修改既有配对地址。GET/POST owner API、同一控制器和原子contact更新，不改身份/角色/权限，不自动重试任务。未知/撤掉的机器不能重新入组。 |
-| E20原生/回归 | HTTP178、CLI5、原生3、严格all-target lint；Machines登记20/20、117项测试。原生单Mac/Fake夹具实际Iroh7→TCP4/Iroh7→恢复Iroh9；跨路线重放仍恰好两个回合，端点/监听器/身份保持。 |
-| E21真实Tailscale TCP | `owned-product-pairing-20261120-231736-2916588d`，52项；正常配对与route CLI，Codex两回合、去重、双方重启/原生恢复、离线库存，实际TCP且0 Iroh RPC。 |
-| E22真实LAN TCP | `owned-product-pairing-20261120-232310-2d4260fe`，74项；`.local`主机名，主Channel/A/B消息3/6/3，七个完成回合含三次授权热身，八次实际CLI读/回复与allowedOnce。重启后A只取最近两条仍回忆旧值；无其他范围上下文、无主动历史注入，Mini无Chat副本。 |
+## 最新物理证据 E24
 
-兼容表是 [CROSS-DEVICE-COMPATIBILITY.md](CROSS-DEVICE-COMPATIBILITY.md)，执行队列是 [跨端计划](2026-11-19_cross-device-core-plan.md)。Provider和版本限制见 [SUPPORT-AUDIT.md](providers/SUPPORT-AUDIT.md)。操作方法见 [cli-daemon.md](cli-daemon.md)。
+`internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-005731-3b2113df/`：Mini/Air普通serve/私有文件签名配对，双向实际Bonjour服务发现→显式LAN IPv4/TCP。84检查通过；Codex0.167.0 / gpt-6.1-terra，main/A/B三个独立Session；7完成回合含3policy warmup、8个实际按需读/回复CLI调用、8个精确Session allowedOnce审批。Air消息3/6/3，Mini无Chat副本，四个wake/回复去重；child A重启后同nativeID，最近两条不含旧值但回复仍记得旧上下文。原生首个上下文值出现在成功CommandExecution输出，未主动注入历史，无其他scope文本/能力token泄漏。
 
-E20汇总：`internal/evidence/2026-11-19_cross-machine-core/paired-route-verification.json`。E21/E22目录各有冻结417个Rust文件、源码/二进制archive、原始事件、关闭的SQLite、实际native rollout、独立检查。所有源码与93ad786匹配；两轮二进制SHA不同，各自archive才是权威，不能混称同一构建。默认用户daemon没有部署这些产物。
+权威文件：`bonjour-chat-independent-inspection.json`、`approval-store-independent-inspection.json`、`native-{main,a,b}.jsonl`、关闭SQLite、源/二进制archive、每个HTTP/CLI事件。源码在a16a3d5基础dirty时冻结，419文件hash独立匹配已提交7656179；不能只拿base HEAD作为源码版本。二进制SHA256 `d62ed5fb65fae5ce2270648aaf2302b2e8f6ddb044e5c1147e40b9f20484ff95` 与最终原生批次相同。两端WIP、持久身份/密钥不变，测试后端已停止，native lsof CWD后检无其Provider子进程。所有本轮工具handle已terminal。
 
-E22审批以 `mini-pending-approvals.private.json` / `approval-store-independent-inspection.json` 为权威，八项resolved/allowedOnce、Session计数2/4/2、ID与HTTP grant/native调用匹配。旧SQLite approvals表为空，不是FileApprovalService的实际存储。首个上下文值在native item_completed/CommandExecution成功输出出现，之前输入/命令没有该值；不是只检查模型最终答复。
+旧E15–E22范围及失败解释见 [兼容表](CROSS-DEVICE-COMPATIBILITY.md) 和 [计划](2026-11-19_cross-device-core-plan.md)。Provider版本边界见 [支持表](providers/SUPPORT-AUDIT.md)。这不是Codex0.169.0或所有Provider/网络的验收。
 
-## 保留的失败与边界
+## 保留的失败与未知
 
-- E3：操作方改交接文件触发WIP断言；E4：真实Claude回调完成后SQLite只读导出失败。源库停止后immutable恢复、哈希/完整性可核对；后来备份成功但已出现空sidecar，不能当成原始文件系统状态的精确复现。原报告不改绿。
-- 原裸Iroh ID Thread案仍有地址发现失败；普通配对提供当前已知地址后的成功不解释原失败，也不证明任何网络都可达。
-- 早期Codex回合约25–26ms被记为cancelled，native无完成事件；`225149-58cc3c38/cancelled-native-inspection.json`保留。两个启用诊断的新回合成功，只观察到inProgress/completed；未解释旧故障，也未修改取消语义。不要随机重复旧发送来“修好”。
-- `232001-d8b972d9` LAN原报告红：脚本把先前完成的授权热身当成新回合完成，清理时中断真正等待审批的callback。独立native turn ID已定位。修正后记录priorTurnIds，观察新完成回合后重读owner消息，保留真正拒绝的检测；新case E22通过，不重放旧wake。
-- 新Iroh route输入首次回归177/178，原因是serde1.0.229内部tag的unit variant会忽略多余字段；改成空struct variant后严格拒绝。CLI原missing-command RED、HTTP失败、原生v1/v2和后续结果都保留。
-- 独立读取上下文的检查曾误认第一帧必须是custom_tool_call_output；真实CommandExecution聚合输出更早。测量修正记录保留，未重发Provider调用。
-- Tailscale/LAN证明使用显式选路；`.local`解析不是Bonjour服务广告/发现。没有自动TCP→Iroh故障切换，没有远端AI概要/UI通用验收，不推广到其他Provider/0.169.0。
+- 首个Bonjour物理轮 `owned-product-pairing-20261121-001631-0fe959b9` Air bootstrap非零，未开始配对/Provider请求。Mini已关闭；稍后Air文件hash完整、SSH/磁盘正常，原始stderr未保存，原因unknown；新harness保存stdout/stderr/exit。不得复用旧目录或把旧红改绿。
+- 原生配对组一次activation waiter超过现有30s，隔离19.8s和后两组6.9/11.2s成功，精确原因未知，不通过放宽时限掩盖。旧helper误把--help当stem，原始`--help.log`保留；已修help为只显示用法。
+- 初次core observing等待超时；status读scan try_lock的干扰已改AtomicBool，但旧source诊断也曾成功，不能断言找到旧失败根因。
+- 早期Codex25–26ms cancelled仍未解释，native无完成事件；成功trace不是根因证明，不重发未知操作、不擅改取消语义。裸Iroh ID发现旧失败也不能被已知地址成功自动解释。
+- 旧E3/E4真实Claude完成后的WIP/导出错误及LAN warmup测量错误均保留。具体边界/修复见兼容表；实际审批以FileApprovalService JSON为准，旧SQL approvals表不适用。
 
-## 下一步，从这里开始
+## 下一步队列
 
-1. **Bonjour服务广告与按需发现。** Rust当前没有mDNS实现。复用现有机器/配对身份和同一TCP监听器；发现只能产生地址候选，不能授予角色或Thread权限。当前route读/写入口已足够接收显式地址。研究参考已记录在 `internal/evidence/2026-11-19_cross-machine-core/2026-11-20_paired-route-current-notes.md`；mdns-sd0.22.0只是候选，尚未加依赖/启动后台线程。不要把未批准的自动跨传输重试混入这一项。
-2. **边缘固定身份、换宿主与重复身份fencing。** 先重新只读核实Grok cloud现状。上次联合预检只证实Linux x86_64 d3984b9产物已暂存、未安装PATH、无daemon/注册节点；该旧源码不能冒充93ad786。边缘关机/恢复前准备可核对备份和恢复方案，关键或改计划操作再确认，不能盲目销毁云资源。
-3. **早期取消诊断。** 先获取失败时真正的原生状态/事件证据，再改语义。不要把成功trace当作根因证明，不要用延迟或重发遮盖它。
-4. **完整目标审计。** 按原计划逐条核对CLI/API/Core、历史Session与可控制Session区别、unsupported错误、离线/幂等/恢复与各测试的适用范围。其他Provider独立失败/登录阻碍照实记录；UI留给以后。
+1. **边缘固定身份、换宿主、重复身份fencing。** 先只读刷新Grok cloud：上次仅Linux x86_64旧d3984b9暂存，未安装PATH、无daemon/注册节点，当前未知。更新测试产物不能覆盖别人的WIP。关机/资源回收前准备能核对的备份和恢复方案；关键或改计划操作再确认。不要盲目销毁云资源。
+2. **取消诊断。** 获取真正失败时的native状态/事件再改实现；不重放旧wake，不以多跑成功代替根因。
+3. **完整目标审计。** 对照原始CLI/API/Core要求逐条核对历史与可控制Session、unsupported错误、离线/幂等/恢复、Provider版本及网络组合。保持完整目标，不因本检查点完成而宣称全面部署。
 
-Grok协调：默认是普通Agent，备用协调者需明确切换，仍遵守一个Channel一个活跃领导。现有webhook/central `grok-chat-with-codex` skill优先目标Mac本地，云端SSH是fallback；消息必须含发送机和回复机/Session/cwd。前次ACK已发送且有终态回复，旧queue/IPC证据不足以证明通用fallback，不能重发旧probe或启动第二个app-server。密钥在中央registry，不在交接中。旧Linux构建、拒绝和联调证据位于 `internal/evidence/2026-11-20_edge-node/`。
+自适应连接只研究：[transport research](2026-11-21_transport-adaptation-research.md) 已查Iroh1.4.1源码：biased RTT、IPv6偏好、5ms防抖、relay备用；Tailscale内部选路与Pharos跨TCP/Iroh切换是不同层。无自动fallback/任务重试实现，不把用户的问题当批准。
 
-## 运行状态与复现入口
+## 操作约束和复现
 
-本轮所有测试handle均terminal；两台Mac的限定测试目录下无backend/provider CWD进程，见各case `*-tcp-process-postflight.json`。当前不需要等待或重启旧任务。真实测试harness在 `internal/tests/machines-two-host-probe/run_product_pairing_acceptance.py`；`--tcp-tailscale --codex`、`--tcp-lan --chat`是独立场景，已关闭的旧case不得复用发送。
+仅本地提交；不push、不部署默认配置、不改凭据、不重启用户应用。只停能证明归属的测试进程。未知send不能重发。默认Pro daemon仍是 `internal/run/pharos-daemon/pharos` SHA256 `f5bd136f3289c6f97e8bdd6830ba2301bf712981a4c8ad3ad64119be4012336f`，只读health200/contracts0.2.4，见 `bonjour-default-daemon-readonly.json`。不碰DSH3080、token/ipc.sock或8787/18791。
 
-原生测试helper `internal/scripts/2026-11-20_native_pairing_cli.py`使用注册Mini→Pro SSH。旧v1/v2 inspection文件末尾有literal backslash-n，原字节保留；汇总verifier仅剥离这个已知EOF后解析。未来helper已改成chr(10)。不应依赖自动生成文件的grep或退出码代替检查原生/数据库产物。
+凭据走中央credential-registry；SSH aliases mac-mini/mac-air/mac-pro，禁止读 `~/.ssh/id_*`。模型明确Terra，不Fast；测试配置无tier override但native不暴露实际tier，不能声称实测tier。旧Grok ACK已有终态，不重发旧probe；Grok普通Agent，备用领导须显式切换；webhook协调要含发送/回复机、Session/cwd。central grok-chat-with-codex优先目标Mac本地、SSH fallback，不启动第二个app-server。密钥不在交接。
 
-`bsearch`本轮报Collection not found/Operation not permitted；central codebase-design技能已读取，未声称注册成功。所有技能仍在中央库，无项目技能副本。
+物理harness `internal/tests/machines-two-host-probe/run_product_pairing_acceptance.py --tcp-lan --bonjour --chat` 每轮新目录，使用实际候选、不手改peer文件；归档包含untracked非ignored Rust模块。native helper `internal/scripts/2026-11-20_native_pairing_cli.py UNIQUE-STEM --verification` 经注册Mini→Pro路径，冻结419源文件；运行中不改Rust。捕获/独立核对脚本在同目录，Bonjour检验器为 `2026-11-21_inspect_bonjour_chat.py`。所有本轮case已结束，不能重新发送旧请求。
+
+central codebase-design已读；bsearch曾Collection not found/Operation not permitted，未声称登记成功。所有技能在中央库，没有项目副本。

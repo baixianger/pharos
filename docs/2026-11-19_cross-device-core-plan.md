@@ -4,7 +4,17 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — ordinary TCP routes and physical LAN/Tailscale — 2026-11-20
+## Current checkpoint — Bonjour service discovery and physical Channel/Threads — 2026-11-21
+
+Code7656179 adds mdns-sd0.22.0 advertisement on the existing identity/key/TCP listener and bounded owner `machine discover` / POST `/api/v1/machines/discovery`. Unpaired scans do not bind a mesh endpoint; candidates never authenticate, enroll or select routes. Duplicate claims, scan cancellation/concurrency and acknowledged shutdown are covered. Final native batch: HTTP178, pairing4, CLI5, Bonjour5 including the explicit native test, matrix4; strict all-target lint and12 regression-runner tests pass. Registry74 (68 offline/6 opt-in live); the new offline claim check does not count multicast acceptance. Evidence E23.
+
+E24 proves ordinary Mini/Air discovery of each other's actual service, matching paired key/listener, explicit LAN IPv4 selection and no automatic route change.84 checks; Codex0.167.0/Terra, seven completed native turns (three policy warmups), eight correctly owned allowedOnce CLI reads/replies, Air main/A/B messages3/6/3 and no Mini Chat copies. Same-native child restart recalls older context after a latest-two read. First context arrives through successful tool output; no foreign scope text/capability tokens in native records.419 frozen source files match7656179; binaryd62ed5fb65fae5ce2270648aaf2302b2e8f6ddb044e5c1147e40b9f20484ff95 matches the final native batch. This run began with a dirty checkout based ona16a3d5; archive/current committed tree checks establish its exact source, not its base HEAD alone. Remote WIP/key identity unchanged; native CWD inspection finds no remaining owned backend/provider processes.
+
+Keep the first Air bootstrap failure and isolated activation timeout as unknowns, not erased by new success. Original first core scan-observation timeout also remains unexplained. Details and raw pointers in the compatibility table, handoff and internal pitfall record.
+
+Current queue: edge persistent identity/compute replacement/fencing; retained early Codex cancellation diagnosis; complete requirement audit and unsupported-provider boundaries. Bonjour physical acceptance above closes that combination only. UI, default-profile deployment and automatic cross-transport fallback remain excluded; adaptive routing is research only in [the research note](2026-11-21_transport-adaptation-research.md). The following checkpoint sections are historical; their old queues do not supersede this one. Full goal remains active.
+
+## Historical checkpoint — ordinary TCP routes and physical LAN/Tailscale — 2026-11-20
 
 Local code commit93ad786 adds owner CLI/API explicit route read/configuration for existing paired owners: pairing route --machine ID, optionally --transport tcp --host HOST --port PORT or --transport iroh. It updates the existing MeshPeerRecord/PeerDial through the same serialized MachineMeshController and atomic contact update. Device/endpoint/group/roles remain pinned; missing or removed peers cannot be enrolled. Configured/active is not observed reachability. Existing in-flight work keeps its accepted source once; route changes do not replay actions. Current route state can be read even after failed activation, followed by explicit pairing activate. No automatic cross-transport fallback or new Session registry was added.
 

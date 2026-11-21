@@ -1,10 +1,10 @@
 ---
-summary: 普通配对与 CLI 显式路线已实机证明 Iroh、Tailscale TCP 和局域网 TCP；Codex 主频道双 Thread、去重、离线及同 Session 恢复有独立证据；Bonjour 服务发现、边缘迁移和早期取消原因仍开放。
+summary: 普通配对与 CLI 显式路线已实机证明 Iroh、Tailscale TCP 和局域网 TCP；Codex 主频道双 Thread、去重、离线及同 Session 恢复有独立证据；Bonjour发现加显式LAN路线已实机证明；边缘迁移和早期取消原因仍开放。
 ---
 
 # 跨端功能兼容与联调证据表
 
-更新：2026-11-20。范围仅 CLI / API / Rust Core；Web、Swift UI 不在本轮。此表记录具体场景的已知结果，不将某个 Provider 或旧构建的成功推广到全部版本。执行队列见[跨端计划](2026-11-19_cross-device-core-plan.md)，Provider 版本、协议及回归入口见[Provider 支持表](providers/SUPPORT-AUDIT.md)。
+更新：2026-11-21。范围仅 CLI / API / Rust Core；Web、Swift UI 不在本轮。此表记录具体场景的已知结果，不将某个 Provider 或旧构建的成功推广到全部版本。执行队列见[跨端计划](2026-11-19_cross-device-core-plan.md)，Provider 版本、协议及回归入口见[Provider 支持表](providers/SUPPORT-AUDIT.md)。
 
 **当前效果：普通 `pharos serve` 和配对 CLI 已在 Mini ↔ Air 跑通；Air 经 Iroh 操作 Mini 的真实 Codex，重复请求只执行一次，重启后仍恢复同一个原生 Session 并记住此前上下文。历史 Mini/Air → Pro Claude 和单个 child Thread 的证据保留。Codex 主频道加双 Thread 已两轮通过；拥有方离线发送及重连已另有 E19 证据；其他路由及边缘组合仍未验收完，不能宣布全面部署就绪。**
 
@@ -22,14 +22,14 @@ summary: 普通配对与 CLI 显式路线已实机证明 Iroh、Tailscale TCP �
 | 未配对端拒绝同步 | 实机负向验证通过；未泄露消息、未插入 Channel | 此结论对应同步权限；机器配对本身不授予任意 Channel/Thread 权限 | E6 |
 | TCP + Iroh：普通 Chat 绑定、唤醒、上下文、回复去重 | 两条路线均通过原生夹具；各 1 个 Fake 回合、1 个回复、1 个消费；目标无源 Chat 副本 | 同一台 Mini 的两个 Core 端点；不是物理跨机真实 Provider 验收 | E7 |
 | Iroh：物理跨机 | Mini ↔ Air 普通配对41/41；Air → Mini Codex48/48，两个真实回合、重复请求去重、双方重启、同原生 Session 恢复及旧上下文回忆 | 未量测 Iroh 内部 direct/relay 类型；Codex 主频道双 Thread 见 E17/E18，其他 Provider/路线组合待验收 | E15–E18；旧库存 E1 |
-| 局域网 TCP / Bonjour / 多路由 | 普通 route CLI/API 可读/配置现有配对路线；原生 Iroh→TCP→Iroh 跨路线去重通过；Mini/Air 经 .local 主机名实际TCP主频道双Thread74项通过 | .local 解析不等于 Bonjour 服务广告/发现；无自动跨传输重试；原生换路夹具是单Mac/Fake | E20、E22 |
+| 局域网 TCP / Bonjour / 多路由 | owner CLI/API有界服务发现；Mini/Air真实Bonjour广告→显式LAN TCP主频道双Thread84项；同原生Session重启恢复；原生Iroh→TCP→Iroh去重另有证据 | 发现候选始终未认证，不授信/改路线；跨传输自动切换只研究；不保证任何网络可达 | E20、E22、E23、E24 |
 | Session 路由更新 | Core 原子替换远端机器快照；保留本机 Session，发送中请求不转投/重发；已有状态副本同步更新；227 项选定检查及 Machines14/14 通过 | 普通配对及应用路由发布已接通 E14；完整实机组合仍待验收 | E11 |
 | 在线传输权限更新 | 原生85项及 Machines16/16通过；TCP/Iroh 三场景验证暂停、撤权、epoch/group 变更、发布失败与恢复；已接收查询只完成一次，ID/端口不变 | 一台 Mac 多端点夹具；普通配对控制器及联合发布见 E14，实机组合仍待验收 | E13 |
-| 普通配对 CLI/API 与在线激活 | 私有文件 invite/join/publish；已有 API/worker 消费者即时使用新路由；失败恢复、撤权拒绝旧回执及关闭延迟创建端点通过；204 离线项及6原生场景通过 | 夹具 E14 后已补实机普通配对 E15、Codex E16、主频道双 Thread E17/E18 及离线 E19；Bonjour 与边缘等仍待完成，跨传输自动换路仅研究 | E14 |
+| 普通配对 CLI/API 与在线激活 | 私有文件 invite/join/publish；已有 API/worker 消费者即时使用新路由；失败恢复、撤权拒绝旧回执及关闭延迟创建端点通过；204 离线项及6原生场景通过 | 夹具 E14 后已补实机普通配对 E15、Codex E16、主频道双 Thread E17/E18 及离线 E19；Bonjour组合已由E24补齐；边缘等仍待完成，跨传输自动换路仅研究 | E14 |
 | Iroh：已知地址与自动寻址 | 当前地址认证后，原生 Thread 唤醒、按需上下文及回复通过；双方各13次 Iroh 完成，0 TCP；独立库核对1/3/1消息与单次消费/回复 | 原裸公钥 Thread 案例仍失败：No addressing information available；已知地址成功不替代自动发现、物理 WAN 或真实 Provider 验收 | E11、E12 |
 | 产品配对与固定身份 | 签名准入及时间窗口、公钥/endpoint 固定；签发方票据一次使用、原子公钥/收据、精确重放通过；双方保留既有身份，接受方四处、签发方三处进程退出后恢复；冲突/撤权/缺失收据拒绝，已完成配对重放不恢复旧权限；301 项相关测试及 Machines13/13 | 普通 CLI/API 配对及在线生效见 E14–E16；替换计算资源后的身份迁移与冲突 fencing 待完成 | E8；[新收据验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-receipts-verification.json)、[身份残缺验证](../internal/evidence/2026-11-19_cross-machine-core/identity-residual-verification.json)、[接受方恢复验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-join-verification.json)、[签发方发布验证](../internal/evidence/2026-11-19_cross-machine-core/pairing-publication-verification.json) |
 | 一机一个 daemon | `pharos serve` 无 UI；CLI、旧入口、诊断节点均拒绝第二实例，数据目录未创建，已有服务健康 | 当前用户实测；跨 OS 用户并发未验收；本机锁不等于跨机重复身份 fencing | E9、E10 |
-| 主 Channel + 两个 Thread 全流程 | Mini/Air、普通配对、Iroh、Codex0.167.0/Terra；两轮各70项，原生7回合、8次自主CLI读/回复、3/6/3条消息、重复安全、重启后同原生Session和旧上下文；默认关闭诊断重跑通过 | 局域网 .local/TCP 同组合已由 E22 证明；Bonjour 服务发现、其他Provider和跨机AI概要/UI尚未验收 | E17、E18、E22；原始失败保留 |
+| 主 Channel + 两个 Thread 全流程 | Mini/Air、普通配对、Iroh、Codex0.167.0/Terra；两轮各70项，原生7回合、8次自主CLI读/回复、3/6/3条消息、重复安全、重启后同原生Session和旧上下文；默认关闭诊断重跑通过 | 局域网 .local/TCP 同组合已由 E22 证明；其他Provider和跨机AI概要/UI尚未验收；Bonjour组合见E24 | E17、E18、E22；原始失败保留 |
 | Grok bot 边缘节点 / Iroh | Linux x86_64 的 d3984b9 构建完成，20 项配对/收据测试及 CLI 启动通过；406 个源码哈希与两个 ELF 产物已独立复核 | 首轮 rustup 失败、第二轮职责拒绝保留；第三轮经用户重发后执行。联合预检确认产物尚未安装进 PATH、没有 daemon/节点身份；普通 Agent 独立入口已批准、未配置。Iroh/UDP、daemon 部署、换宿主重连仍待验收；新身份修复尚未加入该 Linux 构建；自建 relay 待确认 | [Linux 独立检查](../internal/evidence/2026-11-20_edge-node/edge-owner-build-20261120-135332-72e948cc/independent-linux-inspection.json)、[实际预检回复](../internal/evidence/2026-11-20_edge-node/edge-human-proxy-20261120-132529-cee649a4/agent-reply.md)、[首轮失败](../internal/evidence/2026-11-20_edge-node/edge-linux-build-20261120-133645-9177f988/agent-reply.md)、[职责拒绝](../internal/evidence/2026-11-20_edge-node/edge-linux-build-v2-20261120-134330-1d24ab06/agent-reply.md) |
 
 E19 在 Mini 自有后端关闭时分别请求 CLI/API，两者返回502 backendUnreachable；旧快照保留 Session/nativeId 和 sampledAt，重连后同原生 Session 回忆旧上下文。Air 的生命周期库没有本地 Session/turn，Mini 仅有两次成功发送和一次 revive 收据，原生记录无离线请求，未自动补发。此轮诊断已开启；它证明该场景，不消除其他首回合取消/观测超时。
@@ -39,7 +39,7 @@ E19 在 Mini 自有后端关闭时分别请求 CLI/API，两者返回502 backend
 | Provider | 本轮真实跨机证据 | 尚未证明 |
 |---|---|---|
 | Claude Code 2.1.328 / `claude-opus-5-5` | Mini、Air 客户端控制 Pro Session；Mini child A 的自主 CLI 上下文与回复；拥有方后端重启后恢复同原生 Session | 完整 main/双 child、物理 Iroh、完整离线/去重/重连 |
-| Codex0.167.0 / `gpt-6.1-terra` | Air → Mini，普通 CLI 配对及 Iroh；重复首请求仅一个回合；拥有方重启后 remote revive、原生 ID 不变、回忆旧上下文；原生记录与 SQLite 两回合相符 | 主频道/双 child 已通过 E17/E18；Session 拥有方离线发送拒绝与快照/重连见 E19；Tailscale TCP Session/库存/恢复见 E21，LAN TCP 主频道双 Thread 见 E22；Bonjour 服务发现、Codex0.169.0 和其他组合仍未验收；运行配置没有 Fast override，原生回合未返回 service tier |
+| Codex0.167.0 / `gpt-6.1-terra` | Air → Mini，普通 CLI 配对及 Iroh；重复首请求仅一个回合；拥有方重启后 remote revive、原生 ID 不变、回忆旧上下文；原生记录与 SQLite 两回合相符 | 主频道/双 child 已通过 E17/E18；Session 拥有方离线发送拒绝与快照/重连见 E19；Tailscale TCP Session/库存/恢复见 E21，LAN TCP 主频道双 Thread 见 E22；Bonjour服务发现加LAN组合见E24；Codex0.169.0和其他组合仍未验收；运行配置没有 Fast override，原生回合未返回 service tier |
 | dsh、agy、Cursor、OpenCode | 本轮未给出同等跨机执行验收；本地和历史支持程度查 Provider 表 | 不能用 Claude 的跨机结果或库存发现，推断这些 Provider 已完成跨机执行验收 |
 
 Thread 历史不主动塞进唤醒请求。Agent 自行决定调用概要、最近消息窗口或全文读取；概要使用独立模型 API，本次跨机 Claude 证据只证明实际调用的最近消息与回复，不扩展为跨机 AI 概要验收。
@@ -91,6 +91,10 @@ E20–E22：代码检查点93ad786。输入校验、CLI与原生换路回归通�
 | E20 | [显式路线 Core/CLI、原生换路、20/117回归及源码构建核对](../internal/evidence/2026-11-19_cross-machine-core/paired-route-verification.json) |
 | E21 | [实机 Tailscale TCP52项及原生/SQL/源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-231736-2916588d/tcp-independent-inspection.json) |
 | E22 | [实机 LAN TCP主频道双Thread74项及原生/SQL独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-232310-2d4260fe/tcp-chat-independent-inspection.json)；[实际审批存储](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261120-232310-2d4260fe/approval-store-independent-inspection.json) |
+| E23 | [Bonjour CLI/API/Core：419源码、196 Rust测试、严格lint及独立原生TCP/关闭核对](../internal/evidence/2026-11-19_cross-machine-core/bonjour-final-independent-inspection.json) |
+| E24 | [Mini/Air Bonjour服务发现→显式LAN TCP主频道双Thread84项、native/SQL/源码独立核对](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-005731-3b2113df/bonjour-chat-independent-inspection.json)；[八项真实审批](../internal/evidence/2026-11-19_cross-machine-core/owned-product-pairing-20261121-005731-3b2113df/approval-store-independent-inspection.json) |
+
+保留Bonjour第一轮 `owned-product-pairing-20261121-001631-0fe959b9` 的Air bootstrap失败：未开始配对/Provider请求；后来文件哈希完整、SSH/磁盘正常，原始stderr缺失，原因unknown。新harness保存bootstrap回执。原生组一次activation超过30秒，隔离和后续组通过但原因未解释；不据此宣称通用可靠性。
 
 每次联调更新对应行，记录机器、路线、Provider/模型版本、冻结构建、原始结果及独立解释。失败与 unknown 保留；有新证据才提升状态。Provider 表继续作为版本和回归命令的权威来源，此表负责跨机组合场景。
 
