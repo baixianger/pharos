@@ -1,3 +1,7 @@
+---
+summary: Third-party provenance and license notices for incorporated Pharos code, assets and backend integrations.
+---
+
 # Third-Party Notices & Attributions
 
 Pharos incorporates design patterns, token schemas, color palettes, and procedural geometry inspired by or ported from open-source software.
@@ -101,3 +105,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+### Rust backend connectivity
+
+The locked Rust backend uses these libraries for identity-addressed connectivity and authenticated TCP. This is separate from the Pharos Session ownership, scoped Chat authorization and durable action-receipt protocols. Exact packages and checksums are recorded in `rust/Cargo.lock`.
+
+- Iroh **1.4.1**, [n0-computer/iroh](https://github.com/n0-computer/iroh), **MIT OR Apache-2.0**.
+- Rustls **0.23.46**, [rustls/rustls](https://github.com/rustls/rustls), **Apache-2.0 OR ISC OR MIT**.
+- Tokio-rustls **0.26.6**, [rustls/tokio-rustls](https://github.com/rustls/tokio-rustls), **MIT OR Apache-2.0**.
+
+Existing native metadata/quota overlays retain separate MIT provenance and license files at `Tools/MagpieReader/provenance.json`, `Tools/MagpieReader/LICENSE.magpie`, `Tools/MagpieQuotaJS/provenance.json` and `Tools/MagpieQuotaJS/LICENSE.magpie-community`. These overlays reuse the named readers, not the complete Magpie gateway. Component decisions, regression entry points and acceptance boundaries are linked from [the backend component register](docs/components.md).
