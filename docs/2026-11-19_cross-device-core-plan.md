@@ -4,7 +4,13 @@ summary: Active goal to complete and prove paired cross-device Session and Chann
 
 # Cross-device interoperability — CLI / API / Core
 
-## Current checkpoint — explicit native-history read boundary — 2026-11-21
+## Current checkpoint — preserve unsupported type through remote history — 2026-11-21
+
+The first physical E33 rerun (c29b820, case110400-54f2e7e7) refused the read, but CLI only displayed operationFailed. The history handler skipped the existing capability error classifier and remote RPC mapping wrapped the structured unsupported marker. Both are now connected: HTTP/CLI receive existing unsupportedOperation, while the API retains its explanation and the CLI continues to suppress raw remote message text. Generic legacy unsupported messages retain their existing mapping. No protocol or persistence change.
+
+Sixteen targeted tests and290 full native checks pass, with strict lint/fmt/build and419 source hashes independently verified (E34). The existing registered historical_resume filters include both new regressions. New physical Mini/Air history/config/recovery/restart rerun is next. Original failed case remains unchanged: no managed Session/turn on either host, both test backends stopped, CWD process inspection clear. Do not replay that native seed or old operations.
+
+## Historical checkpoint — explicit native-history read boundary — 2026-11-21
 
 Known discovered Sessions without managed history now report an explicit unsupported native-history read instead of SessionNotFound. Local HTTP keeps the existing502 operationFailed envelope with an explanatory reason; the paired owner validates stored ownership and returns typed Unsupported. Unknown/tombstoned IDs remain404, ambiguous aliases400, foreign/nested owner identities are rejected. A read never attaches or revives. Managed history remains only Pharos-recorded turns; native-context recovery is not full transcript import.
 

@@ -368,7 +368,7 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
                     "200": {"description": "CanonicalTurn[] (Pharos-managed turns only)"},
                     "400": {"description": "invalidRequest (including ambiguous native identity)"},
                     "404": {"description": "sessionNotFound"},
-                    "502": {"description": "operationFailed (native transcript reading unsupported) or backendUnreachable"}
+                    "502": {"description": "unsupportedOperation (native transcript reading unsupported) or backendUnreachable"}
                 }
             }),
         ),
@@ -729,7 +729,11 @@ async fn session_history(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let history = state.sessions.list_history(&id).await?;
+    let history = state
+        .sessions
+        .list_history(&id)
+        .await
+        .map_err(ApiError::from_capability_error)?;
     Ok(Json(serde_json::to_value(history).expect("serialize")))
 }
 

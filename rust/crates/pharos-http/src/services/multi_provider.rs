@@ -930,7 +930,7 @@ mod tests {
                     &response.into_body().collect().await.unwrap().to_bytes(),
                 )
                 .unwrap();
-                assert_eq!(value["error"]["code"], "operationFailed");
+                assert_eq!(value["error"]["code"], "unsupportedOperation");
                 assert!(
                     value["error"]["message"]
                         .as_str()

@@ -739,7 +739,14 @@ pub(crate) fn map_rpc_error(
                     message
                 };
                 PharosApiError::OperationFailed {
-                    message: format!("remote host does not support {reason}"),
+                    // Preserve the existing structured-operation marker across
+                    // the owner bridge so HTTP/CLI can classify it without
+                    // printing arbitrary remote error messages.
+                    message: if reason.starts_with("unsupported operation `") {
+                        reason
+                    } else {
+                        format!("remote host does not support {reason}")
+                    },
                 }
             }
             HostSessionErrorCode::SessionActive => PharosApiError::Conflict { message },
@@ -1008,6 +1015,25 @@ mod tests {
             }
             other => panic!("expected OperationFailed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn historical_resume_preserves_native_history_unsupported_marker() {
+        let reason = "unsupported operation `history`: native history is not imported into Pharos";
+        let error = map_rpc_error(
+            ReplicaRpcError::HostSession {
+                code: HostSessionErrorCode::UnsupportedOperation,
+                message: reason.into(),
+            },
+            "owner",
+            Some("peer:owner:history"),
+        );
+        assert_eq!(
+            error,
+            PharosApiError::OperationFailed {
+                message: reason.into()
+            }
+        );
     }
 
     #[test]

@@ -6,6 +6,12 @@ summary: 11d9f16历史恢复能力只读查询已完成；288项与Mini/Air auto
 
 需要确认的问题：暂无。自适应路由只研究，尚未批准实现；分布式fencing的所有权/可用性方案仍需形成具体提案。
 
+## 当前步骤：跨机unsupported类型贯通
+
+c29b820实机110400-54f2e7e7返回502 operationFailed，CLI按设计不打印raw message，新增检查失败；独立SQL确认两端受管Session/turn均0，owned backend/CWD清理通过。证据同case/native-history-red-independent-inspection.json。不要重放旧seed/send。
+
+修复history HTTP handler复用from_capability_error；remote mapper保留已有unsupported operation marker，其他legacy错误不变。现在CLI应为502 unsupportedOperation，API另有明确native history未导入说明。16定向及290完整回归、strict lint/fmt/build通过，419源码与binary aaac449b68f7b2670ef6b5b43f7631e81f2136d726858986850de30cbd60917e核对，证据historical-history-type-independent-inspection.json。完整验证terminal。之后新物理case用build-inspection historical-history-type-verification-v1，预计60项，含独立HTTP解释/CLI错误码/未promote。旧E33的operationFailed描述和289项只是前一检查点。
+
 ## 正在收尾：已知原生历史读取边界 E33
 
 发现已知未受管历史的history错误404；现保持原有HTTP502 operationFailed并说明native history未导入，typed owner返回Unsupported。读取不恢复、不promote；托管history仍只含Pharos规范回合。unknown/tombstone404、ambiguous400，foreign/nested拒绝。15定向及289完整回归、strict lint/fmt/build通过，419源码及binary eeff167fd71ce1cce001473ac308136c24b2dc09aa0e193a3c7353e56a01566d已核对。证据 historical-history-independent-inspection.json。
