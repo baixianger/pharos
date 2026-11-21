@@ -1,24 +1,29 @@
-# Phase E: Linux artifacts are Rust-only (no Swift / MeshKit / iroh-ffi).
-FROM rust:1.91-bookworm AS pharos-build
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends clang pkg-config libsqlite3-dev \
-    && rm -rf /var/lib/apt/lists/*
+# Headless CLI/API/Core release artifacts. Build natively, cross-link when needed.
+FROM --platform=$BUILDPLATFORM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS pharos-build
+ARG PHAROS_TARGET=arm64
+ENV CARGO_BUILD_JOBS=2
+RUN case "$PHAROS_TARGET" in \
+      arm64) triple=aarch64-unknown-linux-gnu; compiler=gcc-aarch64-linux-gnu; headers=libc6-dev-arm64-cross ;; \
+      amd64) triple=x86_64-unknown-linux-gnu; compiler=gcc-x86-64-linux-gnu; headers=libc6-dev-amd64-cross ;; \
+      *) exit 2 ;; \
+    esac \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends "$compiler" "$headers" \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add "$triple"
 WORKDIR /src/pharos
 COPY rust/ rust/
-WORKDIR /src/pharos/rust
-RUN cargo build --locked --release -p pharos-cli -p pharos-agent-runtime -p pharos-web
+RUN case "$PHAROS_TARGET" in \
+      arm64) triple=aarch64-unknown-linux-gnu; linker=aarch64-linux-gnu-gcc ;; \
+      amd64) triple=x86_64-unknown-linux-gnu; linker=x86_64-linux-gnu-gcc ;; \
+      *) exit 2 ;; \
+    esac \
+    && target_env=$(printf '%s' "$triple" | tr '[:lower:]-' '[:upper:]_') \
+    && env "CARGO_TARGET_${target_env}_LINKER=$linker" "CC_${triple}=$linker" \
+       cargo build --manifest-path rust/Cargo.toml --locked --release \
+       --target "$triple" -p pharos-cli \
+    && mkdir /artifacts \
+    && cp "rust/target/$triple/release/pharos" /artifacts/pharos
 
-FROM debian:bookworm-slim
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=pharos-build /src/pharos/rust/target/release/pharos /usr/local/bin/pharos
-COPY --from=pharos-build /src/pharos/rust/target/release/pharos-meshd /usr/local/bin/pharos-meshd
-COPY --from=pharos-build /src/pharos/rust/target/release/pharos-web /usr/local/bin/pharos-web
-# Compatibility name used by older packaging / docs.
-RUN ln -sf /usr/local/bin/pharos /usr/local/bin/pharos-mesh
-VOLUME ["/data"]
-ENTRYPOINT ["/usr/local/bin/pharos"]
-CMD ["--help"]
+FROM scratch AS artifacts
+COPY --from=pharos-build /artifacts/pharos /pharos
