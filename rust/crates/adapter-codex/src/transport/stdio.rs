@@ -5,7 +5,9 @@ use crate::error::AdapterError;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,7 +21,8 @@ pub struct StdioAppServer {
     stderr_log: Option<PathBuf>,
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdout: ChildStdout,
+    fragment: Vec<u8>,
     notifications: VecDeque<Value>,
     /// Server→client requests deferred for a human answer (question and
     /// permission frames). Never auto-accepted: a fake accept would bypass the
@@ -92,12 +95,10 @@ impl StdioAppServer {
             .stdin
             .take()
             .ok_or_else(|| AdapterError::new("app-server stdin unavailable"))?;
-        let stdout = BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or_else(|| AdapterError::new("app-server stdout unavailable"))?,
-        );
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AdapterError::new("app-server stdout unavailable"))?;
         let mut server = Self {
             executable: executable.to_path_buf(),
             extra_env: extra_env.map(<[_]>::to_vec),
@@ -105,6 +106,7 @@ impl StdioAppServer {
             child,
             stdin,
             stdout,
+            fragment: Vec::new(),
             notifications: VecDeque::new(),
             native_questions: Vec::new(),
             next_id: 1,
@@ -193,42 +195,65 @@ impl StdioAppServer {
     fn read_message(&mut self, timeout: Duration) -> Result<Value, AdapterError> {
         let deadline = Instant::now() + timeout;
         loop {
-            if Instant::now() >= deadline {
-                return Err(AdapterError::new("Codex app-server read timed out"));
-            }
-            if let Some(status) = self
-                .child
-                .try_wait()
-                .map_err(|error| AdapterError::new(error.to_string()))?
-            {
-                let mut stderr = String::new();
-                if let Some(mut err) = self.child.stderr.take() {
-                    let _ = std::io::Read::read_to_string(&mut err, &mut stderr);
-                }
-                let detail = stderr.trim();
-                return Err(AdapterError::new(if detail.is_empty() {
-                    format!("Codex app-server exited ({status})")
-                } else {
-                    format!("Codex app-server exited ({status}): {detail}")
-                }));
-            }
-            // BufReader has no native timeout; poll via non-blocking would need
-            // nix. Use a short blocking read with try_wait checks between lines
-            // by setting read timeout on the fd when available.
-            let mut line = String::new();
-            match self.stdout.read_line(&mut line) {
-                Ok(0) => {
-                    std::thread::sleep(Duration::from_millis(20));
+            // Drain complete buffered frames before polling. Keep partial bytes
+            // across timeouts: read_line on a blocking pipe can wait forever
+            // even after the RPC deadline and while holding the adapter lock.
+            if let Some(end) = self.fragment.iter().position(|byte| *byte == b'\n') {
+                let frame: Vec<u8> = self.fragment.drain(..=end).collect();
+                if frame.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
-                Ok(_) => {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
+                return serde_json::from_slice(&frame)
+                    .map_err(|error| AdapterError::new(error.to_string()));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(AdapterError::new("Codex app-server read timed out"));
+            }
+            #[cfg(unix)]
+            {
+                let mut descriptor = libc::pollfd {
+                    fd: self.stdout.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let millis = remaining
+                    .as_millis()
+                    .saturating_add(1)
+                    .min(i32::MAX as u128) as i32;
+                // SAFETY: descriptor is a live single pollfd; stdout is owned by
+                // this transport and has exactly one reader.
+                let ready = unsafe { libc::poll(&mut descriptor, 1, millis) };
+                if ready == 0 {
+                    continue;
+                }
+                if ready < 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.kind() == std::io::ErrorKind::Interrupted {
                         continue;
                     }
-                    return serde_json::from_str(trimmed)
-                        .map_err(|error| AdapterError::new(error.to_string()));
+                    return Err(AdapterError::new(error.to_string()));
                 }
+            }
+            #[cfg(not(unix))]
+            return Err(AdapterError::new(
+                "Codex stdio deadlines require a Unix host",
+            ));
+
+            let mut bytes = [0_u8; 8192];
+            match self.stdout.read(&mut bytes) {
+                Ok(0) => {
+                    let status = self
+                        .child
+                        .try_wait()
+                        .map_err(|error| AdapterError::new(error.to_string()))?;
+                    return Err(AdapterError::new(format!(
+                        "Codex app-server stdout closed (status={status:?}, partial_bytes={})",
+                        self.fragment.len()
+                    )));
+                }
+                Ok(count) => self.fragment.extend_from_slice(&bytes[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(AdapterError::new(error.to_string())),
             }
         }
@@ -378,6 +403,61 @@ mod tests {
     use super::*;
     use crate::error::SendFailureStage;
 
+    // Real pipes, not a mocked timeout: a silent or partially writing provider
+    // must release the caller's observation deadline and adapter lock.
+    fn pipe_server(script: &str) -> StdioAppServer {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("owned pipe fixture");
+        StdioAppServer {
+            executable: PathBuf::from("/bin/sh"),
+            extra_env: None,
+            stderr_log: None,
+            stdin: child.stdin.take().unwrap(),
+            stdout: child.stdout.take().unwrap(),
+            fragment: Vec::new(),
+            child,
+            notifications: VecDeque::new(),
+            native_questions: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    #[test]
+    fn silent_provider_pipe_obeys_read_deadline() {
+        let mut server = pipe_server("exec sleep 2");
+        let started = Instant::now();
+        let error = server.read_message(Duration::from_millis(50)).unwrap_err();
+        assert!(error.message.contains("timed out"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "silent pipe blocked observation for {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn partial_provider_frame_obeys_deadline_and_survives_next_read() {
+        let mut server =
+            pipe_server(r#"printf '{"result":'; sleep 1; printf '1}\n{"result":2}\n'; sleep 1"#);
+        let started = Instant::now();
+        let error = server.read_message(Duration::from_millis(50)).unwrap_err();
+        assert!(error.message.contains("timed out"), "{error}");
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(
+            server.read_message(Duration::from_secs(2)).unwrap(),
+            json!({"result":1})
+        );
+        assert_eq!(
+            server.read_message(Duration::from_millis(50)).unwrap(),
+            json!({"result":2})
+        );
+    }
+
     #[test]
     fn write_frame_distinguishes_zero_byte_pre_send_from_partial_and_flush_broken_pipe() {
         struct ScriptedWriter {
@@ -480,7 +560,8 @@ mod tests {
             stderr_log: None,
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            stdout,
+            fragment: Vec::new(),
             notifications: VecDeque::new(),
             native_questions: Vec::new(),
             next_id: 1,

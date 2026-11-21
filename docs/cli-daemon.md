@@ -81,6 +81,8 @@ For remote main-stream history, use `pharos channel read --channel ID --token-fi
 
 `PHAROS_CODEX_TRACE_TURN_STATUS=1` enables native thread/turn ID and status metadata on stderr for debugging thread/read polling. It is disabled by default and does not log message bodies or token values. It does not repair or guarantee recovery from provider cancellation. Native approvals/questions are attributed only by an exact unique provider threadId match; uncorrelated requests must not be treated as another Session's request.
 
+Codex stdio reads use a real pipe deadline, retaining partial JSON frames between reads. Session polling uses the same vendor `thread/turns/list` fallback as delivery when embedded history is empty or unsupported. A provider observation failure is distinguished internally as `providerObservationFailed`: the canonical turn becomes `unknown`, and submitted work is not automatically replayed. A slow turn or unanswered approval alone is not a provider failure. Non-success terminal observations emit `pharos_codex_terminal` metadata to stderr even with verbose tracing off; this records thread/turn IDs, vendor status and thread status, without prompt/output/error bodies. These safeguards do not establish the cause of the retained historical cancellation or child-turn stall.
+
 ## Select an existing paired route
 
 Read or explicitly change the transport for an already paired machine through the running owner API:

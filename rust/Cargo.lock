@@ -2995,6 +2995,7 @@ dependencies = [
 name = "pharos-codex-adapter"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "pharos-agent-core",
  "pharos-agent-session",
  "pharos-api",

@@ -274,3 +274,66 @@ fn read_turns_selects_final_answer_for_matching_turn() {
     assert_eq!(turns[0].status, pharos_codex_adapter::TurnStatus::Completed);
     assert_eq!(turns[0].assistant_text, FINAL_ANSWER);
 }
+
+#[test]
+fn session_poll_reads_vendor_history_when_embedded_turns_are_elided() {
+    let transport = RecordedAppServer::new()
+        .respond("thread/start", json!({"thread":{"id":THREAD_ID}}))
+        .respond("thread/read", json!({"thread":{"id":THREAD_ID,"turns":[]}}))
+        .respond(
+            "thread/turns/list",
+            json!({"data":[{
+                "id":TURN_ID,"status":"completed","items":[
+                    {"type":"agentMessage","id":"final","phase":"final_answer","text":FINAL_ANSWER}
+                ]
+            }]}),
+        );
+    let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(transport));
+    let session = adapter
+        .start_session(StartSessionRequest {
+            workspace_path: "/tmp/pharos-recorded".into(),
+            model: None,
+            mode: None,
+        })
+        .unwrap();
+    let outcome = adapter
+        .wait_turn(
+            &session.session_id,
+            TURN_ID,
+            std::time::Duration::from_millis(50),
+        )
+        .expect("real vendor history must close the turn instead of polling forever");
+    assert_eq!(outcome.status, pharos_codex_adapter::TurnStatus::Completed);
+    assert_eq!(outcome.assistant_text, FINAL_ANSWER);
+}
+
+#[test]
+fn session_poll_propagates_broken_observation_instead_of_slow_turn_timeout() {
+    let transport = RecordedAppServer::new()
+        .respond("thread/start", json!({"thread":{"id":THREAD_ID}}))
+        .respond_error("thread/read", "Codex app-server stdout closed");
+    let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(transport));
+    let session = adapter
+        .start_session(StartSessionRequest {
+            workspace_path: "/tmp/pharos-recorded".into(),
+            model: None,
+            mode: None,
+        })
+        .unwrap();
+    let error = adapter
+        .wait_turn(
+            &session.session_id,
+            TURN_ID,
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        Some("providerObservationFailed"),
+        "a broken observer must not become an endlessly retried slow-turn timeout: {error}"
+    );
+    assert!(
+        !error.is_pre_send(),
+        "submitted work must never be automatically replayed"
+    );
+}

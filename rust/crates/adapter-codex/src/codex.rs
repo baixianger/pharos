@@ -295,11 +295,13 @@ impl CodexSessionAdapter {
     }
 
     fn read_thread(&mut self, thread_id: &str, include_turns: bool) -> Result<Value, AdapterError> {
-        let result = self.transport.request(
-            Value::from(format!("read-{thread_id}-{include_turns}")),
-            "thread/read",
-            json!({"threadId": thread_id, "includeTurns": include_turns}),
-        )?;
+        let id = Value::from(format!("read-{thread_id}-{include_turns}"));
+        let params = json!({"threadId": thread_id, "includeTurns": include_turns});
+        let result = if include_turns {
+            crate::thread_turns::thread_read_include_turns(&mut self.transport, id, params)
+        } else {
+            self.transport.request(id, "thread/read", params)
+        }?;
         let snapshot = result.get("thread").cloned().unwrap_or(result);
         if std::env::var_os("PHAROS_CODEX_TRACE_TURN_STATUS").is_some() {
             let turns: Vec<Value> = snapshot
@@ -1360,16 +1362,33 @@ impl SessionAdapter for CodexSessionAdapter {
                     if let Some(found) = turns.into_iter().find(|t| t.turn_id == turn_id)
                         && found.status.is_terminal()
                     {
-                        if found.status == TurnStatus::Completed {
-                            self.active_turns.remove(session_id);
+                        if found.status != TurnStatus::Completed {
+                            // Keep failure attribution even when optional verbose
+                            // tracing is off. Metadata only: never prompt/output
+                            // bodies or the vendor's potentially sensitive error.
+                            eprintln!(
+                                "pharos_codex_terminal {}",
+                                json!({
+                                    "source":"vendor_history", "threadId":thread_id,
+                                    "turnId":found.turn_id, "status":found.raw_status,
+                                    "threadStatus":thread.get("status"),
+                                    "vendorErrorPresent":found.vendor_error.is_some()
+                                })
+                            );
                         }
+                        self.active_turns.remove(session_id);
                         return Ok(found);
                     }
                 }
-                Err(error) => {
-                    // Codex can race an empty rollout right after thread/start /
-                    // turn/start; keep polling.
+                Err(error) if is_benign_thread_read_race(&error.message) => {
+                    // A genuinely empty rollout can race the first read.
                     last_error = Some(error.message);
+                }
+                Err(error) => {
+                    // A broken observer is not a slow provider turn. Otherwise
+                    // the Session service retries its 250ms slices forever and
+                    // leaves submitted work looking active after disconnection.
+                    return Err(error.with_code("providerObservationFailed"));
                 }
             }
             // Drain notifications so the transport buffer stays bounded.

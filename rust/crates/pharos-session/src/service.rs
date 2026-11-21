@@ -870,6 +870,9 @@ fn normalize_agent_label(raw: &str) -> &str {
 /// A short-timeout read is the adapters' only "not finished yet" signal; any
 /// other error must fail the turn instead of being retried.
 fn adapter_wait_timed_out(error: &AdapterError) -> bool {
+    if error.code == Some("providerObservationFailed") {
+        return false;
+    }
     let message = error.to_string().to_ascii_lowercase();
     message.contains("timed out")
         || message.contains("timeout")
@@ -2007,6 +2010,16 @@ pub mod testutil {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn broken_provider_observation_is_not_a_retryable_turn_slice() {
+        let error = AdapterError::new("Codex app-server read timed out")
+            .with_code("providerObservationFailed");
+        assert!(!adapter_wait_timed_out(&error));
+        assert!(adapter_wait_timed_out(&AdapterError::new(
+            "timed out waiting for turn t1"
+        )));
+    }
+
     #[test]
     fn unknown_adapter_outcome_is_not_reported_as_failure() {
         assert_eq!(
