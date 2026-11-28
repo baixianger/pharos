@@ -1,0 +1,18 @@
+name: OpenAPI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  openapi-gate:
+    name: Drift, ratchet, structure
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: OpenAPI gate
+        run: |
+          chmod +x Scripts/export_openapi.sh Scripts/ci_openapi_gate.sh
+          Scripts/ci_openapi_gate.sh
