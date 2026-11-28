@@ -24,6 +24,8 @@ DerivedData/
 .keys/
 *.p8
 secrets/
+!rust/third_party/better-auth/crates/core/src/config/secrets/
+!rust/third_party/better-auth/crates/core/src/config/secrets/**
 human-proxy-webhook.env
 **/human-proxy-webhook.env
 
@@ -45,9 +47,11 @@ node_modules/
 **/node_modules/
 webui-build/.vite/
 webui-build/dist/
+/apps/web/public/dsh-session/
 npm-debug.log*
 .npm/
 
 # Local engineering evidence and temporary probes
 /internal/
 /.credentials.local/
+.tmp/

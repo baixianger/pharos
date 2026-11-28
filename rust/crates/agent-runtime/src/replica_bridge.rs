@@ -40,8 +40,9 @@ mod tests {
             pharos_protocol::HOST_RUNTIME_ALLOWED_METHODS
         );
         assert!(HOST_RUNTIME_ALLOWED_METHODS.contains(&"delivery.submit-member"));
-        assert!(HOST_SESSION_CAPABILITIES.contains(&"host-session-query-v1"));
-        assert!(HOST_SESSION_CAPABILITIES.contains(&"host-session-action-v1"));
+        assert!(HOST_SESSION_CAPABILITIES.contains(&QUERY_CAPABILITY));
+        assert!(HOST_SESSION_CAPABILITIES.contains(&ACTION_CAPABILITY));
+        assert_eq!(ACTION_CAPABILITY, "host-session-action-v2");
         assert_eq!(HOST_SESSION_OPERATIONS.len(), 2);
     }
 

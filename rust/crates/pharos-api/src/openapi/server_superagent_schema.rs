@@ -1,0 +1,147 @@
+//! Server SuperAgent information desk contract; pending mounted HTTP acceptance.
+use serde_json::{json, Value};
+
+pub(super) fn install(doc: &mut Value) {
+    let schemas = doc["components"]["schemas"].as_object_mut().unwrap();
+    for (name, schema) in [
+        (
+            "ServerSuperAgent",
+            json!({"type":"object","required":["channelId","agentId","availability"],"properties":{"channelId":{"type":"string"},"agentId":{"type":"string"},"availability":{"enum":["unknown","ready","unavailable"]}}}),
+        ),
+        (
+            "ServerSuperAgentConsent",
+            json!({"type":"object","additionalProperties":false,"required":["actions","threadIds"],"properties":{"actions":{"type":"array","maxItems":3,"uniqueItems":true,"items":{"enum":["create_thread","create_task","publish_message"]}},"threadIds":{"type":"array","maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1,"description":"At most 256 UTF-8 bytes and no control characters."}}},"allOf":[{"if":{"properties":{"actions":{"maxItems":0}}},"then":{"properties":{"threadIds":{"maxItems":0}}}},{"if":{"properties":{"threadIds":{"maxItems":0},"actions":{"minItems":1}}},"then":{"properties":{"actions":{"contains":{"const":"create_thread"}}}}}],"description":"Thread IDs require at least one action. Without thread IDs, a nonempty action list must include create_thread."}),
+        ),
+        (
+            "ServerSuperAgentSend",
+            json!({"type":"object","additionalProperties":false,"required":["body"],"properties":{"body":{"type":"string","description":"Nonblank and at most 16384 UTF-8 bytes; never log private message content."},"consent":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/ServerSuperAgentConsent"}]}}}),
+        ),
+        (
+            "ServerSuperAgentAccepted",
+            json!({"type":"object","required":["messageId","runId","status"],"properties":{"messageId":{"type":"string"},"runId":{"type":"string"},"status":{"const":"accepted"}}}),
+        ),
+        (
+            "ServerSuperAgentMessage",
+            json!({"type":"object","required":["id","runId","role","body"],"properties":{"id":{"type":"string"},"runId":{"type":"string"},"role":{"enum":["user","assistant"]},"body":{"type":"string"}}}),
+        ),
+        (
+            "ServerSuperAgentRun",
+            json!({"type":"object","required":["runId","status"],"properties":{"runId":{"type":"string"},"status":{"enum":["accepted","running","waiting","completed","failed","cancelled","uncertain"]}}}),
+        ),
+        (
+            "ServerSuperAgentReceipt",
+            json!({"type":"object","required":["messageId","runId","status"],"properties":{"messageId":{"type":"string"},"runId":{"type":"string"},"status":{"enum":["accepted","running","waiting","completed","failed","cancelled","uncertain"]}}}),
+        ),
+        (
+            "ServerSuperAgentError",
+            json!({"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code"],"properties":{"code":{"enum":["unauthorized","invalidRequest","forbidden","notFound","conflict","unavailable"]}}}}}),
+        ),
+    ] {
+        schemas.insert(name.into(), schema);
+    }
+    let reference = |name: &str| json!({"$ref":format!("#/components/schemas/{name}")});
+    let base = "/api/v1/tenants/{tenantId}";
+    let prefix = "/channels/{channelId}/superagent";
+    let entries = vec![
+        (
+            "/superagents".to_string(),
+            "get",
+            "listServerSuperAgents",
+            "200",
+            json!({"type":"object","required":["superagents"],"properties":{"superagents":{"type":"array","items":{"$ref":"#/components/schemas/ServerSuperAgent"}}}}),
+        ),
+        (
+            prefix.to_string(),
+            "get",
+            "getServerSuperAgent",
+            "200",
+            json!({"type":"object","required":["superagent"],"properties":{"superagent":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/ServerSuperAgent"}]}}}),
+        ),
+        (
+            format!("{prefix}/messages"),
+            "post",
+            "sendServerSuperAgentMessage",
+            "202",
+            reference("ServerSuperAgentAccepted"),
+        ),
+        (
+            format!("{prefix}/messages"),
+            "get",
+            "listServerSuperAgentMessages",
+            "200",
+            json!({"type":"object","required":["messages"],"properties":{"messages":{"type":"array","items":{"$ref":"#/components/schemas/ServerSuperAgentMessage"}},"nextCursor":{"type":["string","null"]},"previousCursor":{"type":["string","null"]}},"oneOf":[{"required":["nextCursor"]},{"required":["previousCursor"]}]}),
+        ),
+        (
+            format!("{prefix}/runs/{{runId}}"),
+            "get",
+            "getServerSuperAgentRun",
+            "200",
+            reference("ServerSuperAgentRun"),
+        ),
+        (
+            format!("{prefix}/requests/{{requestId}}"),
+            "get",
+            "getServerSuperAgentRequest",
+            "200",
+            reference("ServerSuperAgentReceipt"),
+        ),
+    ];
+    for (suffix, method, id, status, response) in entries {
+        let mut op = json!({"operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"incomplete","security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],"description":"User cookie session only; Authorization headers are rejected. Channel membership is required. Private messages and run/request recovery are scoped to the requesting membership and Channel; do not log message content. A 202 accepted receipt confirms a committed wake, not model completion.","responses":{(status):{"description":"Success","content":{"application/json":{"schema":response}}}}});
+        let statuses: &[&str] = match id {
+            "listServerSuperAgents" => &["400", "401", "403", "503"],
+            "sendServerSuperAgentMessage"
+            | "listServerSuperAgentMessages"
+            | "getServerSuperAgentRun"
+            | "getServerSuperAgentRequest" => &["400", "401", "403", "404", "409", "503"],
+            _ => &["400", "401", "403", "404", "503"],
+        };
+        for &code in statuses {
+            let value = match code {
+                "400" => "invalidRequest",
+                "401" => "unauthorized",
+                "403" => "forbidden",
+                "404" => "notFound",
+                "409" => "conflict",
+                _ => "unavailable",
+            };
+            op["responses"][code] = json!({"description":"Request rejected","content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/ServerSuperAgentError"},{"properties":{"error":{"properties":{"code":{"const":value}}}}}]}}}});
+        }
+        op["responses"]["400"]["content"]["text/plain"] = json!({"schema":{"type":"string"}});
+        for (code, r) in op["responses"].as_object_mut().unwrap() {
+            r["headers"] = json!({"Cache-Control":{"required":code!="400","schema":{"const":"no-store"},"description":"Handler responses use no-store; framework extraction rejection may omit it."}});
+        }
+        if method == "post" {
+            op["requestBody"] = json!({"required":true,"description":"application/json; maximum body 17000 bytes.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ServerSuperAgentSend"}}}});
+            op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"},"description":"Exactly one trusted Origin."},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}},"description":"Exactly one value. Scoped to membership and Channel; a mismatched replay conflicts. Use the owner-scoped requests endpoint to recover an uncertain send."}]);
+        } else if id == "listServerSuperAgentMessages" {
+            op["parameters"] = json!([{"name":"after","in":"query","schema":{"type":"string","maxLength":19},"description":"Positive i64 cursor; omitted starts at the oldest. Incompatible with window=latest."},{"name":"window","in":"query","schema":{"const":"latest"},"description":"Latest page mode; incompatible with after."},{"name":"before","in":"query","schema":{"type":"string","maxLength":19},"description":"Exclusive positive i64 cursor, only with window=latest; omitted returns the most recent page."},{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":50}}]);
+            op["description"]=json!("User cookie session only; Authorization headers are rejected. Current Channel membership required. Returns only this owner's private direct messages in ascending ID order; do not log content. Default mode returns nextCursor; latest mode returns previousCursor. A full page supplies its boundary cursor, otherwise it is null. Unknown query keys are rejected.");
+        }
+        if id == "getServerSuperAgentRequest" {
+            op["parameters"] = json!([{"name":"requestId","in":"path","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}}}]);
+        }
+        doc["paths"][format!("{base}{suffix}")][method] = op;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn installs_cookie_only_private_send() {
+        let mut doc = json!({"components":{"schemas":{}},"paths":{}});
+        install(&mut doc);
+        let op = &doc["paths"]
+            ["/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/messages"]["post"];
+        assert_eq!(
+            op["security"],
+            json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}])
+        );
+        assert!(op["responses"].get("202").is_some());
+        assert_eq!(
+            doc["components"]["schemas"]["ServerSuperAgentSend"]["additionalProperties"],
+            false
+        );
+    }
+}

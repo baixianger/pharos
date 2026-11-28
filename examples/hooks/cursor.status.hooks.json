@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "pharos hook -- session status --vendor cursor --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "pharos hook -- session status --vendor cursor --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "pharos hook -- session status --vendor cursor --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "pharos hook -- session status --vendor cursor --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "pharos hook -- session status --vendor cursor --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "stop": [
+      {
+        "command": "pharos hook -- session status --vendor cursor --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "afterAgentResponse": [
+      {
+        "command": "pharos hook -- session status --vendor cursor --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "pharos hook -- session status --vendor cursor --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ]
+  }
+}

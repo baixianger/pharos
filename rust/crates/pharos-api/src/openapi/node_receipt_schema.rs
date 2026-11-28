@@ -1,0 +1,46 @@
+//! Node-local request and HITL recovery contracts; source-bound HTTP acceptance pending.
+use serde_json::{Value, json};
+
+pub(super) fn install(doc: &mut Value) {
+    let schemas = doc["components"]["schemas"].as_object_mut().unwrap();
+    schemas.insert("NodeReceiptTurnPart".into(), json!({"oneOf":[
+        {"type":"object","required":["type","text"],"properties":{"type":{"enum":["userText","text"]},"text":{"type":"string"}}},
+        {"type":"object","required":["type","text"],"properties":{"type":{"const":"reasoning"},"text":{"type":"string"},"summary":{"type":"string"}}},
+        {"type":"object","required":["type","callId","name","status"],"properties":{"type":{"const":"toolCall"},"callId":{"type":"string"},"name":{"type":"string"},"status":{"enum":["preparing","running","completed","failed","interrupted"]},"input":{"type":"string"},"output":{"type":"string"},"exitCode":{"type":"integer"},"diff":{"type":"string"},"error":{"type":"string"},"meta":{}}},
+        {"type":"object","required":["type"],"properties":{"type":{"const":"usage"},"inputTokens":{"type":"integer","minimum":0},"outputTokens":{"type":"integer","minimum":0},"cachedInputTokens":{"type":"integer","minimum":0},"reasoningTokens":{"type":"integer","minimum":0},"contextWindow":{"type":"integer","minimum":0},"usedTokens":{"type":"integer","minimum":0},"provider":{"type":"string"},"model":{"type":"string"}}},
+        {"type":"object","required":["type","message"],"properties":{"type":{"const":"error"},"code":{"type":"string"},"message":{"type":"string"}}},
+        {"type":"object","required":["type","step"],"properties":{"type":{"const":"step"},"step":{"type":"integer","minimum":0,"maximum":4294967295u64}}}
+    ]}));
+    schemas.insert("NodeReceiptTurn".into(), json!({"type":"object","required":["turnId","sessionId","turnNumber","status","createdAt"],"properties":{"turnId":{"type":"string"},"sessionId":{"type":"string"},"turnNumber":{"type":"integer","minimum":0,"maximum":4294967295u64},"status":{"enum":["in_progress","unknown","completed","failed","cancelled","needs_human"]},"createdAt":{"type":"string"},"completedAt":{"type":"string"},"assistantText":{"type":"array","items":{"type":"string"}},"parts":{"type":"array","items":{"$ref":"#/components/schemas/NodeReceiptTurnPart"}}}}));
+    schemas.insert("NodeRequestReceipt".into(), json!({"type":"object","required":["sessionId","requestId","state","turn"],"properties":{"sessionId":{"type":"string"},"requestId":{"type":"string"},"state":{"enum":["accepted","running","terminal","uncertain","not_found"]},"turn":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/NodeReceiptTurn"}]}},"allOf":[{"if":{"properties":{"state":{"const":"not_found"}}},"then":{"properties":{"turn":{"type":"null"}}}}]}));
+    schemas.insert("NodeHitlOperationReceipt".into(), json!({"type":"object","required":["sessionId","kind","interactionId","operationId","status"],"properties":{"sessionId":{"type":"string"},"kind":{"enum":["approval","question"]},"interactionId":{"type":"string"},"operationId":{"type":"string"},"status":{"enum":["rejected","pending","applying","sentUnconfirmed","acknowledged","withdrawn","uncertain"]}},"description":"pending and uncertain do not establish delivery or permit automatic retries."}));
+    schemas.insert("NodeReceiptError".into(),json!({"type":"object","required":["error","contractsVersion"],"properties":{"contractsVersion":{"type":"string"},"error":{"type":"object","required":["code"],"properties":{"code":{"type":"string"},"message":{"type":"string"}}}}}));
+    let common = "Node-local route: the embedding host must supply authentication and authorization before network exposure. No Server credential is implied. Path identifiers are scoped to this Node.";
+    let interrupt_result = json!({"type":"object","required":["sessionId","operationId","requestId","turnId","state","terminalStatus"],"properties":{"sessionId":{"type":"string"},"operationId":{"type":"string"},"requestId":{"type":["string","null"]},"turnId":{"type":["string","null"]},"state":{"enum":["pending","unknown","dispatched","terminal","not_found"]},"terminalStatus":{"enum":["cancelled","completed","failed",null]}},"additionalProperties":false,"allOf":[{"if":{"properties":{"state":{"const":"not_found"}}},"then":{"properties":{"requestId":{"type":"null"},"turnId":{"type":"null"},"terminalStatus":{"type":"null"}}}},{"if":{"properties":{"state":{"const":"pending"}}},"then":{"properties":{"requestId":{"type":"string"},"turnId":{"type":"null"},"terminalStatus":{"type":"null"}}}},{"if":{"properties":{"state":{"enum":["unknown","dispatched"]}}},"then":{"properties":{"requestId":{"type":"string"},"turnId":{"type":"string"},"terminalStatus":{"type":"null"}}}},{"if":{"properties":{"state":{"const":"terminal"}}},"then":{"properties":{"requestId":{"type":"string"},"turnId":{"type":"string"},"terminalStatus":{"enum":["cancelled","completed","failed"]}}}}]});
+    let mut interrupt = json!({"operationId":"interruptNodeRequest","x-pharos-role":"node","x-pharos-schema-status":"incomplete","description":format!("{common} An independent operation ID is required; dispatched is not terminal cancellation."),"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["requestId","interruptOperationId"],"properties":{"requestId":{"type":"string","minLength":1},"interruptOperationId":{"type":"string","minLength":1}}}}}},"responses":{"200":{"description":"Interrupt operation","content":{"application/json":{"schema":interrupt_result.clone()}}}}});
+    let mut interrupt_get = json!({"operationId":"getNodeInterruptOperation","x-pharos-role":"node","x-pharos-schema-status":"incomplete","description":format!("{common} Unknown is not a cancellation result."),"responses":{"200":{"description":"Interrupt operation","content":{"application/json":{"schema":interrupt_result}}}}});
+    let mut receipt = json!({"operationId":"getNodeRequestReceipt","x-pharos-role":"node","x-pharos-schema-status":"incomplete","description":format!("{common} not_found is an explicit 200 result; uncertain does not prove completion."),"responses":{"200":{"description":"Request state","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeRequestReceipt"}}}}}});
+    let mut hitl = json!({"operationId":"getNodeHitlOperationReceipt","x-pharos-role":"node","x-pharos-schema-status":"incomplete","description":format!("{common} Receipt requires an exact session, interaction kind, interaction and operation match. Unknown operation is 404; pending is not proof of delivery or rejection."),"responses":{"200":{"description":"Scoped operation state","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeHitlOperationReceipt"}}}}}});
+    for op in [&mut interrupt, &mut interrupt_get, &mut receipt, &mut hitl] {
+        for status in ["400", "401", "403", "404", "502"] {
+            op["responses"][status] = json!({"description":"Handler error","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptError"}}}});
+        }
+        op["responses"]["400"]["content"]["text/plain"] = json!({"schema":{"type":"string","description":"Framework path or JSON syntax rejection."}});
+    }
+    hitl["responses"]["404"] = json!({"description":"The scoped operation is unknown; do not infer rejection or retry automatically.","content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/NodeReceiptError"},{"properties":{"error":{"required":["message"],"properties":{"code":{"const":"unknownOperation"}}}}}]}}}});
+    for op in [&mut interrupt,&mut interrupt_get] {
+        op["responses"]["401"] = json!({"description":"Owner bearer required","content":{"application/json":{"schema":{"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code","message"],"properties":{"code":{"const":"unauthorized"},"message":{"type":"string"}}}}}}}});
+    }
+    interrupt["parameters"] = json!([{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}]);
+    interrupt_get["parameters"] = json!([{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}},{"name":"operationId","in":"path","required":true,"schema":{"type":"string"}}]);
+    interrupt_get["responses"]["409"] = json!({"description":"Operation session mismatch","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptError"}}}});
+    interrupt["responses"]["409"] = json!({"description":"Request does not own the active turn or provider correlation conflicts","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptError"}}}});
+    for status in ["415", "422"] {
+        interrupt["responses"][status] = json!({"description":"Framework JSON extraction rejection","content":{"text/plain":{"schema":{"type":"string"}}}});
+    }
+    doc["paths"]["/api/v1/sessions/{sessionId}/interrupt-request"]["post"] = interrupt;
+    doc["paths"]["/api/v1/sessions/{sessionId}/interrupt-operations/{operationId}"]["get"] = interrupt_get;
+    doc["paths"]["/api/v1/sessions/{sessionId}/requests/{requestId}"]["get"] = receipt;
+    doc["paths"]["/api/v1/sessions/{sessionId}/hitl/{kind}/{interactionId}/operations/{operationId}"]
+        ["get"] = hitl;
+}

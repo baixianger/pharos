@@ -1,21 +1,40 @@
 //! Machine observations and Session operations over the ordinary owner API.
 //! No discovery registry, implicit attach, redirect, retry or local fallback.
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs, process::ExitCode};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Read},
+    process::ExitCode,
+};
 
-pub(crate) const HELP: &str = "pharos machine list|get|sessions|usage [--machine ID]; pharos machine discover [--wait-ms 2000]; pharos session list --machine ID; pharos session get|history|config|send|stop|revive --session ID. Remote Session IDs use peer:OWNER:SESSION. send requires --text TEXT or --text-file PATH and --request-id ID. Use --owner-token-file PATH, optional --base-url URL / --data-dir PATH. JSON observations retain stale/provenance/capability fields. Unsupported operations fail explicitly. Transport failures have unknown outcomes: inspect owner history before any retry.";
+pub(crate) const HELP: &str = "pharos machine list|get|sessions|usage [--machine ID]; pharos machine discover [--wait-ms 2000]; pharos session list --machine ID; pharos session get|history|config|send|status|stop|revive --session ID. Remote Session IDs use peer:OWNER:SESSION. send requires --text TEXT or --text-file PATH and --request-id ID. status reports display-only agent state (ADR-0016): explicit --session/--state, or stdin hook JSON (session_id + hook_event_name) via --from-hook-stdin / non-TTY stdin; optional --vendor NAME. Use --owner-token-file PATH, optional --base-url URL / --data-dir PATH. JSON observations retain stale/provenance/capability fields. Unsupported operations fail explicitly. Transport failures have unknown outcomes: inspect owner history before any retry.";
+
+const STATUS_STATES: &[&str] = &["idle", "working", "waiting_human", "offline", "unknown"];
+const STATUS_STDIN_MAX: usize = 64 * 1024;
 
 struct Request {
     method: &'static str,
     path: Vec<String>,
     body: Value,
 }
+
+#[derive(Debug, PartialEq, Eq)]
+struct StatusObservation {
+    vendor_session_id: String,
+    state: &'static str,
+    hook_event_name: Option<String>,
+    vendor: Option<String>,
+    skipped: Option<&'static str>,
+}
+
 fn required<'a>(options: &'a HashMap<String, String>, key: &str) -> Result<&'a str, String> {
     options
         .get(key)
         .map(String::as_str)
         .ok_or_else(|| format!("{key} is required"))
 }
+
 fn prepare(
     machine: bool,
     operation: &str,
@@ -117,6 +136,219 @@ fn prepare(
     Ok(Request { method, path, body })
 }
 
+/// Map verified Claude/Codex/Cursor hook_event_name (+ optional fields) to ADR-0016 states.
+/// Returns None to skip (e.g. subagent events must not rewrite the parent session).
+pub(crate) fn map_hook_event_to_state(
+    event: &str,
+    tool_name: Option<&str>,
+    notification_type: Option<&str>,
+) -> Option<&'static str> {
+    match event {
+        // Claude / Codex / Gemini-style PascalCase
+        "SessionStart" => Some("idle"),
+        "UserPromptSubmit" | "PreInvocation" | "PostInvocation" | "PostToolUse"
+        | "PostToolUseFailure" | "PostToolBatch" | "PreModelRequest" | "PostModelRequest" => {
+            Some("working")
+        }
+        "PreToolUse" => {
+            if tool_name == Some("AskUserQuestion") {
+                Some("waiting_human")
+            } else {
+                Some("working")
+            }
+        }
+        "PermissionRequest" => Some("waiting_human"),
+        "Notification" => match notification_type {
+            Some("permission_prompt")
+            | Some("agent_needs_input")
+            | Some("elicitation_dialog")
+            | Some("elicitation_url_dialog") => Some("waiting_human"),
+            Some("idle_prompt") | Some("agent_completed") => Some("idle"),
+            _ => Some("unknown"),
+        },
+        "Stop" => Some("idle"),
+        "StopFailure" | "Interrupt" => Some("unknown"),
+        "SessionEnd" => Some("offline"),
+        "SubagentStart" | "SubagentStop" => None,
+        // Cursor camelCase (ADR-0016 vendor mapping)
+        "sessionStart" => Some("idle"),
+        "beforeSubmitPrompt" | "preToolUse" | "postToolUse" | "postToolUseFailure" => {
+            Some("working")
+        }
+        "stop" | "afterAgentResponse" => Some("idle"),
+        "sessionEnd" => Some("offline"),
+        "subagentStart" | "subagentStop" => None,
+        _ => Some("unknown"),
+    }
+}
+
+fn stdin_is_tty() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn read_hook_stdin() -> Result<Value, String> {
+    let mut buf = Vec::new();
+    io::stdin()
+        .take(STATUS_STDIN_MAX as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "cannot read hook stdin".to_string())?;
+    if buf.len() > STATUS_STDIN_MAX {
+        return Err("hook stdin exceeds 64KiB".into());
+    }
+    if buf.iter().all(u8::is_ascii_whitespace) {
+        return Err("hook stdin is empty".into());
+    }
+    serde_json::from_slice(&buf).map_err(|_| "hook stdin must be JSON".into())
+}
+
+fn parse_status_observation(
+    options: &HashMap<String, String>,
+    from_hook_stdin: bool,
+    hook: Option<Value>,
+) -> Result<StatusObservation, String> {
+    let vendor = options.get("--vendor").cloned();
+    if let Some(state) = options.get("--state") {
+        if !STATUS_STATES.contains(&state.as_str()) {
+            return Err(
+                "status requires --state idle|working|waiting_human|offline|unknown".into(),
+            );
+        }
+    }
+    let explicit_session = options.get("--session").cloned();
+    let explicit_state = options
+        .get("--state")
+        .map(|s| {
+            // SAFETY: validated above when present.
+            STATUS_STATES
+                .iter()
+                .copied()
+                .find(|v| *v == s.as_str())
+                .ok_or_else(|| {
+                    "status requires --state idle|working|waiting_human|offline|unknown".to_string()
+                })
+        })
+        .transpose()?;
+
+    if let Some(hook) = hook {
+        // Claude/Codex: session_id. Cursor: conversation_id (session_id alias on some events).
+        let session_id = hook
+            .get("session_id")
+            .or_else(|| hook.get("conversation_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "hook stdin requires session_id or conversation_id".to_string())?;
+        let event = hook
+            .get("hook_event_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "hook stdin requires hook_event_name".to_string())?;
+        let tool_name = hook.get("tool_name").and_then(Value::as_str);
+        let notification_type = hook.get("notification_type").and_then(Value::as_str);
+        let mapped = map_hook_event_to_state(event, tool_name, notification_type);
+        if mapped.is_none() {
+            return Ok(StatusObservation {
+                vendor_session_id: session_id.to_owned(),
+                state: "unknown",
+                hook_event_name: Some(event.to_owned()),
+                vendor,
+                skipped: Some("subagent"),
+            });
+        }
+        let state = explicit_state.unwrap_or_else(|| mapped.unwrap());
+        let vendor_session_id = explicit_session.unwrap_or_else(|| session_id.to_owned());
+        return Ok(StatusObservation {
+            vendor_session_id,
+            state,
+            hook_event_name: Some(event.to_owned()),
+            vendor,
+            skipped: None,
+        });
+    }
+
+    if from_hook_stdin {
+        return Err("hook stdin is required with --from-hook-stdin".into());
+    }
+    let vendor_session_id =
+        explicit_session.ok_or_else(|| "--session is required without hook stdin".to_string())?;
+    if let Some(rest) = vendor_session_id.strip_prefix("peer:") {
+        let (owner, session) = rest
+            .split_once(':')
+            .ok_or("remote Session ID requires peer:OWNER:SESSION")?;
+        if owner.is_empty() || session.is_empty() {
+            return Err("remote Session ID requires peer:OWNER:SESSION".into());
+        }
+    }
+    let state = explicit_state.ok_or_else(|| {
+        "--state is required without hook stdin (or pass --from-hook-stdin)".to_string()
+    })?;
+    Ok(StatusObservation {
+        vendor_session_id,
+        state,
+        hook_event_name: None,
+        vendor,
+        skipped: None,
+    })
+}
+
+fn status_body(obs: &StatusObservation) -> Value {
+    let mut body = json!({
+        "vendorSessionId": obs.vendor_session_id,
+        "state": obs.state,
+    });
+    if let Some(event) = &obs.hook_event_name {
+        body["hookEventName"] = json!(event);
+    }
+    if let Some(vendor) = &obs.vendor {
+        body["vendor"] = json!(vendor);
+    }
+    body
+}
+
+fn parse_args(
+    args: &[String],
+) -> Result<(HashMap<String, String>, bool), (u8, String)> {
+    let mut options = HashMap::new();
+    let mut from_hook_stdin = false;
+    let mut i = 0;
+    while i < args.len() {
+        let key = &args[i];
+        if key == "--from-hook-stdin" {
+            if from_hook_stdin {
+                return Err((2, "duplicate --from-hook-stdin".into()));
+            }
+            from_hook_stdin = true;
+            i += 1;
+            continue;
+        }
+        if !key.starts_with("--") {
+            return Err((2, "options require non-empty values".into()));
+        }
+        let value = args
+            .get(i + 1)
+            .ok_or((2, "option requires a value".to_string()))?;
+        if value.starts_with("--")
+            || value.trim().is_empty()
+            || (key != "--text" && value.chars().any(char::is_control))
+        {
+            return Err((2, "options require non-empty values".into()));
+        }
+        if options.insert(key.clone(), value.clone()).is_some() {
+            return Err((2, format!("duplicate {key}")));
+        }
+        i += 2;
+    }
+    Ok((options, from_hook_stdin))
+}
+
 pub(crate) fn run(machine: bool, args: Vec<String>) -> ExitCode {
     match execute(machine, args) {
         Ok(value) => {
@@ -129,28 +361,57 @@ pub(crate) fn run(machine: bool, args: Vec<String>) -> ExitCode {
         }
     }
 }
+
 fn execute(machine: bool, args: Vec<String>) -> Result<Value, (u8, String)> {
     let operation = args.first().ok_or_else(|| (2, HELP.into()))?;
     if matches!(operation.as_str(), "help" | "--help" | "-h") {
         return Ok(json!({"usage":HELP}));
     }
-    let mut options = HashMap::new();
-    let (pairs, remainder) = args[1..].as_chunks::<2>();
-    for pair in pairs {
-        if !pair[0].starts_with("--")
-            || pair[1].starts_with("--")
-            || pair[1].trim().is_empty()
-            || (pair[0] != "--text" && pair[1].chars().any(char::is_control))
-        {
-            return Err((2, "options require non-empty values".into()));
+    let (options, from_hook_stdin) = parse_args(&args[1..])?;
+
+    if !machine && operation == "status" {
+        for key in options.keys() {
+            if ![
+                "--base-url",
+                "--data-dir",
+                "--owner-token-file",
+                "--session",
+                "--state",
+                "--vendor",
+            ]
+            .contains(&key.as_str())
+            {
+                return Err((2, format!("{key} is not valid for this command")));
+            }
         }
-        if options.insert(pair[0].clone(), pair[1].clone()).is_some() {
-            return Err((2, format!("duplicate {}", pair[0])));
+        required(&options, "--owner-token-file").map_err(|e| (2, e))?;
+        let want_stdin = from_hook_stdin
+            || options.get("--session").is_none()
+            || options.get("--state").is_none();
+        let hook = if want_stdin {
+            if !from_hook_stdin && stdin_is_tty() {
+                return Err((
+                    2,
+                    "status needs --session and --state, or non-TTY hook stdin / --from-hook-stdin"
+                        .into(),
+                ));
+            }
+            Some(read_hook_stdin().map_err(|e| (2, e))?)
+        } else {
+            None
+        };
+        let obs = parse_status_observation(&options, from_hook_stdin, hook).map_err(|e| (2, e))?;
+        if let Some(reason) = obs.skipped {
+            return Ok(json!({"skipped": true, "reason": reason}));
         }
+        return crate::owner_api::request(
+            "POST",
+            &["sessions".into(), "status".into()],
+            status_body(&obs),
+            &options,
+        );
     }
-    if !remainder.is_empty() {
-        return Err((2, "option requires a value".into()));
-    }
+
     // Validate destination and all flags before reading files or environment.
     let mut request = prepare(machine, operation, &options).map_err(|e| (2, e))?;
     if !machine && operation == "send" {
@@ -165,4 +426,119 @@ fn execute(machine: bool, args: Vec<String>) -> Result<Value, (u8, String)> {
         request.body = json!({"text":text,"requestId":options["--request-id"]});
     }
     crate::owner_api::request(request.method, &request.path, request.body, &options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_verified_claude_and_codex_events() {
+        assert_eq!(map_hook_event_to_state("SessionStart", None, None), Some("idle"));
+        assert_eq!(
+            map_hook_event_to_state("UserPromptSubmit", None, None),
+            Some("working")
+        );
+        assert_eq!(
+            map_hook_event_to_state("PreToolUse", Some("Bash"), None),
+            Some("working")
+        );
+        assert_eq!(
+            map_hook_event_to_state("PreToolUse", Some("AskUserQuestion"), None),
+            Some("waiting_human")
+        );
+        assert_eq!(
+            map_hook_event_to_state("PermissionRequest", Some("Bash"), None),
+            Some("waiting_human")
+        );
+        assert_eq!(
+            map_hook_event_to_state("Notification", None, Some("permission_prompt")),
+            Some("waiting_human")
+        );
+        assert_eq!(
+            map_hook_event_to_state("Notification", None, Some("idle_prompt")),
+            Some("idle")
+        );
+        assert_eq!(map_hook_event_to_state("Stop", None, None), Some("idle"));
+        assert_eq!(
+            map_hook_event_to_state("StopFailure", None, None),
+            Some("unknown")
+        );
+        assert_eq!(
+            map_hook_event_to_state("Interrupt", None, None),
+            Some("unknown")
+        );
+        assert_eq!(
+            map_hook_event_to_state("SessionEnd", None, None),
+            Some("offline")
+        );
+        assert_eq!(map_hook_event_to_state("SubagentStart", None, None), None);
+        assert_eq!(map_hook_event_to_state("SubagentStop", None, None), None);
+        assert_eq!(map_hook_event_to_state("sessionStart", None, None), Some("idle"));
+        assert_eq!(
+            map_hook_event_to_state("beforeSubmitPrompt", None, None),
+            Some("working")
+        );
+        assert_eq!(map_hook_event_to_state("stop", None, None), Some("idle"));
+        assert_eq!(
+            map_hook_event_to_state("sessionEnd", None, None),
+            Some("offline")
+        );
+        assert_eq!(map_hook_event_to_state("subagentStart", None, None), None);
+    }
+
+    #[test]
+    fn parses_cursor_conversation_id_as_vendor_session() {
+        let options = HashMap::new();
+        let hook = json!({
+            "conversation_id": "conv_cursor_1",
+            "hook_event_name": "beforeSubmitPrompt"
+        });
+        let obs = parse_status_observation(&options, true, Some(hook)).unwrap();
+        assert_eq!(obs.vendor_session_id, "conv_cursor_1");
+        assert_eq!(obs.state, "working");
+    }
+
+    #[test]
+    fn parses_hook_stdin_observation_without_hardcoded_session() {
+        let options = HashMap::new();
+        let hook = json!({
+            "session_id": "thr_abc",
+            "hook_event_name": "UserPromptSubmit"
+        });
+        let obs = parse_status_observation(&options, true, Some(hook)).unwrap();
+        assert_eq!(
+            obs,
+            StatusObservation {
+                vendor_session_id: "thr_abc".into(),
+                state: "working",
+                hook_event_name: Some("UserPromptSubmit".into()),
+                vendor: None,
+                skipped: None,
+            }
+        );
+        assert_eq!(
+            status_body(&obs),
+            json!({"vendorSessionId":"thr_abc","state":"working","hookEventName":"UserPromptSubmit"})
+        );
+    }
+
+    #[test]
+    fn explicit_state_overrides_mapped_hook_event() {
+        let mut options = HashMap::new();
+        options.insert("--state".into(), "offline".into());
+        options.insert("--vendor".into(), "codex".into());
+        let hook = json!({"session_id":"s1","hook_event_name":"Stop"});
+        let obs = parse_status_observation(&options, true, Some(hook)).unwrap();
+        assert_eq!(obs.state, "offline");
+        assert_eq!(obs.vendor.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn skips_subagent_events() {
+        let options = HashMap::new();
+        let hook = json!({"session_id":"parent","hook_event_name":"SubagentStart"});
+        let obs = parse_status_observation(&options, true, Some(hook)).unwrap();
+        assert_eq!(obs.skipped, Some("subagent"));
+    }
 }

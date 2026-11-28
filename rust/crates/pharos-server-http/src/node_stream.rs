@@ -1,0 +1,563 @@
+//! Outbound WSS Execution Node stream + ADR-0016 agent-status mirror (Server side).
+//!
+//! Node credentials open `/nodes/me/stream`. Client frames may include `agentStatus`
+//! (display-only). Server stores the latest status per `(tenant, node, session)` and
+//! overlays ~2 minute staleness as `unknown` (except terminal `offline`). Status never
+//! authorizes delivery.
+use crate::nodes::verify_node_membership;
+use crate::server_identity::{
+    ReadError,
+    tenant_bridge::{IdentityTenantBridge, SessionAuthenticator},
+};
+use axum::{
+    Json, Router,
+    extract::{
+        Path, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use pharos_api::CONTRACTS_VERSION;
+use pharos_protocol::node_stream::{
+    NodeCapabilityPolicySummary, NodeStreamClientFrame, NodeStreamServerFrame,
+};
+use pharos_server::{
+    nodes::{NodeBinding, NodeError, NodeStore},
+    tenant_access::{AccessError, MembershipAuthority},
+    TenantId,
+};
+use serde_json::json;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub const STATUS_STALE: Duration = Duration::from_secs(120);
+const HEARTBEAT_INTERVAL_MS: u64 = 15_000;
+
+#[derive(Debug, Clone)]
+struct StatusRecord {
+    state: String,
+    observed_at_ms: i64,
+}
+
+#[derive(Default)]
+struct HubInner {
+    /// Online nodes currently holding a stream (advisory).
+    online: HashSet<(String, String)>,
+    /// Advisory policy summaries from Hello / PolicyUpdate.
+    policies: HashMap<(String, String), NodeCapabilityPolicySummary>,
+    /// Latest agent status: (tenant, node_id, pharos_session_id) → record.
+    statuses: HashMap<(String, String, String), StatusRecord>,
+}
+
+/// Shared Server-side mirror for Node stream advisory state + agent display status.
+#[derive(Clone, Default)]
+pub struct NodeStreamHub {
+    inner: Arc<Mutex<HubInner>>,
+}
+
+impl NodeStreamHub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn now_ms() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    /// Map raw ADR wire state; reject unknown values.
+    pub fn parse_state(raw: &str) -> Option<&'static str> {
+        match raw.trim() {
+            "idle" => Some("idle"),
+            "working" => Some("working"),
+            "waiting_human" => Some("waiting_human"),
+            "offline" => Some("offline"),
+            "unknown" => Some("unknown"),
+            _ => None,
+        }
+    }
+
+    /// Non-`offline` observations older than [`STATUS_STALE`] display as `unknown`.
+    pub fn display_state(state: &str, observed_at_ms: i64, now_ms: i64) -> &'static str {
+        if state == "offline" {
+            return "offline";
+        }
+        if now_ms.saturating_sub(observed_at_ms) >= STATUS_STALE.as_millis() as i64 {
+            "unknown"
+        } else {
+            Self::parse_state(state).unwrap_or("unknown")
+        }
+    }
+
+    pub fn mark_online(&self, tenant: &str, node_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.online.insert((tenant.to_owned(), node_id.to_owned()));
+        }
+    }
+
+    pub fn mark_offline(&self, tenant: &str, node_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.online.remove(&(tenant.to_owned(), node_id.to_owned()));
+        }
+    }
+
+    pub fn set_policy(&self, tenant: &str, node_id: &str, summary: NodeCapabilityPolicySummary) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.policies
+                .insert((tenant.to_owned(), node_id.to_owned()), summary);
+        }
+    }
+
+    /// Upsert display status. Returns false when `state` is not an ADR-0016 wire value.
+    pub fn upsert_agent_status(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        pharos_session_id: &str,
+        state: &str,
+        observed_at_ms: i64,
+    ) -> bool {
+        let Some(state) = Self::parse_state(state) else {
+            return false;
+        };
+        if pharos_session_id.is_empty()
+            || pharos_session_id.len() > 256
+            || pharos_session_id.chars().any(|c| c.is_control())
+        {
+            return false;
+        }
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        let key = (
+            tenant.to_owned(),
+            node_id.to_owned(),
+            pharos_session_id.to_owned(),
+        );
+        if let Some(prev) = g.statuses.get(&key)
+            && prev.observed_at_ms > observed_at_ms
+        {
+            // Keep newer observation (multi-source: latest wins).
+            return true;
+        }
+        g.statuses.insert(
+            key,
+            StatusRecord {
+                state: state.to_owned(),
+                observed_at_ms,
+            },
+        );
+        true
+    }
+
+    pub fn get_agent_status(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        pharos_session_id: &str,
+    ) -> Option<serde_json::Value> {
+        let g = self.inner.lock().ok()?;
+        let rec = g.statuses.get(&(
+            tenant.to_owned(),
+            node_id.to_owned(),
+            pharos_session_id.to_owned(),
+        ))?;
+        let now = Self::now_ms();
+        let display = Self::display_state(&rec.state, rec.observed_at_ms, now);
+        Some(json!({
+            "tenant": tenant,
+            "nodeId": node_id,
+            "sessionId": pharos_session_id,
+            "state": rec.state,
+            "displayState": display,
+            "observedAtMs": rec.observed_at_ms,
+        }))
+    }
+
+    pub fn capabilities(&self, tenant: &str, node_id: &str) -> serde_json::Value {
+        let g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                return json!({
+                    "nodeId": node_id,
+                    "online": false,
+                    "policySummary": null
+                });
+            }
+        };
+        let online = g.online.contains(&(tenant.to_owned(), node_id.to_owned()));
+        let policy = g
+            .policies
+            .get(&(tenant.to_owned(), node_id.to_owned()))
+            .cloned();
+        json!({
+            "nodeId": node_id,
+            "online": online,
+            "policySummary": policy,
+        })
+    }
+
+    /// Apply a decoded client frame for an authenticated Node binding.
+    pub fn apply_client_frame(&self, binding: &NodeBinding, frame: NodeStreamClientFrame) -> bool {
+        match frame {
+            NodeStreamClientFrame::Hello {
+                node_id,
+                policy_summary,
+                ..
+            } => {
+                if node_id != binding.node_id {
+                    return false;
+                }
+                self.mark_online(&binding.tenant, &binding.node_id);
+                self.set_policy(&binding.tenant, &binding.node_id, policy_summary);
+                true
+            }
+            NodeStreamClientFrame::PolicyUpdate { policy_summary } => {
+                self.set_policy(&binding.tenant, &binding.node_id, policy_summary);
+                true
+            }
+            NodeStreamClientFrame::AgentStatus {
+                pharos_session_id,
+                state,
+                observed_at_ms,
+            } => self.upsert_agent_status(
+                &binding.tenant,
+                &binding.node_id,
+                &pharos_session_id,
+                &state,
+                observed_at_ms,
+            ),
+            NodeStreamClientFrame::Pong { .. }
+            | NodeStreamClientFrame::OperationAck { .. }
+            | NodeStreamClientFrame::StreamChunk { .. }
+            | NodeStreamClientFrame::OperationReceipt { .. } => true,
+        }
+    }
+}
+
+struct StreamState<S, A> {
+    bridge: Arc<IdentityTenantBridge<S, A>>,
+    nodes: NodeStore,
+    hub: NodeStreamHub,
+    origins: HashSet<String>,
+}
+
+#[derive(Clone, Copy)]
+enum E {
+    Unauthorized,
+    Invalid,
+    Forbidden,
+    NotFound,
+    Unavailable,
+}
+
+fn error(e: E) -> Response {
+    let (status, code, message) = match e {
+        E::Unauthorized => (
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "Authentication required",
+        ),
+        E::Invalid => (StatusCode::BAD_REQUEST, "invalidRequest", "Invalid request"),
+        E::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "Access denied"),
+        E::NotFound => (StatusCode::NOT_FOUND, "notFound", "Not found"),
+        E::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "Identity or Node service unavailable",
+        ),
+    };
+    (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"error":{"code":code,"message":message},"contractsVersion":CONTRACTS_VERSION})),
+    )
+        .into_response()
+}
+
+fn success(value: serde_json::Value) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(value),
+    )
+        .into_response()
+}
+
+fn origin_allowed(h: &HeaderMap, origins: &HashSet<String>) -> bool {
+    let mut it = h.get_all(header::ORIGIN).iter();
+    match (it.next(), it.next()) {
+        (Some(v), None) => v
+            .to_str()
+            .ok()
+            .filter(|s| s.is_ascii() && *s != "null")
+            .is_some_and(|s| origins.contains(s)),
+        _ => false,
+    }
+}
+
+fn node_bearer(headers: &HeaderMap) -> Result<&str, E> {
+    if headers.contains_key(header::COOKIE) {
+        return Err(E::Unauthorized);
+    }
+    let mut all = headers.get_all(header::AUTHORIZATION).iter();
+    match (all.next(), all.next()) {
+        (Some(v), None) => v
+            .to_str()
+            .ok()
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or(E::Unauthorized),
+        _ => Err(E::Unauthorized),
+    }
+}
+
+async fn user_principal<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    state: &StreamState<S, A>,
+    headers: &HeaderMap,
+    tenant: &str,
+) -> Result<String, E> {
+    let principal = state
+        .bridge
+        .sessions
+        .authenticate(headers)
+        .await
+        .map_err(|e| match e {
+            ReadError::Unauthenticated => E::Unauthorized,
+            ReadError::Invalid => E::Invalid,
+            ReadError::Denied => E::Forbidden,
+            ReadError::Unavailable => E::Unavailable,
+        })?;
+    let id = TenantId::parse(tenant).map_err(|_| E::Forbidden)?;
+    state
+        .bridge
+        .tenants
+        .resolve(&principal.id, &id)
+        .await
+        .map_err(|e| match e {
+            AccessError::Denied => E::Forbidden,
+            AccessError::Unavailable => E::Unavailable,
+        })?;
+    Ok(principal.id)
+}
+
+/// Mount Node stream WebSocket + advisory read APIs (capabilities + agent status).
+pub fn node_stream_router<S, A>(
+    bridge: Arc<IdentityTenantBridge<S, A>>,
+    nodes: NodeStore,
+    hub: NodeStreamHub,
+    origins: HashSet<String>,
+) -> Router
+where
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+{
+    let state = Arc::new(StreamState {
+        bridge,
+        nodes,
+        hub,
+        origins,
+    });
+    Router::new()
+        .route(
+            "/api/v1/tenants/{tenant}/nodes/me/stream",
+            get(connect_stream::<S, A>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/nodes/{node_id}/capabilities",
+            get(get_capabilities::<S, A>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/status",
+            get(get_session_status::<S, A>),
+        )
+        .with_state(state)
+}
+
+async fn connect_stream<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(state): State<Arc<StreamState<S, A>>>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let token = match node_bearer(&headers) {
+        Ok(t) => t.to_owned(),
+        Err(e) => return error(e),
+    };
+    let binding = match state.nodes.credential(&token) {
+        Ok(v) => v,
+        Err(NodeError::Unavailable) => return error(E::Unavailable),
+        Err(_) => return error(E::Unauthorized),
+    };
+    if binding.tenant != tenant {
+        return error(E::Forbidden);
+    }
+    match verify_node_membership(&state.bridge.tenants, &binding).await {
+        Ok(()) => {}
+        Err(AccessError::Denied) => return error(E::Forbidden),
+        Err(AccessError::Unavailable) => return error(E::Unavailable),
+    }
+    let hub = state.hub.clone();
+    ws.on_upgrade(move |socket| handle_socket(socket, binding, hub))
+}
+
+async fn handle_socket(mut socket: WebSocket, binding: NodeBinding, hub: NodeStreamHub) {
+    let welcome = NodeStreamServerFrame::Welcome {
+        heartbeat_interval_ms: HEARTBEAT_INTERVAL_MS,
+    };
+    let Ok(text) = serde_json::to_string(&welcome) else {
+        return;
+    };
+    if socket.send(Message::Text(text.into())).await.is_err() {
+        return;
+    }
+    hub.mark_online(&binding.tenant, &binding.node_id);
+    while let Some(Ok(msg)) = socket.recv().await {
+        let text = match msg {
+            Message::Text(t) => t.to_string(),
+            Message::Close(_) => break,
+            Message::Ping(p) => {
+                let _ = socket.send(Message::Pong(p)).await;
+                continue;
+            }
+            Message::Pong(_) | Message::Binary(_) => continue,
+        };
+        let Ok(frame) = serde_json::from_str::<NodeStreamClientFrame>(&text) else {
+            continue;
+        };
+        match &frame {
+            NodeStreamClientFrame::Pong { ts } => {
+                // Optionally echo ping; client already answered.
+                let _ = ts;
+            }
+            _ => {
+                let _ = hub.apply_client_frame(&binding, frame);
+            }
+        }
+    }
+    hub.mark_offline(&binding.tenant, &binding.node_id);
+}
+
+async fn get_capabilities<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(state): State<Arc<StreamState<S, A>>>,
+    Path((tenant, node_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = user_principal(&state, &headers, &tenant).await {
+        return error(e);
+    }
+    if !origin_allowed(&headers, &state.origins) {
+        return error(E::Forbidden);
+    }
+    success(state.hub.capabilities(&tenant, &node_id))
+}
+
+async fn get_session_status<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
+    State(state): State<Arc<StreamState<S, A>>>,
+    Path((tenant, node_id, session_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = user_principal(&state, &headers, &tenant).await {
+        return error(e);
+    }
+    if !origin_allowed(&headers, &state.origins) {
+        return error(E::Forbidden);
+    }
+    match state.hub.get_agent_status(&tenant, &node_id, &session_id) {
+        Some(v) => success(v),
+        None => success(json!({
+            "tenant": tenant,
+            "nodeId": node_id,
+            "sessionId": session_id,
+            "state": null,
+            "displayState": "unknown",
+            "observedAtMs": null,
+        })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pharos_protocol::node_stream::{NODE_STREAM_PROTOCOL_VERSION, NodeCapability};
+
+    #[test]
+    fn stale_non_offline_becomes_unknown() {
+        let now = 1_000_000_i64;
+        assert_eq!(
+            NodeStreamHub::display_state("working", now - 121_000, now),
+            "unknown"
+        );
+        assert_eq!(
+            NodeStreamHub::display_state("offline", now - 500_000, now),
+            "offline"
+        );
+        assert_eq!(
+            NodeStreamHub::display_state("idle", now - 30_000, now),
+            "idle"
+        );
+    }
+
+    #[test]
+    fn upsert_and_read_agent_status() {
+        let hub = NodeStreamHub::new();
+        assert!(hub.upsert_agent_status("t", "n", "s1", "working", 100));
+        assert!(!hub.upsert_agent_status("t", "n", "s1", "bogus", 200));
+        // Older observation must not clobber.
+        assert!(hub.upsert_agent_status("t", "n", "s1", "idle", 50));
+        let v = hub.get_agent_status("t", "n", "s1").unwrap();
+        assert_eq!(v["state"], "working");
+        assert_eq!(v["observedAtMs"], 100);
+    }
+
+    #[test]
+    fn apply_hello_and_agent_status_frame() {
+        let hub = NodeStreamHub::new();
+        let binding = NodeBinding {
+            tenant: "t".into(),
+            principal: "p".into(),
+            node_id: "ed25519:abc".into(),
+            local_node_id: "local".into(),
+            membership_id: "m".into(),
+        };
+        let summary = NodeCapabilityPolicySummary {
+            authorized_roots: vec!["/work".into()],
+            enabled_capabilities: vec![NodeCapability::SessionChat],
+            enabled_agents: vec!["codex".into()],
+            updated_at_ms: 1,
+        };
+        assert!(hub.apply_client_frame(
+            &binding,
+            NodeStreamClientFrame::Hello {
+                protocol_version: NODE_STREAM_PROTOCOL_VERSION,
+                node_id: binding.node_id.clone(),
+                policy_summary: summary,
+            }
+        ));
+        let now = NodeStreamHub::now_ms();
+        assert!(hub.apply_client_frame(
+            &binding,
+            NodeStreamClientFrame::AgentStatus {
+                pharos_session_id: "sess".into(),
+                state: "waiting_human".into(),
+                observed_at_ms: now,
+            }
+        ));
+        let caps = hub.capabilities("t", &binding.node_id);
+        assert_eq!(caps["online"], true);
+        assert!(caps["policySummary"].is_object());
+        let st = hub.get_agent_status("t", &binding.node_id, "sess").unwrap();
+        assert_eq!(st["state"], "waiting_human");
+        assert_eq!(st["displayState"], "waiting_human");
+        assert_eq!(st["observedAtMs"], now);
+    }
+}

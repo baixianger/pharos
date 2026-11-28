@@ -1,0 +1,389 @@
+//! Outbound WSS Execution Node stream & capability policy wire contracts (ADR-0008 / ADR-0009).
+
+use serde::{Deserialize, Serialize};
+
+/// Protocol version carried in `Hello`.
+pub const NODE_STREAM_PROTOCOL_VERSION: u32 = 1;
+
+/// Granular Node execution capabilities enforced locally by the Node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum NodeCapability {
+    #[serde(rename = "fs.browse")]
+    FsBrowse,
+    #[serde(rename = "project.create")]
+    ProjectCreate,
+    #[serde(rename = "session.create")]
+    SessionCreate,
+    #[serde(rename = "session.chat")]
+    SessionChat,
+    #[serde(rename = "shell.exec")]
+    ShellExec,
+}
+
+impl NodeCapability {
+    pub const ALL: [NodeCapability; 5] = [
+        NodeCapability::FsBrowse,
+        NodeCapability::ProjectCreate,
+        NodeCapability::SessionCreate,
+        NodeCapability::SessionChat,
+        NodeCapability::ShellExec,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeCapability::FsBrowse => "fs.browse",
+            NodeCapability::ProjectCreate => "project.create",
+            NodeCapability::SessionCreate => "session.create",
+            NodeCapability::SessionChat => "session.chat",
+            NodeCapability::ShellExec => "shell.exec",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cap| cap.as_str() == raw)
+    }
+}
+
+/// Advisory policy summary synced from Node to Server; never authoritative for execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeCapabilityPolicySummary {
+    pub authorized_roots: Vec<String>,
+    pub enabled_capabilities: Vec<NodeCapability>,
+    #[serde(default)]
+    pub enabled_agents: Vec<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Typed remote operation kinds dispatched over the Node outbound stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NodeOperationKind {
+    #[serde(rename = "fs.browse")]
+    FsBrowse,
+    #[serde(rename = "project.create")]
+    ProjectCreate,
+    #[serde(rename = "session.create")]
+    SessionCreate,
+    #[serde(rename = "session.chat")]
+    SessionChat,
+    #[serde(rename = "shell.exec")]
+    ShellExec,
+}
+
+impl NodeOperationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeOperationKind::FsBrowse => "fs.browse",
+            NodeOperationKind::ProjectCreate => "project.create",
+            NodeOperationKind::SessionCreate => "session.create",
+            NodeOperationKind::SessionChat => "session.chat",
+            NodeOperationKind::ShellExec => "shell.exec",
+        }
+    }
+
+    pub fn required_capability(self) -> NodeCapability {
+        match self {
+            NodeOperationKind::FsBrowse => NodeCapability::FsBrowse,
+            NodeOperationKind::ProjectCreate => NodeCapability::ProjectCreate,
+            NodeOperationKind::SessionCreate => NodeCapability::SessionCreate,
+            NodeOperationKind::SessionChat => NodeCapability::SessionChat,
+            NodeOperationKind::ShellExec => NodeCapability::ShellExec,
+        }
+    }
+}
+
+/// Stable error codes returned by the Node and mapped to HTTP status codes by the Server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NodeStreamErrorCode {
+    CapabilityDisabled,
+    OutsideAuthorizedRoots,
+    NodeOffline,
+    InvalidPath,
+    InvalidRequest,
+    ExecutionFailed,
+}
+
+impl NodeStreamErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeStreamErrorCode::CapabilityDisabled => "capabilityDisabled",
+            NodeStreamErrorCode::OutsideAuthorizedRoots => "outsideAuthorizedRoots",
+            NodeStreamErrorCode::NodeOffline => "nodeOffline",
+            NodeStreamErrorCode::InvalidPath => "invalidPath",
+            NodeStreamErrorCode::InvalidRequest => "invalidRequest",
+            NodeStreamErrorCode::ExecutionFailed => "executionFailed",
+        }
+    }
+}
+
+/// Frames sent by the Execution Node to the Server over the outbound WSS stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum NodeStreamClientFrame {
+    #[serde(rename_all = "camelCase")]
+    Hello {
+        protocol_version: u32,
+        node_id: String,
+        policy_summary: NodeCapabilityPolicySummary,
+    },
+    #[serde(rename_all = "camelCase")]
+    PolicyUpdate {
+        policy_summary: NodeCapabilityPolicySummary,
+    },
+    #[serde(rename_all = "camelCase")]
+    OperationAck { operation_id: String },
+    #[serde(rename_all = "camelCase")]
+    StreamChunk {
+        operation_id: String,
+        seq: u64,
+        stream: String,
+        data: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    OperationReceipt {
+        operation_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_code: Option<NodeStreamErrorCode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_message: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Pong { ts: i64 },
+    /// Display-only agent activity (ADR-0016). Never carries prompt/tool payloads.
+    /// Server stores latest per `(tenant, node, pharosSessionId)` and may expire to `unknown`.
+    #[serde(rename_all = "camelCase")]
+    AgentStatus {
+        pharos_session_id: String,
+        /// Wire ADR-0016 state: `idle|working|waiting_human|offline|unknown`.
+        state: String,
+        observed_at_ms: i64,
+    },
+}
+
+/// Frames sent by the Server to the Execution Node over the outbound WSS stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum NodeStreamServerFrame {
+    #[serde(rename_all = "camelCase")]
+    Welcome { heartbeat_interval_ms: u64 },
+    #[serde(rename_all = "camelCase")]
+    Dispatch {
+        operation_id: String,
+        idempotency_key: String,
+        kind: NodeOperationKind,
+        payload: serde_json::Value,
+    },
+    #[serde(rename_all = "camelCase")]
+    Cancel { operation_id: String },
+    #[serde(rename_all = "camelCase")]
+    Ping { ts: i64 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn capability_and_operation_kind_exact_wire_strings() {
+        let cases = [
+            (
+                NodeCapability::FsBrowse,
+                NodeOperationKind::FsBrowse,
+                "fs.browse",
+            ),
+            (
+                NodeCapability::ProjectCreate,
+                NodeOperationKind::ProjectCreate,
+                "project.create",
+            ),
+            (
+                NodeCapability::SessionCreate,
+                NodeOperationKind::SessionCreate,
+                "session.create",
+            ),
+            (
+                NodeCapability::SessionChat,
+                NodeOperationKind::SessionChat,
+                "session.chat",
+            ),
+            (
+                NodeCapability::ShellExec,
+                NodeOperationKind::ShellExec,
+                "shell.exec",
+            ),
+        ];
+        for (cap, kind, expected) in cases {
+            assert_eq!(cap.as_str(), expected);
+            assert_eq!(kind.as_str(), expected);
+            assert_eq!(kind.required_capability(), cap);
+            assert_eq!(NodeCapability::parse(expected), Some(cap));
+            assert_eq!(serde_json::to_value(cap).unwrap(), json!(expected));
+            assert_eq!(serde_json::to_value(kind).unwrap(), json!(expected));
+            assert_eq!(
+                serde_json::from_value::<NodeCapability>(json!(expected)).unwrap(),
+                cap
+            );
+            assert_eq!(
+                serde_json::from_value::<NodeOperationKind>(json!(expected)).unwrap(),
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn client_frames_round_trip_and_reject_unknown_fields() {
+        let summary = NodeCapabilityPolicySummary {
+            authorized_roots: vec!["/work/repo".into()],
+            enabled_capabilities: vec![
+                NodeCapability::FsBrowse,
+                NodeCapability::ProjectCreate,
+                NodeCapability::SessionCreate,
+                NodeCapability::SessionChat,
+            ],
+            enabled_agents: vec!["claude".into(), "codex".into()],
+            updated_at_ms: 1_700_000_000_000,
+        };
+        let frames = vec![
+            NodeStreamClientFrame::Hello {
+                protocol_version: NODE_STREAM_PROTOCOL_VERSION,
+                node_id: "ed25519:abcd".into(),
+                policy_summary: summary.clone(),
+            },
+            NodeStreamClientFrame::PolicyUpdate {
+                policy_summary: summary,
+            },
+            NodeStreamClientFrame::OperationAck {
+                operation_id: "op-1".into(),
+            },
+            NodeStreamClientFrame::StreamChunk {
+                operation_id: "op-1".into(),
+                seq: 0,
+                stream: "stdout".into(),
+                data: "hello\n".into(),
+            },
+            NodeStreamClientFrame::OperationReceipt {
+                operation_id: "op-1".into(),
+                ok: false,
+                result: None,
+                error_code: Some(NodeStreamErrorCode::OutsideAuthorizedRoots),
+                error_message: Some("outside roots".into()),
+            },
+            NodeStreamClientFrame::Pong { ts: 12345 },
+            NodeStreamClientFrame::AgentStatus {
+                pharos_session_id: "sess-1".into(),
+                state: "working".into(),
+                observed_at_ms: 1_700_000_000_000,
+            },
+        ];
+        for frame in frames {
+            let encoded = serde_json::to_string(&frame).unwrap();
+            let decoded: NodeStreamClientFrame = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, frame);
+        }
+
+        let agent_wire = json!({
+            "type": "agentStatus",
+            "pharosSessionId": "sess-1",
+            "state": "waiting_human",
+            "observedAtMs": 42
+        });
+        assert_eq!(
+            serde_json::from_value::<NodeStreamClientFrame>(agent_wire).unwrap(),
+            NodeStreamClientFrame::AgentStatus {
+                pharos_session_id: "sess-1".into(),
+                state: "waiting_human".into(),
+                observed_at_ms: 42,
+            }
+        );
+        let bad_agent = json!({
+            "type": "agentStatus",
+            "pharosSessionId": "sess-1",
+            "state": "working",
+            "observedAtMs": 1,
+            "prompt": "leak"
+        });
+        assert!(serde_json::from_value::<NodeStreamClientFrame>(bad_agent).is_err());
+
+        let bad_hello = json!({
+            "type": "hello",
+            "protocolVersion": 1,
+            "nodeId": "n1",
+            "policySummary": {
+                "authorizedRoots": [],
+                "enabledCapabilities": [],
+                "enabledAgents": [],
+                "updatedAtMs": 0,
+                "extra": true
+            }
+        });
+        assert!(serde_json::from_value::<NodeStreamClientFrame>(bad_hello).is_err());
+
+        let bad_frame = json!({
+            "type": "operationAck",
+            "operationId": "op-1",
+            "unexpected": 42
+        });
+        assert!(serde_json::from_value::<NodeStreamClientFrame>(bad_frame).is_err());
+    }
+
+    #[test]
+    fn server_frames_round_trip_and_reject_unknown_fields() {
+        let frames = vec![
+            NodeStreamServerFrame::Welcome {
+                heartbeat_interval_ms: 30_000,
+            },
+            NodeStreamServerFrame::Dispatch {
+                operation_id: "op-42".into(),
+                idempotency_key: "idem-42".into(),
+                kind: NodeOperationKind::ShellExec,
+                payload: json!({"cwd": "/work/repo", "command": "echo hi"}),
+            },
+            NodeStreamServerFrame::Cancel {
+                operation_id: "op-42".into(),
+            },
+            NodeStreamServerFrame::Ping { ts: 999 },
+        ];
+        for frame in frames {
+            let encoded = serde_json::to_string(&frame).unwrap();
+            let decoded: NodeStreamServerFrame = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, frame);
+        }
+
+        let bad = json!({
+            "type": "dispatch",
+            "operationId": "op-1",
+            "idempotencyKey": "k-1",
+            "kind": "shell.exec",
+            "payload": {},
+            "extra": 1
+        });
+        assert!(serde_json::from_value::<NodeStreamServerFrame>(bad).is_err());
+    }
+
+    #[test]
+    fn error_code_round_trip() {
+        for (code, wire) in [
+            (NodeStreamErrorCode::CapabilityDisabled, "capabilityDisabled"),
+            (
+                NodeStreamErrorCode::OutsideAuthorizedRoots,
+                "outsideAuthorizedRoots",
+            ),
+            (NodeStreamErrorCode::NodeOffline, "nodeOffline"),
+            (NodeStreamErrorCode::InvalidPath, "invalidPath"),
+            (NodeStreamErrorCode::InvalidRequest, "invalidRequest"),
+            (NodeStreamErrorCode::ExecutionFailed, "executionFailed"),
+        ] {
+            assert_eq!(code.as_str(), wire);
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+            assert_eq!(
+                serde_json::from_value::<NodeStreamErrorCode>(json!(wire)).unwrap(),
+                code
+            );
+        }
+    }
+}

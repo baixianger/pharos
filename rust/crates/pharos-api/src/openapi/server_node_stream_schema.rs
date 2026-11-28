@@ -1,0 +1,352 @@
+//! Outbound WSS Execution Node stream & typed remote broker endpoints (ADR-0008 / ADR-0009).
+use serde_json::{Value, json};
+
+pub(super) fn install(doc: &mut Value) {
+    let schemas = doc["components"]["schemas"].as_object_mut().unwrap();
+    schemas.insert(
+        "NodeCapability".into(),
+        json!({
+            "type": "string",
+            "enum": ["fs.browse", "project.create", "session.create", "session.chat", "shell.exec"]
+        }),
+    );
+    schemas.insert(
+        "NodeCapabilityPolicySummary".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["authorizedRoots", "enabledCapabilities", "enabledAgents", "updatedAtMs"],
+            "properties": {
+                "authorizedRoots": {"type": "array", "items": {"type": "string"}},
+                "enabledCapabilities": {"type": "array", "items": {"$ref": "#/components/schemas/NodeCapability"}},
+                "enabledAgents": {"type": "array", "items": {"type": "string"}},
+                "updatedAtMs": {"type": "integer", "format": "int64"}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeCapabilitiesResponse".into(),
+        json!({
+            "type": "object",
+            "required": ["nodeId", "online", "policySummary"],
+            "properties": {
+                "nodeId": {"type": "string"},
+                "online": {"type": "boolean"},
+                "policySummary": {
+                    "oneOf": [
+                        {"$ref": "#/components/schemas/NodeCapabilityPolicySummary"},
+                        {"type": "null"}
+                    ]
+                }
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeStreamAgentStatusFrame".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "pharosSessionId", "state", "observedAtMs"],
+            "properties": {
+                "type": {"type": "string", "const": "agentStatus"},
+                "pharosSessionId": {"type": "string", "minLength": 1, "maxLength": 256},
+                "state": {
+                    "type": "string",
+                    "enum": ["idle", "working", "waiting_human", "offline", "unknown"]
+                },
+                "observedAtMs": {"type": "integer", "format": "int64"}
+            },
+            "description": "Node→Server display-only agent activity (ADR-0016). No prompt/tool payloads."
+        }),
+    );
+    schemas.insert(
+        "HostedAgentStatusResponse".into(),
+        json!({
+            "type": "object",
+            "required": ["tenant", "nodeId", "sessionId", "displayState"],
+            "properties": {
+                "tenant": {"type": "string"},
+                "nodeId": {"type": "string"},
+                "sessionId": {"type": "string"},
+                "state": {
+                    "oneOf": [
+                        {"type": "string", "enum": ["idle", "working", "waiting_human", "offline", "unknown"]},
+                        {"type": "null"}
+                    ]
+                },
+                "displayState": {
+                    "type": "string",
+                    "enum": ["idle", "working", "waiting_human", "offline", "unknown"]
+                },
+                "observedAtMs": {
+                    "oneOf": [
+                        {"type": "integer", "format": "int64"},
+                        {"type": "null"}
+                    ]
+                }
+            },
+            "description": "Latest mirrored status; non-offline older than ~2 minutes overlays as unknown."
+        }),
+    );
+    schemas.insert(
+        "NodeFsListRequest".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path"],
+            "properties": {"path": {"type": "string", "minLength": 1}}
+        }),
+    );
+    schemas.insert(
+        "NodeProjectCreateRequest".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path"],
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "name": {"type": "string"}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeSessionCreateRequest".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["agentType", "projectPath"],
+            "properties": {
+                "agentType": {"type": "string", "minLength": 1},
+                "projectPath": {"type": "string", "minLength": 1},
+                "title": {"type": "string"},
+                "mode": {"type": "string"},
+                "model": {"type": "string"}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeSessionMessageRequest".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text"],
+            "properties": {
+                "text": {"type": "string", "minLength": 1},
+                "projectPath": {"type": "string"}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeShellExecRequest".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cwd", "command"],
+            "properties": {
+                "cwd": {"type": "string", "minLength": 1},
+                "command": {"type": "string", "minLength": 1},
+                "args": {"type": "array", "items": {"type": "string"}},
+                "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 120000},
+                "maxOutputBytes": {"type": "integer", "minimum": 1, "maximum": 1048576}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeOperationResponse".into(),
+        json!({
+            "type": "object",
+            "required": ["operationId", "ok", "result"],
+            "properties": {
+                "operationId": {"type": "string"},
+                "ok": {"type": "boolean"},
+                "result": {}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeStreamError".into(),
+        json!({
+            "type": "object",
+            "required": ["error", "contractsVersion"],
+            "properties": {
+                "contractsVersion": {"type": "string"},
+                "operationId": {"type": "string"},
+                "error": {
+                    "type": "object",
+                    "required": ["code", "message"],
+                    "properties": {
+                        "code": {
+                            "type": "string",
+                            "enum": [
+                                "unauthorized",
+                                "forbidden",
+                                "notFound",
+                                "conflict",
+                                "unavailable",
+                                "capabilityDisabled",
+                                "outsideAuthorizedRoots",
+                                "nodeOffline",
+                                "invalidPath",
+                                "invalidRequest",
+                                "executionFailed"
+                            ]
+                        },
+                        "message": {"type": "string"}
+                    }
+                }
+            }
+        }),
+    );
+
+    let user_sec = json!([
+        {"ServerSessionCookie": []},
+        {"ServerSecureSessionCookie": []},
+        {"ServerUserBearer": []}
+    ]);
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/me/stream"] = json!({
+        "get": {
+            "operationId": "connectNodeStream",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "incomplete",
+            "security": [{"NodeCredential": []}],
+            "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus frames (see NodeStreamAgentStatusFrame); Server mirrors latest display status per session.",
+            "parameters": [
+                {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}}
+            ],
+            "responses": {
+                "101": {"description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel; client Hello/PolicyUpdate/AgentStatus/…)"},
+                "401": {"description": "Unauthenticated or Cookie present", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Tenant mismatch or membership revoked", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/status"] = json!({
+        "get": {
+            "operationId": "getHostedAgentStatus",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "complete",
+            "security": user_sec.clone(),
+            "description": "Read mirrored ADR-0016 display status for a session on an enrolled Node. Missing observations return displayState=unknown. Display-only; not authorization.",
+            "parameters": [
+                {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "sessionId", "in": "path", "required": true, "schema": {"type": "string"}}
+            ],
+            "responses": {
+                "200": {
+                    "description": "Mirrored status",
+                    "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}},
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HostedAgentStatusResponse"}}}
+                },
+                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/capabilities"] = json!({
+        "get": {
+            "operationId": "getNodeCapabilities",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "incomplete",
+            "security": user_sec,
+            "description": "Read-only advisory capability summary and online status for a tenant's enrolled Execution Node.",
+            "parameters": [
+                {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}}
+            ],
+            "responses": {
+                "200": {"description": "Node capabilities and online status", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeCapabilitiesResponse"}}}},
+                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "404": {"description": "Node not enrolled in tenant", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+
+    for (suffix, op_id, req_schema, desc) in [
+        (
+            "/fs/list",
+            "listNodeDirectory",
+            "NodeFsListRequest",
+            "Dispatch typed fs.browse to connected Node; requires Origin and user session.",
+        ),
+        (
+            "/projects",
+            "createNodeProjectDir",
+            "NodeProjectCreateRequest",
+            "Dispatch typed project.create to connected Node; requires Origin and user session.",
+        ),
+        (
+            "/sessions",
+            "createNodeSession",
+            "NodeSessionCreateRequest",
+            "Dispatch typed session.create to connected Node; requires Origin and user session.",
+        ),
+        (
+            "/sessions/{sessionId}/messages",
+            "sendNodeSessionMessage",
+            "NodeSessionMessageRequest",
+            "Dispatch typed session.chat to connected Node; requires Origin and user session.",
+        ),
+        (
+            "/shell",
+            "execNodeShell",
+            "NodeShellExecRequest",
+            "Advisory-gated shell.exec dispatch (403 capabilityDisabled if disabled in summary; Node always re-evaluates local policy); requires Origin and user session.",
+        ),
+    ] {
+        let path = format!("/api/v1/tenants/{{tenant}}/nodes/{{nodeId}}{suffix}");
+        doc["paths"][&path]["post"] = json!({
+            "operationId": op_id,
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "incomplete",
+            "security": user_sec,
+            "description": desc,
+            "parameters": [
+                {"name": "idempotency-key", "in": "header", "required": false, "schema": {"type": "string"}},
+                {"name": "async", "in": "query", "required": false, "schema": {"type": "boolean"}}
+            ],
+            "requestBody": {
+                "required": true,
+                "content": {"application/json": {"schema": {"$ref": format!("#/components/schemas/{req_schema}")}}}
+            },
+            "responses": {
+                "200": {"description": "Operation settled", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeOperationResponse"}}}},
+                "202": {"description": "Operation dispatched asynchronously (when async=true)"},
+                "400": {"description": "Invalid request or path", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden, capability disabled, or outside authorized roots", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "404": {"description": "Node not found in tenant", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "409": {"description": "Idempotency or state conflict", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "502": {"description": "Remote node execution failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Node offline or service unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        });
+    }
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/operations/{opId}/stream"] = json!({
+        "get": {
+            "operationId": "streamNodeOperation",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "incomplete",
+            "security": user_sec,
+            "description": "Server-Sent Events stream replaying buffered chunks (afterSeq) and live chunks through terminal receipt.",
+            "parameters": [
+                {"name": "afterSeq", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 0}}
+            ],
+            "responses": {
+                "200": {"description": "text/event-stream of chunk and receipt events", "content": {"text/event-stream": {"schema": {"type": "string"}}}},
+                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "404": {"description": "Operation or node not found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+}

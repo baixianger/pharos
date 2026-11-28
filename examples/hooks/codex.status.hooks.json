@@ -1,0 +1,77 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 3,
+            "command": "pharos hook -- session status --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 3,
+            "command": "pharos hook -- session status --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 3,
+            "command": "pharos hook -- session status --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 3,
+            "command": "pharos hook -- session status --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 3,
+            "command": "pharos hook -- session status --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 3,
+            "command": "pharos hook -- session status --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+          }
+        ]
+      }
+    ]
+  }
+}
