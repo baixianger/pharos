@@ -17,7 +17,7 @@ Last updated: 2026-11-28
 
 ## In progress
 
-- [ ] **Dual-drawer shell** per owner revision (replace TabView + drop bottom sheets): left nav drawer + right detail drawer (symmetric rounded cards); main chat/work; adaptive pin on iPad; approvals banner — see `plan.md` § Navigation
+- [ ] **DualDrawerShell** — port dsh-ios `SessionListView` drawer math exactly (UI_DESIGN_SPEC §5.1); mirror for right; size-class iPhone/iPad; replace TabView — see `plan.md` § Navigation
 - [ ] Keychain-backed live auth wiring (still DemoData sign-in)
 - [ ] Simulator run + real screenshots (blocked on Air CoreSimulator)
 

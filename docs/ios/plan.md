@@ -10,52 +10,60 @@ Ship a new SwiftUI iOS client that talks to Pharos **Server** and **Node** throu
 
 ## Navigation (owner decision — 2026-11-28, revised)
 
-Mirror the **web workspace** ([`docs/architecture/web-workspace.md`](../architecture/web-workspace.md)) with a **three-slot shell**: left navigator · main · right detail. Reuse the DSH iOS visual language (semantic light/dark, inset rounded side panels that hug the display corner radius). Do **not** use a root `TabView`. **Supersedes** the earlier “bottom sheets for Thread/member” note — those surfaces live in the **right drawer** instead.
+Mirror the **web workspace** ([`docs/architecture/web-workspace.md`](../architecture/web-workspace.md)) with a **three-slot shell**: left navigator · main · right detail. Do **not** use a root `TabView`. **Supersedes** earlier “bottom sheets for Thread/member” — those surfaces live in the **right drawer**.
 
-### Shell (phone overlay mode)
+**Drawer mechanism: reuse dsh-ios exactly** (re-implement in Pharos; do not import DSH wire). Spec: `.tmp/reference/dsh-ios/UI_DESIGN_SPEC.md` **§5.1**. Code reference: `.tmp/reference/dsh-ios/App/Views/SessionListView.swift` (root container that owns the reveal; `RootView` only hosts it) + sidebar content in `SidebarView.swift`. Port `Theme.swift` semantic colors (light/dark). Follow the DSH spec: no large gradients / neon / heavy glow.
+
+### Shared drawer container (one component, both sides)
+
+Implement **one** shared shell (e.g. `DualDrawerShell` / `PharosDrawerContainer`) parameterized by side. Mechanics from DSH left drawer, mirrored for right:
+
+| Rule | DSH left (port exactly) | Right (mirror) |
+| --- | --- | --- |
+| Layering | **Fixed underlying** sidebar + **movable top** main body | Fixed underlying detail panel + same movable main |
+| Main clip | Background **and** content clipped by **one continuous** `RoundedRectangle`; radius = `expandedCornerRadius * progress` (0 → max) | Same continuous clip; radius grows on the **right** edge as the right drawer opens |
+| Max radius | `horizontalSizeClass == .regular && verticalSizeClass == .regular` → **~28pt** (iPad); else **~44pt** (iPhone) — matches display corner | Same |
+| Motion | Main `offset(x: drawerWidth * progress)` to the **right** when left opens | Main slides **left** (`offset(x: -drawerWidth * progress)`) when right opens |
+| Shadow | Soft edge shadow onto the sidebar (`x` negative, opacity × progress) | Soft shadow onto the right panel (`x` positive, opacity × progress) |
+| Width | **~320pt** base | **~320pt** base (same) |
+| Edge open | Left-edge strip ~**24pt** + toolbar toggle | Right-edge strip ~**24pt** + open-via-tap |
+| Dismiss | Swipe / toggle; spring ~`response: 0.42, dampingFraction: 0.9` | Same |
+| Interaction | **No dimming overlay**; main stays **interactive**; sidebar hit-testing only when open (or pinned) | Same |
+| Edges | Surfaces extend to **physical screen** edges; chrome/content still respect **safe area** | Same |
+
+When **both** drawers can open, progress is independent (`leftProgress` / `rightProgress`); main offset = `leftWidth * leftProgress - rightWidth * rightProgress`; corner radius uses `max(leftProgress, rightProgress)` (or side-aware uneven radii if needed so the open side’s inner edge rounds). Prefer **UnevenRoundedRectangle** on underlying panels (DSH: outer edge flush, inner corners rounded).
+
+**iPhone vs iPad: one codebase** — branch on `horizontalSizeClass` / `userInterfaceIdiom` (and vertical size class for radius), **not** separate targets — same as dsh-ios. Wide width may **pin** left and/or right as persistent columns (progress locked to 1, gestures disabled for that side); narrow uses overlay drawers.
+
+### Shell (overlay mode)
 
 ```
-┌ LEFT drawer (nav) ┐  ┌ MAIN (rounded card) ┐  ┌ RIGHT drawer (detail) ┐
-│ Sessions|Channels │  │ Approvals banner?   │  │ Thread / member /     │
-│ |Machines         │  │                     │  │ Super Agent / Kanban /│
-│ list (+ channel   │  │ last-opened item    │  │ Files / Session or    │
-│  sub-links)       │  │ (chat / session…)   │  │ Machine detail        │
-└───────────────────┘  └─────────────────────┘  └───────────────────────┘
+┌ LEFT (fixed under) ┐  ┌ MAIN (movable card) ┐  ┌ RIGHT (fixed under) ┐
+│ Sessions|Channels  │  │ Approvals banner?   │  │ Thread / member /   │
+│ |Machines + list   │  │ last-opened item    │  │ Super Agent/Kanban/ │
+│ (+ channel links)  │  │ (chat / session…)   │  │ Files / detail      │
+└────────────────────┘  └─────────────────────┘  └─────────────────────┘
 ```
-
-Both drawers are **symmetric inset rounded cards** whose **corner radius matches the device display corner radius** (DSH left-sidebar pattern: panel hugs the physical screen edge on the outer side; inner corners ~device radius, e.g. ~44pt iPhone / ~28pt iPad). Consistent look left and right. Slide in/out anytime; **swipe to dismiss**. No modal dimming scrim that blocks the other surfaces’ interaction (DSH rule).
 
 ### Left drawer — navigation
 
-- Open: **left-edge swipe** and a **toolbar button**.
+- Open: **left-edge swipe** + **toolbar button** (DSH pattern).
 - Top: segmented **Sessions | Channels | Machines**.
-- Body: list for the selected section. Under a **selected Channel**, channel nav links (web left-bottom analogue): **Threads**, **Super Agent**, **Kanban**, **Files** (and member/agent affordances as needed).
-- Tapping a **section list item** closes the left drawer and shows that item in the **main** area (full-screen under the main card).
-- Tapping a **channel nav link** / avatar / Thread row opens/updates the **right** drawer (does not replace main chat unless product later says otherwise — main stays Channel chat when in Channels).
+- Body: list for the selected section. Under a **selected Channel**: **Threads**, **Super Agent**, **Kanban**, **Files** (web left-bottom nav analogue).
+- Tapping a **section list item** closes the left drawer and shows that item in **main**.
+- Tapping a **channel nav link** / avatar / Thread opens/updates the **right** drawer (main stays Channel chat).
 
 ### Right drawer — detail panel
 
-- Open: **right-edge swipe**, or by tapping a **Thread**, **member/agent avatar**, **Super Agent**, **Kanban**, **Files**, or (for Sessions/Machines sections) requesting the item’s **detail** while main shows a summary/work surface as needed.
-- Hosts:
-  - **Thread** view
-  - **Member/agent session detail** (context ring, status, current task, tool calls)
-  - **Super Agent** panel (context ring; Compact stub until API/OpenAPI ready)
-  - **Kanban**
-  - **Files**
-  - For **Sessions** / **Machines**: that item’s detail when opened from the right affordance
-- Dismiss: swipe (toward the right edge) or explicit close; may stay open while main continues.
+- Open: **right-edge swipe**, or tap **Thread** / **member/agent avatar** / **Super Agent** / **Kanban** / **Files**, or Session/Machine detail affordance.
+- Hosts: Thread; member/agent session detail (context ring, status, current task, tool calls); Super Agent; Kanban; Files; Session/Machine detail.
+- Dismiss: swipe toward the right edge or close control.
 
 ### Main area
 
-- Restores the **last opened item per section** (same as web): switching Sessions/Channels/Machines restores that section’s remembered selection.
-- **Channel:** chat **full screen** in main; secondary surfaces use the **right drawer**, not bottom sheets.
-- **Pending approvals:** **top banner** on main, tappable → decide UI. Not a root tab.
-
-### iPad / wide width
-
-- Same left/right panel chrome and content mapping.
-- When width allows, **pin one or both** panels as **persistent columns** (left nav + main + right detail = web multi-column). When narrow, fall back to **overlay drawers** (same gestures).
-- Prefer a custom three-column / adaptive shell over a plain two-column-only `NavigationSplitView` so the right detail can pin symmetrically with the left.
+- Restores **last opened item per section** (web parity).
+- Channel: **chat full screen** in main; secondary surfaces → **right drawer** (not bottom sheets).
+- Pending approvals: **top banner**, tappable → decide UI.
 
 ### Navigation state (app model)
 
@@ -63,14 +71,14 @@ Both drawers are **symmetric inset rounded cards** whose **corner radius matches
 | --- | --- |
 | `section: sessions \| channels \| machines` | Left segmented switch |
 | `lastSessionId` / `lastChannelId` / `lastMachineId` | Per-section restore in main |
-| `leftDrawerOpen` / `rightDrawerOpen` (+ progress) | Overlay reveal; ignored when pinned |
+| `leftOpen` / `rightOpen` + drag offsets → `leftProgress` / `rightProgress` | Overlay reveal (DSH `showSidebar` + `drawerDragOffset` pattern, dualized) |
 | `leftPinned` / `rightPinned` | Wide-layout columns |
 | `rightContent: thread \| member \| superAgent \| kanban \| files \| sessionDetail \| machineDetail \| none` | Right panel payload |
 | `pendingApprovalCount` / banner payload | Approvals banner |
 
 ### Scaffold debt
 
-The first scaffold used a temporary root `TabView` and later plan text mentioned bottom sheets. **Replace** with the dual-drawer shell above; keep DemoData screens as left-list / main / right-panel destinations.
+Replace temporary root `TabView` with `DualDrawerShell` ported from DSH `SessionListView` drawer math; keep DemoData screens as left / main / right destinations.
 
 ## Architecture
 
@@ -123,8 +131,12 @@ apps/ios/
     Resources/
       en.lproj/Localizable.strings
       zh-Hans.lproj/Localizable.strings
-    Theme/                    # semantic colors (DSH-inspired, Pharos-named)
-    Views/                    # Root, Sidebar, lists, chat, composer, cards…
+    Theme/                    # port DSH Theme.swift semantic colors (ph* tokens)
+    Views/
+      Shell/                  # DualDrawerShell (DSH SessionListView mechanics)
+      Navigation/             # left lists, channel sub-nav
+      Detail/                 # right panel hosts
+      Chat/                   # bubbles, composer, approvals banner
     ViewModels/
     Services/                 # thin wrappers + Keychain
   Packages/PharosAPI/
@@ -193,13 +205,13 @@ accessModifier: public
 
 ## UI direction (from DSH reference)
 
-Re-implement (do not copy DSH networking):
+Re-implement (do not copy DSH networking); **drawer chrome = port of DSH**, not a reinterpretation:
 
-- Semantic light/dark tokens (`backgroundPrimary`, `surfaceElevated`, `accentBlue`, …) as in `UI_DESIGN_SPEC.md` / `Theme.swift`.
-- **Dual drawers**: left and right are the same inset rounded-card language; outer edge hugs the display; corner radius ≈ device display corner radius (DSH §5.1: ~44pt iPhone, ~28pt iPad as starting points). Main card slides/scales with open progress; **no** blocking dim scrim.
-- Chat bubbles, composer capsule, ApprovalCard / QuestionCard patterns, status dots, context ring; approvals **banner** on main.
-- System fonts, SF Symbols, content-first, no neon/glow.
-- Bundle ID: `me.pai.pharos.ios` (prefix `me.pai` per repo identity). Copyright © 2026 Pai.
+- **Tokens:** port `.tmp/reference/dsh-ios/App/Views/Theme.swift` (`ds*` → `ph*`): adaptive light/dark surfaces, `accentBlue` / green / warning / destructive. Spec palette in `UI_DESIGN_SPEC.md` §2.
+- **Drawer:** §5.1 + `SessionListView` math above — fixed underlay + movable main, continuous clip radius 0→44/28, ~320pt width, soft directional shadow, no dim overlay, safe-area content.
+- Chat bubbles, composer capsule, ApprovalCard / QuestionCard, status dots, context ring; approvals **banner** on main.
+- System fonts, SF Symbols, content-first; **no** large gradients / neon / heavy glow (DSH §1).
+- Bundle ID: `me.pai.pharos.ios`. Copyright © 2026 Pai. MIT attribution for DSH design port: `docs/ios/ATTRIBUTION.md`.
 
 ## Build / verify
 
@@ -231,10 +243,10 @@ Never use `~/personal/pharos` on the Air. Screenshots only from the real simulat
 
 1. **Plan docs** — `docs/ios/plan.md` (+ status / api-requests / attribution). ✓
 2. **Scaffold** — `apps/ios` XcodeGen + PharosAPI OpenAPI package + sync script + empty App shell. ✓
-3. **Dual-drawer shell** — replace root TabView; left/right rounded drawers + main; segmented Sessions/Channels/Machines; last-opened restore; approvals banner; adaptive pin on iPad. ← next
-4. **Theme + Sign-in polish** — tokens, localization, Keychain stub (continue)
+3. **DualDrawerShell** — port DSH `SessionListView` drawer exactly; mirror for right; size-class branching; replace TabView; segment + last-opened + approvals banner. ← next
+4. **Theme + Sign-in polish** — finish `ph*` token port from DSH `Theme.swift`; Keychain stub
 5. **Sessions + Machines** — left lists; main + right detail; context ring; DemoData then typed Node
-6. **Channels** — main chat; left channel sub-nav; right panel for Thread / Super Agent / Kanban / Files / member
+6. **Channels** — main chat; left channel sub-nav; right panel hosts
 7. **Approvals banner + decide UI**
 8. **Super Agent + Compact** (wire when OpenAPI exports status/compact)
 9. **Wide pin polish + Air simulator build/test + screenshots**
@@ -245,8 +257,9 @@ Never use `~/personal/pharos` on the Air. Screenshots only from the real simulat
 2. Device-code vs email sign-in as primary mobile path?
 3. When will Node `current.json` gain typed schemas for `listSessions`, `listHosts`, `listPendingApprovals`? (tracked in `api-requests.md`)
 4. Super Agent Compact: wait for OpenAPI export of ADR-0021 routes before real wire — UI stub until then.
-5. **Closed:** root IA — dual rounded drawers + main (no peer TabView; **no** bottom sheets for Thread/member — use right drawer).
-6. Pin breakpoints (exact pt widths to pin left/right on iPad/landscape) — follow DSH ~320pt sidebar baseline unless owner tunes later.
+5. **Closed:** root IA — dual DSH-style drawers + main; no TabView; no bottom sheets for Thread/member.
+6. **Closed:** drawer chrome — port DSH §5.1 / `SessionListView` (320pt, 44/28 radius, shadow, no dim); one shared container; iPhone/iPad via size class.
+7. Pin breakpoints (when to lock `leftPinned`/`rightPinned`) — start from regular size class / width ≥ main + 2×320 unless owner tunes later.
 
 ## Demo-data policy
 
