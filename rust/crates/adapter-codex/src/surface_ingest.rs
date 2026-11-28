@@ -721,30 +721,26 @@ impl CodexSurfaceAccumulator {
     // -- context / cost / model -------------------------------------------
 
     fn ingest_token_usage(&mut self, token_usage: &Value) -> Vec<SurfaceIngestItem> {
-        let total = token_usage.get("total");
+        // Context fill is last-turn occupancy, not lifetime spend:
+        // `last.totalTokens / modelContextWindow`. Prefer `last`, fall back to
+        // `total` only when the live/rollout frame omits `last`.
+        let bucket = token_usage
+            .get("last")
+            .filter(|value| value.is_object())
+            .or_else(|| token_usage.get("total").filter(|value| value.is_object()));
+        let token = |key: &str| bucket.and_then(|value| value.get(key)).and_then(Value::as_u64);
         let section = ContextUsageSection {
             context_window: token_usage
                 .get("modelContextWindow")
-                .and_then(Value::as_u64),
-            used_tokens: total
-                .and_then(|total| total.get("totalTokens"))
-                .and_then(Value::as_u64),
-            input_tokens: total
-                .and_then(|total| total.get("inputTokens"))
-                .and_then(Value::as_u64),
-            output_tokens: total
-                .and_then(|total| total.get("outputTokens"))
-                .and_then(Value::as_u64),
-            cached_input_tokens: total
-                .and_then(|total| total.get("cachedInputTokens"))
-                .and_then(Value::as_u64),
+                .and_then(Value::as_u64)
+                .filter(|window| *window > 0),
+            used_tokens: token("totalTokens"),
+            input_tokens: token("inputTokens"),
+            output_tokens: token("outputTokens"),
+            cached_input_tokens: token("cachedInputTokens"),
             cache_read_tokens: None,
-            cache_write_tokens: total
-                .and_then(|total| total.get("cacheWriteInputTokens"))
-                .and_then(Value::as_u64),
-            reasoning_tokens: total
-                .and_then(|total| total.get("reasoningOutputTokens"))
-                .and_then(Value::as_u64),
+            cache_write_tokens: token("cacheWriteInputTokens"),
+            reasoning_tokens: token("reasoningOutputTokens"),
             breakdown: Vec::new(),
             usage_source: "vendor".to_owned(),
             ..ContextUsageSection::default()
@@ -1932,6 +1928,76 @@ mod tests {
         assert_eq!(context.cache_write_tokens, Some(0));
         assert_eq!(context.reasoning_tokens, Some(0));
         assert_eq!(context.usage_source, "vendor");
+    }
+
+    #[test]
+    fn context_usage_prefers_last_total_tokens_over_lifetime_total() {
+        // Multi-turn capture shape: lifetime `total` is roughly 2× `last`.
+        // Context fill must use last / modelContextWindow, never lifetime spend.
+        let frame = json!({
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "tokenUsage": {
+                    "total": {
+                        "totalTokens": 30135,
+                        "inputTokens": 30032,
+                        "cachedInputTokens": 27136,
+                        "cacheWriteInputTokens": 0,
+                        "outputTokens": 103,
+                        "reasoningOutputTokens": 0
+                    },
+                    "last": {
+                        "totalTokens": 15126,
+                        "inputTokens": 15121,
+                        "cachedInputTokens": 14848,
+                        "cacheWriteInputTokens": 0,
+                        "outputTokens": 5,
+                        "reasoningOutputTokens": 0
+                    },
+                    "modelContextWindow": 475000
+                }
+            }
+        });
+        let items = ingest_codex_notification(SESSION, &frame);
+        let context = match section_event(&items, SurfaceSectionKind::ContextUsage) {
+            Some(SurfaceSectionEvent::ContextUsage(section)) => section,
+            _ => panic!("expected a context-usage section"),
+        };
+        assert_eq!(context.used_tokens, Some(15_126));
+        assert_eq!(context.context_window, Some(475_000));
+        assert_eq!(context.input_tokens, Some(15_121));
+        assert_ne!(
+            context.used_tokens,
+            Some(30_135),
+            "lifetime total.totalTokens must not drive context fill"
+        );
+        assert_eq!(
+            pharos_protocol::session_surface::context_fill_percent(
+                context.used_tokens,
+                context.context_window
+            ),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn context_usage_falls_back_to_total_when_last_is_absent() {
+        let frame = json!({
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "tokenUsage": {
+                    "total": { "totalTokens": 14978, "inputTokens": 14904, "outputTokens": 74 },
+                    "modelContextWindow": 475000
+                }
+            }
+        });
+        let items = ingest_codex_notification(SESSION, &frame);
+        let context = match section_event(&items, SurfaceSectionKind::ContextUsage) {
+            Some(SurfaceSectionEvent::ContextUsage(section)) => section,
+            _ => panic!("expected a context-usage section"),
+        };
+        assert_eq!(context.used_tokens, Some(14_978));
+        assert_eq!(context.context_window, Some(475_000));
     }
 
     #[test]

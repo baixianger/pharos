@@ -194,12 +194,13 @@ fn real_appserver_turn_maps_ordered_text_patch_bash_usage() {
             provider,
             model,
         } => {
-            assert_eq!(*input_tokens, Some(30032));
-            assert_eq!(*output_tokens, Some(103));
-            assert_eq!(*cached_input_tokens, Some(27136));
+            // Prefer last-turn occupancy over lifetime total (totalTokens 30135).
+            assert_eq!(*input_tokens, Some(15121));
+            assert_eq!(*output_tokens, Some(5));
+            assert_eq!(*cached_input_tokens, Some(14848));
             assert_eq!(*reasoning_tokens, Some(0));
             assert_eq!(*context_window, Some(475_000));
-            assert_eq!(*used_tokens, Some(30135));
+            assert_eq!(*used_tokens, Some(15126));
             // The capture had no model identity on the token usage frame.
             assert_eq!(*provider, None);
             assert_eq!(*model, None);

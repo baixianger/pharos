@@ -678,9 +678,10 @@ impl CodexSessionAdapter {
 /// item id, so start/update/complete of one item stays one part in first-seen
 /// order and re-reading a thread never duplicates parts.
 ///
-/// Token usage is cumulative, so the latest `thread/tokenUsage/updated` frame
-/// becomes a single trailing `usage` part (integer token counts only — the model
-/// has no money field, and cost is never derived from tokens). A vendor turn
+/// Token usage comes from the latest `thread/tokenUsage/updated` frame as a
+/// single trailing `usage` part. Context occupancy uses `last.totalTokens` (not
+/// lifetime `total`) over `modelContextWindow` — integer counts only; the model
+/// has no money field, and cost is never derived from tokens. A vendor turn
 /// error becomes a trailing `error` part only when the capture actually carries
 /// one.
 #[derive(Debug, Default)]
@@ -907,12 +908,13 @@ impl CodexTurnParts {
     }
 
     fn ingest_token_usage(&mut self, token_usage: &Value) {
-        let total = token_usage.get("total");
-        let token = |key: &str| {
-            total
-                .and_then(|total| total.get(key))
-                .and_then(Value::as_u64)
-        };
+        // Prefer last-turn occupancy (`last.totalTokens`) for context fill;
+        // lifetime `total` overstates fill across multi-turn threads.
+        let bucket = token_usage
+            .get("last")
+            .filter(|value| value.is_object())
+            .or_else(|| token_usage.get("total").filter(|value| value.is_object()));
+        let token = |key: &str| bucket.and_then(|value| value.get(key)).and_then(Value::as_u64);
         let usage = TurnPart::Usage {
             input_tokens: token("inputTokens"),
             output_tokens: token("outputTokens"),
@@ -920,7 +922,8 @@ impl CodexTurnParts {
             reasoning_tokens: token("reasoningOutputTokens"),
             context_window: token_usage
                 .get("modelContextWindow")
-                .and_then(Value::as_u64),
+                .and_then(Value::as_u64)
+                .filter(|window| *window > 0),
             used_tokens: token("totalTokens"),
             provider: None,
             model: None,

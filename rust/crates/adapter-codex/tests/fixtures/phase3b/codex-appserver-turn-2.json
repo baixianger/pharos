@@ -766,12 +766,12 @@
   },
   {
    "type": "usage",
-   "inputTokens": 30032,
-   "outputTokens": 103,
-   "cachedInputTokens": 27136,
+   "inputTokens": 15121,
+   "outputTokens": 5,
+   "cachedInputTokens": 14848,
    "reasoningTokens": 0,
    "contextWindow": 475000,
-   "usedTokens": 30135
+   "usedTokens": 15126
   }
  ],
  "expectedAssistantText": "done"
