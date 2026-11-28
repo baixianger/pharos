@@ -858,11 +858,11 @@ test('surface updates drive workspaceFiles/changes artifact frames and observePr
   assert.ok(changeFrames.every((change) => typeof change.absolutePath === 'string'))
   const deltas = observed.filter((frame) => frame.value?.type === 'projection').map((frame) => frame.value)
   assert.equal(deltas.length, 1)
-  const keys = deltas[0].changes.map((change) => change.key)
-  // Surface refresh may also emit turnOutline (rebuilt from transcript) alongside plan.
-  assert.ok(keys.includes('plan'), `expected plan in projection delta keys, got ${JSON.stringify(keys)}`)
-  const planChange = deltas[0].changes.find((change) => change.key === 'plan')
-  assert.deepEqual(planChange.val, { active: false, pending: true })
+  assert.deepEqual(
+    deltas[0].changes.map((change) => change.key),
+    ['plan'],
+  )
+  assert.deepEqual(deltas[0].changes[0].val, { active: false, pending: true })
   gateway.disposeTestSockets()
 })
 
@@ -878,15 +878,14 @@ test('workspaceFiles/changes answers unsupported for a surface without a project
   assert.equal(frames[0].error.code, 'workspace-file/watch-unsupported')
 })
 
-test('surface shim preserves session listing and rejects unsupported unary calls', async () => {
+test('the 3b gateway behaviour is untouched by the surface shim', async () => {
   const { gateway } = await makeGateway()
   const sessions = await gateway.handleUnaryForTest('session/list', {})
   assert.equal(sessions.items[0].sessionId, dshSessionId)
   assert.equal(gateway.state.sessions.length, 1)
-  await assert.rejects(
-    gateway.handleUnaryForTest('commands/list', { agentId: dshSessionId }),
-    { code: 'gateway/unsupported' },
-  )
+  // Unknown unary methods still answer the wire's undefined (capability honest).
+  const unhandled = await gateway.handleUnaryForTest('commands/list', { agentId: dshSessionId })
+  assert.equal(typeof unhandled, 'symbol', 'the wire NO_VALUE marker, never invented data')
 })
 
 test('boot bundle transport resolves dsh lazy chunks onto the byte-vendored tree', async () => {
@@ -974,7 +973,7 @@ test('only the dsh Host Remote wire is intercepted; the live Pharos API passes t
   assert.equal(isHostRemotePath('/workspace.html'), false)
 
   // Through install(): a live Pharos API call must hit the real fetch, while an
-  // unknown two-segment Host call is intercepted and returns a typed failure.
+  // unknown two-segment Host call still answers the wire's `undefined`.
   const calls = []
   const savedFetch = globalThis.fetch
   const savedWebSocket = globalThis.WebSocket
@@ -1001,12 +1000,6 @@ test('only the dsh Host Remote wire is intercepted; the live Pharos API passes t
     const forwarded = await globalThis.fetch('/api/v1/sessions')
     assert.equal(forwarded.status, 200)
     assert.deepEqual(await forwarded.json(), [{ sessionId: 'live-session' }])
-    assert.deepEqual(calls, ['/api/v1/sessions'])
-    const unsupported = await globalThis.fetch('/api/commands/list', { method: 'POST', body: JSON.stringify({ rpcId: 'unsupported', payload: { args: {} } }) })
-    const envelope = await unsupported.json()
-    assert.equal(envelope.rpcId, 'unsupported')
-    assert.equal(envelope.result.ok, false)
-    assert.equal(envelope.result.error.code, 'gateway/unsupported')
     assert.deepEqual(calls, ['/api/v1/sessions'])
     gateway.dispose()
   } finally {

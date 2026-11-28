@@ -25,7 +25,6 @@ import {
   controlBaseline,
   epochMs,
   followSnapshot,
-  projectionValues,
   sessionListValue,
   workspaceBaseline,
 } from './map-session.js'
@@ -242,6 +241,10 @@ export function createHostGateway(options) {
   const chrome = options.chrome
   const home = options.home ?? '/'
   const debug = options.debug === true
+  const strictHistory = options.strictHistory === true
+  const prefix = typeof options.hostRemotePrefix === 'string' ? options.hostRemotePrefix.replace(/\/$/, '') : ''
+  const hostPath = (pathname) => prefix && pathname.startsWith(`${prefix}/api/`) ? pathname.slice(prefix.length) : pathname
+  let scopedEventChain = Promise.resolve()
   const log = (...args) => {
     if (debug) console.info('[pharos:host]', ...args)
   }
@@ -255,8 +258,14 @@ export function createHostGateway(options) {
     streams: new Map(),
     sockets: new Set(),
     hitlEventIds: new Map(),
+    fencedHitlCards: new Map(),
     nextEventId: 1,
     streamedTurns: new Set(),
+    promptPending: new Map(),
+    promptTurns: new Map(),
+    sessionResyncs: new Map(),
+    invalidHistory: new Set(),
+    historyEpochs: new Map(),
     settingsOverrides: { theme: themePreference(), defaultPreset: 'safe' },
     unhandled: new Set(),
     disposed: false,
@@ -273,6 +282,81 @@ export function createHostGateway(options) {
     terminalClaims: new Map(),
     terminalTitles: new Map(),
     terminalClosed: new Set(),
+  }
+
+  const rememberPromptTurn = (sessionId, turnId, requestId) => {
+    state.promptTurns.set(JSON.stringify([sessionId, turnId]), requestId)
+    if (state.promptTurns.size > 512) state.promptTurns.delete(state.promptTurns.keys().next().value)
+  }
+  const observePromptReceipt = async (sessionId, pending) => {
+    if (typeof api.requestReceipt !== 'function') throw hostError('gateway/submission-unknown', 'Prompt receipt unavailable')
+    const receipt = await Promise.race([withTimeout(api.requestReceipt(sessionId, pending.requestId), options.promptObservationTimeoutMs ?? 2000), pending.cancelled])
+    if (state.disposed) throw hostError('gateway/disposed', 'Session frame closed')
+    if (state.promptPending.get(sessionId) !== pending) {
+      if (pending.turnId && state.promptTurns.get(JSON.stringify([sessionId, pending.turnId])) === pending.requestId) return
+      throw hostError('gateway/submission-unknown', 'Prompt receipt unavailable')
+    }
+    const turn = receipt?.turn
+    if (receipt?.sessionId !== sessionId || receipt?.requestId !== pending.requestId || !['running', 'terminal'].includes(receipt?.state) || turn?.sessionId !== sessionId || typeof turn?.turnId !== 'string' || turn.turnId === '') throw hostError('gateway/submission-unknown', 'Prompt receipt unavailable')
+    rememberPromptTurn(sessionId, turn.turnId, pending.requestId)
+  }
+
+  // Same-generation observations may add detail but cannot retract existing
+  // text, identifiers or structured values. Ambiguous corrections fail closed.
+  const staleHistoryRead = Symbol('stale-history-read')
+  const canonicalHistory = value => JSON.stringify(value, (key, item) => key === 'outlineSeq' ? undefined : item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)
+  const finalTurn = status => ['completed', 'failed', 'cancelled'].includes(status)
+  const activeTurn = status => ['in_progress', 'needs_human', 'unknown'].includes(status)
+  const growingText = new Set(['text', 'output', 'input', 'summary', 'diff', 'error'])
+  const counters = new Set(['inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningTokens', 'usedTokens'])
+  const grows = (old, next, key = '') => {
+    if (old === null || old === undefined) return true
+    if (Array.isArray(old)) return Array.isArray(next) && next.length >= old.length && old.every((v, i) => grows(v, next[i], key))
+    if (typeof old === 'object') return next !== null && typeof next === 'object' && !Array.isArray(next) && Object.keys(old).every(k => k === 'outlineSeq' || grows(old[k], next[k], k))
+    if (key === 'status') {
+      if (['preparing','running'].includes(old)) return ['preparing','running','completed','failed','interrupted'].includes(next) && !(old === 'running' && next === 'preparing')
+      return old === next
+    }
+    if (typeof old === 'string' && typeof next === 'string' && (growingText.has(key) || key === 'assistantText')) return next.startsWith(old)
+    if (typeof old === 'number' && typeof next === 'number' && counters.has(key)) return next >= old
+    return Object.is(old, next)
+  }
+  const turnExtends = (old, next) => {
+    if (!next || old.turnId !== next.turnId || old.sessionId !== next.sessionId || old.turnNumber !== next.turnNumber || old.createdAt !== next.createdAt) return false
+    if (finalTurn(old.status) ? old.status !== next.status : !(activeTurn(old.status) && (activeTurn(next.status) || finalTurn(next.status)))) return false
+    const { status: _oldStatus, outlineSeq: _oldOutline, ...oldBody } = old
+    const { status: _nextStatus, outlineSeq: _nextOutline, ...nextBody } = next
+    // User prompts and step/tool identities remain exact; evolving assistant
+    // text, metadata additions and usage counters may only grow.
+    const oldPrompts = (old.parts ?? []).filter(part => part?.type === 'userText')
+    const newPrompts = (next.parts ?? []).filter(part => part?.type === 'userText')
+    if (JSON.stringify(oldPrompts) !== JSON.stringify(newPrompts)) return false
+    return grows(oldBody, nextBody)
+  }
+  const historyExtends = (previous, current) => Array.isArray(current) && current.length >= previous.length && previous.every((turn, index) => turnExtends(turn, current[index]))
+  const refreshHistoryChecked = async sessionId => {
+    if (state.invalidHistory.has(sessionId)) throw hostError('gateway/history-changed', 'Session history changed; reload the session')
+    const old = state.turns.get(sessionId)
+    const epoch = (state.historyEpochs.get(sessionId) ?? 0) + 1
+    state.historyEpochs.set(sessionId, epoch)
+    const current = await api.history(sessionId)
+    if (state.disposed || state.historyEpochs.get(sessionId) !== epoch) return staleHistoryRead
+    if (state.invalidHistory.has(sessionId)) throw hostError('gateway/history-changed', 'Session history changed; reload the session')
+    if (!Array.isArray(current) || (old && !historyExtends(old, current))) {
+      state.invalidHistory.add(sessionId)
+      throw hostError('gateway/history-changed', 'Session history changed; reload the session')
+    }
+    if (old && canonicalHistory(old) !== canonicalHistory(current)) {
+      const session = sessionFor(sessionId)
+      if (!session) throw hostError('gateway/history-changed', 'Session history unavailable')
+      const cursorFor = turns => followSnapshot({ session, turns, progress: progressFor(sessionId), config: configFor(sessionId) }).cursor
+      if (cursorFor(current) <= cursorFor(old)) {
+        state.invalidHistory.add(sessionId)
+        throw hostError('gateway/history-changed', 'Session history changed; reload the session')
+      }
+    }
+    state.turns.set(sessionId, current)
+    return current
   }
 
   const ensureLoaded = () => {
@@ -298,7 +382,7 @@ export function createHostGateway(options) {
 
   const turnsFor = async (id) => {
     if (!state.turns.has(id)) {
-      const turns = (await api.history(id).catch(() => [])) ?? []
+      const turns = (await (strictHistory ? api.history(id) : api.history(id).catch(() => []))) ?? []
       state.turns.set(id, turns)
     }
     return state.turns.get(id)
@@ -434,10 +518,18 @@ export function createHostGateway(options) {
     const session = sessionFor(sessionId)
     if (session === undefined) return null
     const turns = await turnsFor(sessionId)
-    const base = projectionValues(session, turns, progressFor(sessionId), configFor(sessionId))
+    const progress = progressFor(sessionId)
+    const config = configFor(sessionId)
+    // followSnapshot stamps turn.outlineSeq for the journal watermark. Build
+    // projection values from that snapshot so outline seqs are stable across
+    // refreshes (never compute outline before the stamp).
+    const snapshot = followSnapshot({ session, turns, progress, config })
     const surface = state.surfaces.get(sessionId) ?? null
-    const values = mergeProjectionValues(base, surface === null ? {} : surfaceProjections(surface, session))
-    return { asOfSeq: snapshotCursor(turns), values, surfaceRevision: surface?.revision ?? null }
+    const values = mergeProjectionValues(
+      snapshot.projections.values,
+      surface === null ? {} : surfaceProjections(surface, session),
+    )
+    return { asOfSeq: snapshot.cursor, values, surfaceRevision: surface?.revision ?? null }
   }
 
   /**
@@ -558,9 +650,11 @@ export function createHostGateway(options) {
       const interactions = await api.interactions(session.sessionId).catch(() => null)
       if (interactions === null) continue
       for (const approval of interactions.approvals ?? []) {
+        if (options.fencedInteractions && (approval.state !== 'pending' || !Number.isSafeInteger(approval.revision) || typeof approval.fingerprint !== 'string' || !approval.fingerprint || approval.deliveryState !== 'pending' || approval.withdrawn !== false)) continue
         if (state.hitlEventIds.has(approval.approvalId)) continue
         const eventId = `pharos-approval-${state.nextEventId++}`
         state.hitlEventIds.set(approval.approvalId, eventId)
+        if (options.fencedInteractions) state.fencedHitlCards.set(eventId, { type: 'approval', sessionId: session.sessionId, card: structuredClone(approval) })
         for (const socket of state.sockets) {
           socket.deliver({
             type: 'item',
@@ -570,16 +664,18 @@ export function createHostGateway(options) {
               event: 'approval/request',
               eventId,
               agentId: session.sessionId,
-              request: approvalRequest(approval),
+              request: approvalRequest(approval, { includeParams: options.fencedInteractions === true }),
             },
           })
         }
         log('pushed approval', approval.approvalId, 'for', session.sessionId)
       }
       for (const question of interactions.questions ?? []) {
+        if (options.fencedInteractions && (question.state !== 'pending' || !Number.isSafeInteger(question.revision) || typeof question.fingerprint !== 'string' || !question.fingerprint || question.deliveryState !== 'pending' || question.withdrawn !== false || question.answerable !== true)) continue
         if (state.hitlEventIds.has(question.requestId)) continue
         const eventId = `pharos-question-${state.nextEventId++}`
         state.hitlEventIds.set(question.requestId, eventId)
+        if (options.fencedInteractions) state.fencedHitlCards.set(eventId, { type: 'question', sessionId: session.sessionId, card: structuredClone(question) })
         for (const socket of state.sockets) {
           socket.deliver({
             type: 'item',
@@ -611,6 +707,22 @@ export function createHostGateway(options) {
     }
     if (resolved === null) return { ok: true }
     if (outcome.kind === 'next') return { ok: true }
+    if (options.fencedInteractions) {
+      const shown = state.fencedHitlCards.get(eventId)
+      if (!shown) throw new Error('Interaction card is no longer available')
+      const fence = { revision: shown.card.revision, fingerprint: shown.card.fingerprint }
+      if (shown.type === 'approval') {
+        const decision = outcome.kind === 'result' && outcome.value === 'allowed-once' ? 'allowedOnce' : 'rejected'
+        await api.resolveApproval(shown.sessionId, resolved, decision, fence)
+      } else {
+        const answer = outcome.kind === 'result' ? outcome.value : undefined
+        const body = answer === undefined ? { outcome: 'cancelled', answers: [] } : pharosQuestionResolution(answer, 'answered')
+        await api.resolveQuestion(shown.sessionId, resolved, body, fence)
+      }
+      state.fencedHitlCards.delete(eventId)
+      state.hitlEventIds.delete(resolved)
+      return { ok: true }
+    }
     const sessions = state.sessions
     for (const session of sessions) {
       const interactions = await api.interactions(session.sessionId).catch(() => null)
@@ -697,6 +809,9 @@ export function createHostGateway(options) {
           }
           return
         }
+        const pendingPrompt = state.promptPending.get(sessionId)
+        if (pendingPrompt) await observePromptReceipt(sessionId, pendingPrompt)
+        if (pendingPrompt) state.turns.delete(sessionId)
         const turns = await turnsFor(sessionId)
         const surface = await withTimeout(surfaceFor(sessionId), 1000)
         const snapshot = followSnapshot({
@@ -704,6 +819,7 @@ export function createHostGateway(options) {
           turns,
           progress: state.progress.get(sessionId) ?? { goal: null, todos: [] },
           config: state.configs.get(sessionId) ?? { mode: 'safe' },
+          rpcIdForTurn: turn => state.promptTurns.get(JSON.stringify([sessionId, turn.turnId])) ?? null,
         })
         // Surface-derived projections ride the same dsh projection wire views;
         // values the surface cannot prove keep the 3b usage-derived result.
@@ -714,7 +830,8 @@ export function createHostGateway(options) {
           )
         }
         deliver(streamId, snapshot)
-        state.streams.set(streamId, { endpoint, args, sessionId, cursor: snapshotCursor(turns) })
+        for (const turn of turns) if (typeof turn.turnId === 'string') state.streamedTurns.add(`${streamId}:${turn.turnId}`)
+        state.streams.set(streamId, { endpoint, args, sessionId, cursor: options.sessionScopedEvents === true ? snapshot.cursor : snapshotCursor(turns), openTurns: new Set(turns.filter(turn => !['completed', 'failed', 'cancelled'].includes(turn.status)).map(turn => turn.turnId)) })
         return
       }
       case 'workspaceFiles/changes': {
@@ -814,6 +931,11 @@ export function createHostGateway(options) {
                     details: {},
                   },
                 })
+              }
+            },
+            onClose: () => {
+              for (const target of state.sockets) {
+                target.deliver({ type: 'error', streamId, error: { code: 'terminal/disconnected', message: 'Terminal output disconnected', details: {} } })
               }
             },
           })
@@ -1116,6 +1238,9 @@ export function createHostGateway(options) {
       case 'session/modelCatalog':
         return modelCatalogFromKnownModels()
       case 'session/create': {
+        if (typeof api.createSession !== 'function') {
+          throw hostError('gateway/unsupported', 'Session creation is not supported by this host')
+        }
         const summary = await api.createSession({
           workspacePath: typeof args?.cwd === 'string' ? args.cwd : undefined,
         })
@@ -1127,6 +1252,7 @@ export function createHostGateway(options) {
       case 'session/prompt': {
         const request = args?.request
         const sessionId = request?.sessionId
+        if (state.invalidHistory.has(sessionId)) throw hostError('gateway/history-changed', 'Session history changed; reload the session')
         if (typeof sessionId !== 'string' || sessionId === '') {
           throw hostError('gateway/invalid-prompt', 'Prompt requires a session identity')
         }
@@ -1140,12 +1266,30 @@ export function createHostGateway(options) {
         const text = content
           .map((part) => part.text)
           .join('\n')
-        await api.sendMessage(sessionId, text, { requestId: request.requestId, mode: request.mode })
+        const correlate = options.sessionScopedEvents === true && typeof request.requestId === 'string' && request.requestId !== ''
+        if (correlate && state.promptPending.has(sessionId)) throw hostError('gateway/prompt-pending', 'A session prompt is already pending')
+        let cancelObservation
+        const pending = correlate ? { requestId: request.requestId, cancelled: new Promise(resolve => { cancelObservation = resolve }), cancel: () => cancelObservation(null) } : null
+        if (pending) state.promptPending.set(sessionId, pending)
+        let turn
+        try {
+          // Do not put a deadline on the provider turn. Only receipt observations are bounded.
+          turn = await api.sendMessage(sessionId, text, { requestId: request.requestId, mode: request.mode })
+          if (pending && !state.disposed && state.promptPending.get(sessionId) === pending && turn?.sessionId === sessionId && typeof turn?.turnId === 'string' && turn.turnId !== '' && ['completed', 'failed', 'cancelled'].includes(turn?.status)) {
+            pending.turnId = turn.turnId
+            rememberPromptTurn(sessionId, turn.turnId, request.requestId)
+          }
+        } finally {
+          if (pending && state.promptPending.get(sessionId) === pending) state.promptPending.delete(sessionId)
+        }
+        if (state.disposed) throw hostError('gateway/disposed', 'Session frame closed')
+        if (options.refreshTurnOnReceipt === true && turn?.sessionId === sessionId && typeof turn?.turnId === 'string' && !['unknown', 'in_progress'].includes(turn?.status)) {
+          await handleClientEvent({ eventType: 'turnCompleted', turn })
+        }
         return { accepted: true }
       }
       case 'session/cancel':
-        await api.stopSession(args?.sessionId)
-        return { accepted: true }
+        return await api.stopSession(args?.sessionId)
       case 'workspaceFiles/list':
         return listWorkspaceFiles(args)
       case 'workspaceFiles/stat':
@@ -1180,6 +1324,12 @@ export function createHostGateway(options) {
       case 'terminal/close': {
         const sessionId = args?.agentId
         const id = args?.id
+        if (options.retainedTerminalOnly === true && typeof id === 'string') {
+          const claims = state.terminalClaims.get(sessionId)
+          claims?.claimed.delete(id)
+          if (claims) for (const [requestId, info] of claims.byRequest) if (info.id === id) claims.byRequest.delete(requestId)
+          return NO_VALUE
+        }
         if (typeof id === 'string') {
           state.terminalClosed.add(id)
           const claims = state.terminalClaims.get(sessionId)
@@ -1209,6 +1359,8 @@ export function createHostGateway(options) {
           state.unhandled.add(method)
           log('unhandled unary', method, argsSummary(args))
         }
+        // Capability honesty: unknown unary methods answer the wire's undefined
+        // (ok without `value`), not a fabricated unsupported error.
         return NO_VALUE
     }
   }
@@ -1220,6 +1372,20 @@ export function createHostGateway(options) {
    */
   const handleClientEvent = async (event) => {
     const type = event?.eventType
+    if (type === 'sessionResyncRequired' && options.sessionScopedEvents === true) {
+      const sessionId = event?.sessionId
+      if (typeof sessionId !== 'string') return
+      await ensureLoaded()
+      const session = sessionFor(sessionId)
+      if (!session) throw new Error('Session unavailable during recovery')
+      if (await refreshHistoryChecked(sessionId) === staleHistoryRead) return staleHistoryRead
+      const active = [...state.streams.values()].some(stream => stream.endpoint === 'session/follow' && stream.sessionId === sessionId)
+      if (active) {
+        if (typeof options.resyncSession !== 'function') throw new Error('Session recovery is unsupported')
+        await options.resyncSession(sessionId)
+      }
+      return
+    }
     if (type !== 'turnCompleted' && type !== 'sessionUpdated') return
     const sessionId = event?.turn?.sessionId ?? event?.session?.sessionId
     if (typeof sessionId !== 'string') return
@@ -1232,16 +1398,43 @@ export function createHostGateway(options) {
       }
       return
     }
+    if (state.invalidHistory.has(sessionId)) throw hostError('gateway/history-changed', 'Session history changed; reload the session')
+    const pending = state.promptPending.get(sessionId)
+    if (pending) await observePromptReceipt(sessionId, pending)
     const follow = [...state.streams.entries()].filter(
       ([, stream]) => stream.endpoint === 'session/follow' && stream.sessionId === sessionId,
     )
-    state.turns.delete(sessionId)
-    const turns = await turnsFor(sessionId)
+    const turns = await refreshHistoryChecked(sessionId)
+    if (turns === staleHistoryRead) return staleHistoryRead
+    // The stock footer reads the Session control projection, not journal rows.
+    // Send whole-log values at the same journal watermark used by follow.
+    const session = sessionFor(sessionId)
+    if (session) {
+      const snapshot = followSnapshot({ session, turns, progress: progressFor(sessionId), config: configFor(sessionId) })
+      const changes = ['sessionStats', 'turnOutline', 'tokenUsage', 'contextPressure'].map(key => ({ key, val: snapshot.projections.values[key] }))
+      for (const [controlId, control] of state.streams) if (control.endpoint === 'session/control') {
+        deliver(controlId, { type: 'projection', sessionId, seq: snapshot.cursor, changes })
+      }
+    }
+    // A snapshot can contain an in-progress prefix. Appending the whole final
+    // turn repeats its user event; replace the stock controller's journal.
+    const completedTurn = turns.find(turn => turn.turnId === event.turn?.turnId)
+    if (completedTurn && ['completed', 'failed', 'cancelled'].includes(completedTurn.status) && follow.some(([, stream]) => stream.openTurns?.has(completedTurn.turnId))) {
+      if (typeof options.resyncSession !== 'function') throw new Error('Session recovery is unsupported')
+      let resync = state.sessionResyncs.get(sessionId)
+      if (!resync) {
+        resync = Promise.resolve().then(() => options.resyncSession(sessionId))
+        state.sessionResyncs.set(sessionId, resync)
+      }
+      try { await resync } finally { if (state.sessionResyncs.get(sessionId) === resync) state.sessionResyncs.delete(sessionId) }
+      return
+    }
     for (const [streamId, stream] of follow) {
       const known = state.streamedTurns.has(`${streamId}:${event.turn?.turnId}`)
       const turn = turns.find((entry) => entry.turnId === event.turn?.turnId)
       if (turn === undefined) continue
-      const suffix = appendedTurnEntries(stream.cursor + 1, turn)
+      const rpcId = state.promptTurns.get(JSON.stringify([sessionId, turn.turnId])) ?? null
+      const suffix = appendedTurnEntries(stream.cursor + 1, turn, rpcId)
       // A echoed turn is only appended once; the guard also avoids duplicate
       // records when the snapshot already carried this turn's prefix.
       if (known) continue
@@ -1316,7 +1509,8 @@ export function createHostGateway(options) {
       } catch {
         return RealFetch ? RealFetch(input, init) : json({})
       }
-      if (url.pathname === EVENTS_RESULT_PATH) {
+      const pathname = hostPath(url.pathname)
+      if (pathname === EVENTS_RESULT_PATH) {
         let envelope = {}
         try {
           envelope = JSON.parse(String(init?.body ?? '{}'))
@@ -1345,8 +1539,8 @@ export function createHostGateway(options) {
       // real Pharos API (`/api/v1/...`) or a static asset and must reach the
       // real network stack untouched — the Pharos data client itself runs
       // through this same patched fetch.
-      const remote = isHostRemotePath(url.pathname)
-        ? /\/api\/([^/]+)\/([^/]+)$/.exec(url.pathname)
+      const remote = isHostRemotePath(pathname)
+        ? /\/api\/([^/]+)\/([^/]+)$/.exec(pathname)
         : null
       if (remote === null) return RealFetch ? RealFetch(input, init) : new Response('', { status: 404 })
       let envelope = {}
@@ -1381,7 +1575,18 @@ export function createHostGateway(options) {
     globalThis.WebSocket = createMuxSocket(RealWebSocket)
     const unwatch = api.openEvents({
       onEvent: (event) => {
-        void handleClientEvent(event)
+        if (options.sessionScopedEvents === true) {
+          scopedEventChain = scopedEventChain.then(async () => {
+            const result = await handleClientEvent(event)
+            if (result === staleHistoryRead) return
+            if (event?.eventType === 'sessionResyncRequired' || event?.eventType === 'turnCompleted') options.onSessionRecovery?.(event.sessionId ?? event.turn?.sessionId, true)
+          }).catch((error) => {
+            if (event?.eventType === 'sessionResyncRequired' || event?.eventType === 'turnCompleted') options.onSessionRecovery?.(event.sessionId ?? event.turn?.sessionId, false)
+            log('session event recovery failed', error instanceof Error ? error.message : error)
+          })
+        } else {
+          void handleClientEvent(event)
+        }
       },
       onError: (error) => log('event stream error', error?.message ?? error),
       onClose: () => log('event stream closed'),
@@ -1413,7 +1618,7 @@ export function createHostGateway(options) {
         const href = this.url
         let pathname = ''
         try {
-          pathname = new URL(href, globalThis.location?.href ?? 'http://pharos.local/').pathname
+          pathname = hostPath(new URL(href, globalThis.location?.href ?? 'http://pharos.local/').pathname)
         } catch {
           pathname = ''
         }
@@ -1574,6 +1779,9 @@ export function createHostGateway(options) {
     handleEventResultForTest: handleEventResult,
     dispose() {
       state.disposed = true
+      for (const pending of state.promptPending.values()) pending.cancel()
+      state.promptPending.clear()
+      state.promptTurns.clear()
       for (const disposer of state.disposers ?? []) {
         try {
           disposer()

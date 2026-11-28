@@ -412,8 +412,9 @@ test('the gateway exposes the real Pharos session list and unknown methods stay 
   assert.equal(catalog.groups.length, 1)
   assert.equal(catalog.groups[0].id, 'opencode-go')
   assert.equal(catalog.default.model, 'deepseek-v4.1-flash')
-  const unknown = await gateway.handleUnaryForTest('session/modelCatalog', {})
-  assert.ok(unknown.groups.length >= 1)
+  // Unknown unary methods answer the wire's undefined (NO_VALUE), never invented data.
+  const unhandled = await gateway.handleUnaryForTest('commands/list', { agentId: richId })
+  assert.equal(typeof unhandled, 'symbol', 'the wire NO_VALUE marker, never invented data')
 })
 
 test('ETag-free JSON helpers: a real timestamp parses and an absent one degrades to 0', () => {
