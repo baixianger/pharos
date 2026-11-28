@@ -35,7 +35,7 @@ python3 Scripts/verify_agent_status_hooks.py
 printf '%s' '{"session_id":"thr_example","hook_event_name":"Stop"}' \
   | pharos session status --from-hook-stdin --owner-token-file /private/path/owner-token
 
-# Optional live fixture (isolated Owner harness; does not touch production :18790):
+# Optional live fixture (isolated Node harness; does not touch production :18790):
 Scripts/run_agent_status_e2e.sh
 ```
 

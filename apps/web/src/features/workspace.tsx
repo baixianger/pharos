@@ -151,7 +151,7 @@ function SessionTree({ api, scope, mode, hosts, sessionKey, select, groupBy, set
     if (!children.has(secondKey)) children.set(secondKey, { label: secondLabel, entries: [] })
     children.get(secondKey)!.entries.push(entry)
   }
-  return <>{projectProjection && <p>Owner sessions · Tenant project groups</p>}<ToggleGroup type="single" value={groupBy} onValueChange={value => { if (value === 'project' || value === 'machine') setGroupBy(value) }} aria-label="Group sessions"><ToggleGroupItem value="project">Project</ToggleGroupItem><ToggleGroupItem value="machine">Machine</ToggleGroupItem></ToggleGroup><Input aria-label="Filter sessions" placeholder="Filter" value={filter} onChange={e => setFilter(e.target.value)} />
+  return <>{projectProjection && <p>Node sessions · Tenant project groups</p>}<ToggleGroup type="single" value={groupBy} onValueChange={value => { if (value === 'project' || value === 'machine') setGroupBy(value) }} aria-label="Group sessions"><ToggleGroupItem value="project">Project</ToggleGroupItem><ToggleGroupItem value="machine">Machine</ToggleGroupItem></ToggleGroup><Input aria-label="Filter sessions" placeholder="Filter" value={filter} onChange={e => setFilter(e.target.value)} />
     {hosts.loading && <Skeleton className="h-12 w-full" />}
     {hosts.error && <Alert variant="destructive"><AlertTitle>{errorTitle(hosts.errorKind)}</AlertTitle><AlertDescription>{hosts.error}</AlertDescription></Alert>}
     {projects.loading && <Skeleton className="h-12 w-full" />}

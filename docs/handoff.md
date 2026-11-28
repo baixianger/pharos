@@ -16,9 +16,9 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 - Protocol: `NodeStreamClientFrame::AgentStatus { pharosSessionId, state, observedAtMs }` (`pharos-protocol`).
 - Server: `pharos-server-http/src/node_stream.rs` — WSS `/nodes/me/stream`, hub store, ~2 min expiry → `unknown`, `GET …/sessions/{sessionId}/status`, capabilities stub; mounted from `pharos-server-host`.
-- Owner: accepted status enqueued; `GET /api/v1/sessions/status/outbound`; `pharos node connect` drains and emits frames when Owner is configured.
+- Node: accepted status enqueued; `GET /api/v1/sessions/status/outbound`; `pharos node connect` drains and emits frames when Node is configured.
 - Tests: protocol serde; hub unit (3); owner `agent_status_api` (5); CLI `node_connect` (2). ICU-linked host check OK.
-- Open: full typed Dispatch broker still `incomplete` in OpenAPI; end-to-end live enrolled WSS+identity fixture not added (hub + Owner queue covered).
+- Open: full typed Dispatch broker still `incomplete` in OpenAPI; end-to-end live enrolled WSS+identity fixture not added (hub + Node queue covered).
 
 ### 2026-11-28 — Phase 2: Hook install examples
 
@@ -28,7 +28,7 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ### 2026-11-28 — Phase 3: OpenAPI
 
-- Owner/Node: `pharos-api` `agent_status_openapi` — `POST/GET /sessions/status`, `GET /sessions/status/outbound`.
+- Node: `pharos-api` `agent_status_openapi` — `POST/GET /sessions/status`, `GET /sessions/status/outbound`.
 - Server: `NodeStreamAgentStatusFrame`, `HostedAgentStatusResponse`, `getHostedAgentStatus`; stream description notes `agentStatus`.
 
 ### 2026-11-28 — Phase 4: Tests
@@ -39,9 +39,9 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ### 2026-11-28 — Phase 5: Live vendor E2E (continued)
 
-**Constraints honored:** did not stop production Owner on `:18790`, did not touch tmux `aisdkagents` / dsh / `:8787` / `:18791`.
+**Constraints honored:** did not stop production Node on `:18790`, did not touch tmux `aisdkagents` / dsh / `:8787` / `:18791`.
 
-**Hosted fixture:** `pharos-server-host serve-local` + `apps/web/dist` at `http://127.0.0.1:52256` (root `.tmp/pharos-p5-hosted2`, `preprovisioned`). Owner harness + `pharos node enroll` + background `node connect --owner-base` sync `agentStatus` to Server. Script: `Scripts/run_agent_status_e2e_hosted.sh`.
+**Hosted fixture:** `pharos-server-host serve-local` + `apps/web/dist` at `http://127.0.0.1:52256` (root `.tmp/pharos-p5-hosted2`, `preprovisioned`). Node harness + `pharos node enroll` + background `node connect --owner-base` sync `agentStatus` to Server. Script: `Scripts/run_agent_status_e2e_hosted.sh`.
 
 **Hook wrapper bug fixed:** E2E `pharos-status-hook.sh` must re-feed captured stdin into `pharos` (`<$raw`); earlier runs only logged stdin and left pharos with EOF (manual POSTs had masked this).
 
@@ -49,14 +49,14 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 **Cursor:** added `examples/hooks/cursor.status.hooks.json` + CLI camelCase / `conversation_id` mapping. Live `agent --print` did **not** load project `.cursor/hooks.json`; temp `~/.cursor/hooks.json` for one turn produced `sessionStart`/`sessionEnd`. Restored/absent afterward.
 
-#### Per-vendor results (hosted Server + Owner harness)
+#### Per-vendor results (hosted Server + Node harness)
 
-| Vendor | Hooks (real events) | Real states produced | Bind | Owner final | Server mirror | Channel/Thread | Notes |
+| Vendor | Hooks (real events) | Real states produced | Bind | Node final | Server mirror | Channel/Thread | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | SessionStart, UserPromptSubmit, StopFailure, SessionEnd | idle, working, unknown, offline | ok | offline | offline | message posted; web `/` 200 | exit 1 oauth_expired; no waiting_human on short `-p` turn |
 | Codex | SessionStart, UserPromptSubmit, PermissionRequest, Stop, SessionEnd | idle, working, waiting_human, offline (+ display unknown after expiry) | ok | idle → display unknown | waiting_human → idle → display unknown | same Channel; hosted status API label asserted | live TUI in tmux `p5-codex`; outside-workspace shell → PermissionRequest; answered → idle; stop hooks → Server `displayState=unknown` after ~130s |
 | Cursor | sessionStart, sessionEnd (user hooks) | idle, offline | ok | offline | offline | same Channel | project hooks unverified for `agent --print`; no beforeSubmitPrompt/stop in this turn; no waiting_human sensor |
-| agy | SessionStart, PreInvocation, PostInvocation, Stop (+ Pre/PostToolUse in template) | idle, working (+ idle on Stop) | ok (unbound) | not proven (needs bind+expiry) | waiting_human Unsupported by vendor | not run | live `agy -p` via `.agents/hooks.json`; Owner maps idle/working; bind still required for `accepted:true` |
+| agy | SessionStart, PreInvocation, PostInvocation, Stop (+ Pre/PostToolUse in template) | idle, working (+ idle on Stop) | ok (unbound) | not proven (needs bind+expiry) | waiting_human Unsupported by vendor | not run | live `agy -p` via `.agents/hooks.json`; Node maps idle/working; bind still required for `accepted:true` |
 
 Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor turns finish before live bind; script replays **captured** hook stdin after bind (not invented `--state` POSTs). Codex waiting_human / expiry / web API proofs: `.tmp/pharos-p5-waiting/results/`.
 
@@ -69,10 +69,10 @@ Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor 
 
 ### 2026-11-28 — Phase 5 gaps: waiting_human + live expiry + web API label
 
-Constraints: did not touch production Owner `:18790`, tmux `aisdkagents`/`pharos`, or dirty approvals/chat WIP.
+Constraints: did not touch production Node `:18790`, tmux `aisdkagents`/`pharos`, or dirty approvals/chat WIP.
 
-1. **Live waiting_human (Codex):** throwaway tmux `p5-codex`; real interactive Codex with temporary global hooks + `approvals_reviewer` disabled for the turn; outside-workspace `printf` → PermissionRequest UI; Owner+Server `displayState=waiting_human`; after approve → `idle`. Config/hooks restored afterward.
-2. **Live expiry:** stopped hook source; waited **130s**; Owner+Server `displayState=unknown` (raw `state` still `working`).
+1. **Live waiting_human (Codex):** throwaway tmux `p5-codex`; real interactive Codex with temporary global hooks + `approvals_reviewer` disabled for the turn; outside-workspace `printf` → PermissionRequest UI; Node+Server `displayState=waiting_human`; after approve → `idle`. Config/hooks restored afterward.
+2. **Live expiry:** stopped hook source; waited **130s**; Node+Server `displayState=unknown` (raw `state` still `working`).
 3. **Web UI label:** same-origin hosted `getHostedAgentStatus` returned `displayState` (not just `/` 200). SPA hub label still missing (see remaining #6).
 
 ### 2026-11-28 — Phase 1: approvals/chat WIP green
@@ -87,7 +87,7 @@ Fixes:
 
 Verified green: `pharos-chat --test chat_authorization` (3); `pharos-http --test approvals_api` (9); `pharos-http --lib` (227); `pharos-web --test approvals_persistence` (2).
 
-### 2026-11-28 — Phase 2: production Owner :18790 upgrade
+### 2026-11-28 — Phase 2: production Node :18790 upgrade
 
 - Backed up binary/plist/token/manifest to `internal/run/pharos-daemon/backup-20261128-122138/`.
 - Installed current `cargo build -p pharos-cli --release` binary; `launchctl bootout` + `bootstrap` of `me.pai.pharos.daemon`.
@@ -98,9 +98,13 @@ Verified green: `pharos-chat --test chat_authorization` (3); `pharos-http --test
 
 SPA renders ADR-0016 display states (`idle` / `working` / `waiting_human` / `offline` / `unknown`):
 
-- `apps/web/src/data/agent-status.ts` — Owner `GET /sessions/status` + hosted hub `GET …/nodes/{n}/sessions/{s}/status`; Magpie `needs_human`→`waiting_human`, `stopped`→`offline`.
-- `AgentStatusLabel` on Owner `SessionWorkspace`, hosted directory session selection, workspace `SessionDetail`; machine-details Status column uses mapped labels.
+- `apps/web/src/data/agent-status.ts` — Node `GET /sessions/status` + hosted hub `GET …/nodes/{n}/sessions/{s}/status`; Magpie `needs_human`→`waiting_human`, `stopped`→`offline`.
+- `AgentStatusLabel` on Node `SessionWorkspace`, hosted directory session selection, workspace `SessionDetail`; machine-details Status column uses mapped labels.
 - Tests: `agent-status.test.ts`, `agent-status-label.test.tsx`; full `apps/web` suite **385/385**.
+
+### 2026-11-28 — Terminology: Owner → Node
+
+Unified product language: the local loopback daemon is **Node** (formerly Owner). Glossary note added. Web UI / CLI help / ADR-0016 / cli-daemon / handoff wording updated. Wire keys and flags (`--owner-token-file`, `ownerBase`, `source: node-owner`, `peer:OWNER:SESSION`) kept; `--node-token-file` / `--node-base` are aliases.
 
 ### 2026-11-28 — HITL: reject legacy resolve on revision-fenced approvals
 
@@ -112,7 +116,7 @@ Verified: `pharos-http --test approvals_api` (10, incl. `fenced_approval_cannot_
 
 - Template: `examples/hooks/agy.status.hooks.json` (named group `pharos-agent-status`); `Scripts/verify_agent_status_hooks.py` covers agy (**4/4 vendors ok**).
 - CLI: accept `conversationId` + `hookEventName` (camelCase); infer event from agy payload shape when event name missing; `ask_question` → `waiting_human`; `PreInvocation`/`PostInvocation` already → `working`.
-- Live via project `.agents/hooks.json` + `agy -p`: SessionStart→idle, PreInvocation→working, PostInvocation→working, Stop→idle. Owner returned `accepted:false, reason:unbound` (expected without Magpie bind). Raw: `.tmp/agy-hook-test/results/`.
+- Live via project `.agents/hooks.json` + `agy -p`: SessionStart→idle, PreInvocation→working, PostInvocation→working, Stop→idle. Node returned `accepted:false, reason:unbound` (expected without Magpie bind). Raw: `.tmp/agy-hook-test/results/`.
 - Refreshed `~/.local/bin/pharos` to current release (daemon binary on :18790 left running). Claude OAuth skipped.
 
 ### 2026-11-28 — Phase 5 follow-up: tests + Cursor template

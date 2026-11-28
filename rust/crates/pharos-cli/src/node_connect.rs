@@ -1,0 +1,2042 @@
+//! Outbound WSS Execution Node agent (`pharos node connect`, ADR-0008 / ADR-0009).
+//!
+//! Uses a self-contained RFC 6455 WebSocket client over `std::net::TcpStream`
+//! with RFC 3174 SHA-1 handshake verification so zero new crate dependencies
+//! are required. Local `CapabilityPolicy` and `AuditLog` are re-evaluated on
+//! every dispatched operation; Server-mirrored summaries are strictly advisory.
+
+use crate::node_audit::{AuditEvent, AuditLog, Decision};
+use crate::node_policy::{Capability, CapabilityPolicy, PolicyError};
+use crate::tenant_commands::{default_node_policy_path, load_or_default_policy, private_read};
+use base64::Engine as _;
+use pharos_protocol::node_stream::{
+    NODE_STREAM_PROTOCOL_VERSION, NodeCapability, NodeCapabilityPolicySummary, NodeOperationKind,
+    NodeStreamClientFrame, NodeStreamErrorCode, NodeStreamServerFrame,
+};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use url::Url;
+
+const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+const MAX_FS_ENTRIES: usize = 500;
+const RECEIPT_CACHE_CAP: usize = 1024;
+const DEFAULT_SHELL_TIMEOUT_MS: u64 = 30_000;
+const MAX_SHELL_TIMEOUT_MS: u64 = 120_000;
+const DEFAULT_SHELL_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+const MAX_SHELL_OUTPUT_BYTES: usize = 1024 * 1024;
+
+pub const HELP: &str = "pharos node connect --base-url URL --origin ORIGIN --tenant ID --device-file ABS [--policy-file ABS] [--audit-log ABS] [--owner-base|--node-base URL --owner-token-file|--node-token-file ABS] [--once] [--max-reconnects N]";
+
+#[derive(Debug, Clone)]
+pub struct ConnectConfig {
+    pub base_url: Url,
+    pub origin: Url,
+    pub tenant: String,
+    pub device_file: PathBuf,
+    pub policy_file: PathBuf,
+    pub audit_log: Option<PathBuf>,
+    pub owner_base: Option<Url>,
+    pub owner_token_file: Option<PathBuf>,
+    pub once: bool,
+    pub max_reconnects: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct DeviceIdentity {
+    node_id: String,
+    credential: String,
+}
+
+#[derive(Debug, Clone)]
+struct OwnerEndpoint {
+    base: Url,
+    token_file: PathBuf,
+}
+
+struct ReceiptCache {
+    order: VecDeque<String>,
+    map: HashMap<String, NodeStreamClientFrame>,
+}
+
+impl ReceiptCache {
+    fn new() -> Self {
+        Self {
+            order: VecDeque::new(),
+            map: HashMap::new(),
+        }
+    }
+
+    fn get(&self, op_id: &str) -> Option<&NodeStreamClientFrame> {
+        self.map.get(op_id)
+    }
+
+    fn insert(&mut self, op_id: String, frame: NodeStreamClientFrame) {
+        if self.map.contains_key(&op_id) {
+            self.map.insert(op_id, frame);
+            return;
+        }
+        if self.order.len() >= RECEIPT_CACHE_CAP {
+            if let Some(evicted) = self.order.pop_front() {
+                self.map.remove(&evicted);
+            }
+        }
+        self.order.push_back(op_id.clone());
+        self.map.insert(op_id, frame);
+    }
+}
+
+pub fn execute(args: Vec<String>) -> Result<Value, String> {
+    let config = parse_args(args)?;
+    run_with_config(config)
+}
+
+fn parse_args(args: Vec<String>) -> Result<ConnectConfig, String> {
+    let mut opts: HashMap<String, String> = HashMap::new();
+    let mut once = false;
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        if arg == "--once" {
+            if once {
+                return Err("duplicate --once".into());
+            }
+            once = true;
+            continue;
+        }
+        if !arg.starts_with("--") || opts.contains_key(&arg) {
+            return Err("invalid or duplicate option".into());
+        }
+        let val = it.next().ok_or("missing option value")?;
+        if arg == "--once" {
+            return Err("unexpected value".into());
+        }
+        if val.starts_with("--") {
+            return Err("missing option value".into());
+        }
+        opts.insert(arg, val);
+    }
+    let allowed = [
+        "--base-url",
+        "--origin",
+        "--tenant",
+        "--device-file",
+        "--policy-file",
+        "--audit-log",
+        "--owner-base",
+        "--owner-token-file",
+        "--node-base",
+        "--node-token-file",
+        "--max-reconnects",
+    ];
+    if opts.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err("unknown option".into());
+    }
+    // Prefer canonical --owner-* keys; --node-* are terminology aliases.
+    if let Some(v) = opts.remove("--node-base") {
+        if opts.contains_key("--owner-base") {
+            return Err("--node-base and --owner-base conflict".into());
+        }
+        opts.insert("--owner-base".into(), v);
+    }
+    if let Some(v) = opts.remove("--node-token-file") {
+        if opts.contains_key("--owner-token-file") {
+            return Err("--node-token-file and --owner-token-file conflict".into());
+        }
+        opts.insert("--owner-token-file".into(), v);
+    }
+    let get = |k: &str| -> Result<&str, String> {
+        opts.get(k)
+            .map(String::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| format!("missing {k}"))
+    };
+
+    let base_url = Url::parse(get("--base-url")?).map_err(|_| "invalid --base-url")?;
+    let origin = Url::parse(get("--origin")?).map_err(|_| "invalid --origin")?;
+    if !matches!(origin.scheme(), "http" | "https")
+        || origin.host_str().is_none()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return Err("invalid --origin".into());
+    }
+    let tenant = get("--tenant")?.to_string();
+    if tenant.is_empty()
+        || tenant.len() > 128
+        || !tenant
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("invalid --tenant".into());
+    }
+    let device_file = PathBuf::from(get("--device-file")?);
+    if !device_file.is_absolute() {
+        return Err("device file must be absolute".into());
+    }
+    let policy_file = match opts.get("--policy-file") {
+        Some(raw) => {
+            let p = PathBuf::from(raw);
+            if !p.is_absolute() {
+                return Err("policy file must be absolute".into());
+            }
+            p
+        }
+        None => default_node_policy_path()?,
+    };
+    let audit_log = match opts.get("--audit-log") {
+        Some(raw) => {
+            let p = PathBuf::from(raw);
+            if !p.is_absolute() {
+                return Err("audit log path must be absolute".into());
+            }
+            Some(p)
+        }
+        None => None,
+    };
+    let owner_base = match opts.get("--owner-base") {
+        Some(raw) => Some(validate_loopback_owner_url(raw)?),
+        None => None,
+    };
+    let owner_token_file = match opts.get("--owner-token-file") {
+        Some(raw) => {
+            let p = PathBuf::from(raw);
+            if !p.is_absolute() {
+                return Err("node token file must be absolute".into());
+            }
+            Some(p)
+        }
+        None => None,
+    };
+    if owner_base.is_some() != owner_token_file.is_some() {
+        return Err(
+            "--owner-base/--node-base and --owner-token-file/--node-token-file must be provided together"
+                .into(),
+        );
+    }
+    let max_reconnects = match opts.get("--max-reconnects") {
+        Some(raw) => Some(
+            raw.parse::<usize>()
+                .map_err(|_| "invalid --max-reconnects")?,
+        ),
+        None => None,
+    };
+
+    Ok(ConnectConfig {
+        base_url,
+        origin,
+        tenant,
+        device_file,
+        policy_file,
+        audit_log,
+        owner_base,
+        owner_token_file,
+        once,
+        max_reconnects,
+    })
+}
+
+fn validate_loopback_owner_url(raw: &str) -> Result<Url, String> {
+    let owner = Url::parse(raw).map_err(|_| "invalid --owner-base")?;
+    if owner.scheme() != "http"
+        || !matches!(owner.host_str(), Some("127.0.0.1" | "::1" | "localhost"))
+        || !owner.username().is_empty()
+        || owner.password().is_some()
+        || owner.query().is_some()
+        || owner.fragment().is_some()
+    {
+        return Err("--owner-base must be loopback HTTP".into());
+    }
+    Ok(owner)
+}
+
+fn load_device_identity(config: &ConnectConfig) -> Result<DeviceIdentity, String> {
+    let raw = private_read(&config.device_file, true)?;
+    let data: Value = serde_json::from_slice(&raw).map_err(|_| "invalid device file")?;
+
+    let device_base = data["base"]
+        .as_str()
+        .ok_or("invalid device file: missing base")?;
+    let parsed_device_base = Url::parse(device_base).map_err(|_| "invalid device base URL")?;
+    if !urls_match_endpoint(&parsed_device_base, &config.base_url) {
+        return Err("device file belongs to another server base URL".into());
+    }
+    let device_origin = data["origin"]
+        .as_str()
+        .ok_or("invalid device file: missing origin")?;
+    let parsed_device_origin =
+        Url::parse(device_origin).map_err(|_| "invalid device origin URL")?;
+    if parsed_device_origin.origin() != config.origin.origin() {
+        return Err("device file belongs to another origin".into());
+    }
+    if data["tenant"].as_str() != Some(config.tenant.as_str()) {
+        return Err("device file belongs to another tenant".into());
+    }
+    let node_id = data["nodeId"]
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+        .ok_or("invalid device file: missing nodeId")?
+        .to_string();
+    let credential = data["credential"]
+        .as_str()
+        .filter(|s| s.starts_with("phn1_") && !s.contains(['\r', '\n']))
+        .ok_or("invalid device file: missing phn1_ credential")?
+        .to_string();
+    Ok(DeviceIdentity {
+        node_id,
+        credential,
+    })
+}
+
+fn urls_match_endpoint(a: &Url, b: &Url) -> bool {
+    let scheme_ok = matches!(
+        (a.scheme(), b.scheme()),
+        ("http", "http")
+            | ("http", "ws")
+            | ("ws", "http")
+            | ("ws", "ws")
+            | ("https", "https")
+            | ("https", "wss")
+            | ("wss", "https")
+            | ("wss", "wss")
+    );
+    scheme_ok
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
+    let identity = load_device_identity(&config)?;
+    let audit_path = match &config.audit_log {
+        Some(p) => p.clone(),
+        None => config
+            .device_file
+            .parent()
+            .ok_or("invalid device file path")?
+            .join("node-audit.jsonl"),
+    };
+    let audit = AuditLog::open(&audit_path).map_err(|e| format!("cannot open audit log: {e}"))?;
+    let owner = match (&config.owner_base, &config.owner_token_file) {
+        (Some(base), Some(token_file)) => Some(OwnerEndpoint {
+            base: base.clone(),
+            token_file: token_file.clone(),
+        }),
+        _ => None,
+    };
+
+    let mut cache = ReceiptCache::new();
+    let mut attempts = 0usize;
+    let mut backoff = Duration::from_millis(200);
+    let mut completed_sessions = 0usize;
+    let mut total_operations = 0usize;
+
+    loop {
+        match run_single_session(&config, &identity, &audit, owner.as_ref(), &mut cache) {
+            Ok(ops) => {
+                completed_sessions += 1;
+                total_operations += ops;
+                if config.once {
+                    return Ok(json!({
+                        "nodeId": identity.node_id,
+                        "sessions": completed_sessions,
+                        "operations": total_operations,
+                        "disconnected": true,
+                    }));
+                }
+                backoff = Duration::from_millis(200);
+            }
+            Err(err) => {
+                if config.once {
+                    return Err(err);
+                }
+            }
+        }
+        attempts += 1;
+        if let Some(max) = config.max_reconnects
+            && attempts > max
+        {
+            return Ok(json!({
+                "nodeId": identity.node_id,
+                "sessions": completed_sessions,
+                "operations": total_operations,
+                "disconnected": true,
+                "reconnectsExhausted": true,
+            }));
+        }
+        std::thread::sleep(backoff);
+        backoff = std::cmp::min(backoff * 2, Duration::from_secs(10));
+    }
+}
+
+fn run_single_session(
+    config: &ConnectConfig,
+    identity: &DeviceIdentity,
+    audit: &AuditLog,
+    owner: Option<&OwnerEndpoint>,
+    cache: &mut ReceiptCache,
+) -> Result<usize, String> {
+    let mut ws = WsClient::connect(
+        &config.base_url,
+        &config.origin,
+        &config.tenant,
+        &identity.credential,
+    )?;
+
+    // Expect Welcome first (with bounded wait).
+    let welcome = ws
+        .read_text_frame(Duration::from_secs(10))?
+        .ok_or("server closed before Welcome")?;
+    let welcome_frame: NodeStreamServerFrame =
+        serde_json::from_str(&welcome).map_err(|_| "invalid Welcome frame")?;
+    let heartbeat_ms = match welcome_frame {
+        NodeStreamServerFrame::Welcome {
+            heartbeat_interval_ms,
+        } => heartbeat_interval_ms.max(1_000),
+        _ => return Err("expected Welcome frame from server".into()),
+    };
+
+    let mut last_policy = load_or_default_policy(&config.policy_file)?;
+    let mut last_summary = build_policy_summary(&last_policy);
+    ws.send_json(&NodeStreamClientFrame::Hello {
+        protocol_version: NODE_STREAM_PROTOCOL_VERSION,
+        node_id: identity.node_id.clone(),
+        policy_summary: last_summary.clone(),
+    })?;
+
+    let mut ops_handled = 0usize;
+    let mut last_policy_check = Instant::now();
+    let policy_poll_interval = Duration::from_millis(heartbeat_ms.min(1_000));
+
+    loop {
+        if last_policy_check.elapsed() >= policy_poll_interval {
+            last_policy_check = Instant::now();
+            if let Ok(fresh_policy) = load_or_default_policy(&config.policy_file) {
+                let fresh_summary = build_policy_summary(&fresh_policy);
+                if fresh_summary.authorized_roots != last_summary.authorized_roots
+                    || fresh_summary.enabled_capabilities != last_summary.enabled_capabilities
+                    || fresh_summary.enabled_agents != last_summary.enabled_agents
+                {
+                    last_policy = fresh_policy;
+                    last_summary = fresh_summary.clone();
+                    ws.send_json(&NodeStreamClientFrame::PolicyUpdate {
+                        policy_summary: fresh_summary,
+                    })?;
+                }
+            }
+        }
+
+        // Drain Node-accepted display status and sync to Server (ADR-0016).
+        if let Some(owner) = owner {
+            let _ = flush_outbound_agent_status(owner, &mut ws);
+        }
+
+        match ws.read_next_message(Duration::from_millis(250))? {
+            WsEvent::Timeout => continue,
+            WsEvent::Closed => break,
+            WsEvent::Text(raw) => {
+                let frame: NodeStreamServerFrame =
+                    serde_json::from_str(&raw).map_err(|_| "invalid server frame")?;
+                match frame {
+                    NodeStreamServerFrame::Welcome { .. } => {}
+                    NodeStreamServerFrame::Ping { ts } => {
+                        ws.send_json(&NodeStreamClientFrame::Pong { ts })?;
+                    }
+                    NodeStreamServerFrame::Cancel { .. } => {}
+                    NodeStreamServerFrame::Dispatch {
+                        operation_id,
+                        idempotency_key: _,
+                        kind,
+                        payload,
+                    } => {
+                        ws.send_json(&NodeStreamClientFrame::OperationAck {
+                            operation_id: operation_id.clone(),
+                        })?;
+                        if let Some(cached) = cache.get(&operation_id) {
+                            ws.send_json(cached)?;
+                            continue;
+                        }
+                        let policy_res = load_or_default_policy(&config.policy_file);
+                        let receipt = match policy_res {
+                            Ok(policy) => {
+                                last_policy = policy.clone();
+                                execute_dispatch(
+                                    &policy,
+                                    audit,
+                                    owner,
+                                    &mut ws,
+                                    &operation_id,
+                                    kind,
+                                    &payload,
+                                )?
+                            }
+                            Err(err) => {
+                                let _ = audit.record(&AuditEvent {
+                                    actor: &operation_id,
+                                    capability: kind.as_str(),
+                                    subject: &identity.node_id,
+                                    decision: Decision::Denied,
+                                    reason: Some(&err),
+                                });
+                                error_receipt(
+                                    &operation_id,
+                                    NodeStreamErrorCode::InvalidRequest,
+                                    err,
+                                )
+                            }
+                        };
+                        ws.send_json(&receipt)?;
+                        cache.insert(operation_id, receipt);
+                        ops_handled += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(ops_handled)
+}
+
+fn execute_dispatch(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    owner: Option<&OwnerEndpoint>,
+    ws: &mut WsClient,
+    operation_id: &str,
+    kind: NodeOperationKind,
+    payload: &Value,
+) -> Result<NodeStreamClientFrame, String> {
+    match kind {
+        NodeOperationKind::FsBrowse => Ok(handle_fs_browse(policy, audit, operation_id, payload)),
+        NodeOperationKind::ProjectCreate => {
+            Ok(handle_project_create(policy, audit, operation_id, payload))
+        }
+        NodeOperationKind::SessionCreate => Ok(handle_session_create(
+            policy,
+            audit,
+            owner,
+            operation_id,
+            payload,
+        )),
+        NodeOperationKind::SessionChat => {
+            Ok(handle_session_chat(policy, audit, owner, operation_id, payload))
+        }
+        NodeOperationKind::ShellExec => {
+            handle_shell_exec(policy, audit, ws, operation_id, payload)
+        }
+    }
+}
+
+fn authorize_and_audit(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    operation_id: &str,
+    cap: Capability,
+    raw_path: &str,
+) -> Result<PathBuf, NodeStreamClientFrame> {
+    if raw_path.is_empty() || raw_path.contains('\0') {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: cap.as_str(),
+            subject: raw_path,
+            decision: Decision::Denied,
+            reason: Some("invalid path"),
+        });
+        return Err(error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidPath,
+            "path must be non-empty without NUL bytes",
+        ));
+    }
+    match policy.authorize_path(cap, Path::new(raw_path)) {
+        Ok(canonical) => {
+            if audit
+                .record(&AuditEvent {
+                    actor: operation_id,
+                    capability: cap.as_str(),
+                    subject: &canonical.to_string_lossy(),
+                    decision: Decision::Allowed,
+                    reason: None,
+                })
+                .is_err()
+            {
+                return Err(error_receipt(
+                    operation_id,
+                    NodeStreamErrorCode::ExecutionFailed,
+                    "audit log write failed",
+                ));
+            }
+            Ok(canonical)
+        }
+        Err(err) => {
+            let code = map_policy_error(&err);
+            let reason = err.to_string();
+            let _ = audit.record(&AuditEvent {
+                actor: operation_id,
+                capability: cap.as_str(),
+                subject: raw_path,
+                decision: Decision::Denied,
+                reason: Some(&reason),
+            });
+            Err(error_receipt(operation_id, code, reason))
+        }
+    }
+}
+
+fn map_policy_error(err: &PolicyError) -> NodeStreamErrorCode {
+    match err {
+        PolicyError::CapabilityDisabled(_) => NodeStreamErrorCode::CapabilityDisabled,
+        PolicyError::OutsideRoots => NodeStreamErrorCode::OutsideAuthorizedRoots,
+        PolicyError::NotAbsolute
+        | PolicyError::ParentTraversal
+        | PolicyError::BadRoot
+        | PolicyError::Unresolvable => NodeStreamErrorCode::InvalidPath,
+        PolicyError::BadConfig => NodeStreamErrorCode::InvalidRequest,
+    }
+}
+
+fn handle_fs_browse(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    operation_id: &str,
+    payload: &Value,
+) -> NodeStreamClientFrame {
+    let Some(path) = payload.get("path").and_then(Value::as_str) else {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::FsBrowse.as_str(),
+            subject: "",
+            decision: Decision::Denied,
+            reason: Some("missing path"),
+        });
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidRequest,
+            "missing path",
+        );
+    };
+    let canonical = match authorize_and_audit(
+        policy,
+        audit,
+        operation_id,
+        Capability::FsBrowse,
+        path,
+    ) {
+        Ok(p) => p,
+        Err(receipt) => return receipt,
+    };
+
+    // Open with O_NOFOLLOW to close TOCTOU symlink swaps after policy check.
+    let dir_file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_RDONLY)
+        .open(&canonical)
+    {
+        Ok(f) => f,
+        Err(err) => {
+            let code = if err.raw_os_error() == Some(libc::ELOOP) {
+                NodeStreamErrorCode::OutsideAuthorizedRoots
+            } else {
+                NodeStreamErrorCode::ExecutionFailed
+            };
+            return error_receipt(operation_id, code, format!("cannot open directory: {err}"));
+        }
+    };
+    let Ok(meta) = dir_file.metadata() else {
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::ExecutionFailed,
+            "cannot inspect directory",
+        );
+    };
+    if !meta.is_dir() {
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidPath,
+            "target is not a directory",
+        );
+    }
+    drop(dir_file);
+
+    let read_dir = match fs::read_dir(&canonical) {
+        Ok(rd) => rd,
+        Err(err) => {
+            return error_receipt(
+                operation_id,
+                NodeStreamErrorCode::ExecutionFailed,
+                format!("read_dir failed: {err}"),
+            );
+        }
+    };
+    let mut entries: Vec<(String, &'static str, String)> = Vec::new();
+    for item in read_dir {
+        let Ok(entry) = item else { continue };
+        let entry_path = entry.path();
+        let Ok(smeta) = fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        if smeta.file_type().is_symlink() {
+            // Skip any symlink pointing outside authorized roots.
+            let Ok(resolved) = fs::canonicalize(&entry_path) else {
+                continue;
+            };
+            if !policy.roots().iter().any(|r| resolved.starts_with(r)) {
+                continue;
+            }
+        }
+        let kind = if smeta.is_dir() {
+            "dir"
+        } else if smeta.is_file() {
+            "file"
+        } else {
+            "other"
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        entries.push((name, kind, entry_path.to_string_lossy().into_owned()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let truncated = entries.len() > MAX_FS_ENTRIES;
+    entries.truncate(MAX_FS_ENTRIES);
+    let json_entries: Vec<Value> = entries
+        .into_iter()
+        .map(|(name, kind, path)| json!({ "name": name, "kind": kind, "path": path }))
+        .collect();
+    ok_receipt(
+        operation_id,
+        json!({
+            "path": canonical.to_string_lossy(),
+            "entries": json_entries,
+            "truncated": truncated,
+        }),
+    )
+}
+
+fn handle_project_create(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    operation_id: &str,
+    payload: &Value,
+) -> NodeStreamClientFrame {
+    let Some(path) = payload.get("path").and_then(Value::as_str) else {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::ProjectCreate.as_str(),
+            subject: "",
+            decision: Decision::Denied,
+            reason: Some("missing path"),
+        });
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidRequest,
+            "missing path",
+        );
+    };
+    let canonical = match authorize_and_audit(
+        policy,
+        audit,
+        operation_id,
+        Capability::ProjectCreate,
+        path,
+    ) {
+        Ok(p) => p,
+        Err(receipt) => return receipt,
+    };
+
+    // Safely create missing components inside the canonical authorized root without following symlinks.
+    let Some(matching_root) = policy
+        .roots()
+        .iter()
+        .find(|r| canonical.starts_with(r))
+        .cloned()
+    else {
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::OutsideAuthorizedRoots,
+            "path is outside authorized roots",
+        );
+    };
+    let rel = match canonical.strip_prefix(&matching_root) {
+        Ok(r) => r,
+        Err(_) => {
+            return error_receipt(
+                operation_id,
+                NodeStreamErrorCode::OutsideAuthorizedRoots,
+                "path is outside authorized roots",
+            );
+        }
+    };
+    let mut cursor = matching_root;
+    let mut created = false;
+    for comp in rel.components() {
+        let Component::Normal(seg) = comp else {
+            return error_receipt(
+                operation_id,
+                NodeStreamErrorCode::InvalidPath,
+                "invalid path component",
+            );
+        };
+        cursor.push(seg);
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return error_receipt(
+                        operation_id,
+                        NodeStreamErrorCode::InvalidPath,
+                        "path component is a symlink or non-directory",
+                    );
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if let Err(cerr) = DirBuilder::new().mode(0o755).create(&cursor) {
+                    if cerr.kind() != std::io::ErrorKind::AlreadyExists {
+                        return error_receipt(
+                            operation_id,
+                            NodeStreamErrorCode::ExecutionFailed,
+                            format!("mkdir failed: {cerr}"),
+                        );
+                    }
+                } else {
+                    created = true;
+                }
+            }
+            Err(err) => {
+                return error_receipt(
+                    operation_id,
+                    NodeStreamErrorCode::ExecutionFailed,
+                    format!("stat failed: {err}"),
+                );
+            }
+        }
+    }
+    let _ = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_RDONLY)
+        .open(&canonical)
+        .map_err(|err| format!("cannot verify created directory: {err}"));
+
+    ok_receipt(
+        operation_id,
+        json!({
+            "projectPath": canonical.to_string_lossy(),
+            "created": created,
+        }),
+    )
+}
+
+fn handle_session_create(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    owner: Option<&OwnerEndpoint>,
+    operation_id: &str,
+    payload: &Value,
+) -> NodeStreamClientFrame {
+    let Some(cwd) = payload
+        .get("projectPath")
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("cwd").and_then(Value::as_str))
+    else {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::SessionCreate.as_str(),
+            subject: "",
+            decision: Decision::Denied,
+            reason: Some("missing projectPath"),
+        });
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidRequest,
+            "missing projectPath",
+        );
+    };
+    let canonical = match authorize_and_audit(
+        policy,
+        audit,
+        operation_id,
+        Capability::SessionCreate,
+        cwd,
+    ) {
+        Ok(p) => p,
+        Err(receipt) => return receipt,
+    };
+    let Some(owner) = owner else {
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::ExecutionFailed,
+            "node daemon not configured (--owner-base / --owner-token-file)",
+        );
+    };
+    let mut forward = payload.clone();
+    if let Some(obj) = forward.as_object_mut() {
+        obj.insert(
+            "projectPath".into(),
+            Value::String(canonical.to_string_lossy().into_owned()),
+        );
+        if !obj.contains_key("hostId") {
+            obj.insert("hostId".into(), Value::String("local".into()));
+        }
+    }
+    match call_owner_json(owner, "POST", &["api", "v1", "sessions"], Some(forward)) {
+        Ok(val) => ok_receipt(operation_id, val),
+        Err(msg) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, msg),
+    }
+}
+
+fn handle_session_chat(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    owner: Option<&OwnerEndpoint>,
+    operation_id: &str,
+    payload: &Value,
+) -> NodeStreamClientFrame {
+    let Some(session_id) = payload
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '\0']))
+    else {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::SessionChat.as_str(),
+            subject: "",
+            decision: Decision::Denied,
+            reason: Some("missing or invalid sessionId"),
+        });
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidRequest,
+            "missing or invalid sessionId",
+        );
+    };
+    let Some(text) = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::SessionChat.as_str(),
+            subject: session_id,
+            decision: Decision::Denied,
+            reason: Some("missing text"),
+        });
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidRequest,
+            "missing text",
+        );
+    };
+
+    if let Some(cwd) = payload
+        .get("projectPath")
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("cwd").and_then(Value::as_str))
+    {
+        if let Err(receipt) =
+            authorize_and_audit(policy, audit, operation_id, Capability::SessionChat, cwd)
+        {
+            return receipt;
+        }
+    } else if !policy.allows(Capability::SessionChat) {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::SessionChat.as_str(),
+            subject: session_id,
+            decision: Decision::Denied,
+            reason: Some("capability session.chat is disabled"),
+        });
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::CapabilityDisabled,
+            "capability session.chat is disabled",
+        );
+    } else if audit
+        .record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::SessionChat.as_str(),
+            subject: session_id,
+            decision: Decision::Allowed,
+            reason: None,
+        })
+        .is_err()
+    {
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::ExecutionFailed,
+            "audit log write failed",
+        );
+    }
+
+    let Some(owner) = owner else {
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::ExecutionFailed,
+            "node daemon not configured (--owner-base / --owner-token-file)",
+        );
+    };
+    match call_owner_json(
+        owner,
+        "POST",
+        &["api", "v1", "sessions", session_id, "messages"],
+        Some(json!({ "text": text, "requestId": operation_id })),
+    ) {
+        Ok(val) => ok_receipt(operation_id, val),
+        Err(msg) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, msg),
+    }
+}
+
+fn handle_shell_exec(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    ws: &mut WsClient,
+    operation_id: &str,
+    payload: &Value,
+) -> Result<NodeStreamClientFrame, String> {
+    let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::ShellExec.as_str(),
+            subject: "",
+            decision: Decision::Denied,
+            reason: Some("missing cwd"),
+        });
+        return Ok(error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidRequest,
+            "missing cwd",
+        ));
+    };
+    let Some(command) = payload
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        let _ = audit.record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::ShellExec.as_str(),
+            subject: cwd,
+            decision: Decision::Denied,
+            reason: Some("missing command"),
+        });
+        return Ok(error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidRequest,
+            "missing command",
+        ));
+    };
+    let canonical_cwd =
+        match authorize_and_audit(policy, audit, operation_id, Capability::ShellExec, cwd) {
+            Ok(p) => p,
+            Err(receipt) => return Ok(receipt),
+        };
+
+    let timeout_ms = payload
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_SHELL_TIMEOUT_MS)
+        .clamp(1, MAX_SHELL_TIMEOUT_MS);
+    let max_output_bytes = payload
+        .get("maxOutputBytes")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(DEFAULT_SHELL_MAX_OUTPUT_BYTES)
+        .clamp(1, MAX_SHELL_OUTPUT_BYTES);
+
+    let mut cmd = if let Some(args_val) = payload.get("args") {
+        let Some(arr) = args_val.as_array() else {
+            return Ok(error_receipt(
+                operation_id,
+                NodeStreamErrorCode::InvalidRequest,
+                "args must be an array of strings",
+            ));
+        };
+        let mut args = Vec::with_capacity(arr.len());
+        for a in arr {
+            let Some(s) = a.as_str() else {
+                return Ok(error_receipt(
+                    operation_id,
+                    NodeStreamErrorCode::InvalidRequest,
+                    "args entries must be strings",
+                ));
+            };
+            args.push(s.to_string());
+        }
+        let mut c = Command::new(command);
+        c.args(args);
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    cmd.current_dir(&canonical_cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            return Ok(error_receipt(
+                operation_id,
+                NodeStreamErrorCode::ExecutionFailed,
+                format!("spawn failed: {err}"),
+            ));
+        }
+    };
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel::<(&'static str, Vec<u8>)>();
+    let t_out = stdout_pipe.map(|mut p| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = p.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if tx.send(("stdout", buf[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    let t_err = stderr_pipe.map(|mut p| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = p.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if tx.send(("stderr", buf[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    drop(tx);
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut seq = 0u64;
+    let mut stdout_acc = String::new();
+    let mut stderr_acc = String::new();
+    let mut total_bytes = 0usize;
+    let mut truncated = false;
+    let mut timed_out = false;
+    let mut exit_status: Option<i32> = None;
+
+    loop {
+        while let Ok((stream, chunk)) = rx.try_recv() {
+            if total_bytes < max_output_bytes {
+                let remaining = max_output_bytes - total_bytes;
+                let take = chunk.len().min(remaining);
+                if take < chunk.len() {
+                    truncated = true;
+                }
+                total_bytes += take;
+                let text = String::from_utf8_lossy(&chunk[..take]).into_owned();
+                if stream == "stdout" {
+                    stdout_acc.push_str(&text);
+                } else {
+                    stderr_acc.push_str(&text);
+                }
+                ws.send_json(&NodeStreamClientFrame::StreamChunk {
+                    operation_id: operation_id.to_string(),
+                    seq,
+                    stream: stream.to_string(),
+                    data: text,
+                })?;
+                seq += 1;
+            } else {
+                truncated = true;
+            }
+        }
+
+        if exit_status.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    exit_status = Some(status.code().unwrap_or(-1));
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        timed_out = true;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        exit_status = Some(-1);
+                    }
+                }
+                Err(_) => {
+                    exit_status = Some(-1);
+                }
+            }
+        }
+
+        if exit_status.is_some() {
+            // Drain remaining pipe data briefly after process exit.
+            while let Ok((stream, chunk)) = rx.recv_timeout(Duration::from_millis(50)) {
+                if total_bytes < max_output_bytes {
+                    let remaining = max_output_bytes - total_bytes;
+                    let take = chunk.len().min(remaining);
+                    if take < chunk.len() {
+                        truncated = true;
+                    }
+                    total_bytes += take;
+                    let text = String::from_utf8_lossy(&chunk[..take]).into_owned();
+                    if stream == "stdout" {
+                        stdout_acc.push_str(&text);
+                    } else {
+                        stderr_acc.push_str(&text);
+                    }
+                    ws.send_json(&NodeStreamClientFrame::StreamChunk {
+                        operation_id: operation_id.to_string(),
+                        seq,
+                        stream: stream.to_string(),
+                        data: text,
+                    })?;
+                    seq += 1;
+                } else {
+                    truncated = true;
+                }
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    if let Some(h) = t_out {
+        let _ = h.join();
+    }
+    if let Some(h) = t_err {
+        let _ = h.join();
+    }
+
+    Ok(ok_receipt(
+        operation_id,
+        json!({
+            "exitCode": exit_status.unwrap_or(-1),
+            "stdout": stdout_acc,
+            "stderr": stderr_acc,
+            "truncated": truncated,
+            "timedOut": timed_out,
+        }),
+    ))
+}
+
+/// Pull accepted Node display-status observations and emit `agentStatus` frames.
+fn flush_outbound_agent_status(owner: &OwnerEndpoint, ws: &mut WsClient) -> Result<(), String> {
+    let body = call_owner_json(
+        owner,
+        "GET",
+        &["api", "v1", "sessions", "status", "outbound"],
+        None,
+    )?;
+    let Some(items) = body.get("items").and_then(|v| v.as_array()) else {
+        return Ok(());
+    };
+    for item in items {
+        let session_id = item
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("invalid outbound sessionId")?;
+        let state = item
+            .get("state")
+            .and_then(|v| v.as_str())
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "idle" | "working" | "waiting_human" | "offline" | "unknown"
+                )
+            })
+            .ok_or("invalid outbound state")?;
+        let observed_at_ms = item
+            .get("observedAtMs")
+            .and_then(|v| v.as_u64())
+            .ok_or("invalid outbound observedAtMs")? as i64;
+        ws.send_json(&NodeStreamClientFrame::AgentStatus {
+            pharos_session_id: session_id.to_owned(),
+            state: state.to_owned(),
+            observed_at_ms,
+        })?;
+    }
+    Ok(())
+}
+
+fn call_owner_json(
+    owner: &OwnerEndpoint,
+    method: &str,
+    segments: &[&str],
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let token_raw = private_read(&owner.token_file, true)?;
+    let token = std::str::from_utf8(&token_raw)
+        .map_err(|_| "invalid owner token encoding")?
+        .trim();
+    if token.is_empty() || token.contains(['\r', '\n']) {
+        return Err("invalid owner token".into());
+    }
+    let mut url = owner.base.clone();
+    url.path_segments_mut()
+        .map_err(|_| "invalid owner base URL")?
+        .pop_if_empty()
+        .extend(segments);
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(Duration::from_secs(60))
+        .build();
+    let req = agent
+        .request(method, url.as_str())
+        .set("Authorization", &format!("Bearer {token}"));
+    let resp = match body {
+        Some(v) => req.send_json(v),
+        None => req.call(),
+    }
+    .map_err(|err| format!("node HTTP error: {err}"))?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(MAX_FRAME_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "failed reading owner response")?;
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err("node response too large".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid JSON from node daemon".into())
+}
+
+fn ok_receipt(operation_id: &str, result: Value) -> NodeStreamClientFrame {
+    NodeStreamClientFrame::OperationReceipt {
+        operation_id: operation_id.to_string(),
+        ok: true,
+        result: Some(result),
+        error_code: None,
+        error_message: None,
+    }
+}
+
+fn error_receipt(
+    operation_id: &str,
+    code: NodeStreamErrorCode,
+    message: impl Into<String>,
+) -> NodeStreamClientFrame {
+    NodeStreamClientFrame::OperationReceipt {
+        operation_id: operation_id.to_string(),
+        ok: false,
+        result: None,
+        error_code: Some(code),
+        error_message: Some(message.into()),
+    }
+}
+
+fn to_node_capability(cap: Capability) -> NodeCapability {
+    match cap {
+        Capability::FsBrowse => NodeCapability::FsBrowse,
+        Capability::ProjectCreate => NodeCapability::ProjectCreate,
+        Capability::SessionCreate => NodeCapability::SessionCreate,
+        Capability::SessionChat => NodeCapability::SessionChat,
+        Capability::ShellExec => NodeCapability::ShellExec,
+    }
+}
+
+fn build_policy_summary(policy: &CapabilityPolicy) -> NodeCapabilityPolicySummary {
+    let authorized_roots = policy
+        .roots()
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let enabled_capabilities = Capability::ALL
+        .into_iter()
+        .filter(|cap| policy.allows(*cap))
+        .map(to_node_capability)
+        .collect();
+    let updated_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    NodeCapabilityPolicySummary {
+        authorized_roots,
+        enabled_capabilities,
+        enabled_agents: detect_local_agents(),
+        updated_at_ms,
+    }
+}
+
+fn detect_local_agents() -> Vec<String> {
+    let candidates = [
+        ("claude", &["/opt/homebrew/bin/claude", "/usr/local/bin/claude"][..]),
+        ("codex", &["/opt/homebrew/bin/codex", "/usr/local/bin/codex"][..]),
+        (
+            "opencode",
+            &[
+                "/opt/homebrew/bin/opencode",
+                "/Applications/OpenCode.app/Contents/Resources/opencode-cli",
+            ][..],
+        ),
+        (
+            "dsh",
+            &[
+                "/opt/homebrew/bin/dsh",
+                "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+            ][..],
+        ),
+        ("agy", &["/opt/homebrew/bin/agy", "/usr/local/bin/agy"][..]),
+    ];
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let mut found = HashSet::new();
+    let mut out = Vec::new();
+    for (name, fallbacks) in candidates {
+        let in_path = path_dirs.iter().any(|dir| dir.join(name).is_file());
+        let in_fallback = fallbacks.iter().any(|p| Path::new(p).is_file());
+        if (in_path || in_fallback) && found.insert(name) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Minimal self-contained RFC 6455 WebSocket client + RFC 3174 SHA-1
+// ---------------------------------------------------------------------------
+
+enum WsEvent {
+    Text(String),
+    Closed,
+    Timeout,
+}
+
+struct WsClient {
+    stream: TcpStream,
+    buf: Vec<u8>,
+}
+
+impl WsClient {
+    fn connect(
+        base_url: &Url,
+        origin: &Url,
+        tenant: &str,
+        credential: &str,
+    ) -> Result<Self, String> {
+        match base_url.scheme() {
+            "https" | "wss" => {
+                return Err(
+                    "direct wss:// TLS is unavailable in this zero-dependency --locked build; connect via a local ws:// or http:// loopback TLS proxy/tunnel"
+                        .into(),
+                );
+            }
+            "http" | "ws" => {}
+            other => return Err(format!("unsupported URL scheme: {other}")),
+        }
+        let host = base_url.host_str().ok_or("missing host in --base-url")?;
+        let port = base_url
+            .port_or_known_default()
+            .ok_or("missing port in --base-url")?;
+
+        let mut stream = TcpStream::connect((host, port))
+            .map_err(|err| format!("WebSocket TCP connect failed: {err}"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let mut key_bytes = [0u8; 16];
+        fill_random(&mut key_bytes)?;
+        let ws_key = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+
+        let base_path = base_url.path().trim_end_matches('/');
+        let req_path = format!("{base_path}/api/v1/tenants/{tenant}/nodes/me/stream");
+        let host_header = if base_url.port().is_some() {
+            format!("{host}:{port}")
+        } else {
+            host.to_string()
+        };
+        let origin_header = origin.origin().ascii_serialization();
+        let request = format!(
+            "GET {req_path} HTTP/1.1\r\n\
+             Host: {host_header}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: {ws_key}\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Authorization: Bearer {credential}\r\n\
+             Origin: {origin_header}\r\n\r\n"
+        );
+        stream
+            .write_all(request.as_bytes())
+            .and_then(|_| stream.flush())
+            .map_err(|err| format!("WebSocket handshake write failed: {err}"))?;
+
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 2048];
+        let header_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            if buf.len() >= MAX_HTTP_HEADER_BYTES {
+                return Err("WebSocket handshake response headers too large".into());
+            }
+            let n = stream
+                .read(&mut chunk)
+                .map_err(|err| format!("WebSocket handshake read failed: {err}"))?;
+            if n == 0 {
+                return Err("server closed connection during WebSocket handshake".into());
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+
+        let header_text = std::str::from_utf8(&buf[..header_end])
+            .map_err(|_| "invalid UTF-8 in WebSocket handshake response")?;
+        let mut lines = header_text.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        if !status_line.starts_with("HTTP/1.1 101") {
+            return Err(format!("WebSocket upgrade rejected: {status_line}"));
+        }
+        let mut upgrade_ok = false;
+        let mut connection_ok = false;
+        let mut accept_header: Option<String> = None;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let name = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                match name.as_str() {
+                    "upgrade" if val.eq_ignore_ascii_case("websocket") => upgrade_ok = true,
+                    "connection"
+                        if val
+                            .split(',')
+                            .any(|p| p.trim().eq_ignore_ascii_case("upgrade")) =>
+                    {
+                        connection_ok = true
+                    }
+                    "sec-websocket-accept" => accept_header = Some(val.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        let expected_accept = websocket_accept(&ws_key);
+        if !upgrade_ok || !connection_ok || accept_header.as_deref() != Some(&expected_accept) {
+            return Err("invalid Sec-WebSocket-Accept or upgrade headers".into());
+        }
+
+        let leftover = buf.split_off(header_end);
+        Ok(Self {
+            stream,
+            buf: leftover,
+        })
+    }
+
+    fn send_json(&mut self, frame: &NodeStreamClientFrame) -> Result<(), String> {
+        let json = serde_json::to_string(frame).map_err(|e| e.to_string())?;
+        self.write_frame(0x1, json.as_bytes())
+    }
+
+    fn write_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
+        if payload.len() > MAX_FRAME_BYTES {
+            return Err("outgoing frame exceeds maximum size".into());
+        }
+        let mut out = Vec::with_capacity(14 + payload.len());
+        out.push(0x80 | (opcode & 0x0f));
+        let len = payload.len();
+        if len <= 125 {
+            out.push(0x80 | (len as u8));
+        } else if len <= 65_535 {
+            out.push(0x80 | 126);
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            out.push(0x80 | 127);
+            out.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        let mut mask = [0u8; 4];
+        fill_random(&mut mask)?;
+        out.extend_from_slice(&mask);
+        for (idx, b) in payload.iter().enumerate() {
+            out.push(*b ^ mask[idx & 3]);
+        }
+        self.stream
+            .write_all(&out)
+            .and_then(|_| self.stream.flush())
+            .map_err(|err| format!("WebSocket write failed: {err}"))
+    }
+
+    fn read_text_frame(&mut self, timeout: Duration) -> Result<Option<String>, String> {
+        match self.read_next_message(timeout)? {
+            WsEvent::Text(s) => Ok(Some(s)),
+            WsEvent::Closed => Ok(None),
+            WsEvent::Timeout => Err("timed out waiting for WebSocket frame".into()),
+        }
+    }
+
+    fn read_next_message(&mut self, timeout: Duration) -> Result<WsEvent, String> {
+        let _ = self.stream.set_read_timeout(Some(timeout));
+        let mut fragmented: Option<Vec<u8>> = None;
+        loop {
+            if let Some((fin, opcode, payload)) = self.try_parse_frame()? {
+                match opcode {
+                    0x8 => {
+                        let _ = self.write_frame(0x8, &[]);
+                        return Ok(WsEvent::Closed);
+                    }
+                    0x9 => {
+                        self.write_frame(0xA, &payload)?;
+                        continue;
+                    }
+                    0xA => continue,
+                    0x1 => {
+                        if fin {
+                            let s = String::from_utf8(payload)
+                                .map_err(|_| "invalid UTF-8 in text frame")?;
+                            return Ok(WsEvent::Text(s));
+                        }
+                        fragmented = Some(payload);
+                    }
+                    0x0 => {
+                        let Some(acc) = fragmented.as_mut() else {
+                            return Err("unexpected continuation frame".into());
+                        };
+                        if acc.len() + payload.len() > MAX_FRAME_BYTES {
+                            return Err("fragmented WebSocket frame too large".into());
+                        }
+                        acc.extend_from_slice(&payload);
+                        if fin {
+                            let full = fragmented.take().unwrap();
+                            let s = String::from_utf8(full)
+                                .map_err(|_| "invalid UTF-8 in text frame")?;
+                            return Ok(WsEvent::Text(s));
+                        }
+                    }
+                    other => return Err(format!("unsupported WebSocket opcode: {other}")),
+                }
+            }
+            let mut tmp = [0u8; 4096];
+            match self.stream.read(&mut tmp) {
+                Ok(0) => return Ok(WsEvent::Closed),
+                Ok(n) => self.buf.extend_from_slice(&tmp[..n]),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if fragmented.is_none() && self.buf.is_empty() {
+                        return Ok(WsEvent::Timeout);
+                    }
+                }
+                Err(err) => return Err(format!("WebSocket read failed: {err}")),
+            }
+        }
+    }
+
+    fn try_parse_frame(&mut self) -> Result<Option<(bool, u8, Vec<u8>)>, String> {
+        if self.buf.len() < 2 {
+            return Ok(None);
+        }
+        let b0 = self.buf[0];
+        let b1 = self.buf[1];
+        let fin = (b0 & 0x80) != 0;
+        let opcode = b0 & 0x0f;
+        let masked = (b1 & 0x80) != 0;
+        if masked {
+            return Err("server-to-client WebSocket frame must not be masked".into());
+        }
+        let mut offset = 2usize;
+        let len7 = (b1 & 0x7f) as usize;
+        let payload_len = if len7 <= 125 {
+            len7
+        } else if len7 == 126 {
+            if self.buf.len() < 4 {
+                return Ok(None);
+            }
+            offset = 4;
+            u16::from_be_bytes([self.buf[2], self.buf[3]]) as usize
+        } else {
+            if self.buf.len() < 10 {
+                return Ok(None);
+            }
+            offset = 10;
+            let raw = u64::from_be_bytes(self.buf[2..10].try_into().unwrap());
+            usize::try_from(raw).map_err(|_| "frame length overflow")?
+        };
+        if payload_len > MAX_FRAME_BYTES {
+            return Err("incoming WebSocket frame exceeds max limit".into());
+        }
+        if self.buf.len() < offset + payload_len {
+            return Ok(None);
+        }
+        let payload = self.buf[offset..offset + payload_len].to_vec();
+        self.buf.drain(..offset + payload_len);
+        Ok(Some((fin, opcode, payload)))
+    }
+}
+
+fn fill_random(buf: &mut [u8]) -> Result<(), String> {
+    let mut f = OpenOptions::new()
+        .read(true)
+        .open("/dev/urandom")
+        .map_err(|_| "cannot open /dev/urandom")?;
+    f.read_exact(buf)
+        .map_err(|_| "cannot read random bytes".into())
+}
+
+pub(crate) fn websocket_accept(key: &str) -> String {
+    let mut input = Vec::with_capacity(key.len() + WS_GUID.len());
+    input.extend_from_slice(key.as_bytes());
+    input.extend_from_slice(WS_GUID.as_bytes());
+    let digest = sha1(&input);
+    base64::engine::general_purpose::STANDARD.encode(digest)
+}
+
+/// Clean RFC 3174 SHA-1 implementation used solely for RFC 6455 Sec-WebSocket-Accept.
+pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.into_iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use axum::Router;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn rfc6455_websocket_accept_vector() {
+        assert_eq!(
+            websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[tokio::test]
+    async fn node_connect_enforces_policy_roots_shell_opt_in_and_audit_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_dir = fs::canonicalize(dir.path()).unwrap();
+        let root = base_dir.join("authorized");
+        let outside = base_dir.join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("hello.txt"), b"hi").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("escape_link")).unwrap();
+
+        let policy_path = base_dir.join("node-policy.json");
+        let policy = CapabilityPolicy::with_defaults(&[root.clone()]).unwrap();
+        policy.save_to_file(&policy_path).unwrap();
+
+        let audit_path = base_dir.join("audit.jsonl");
+        let receipts: Arc<Mutex<Vec<NodeStreamClientFrame>>> = Arc::new(Mutex::new(Vec::new()));
+        let receipts_srv = receipts.clone();
+
+        let root_for_srv = root.clone();
+        let outside_for_srv = outside.clone();
+        let policy_for_srv = policy_path.clone();
+
+        let app = Router::new().route(
+            "/api/v1/tenants/tenant-a/nodes/me/stream",
+            get(move |headers: HeaderMap, ws: WebSocketUpgrade| {
+                let receipts_srv = receipts_srv.clone();
+                let root_for_srv = root_for_srv.clone();
+                let outside_for_srv = outside_for_srv.clone();
+                let policy_for_srv = policy_for_srv.clone();
+                async move {
+                    assert_eq!(
+                        headers.get("authorization").and_then(|v| v.to_str().ok()),
+                        Some("Bearer phn1_synthetic_cred")
+                    );
+                    assert!(headers.get("cookie").is_none());
+                    ws.on_upgrade(move |mut socket: WebSocket| async move {
+                        let welcome = serde_json::to_string(&NodeStreamServerFrame::Welcome {
+                            heartbeat_interval_ms: 5_000,
+                        })
+                        .unwrap();
+                        socket.send(Message::Text(welcome.into())).await.unwrap();
+
+                        // Expect Hello
+                        let hello_msg = match socket.recv().await.unwrap().unwrap() {
+                            Message::Text(t) => t,
+                            other => panic!("expected text hello, got {other:?}"),
+                        };
+                        let hello: NodeStreamClientFrame =
+                            serde_json::from_str(&hello_msg).unwrap();
+                        match hello {
+                            NodeStreamClientFrame::Hello {
+                                protocol_version,
+                                node_id,
+                                policy_summary,
+                            } => {
+                                assert_eq!(protocol_version, 1);
+                                assert_eq!(node_id, "ed25519:testnode");
+                                assert_eq!(
+                                    policy_summary.authorized_roots,
+                                    vec![root_for_srv.to_string_lossy().into_owned()]
+                                );
+                                assert!(!policy_summary
+                                    .enabled_capabilities
+                                    .contains(&NodeCapability::ShellExec));
+                            }
+                            other => panic!("unexpected frame: {other:?}"),
+                        }
+
+                        let dispatches = vec![
+                            (
+                                "op-browse-ok",
+                                NodeOperationKind::FsBrowse,
+                                json!({"path": root_for_srv.to_string_lossy()}),
+                            ),
+                            (
+                                "op-browse-escape",
+                                NodeOperationKind::FsBrowse,
+                                json!({"path": root_for_srv.join("escape_link").to_string_lossy()}),
+                            ),
+                            (
+                                "op-proj-outside",
+                                NodeOperationKind::ProjectCreate,
+                                json!({"path": outside_for_srv.join("new_proj").to_string_lossy()}),
+                            ),
+                            (
+                                "op-proj-ok",
+                                NodeOperationKind::ProjectCreate,
+                                json!({"path": root_for_srv.join("proj_ok").to_string_lossy()}),
+                            ),
+                            (
+                                "op-shell-denied",
+                                NodeOperationKind::ShellExec,
+                                json!({"cwd": root_for_srv.to_string_lossy(), "command": "echo denied"}),
+                            ),
+                        ];
+
+                        for (op_id, kind, payload) in dispatches {
+                            let msg = serde_json::to_string(&NodeStreamServerFrame::Dispatch {
+                                operation_id: op_id.into(),
+                                idempotency_key: format!("idem-{op_id}"),
+                                kind,
+                                payload,
+                            })
+                            .unwrap();
+                            socket.send(Message::Text(msg.into())).await.unwrap();
+                            loop {
+                                let raw = match socket.recv().await.unwrap().unwrap() {
+                                    Message::Text(t) => t,
+                                    Message::Ping(p) => {
+                                        let _ = socket.send(Message::Pong(p)).await;
+                                        continue;
+                                    }
+                                    other => panic!("unexpected ws message: {other:?}"),
+                                };
+                                let frame: NodeStreamClientFrame =
+                                    serde_json::from_str(&raw).unwrap();
+                                receipts_srv.lock().unwrap().push(frame.clone());
+                                if matches!(frame, NodeStreamClientFrame::OperationReceipt { .. }) {
+                                    break;
+                                }
+                            }
+                        }
+
+                        // Enable shell.exec explicitly in node-policy.json, then dispatch shell.exec.
+                        let mut updated = CapabilityPolicy::load_from_file(&policy_for_srv).unwrap();
+                        updated.enable(Capability::ShellExec);
+                        updated.save_to_file(&policy_for_srv).unwrap();
+
+                        let shell_ok_msg = serde_json::to_string(&NodeStreamServerFrame::Dispatch {
+                            operation_id: "op-shell-ok".into(),
+                            idempotency_key: "idem-shell-ok".into(),
+                            kind: NodeOperationKind::ShellExec,
+                            payload: json!({
+                                "cwd": root_for_srv.to_string_lossy(),
+                                "command": "printf 'hello-shell'"
+                            }),
+                        })
+                        .unwrap();
+                        socket.send(Message::Text(shell_ok_msg.into())).await.unwrap();
+                        loop {
+                            let raw = match socket.recv().await.unwrap().unwrap() {
+                                Message::Text(t) => t,
+                                _ => continue,
+                            };
+                            let frame: NodeStreamClientFrame =
+                                serde_json::from_str(&raw).unwrap();
+                            receipts_srv.lock().unwrap().push(frame.clone());
+                            if matches!(frame, NodeStreamClientFrame::OperationReceipt { .. }) {
+                                break;
+                            }
+                        }
+
+                        let _ = socket.send(Message::Close(None)).await;
+                    })
+                    .into_response()
+                }
+            }),
+        )
+        .fallback(|| async { StatusCode::NOT_FOUND });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let base_url = format!("http://{addr}");
+        let device_file = base_dir.join("device.json");
+        fs::write(
+            &device_file,
+            json!({
+                "bindingVersion": 1,
+                "base": base_url,
+                "origin": base_url,
+                "tenant": "tenant-a",
+                "nodeId": "ed25519:testnode",
+                "credential": "phn1_synthetic_cred"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&device_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let args = vec![
+            "--base-url".into(),
+            base_url.clone(),
+            "--origin".into(),
+            base_url,
+            "--tenant".into(),
+            "tenant-a".into(),
+            "--device-file".into(),
+            device_file.display().to_string(),
+            "--policy-file".into(),
+            policy_path.display().to_string(),
+            "--audit-log".into(),
+            audit_path.display().to_string(),
+            "--once".into(),
+        ];
+
+        let cli_res = tokio::task::spawn_blocking(move || execute(args))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cli_res["operations"], 6);
+        assert_eq!(cli_res["disconnected"], true);
+
+        srv_task.abort();
+
+        // Check outside directory was NOT created and authorized project WAS created.
+        assert!(!outside.join("new_proj").exists());
+        assert!(root.join("proj_ok").is_dir());
+
+        let frames = receipts.lock().unwrap();
+        let find_receipt = |id: &str| -> (bool, Option<Value>, Option<NodeStreamErrorCode>) {
+            frames
+                .iter()
+                .find_map(|f| match f {
+                    NodeStreamClientFrame::OperationReceipt {
+                        operation_id,
+                        ok,
+                        result,
+                        error_code,
+                        ..
+                    } if operation_id == id => Some((*ok, result.clone(), *error_code)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+
+        let (ok, res, _) = find_receipt("op-browse-ok");
+        assert!(ok);
+        let entries = res.unwrap()["entries"].as_array().unwrap().clone();
+        assert!(entries.iter().any(|e| e["name"] == "hello.txt"));
+        // Symlink pointing outside roots is filtered out of browse entries.
+        assert!(!entries.iter().any(|e| e["name"] == "escape_link"));
+
+        let (ok, _, err_code) = find_receipt("op-browse-escape");
+        assert!(!ok);
+        assert_eq!(err_code, Some(NodeStreamErrorCode::OutsideAuthorizedRoots));
+
+        let (ok, _, err_code) = find_receipt("op-proj-outside");
+        assert!(!ok);
+        assert_eq!(err_code, Some(NodeStreamErrorCode::OutsideAuthorizedRoots));
+
+        let (ok, res, _) = find_receipt("op-proj-ok");
+        assert!(ok);
+        assert_eq!(res.unwrap()["created"], true);
+
+        let (ok, _, err_code) = find_receipt("op-shell-denied");
+        assert!(!ok);
+        assert_eq!(err_code, Some(NodeStreamErrorCode::CapabilityDisabled));
+
+        let (ok, res, _) = find_receipt("op-shell-ok");
+        assert!(ok);
+        assert_eq!(res.unwrap()["stdout"], "hello-shell");
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            NodeStreamClientFrame::StreamChunk { operation_id, data, .. }
+            if operation_id == "op-shell-ok" && data == "hello-shell"
+        )));
+
+        // Verify audit.jsonl recorded every operation decision cleanly.
+        let audit_text = fs::read_to_string(&audit_path).unwrap();
+        let audit_rows: Vec<Value> = audit_text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(audit_rows.len(), 6);
+        assert_eq!(audit_rows[0]["actor"], "op-browse-ok");
+        assert_eq!(audit_rows[0]["decision"], "allowed");
+        assert_eq!(audit_rows[1]["actor"], "op-browse-escape");
+        assert_eq!(audit_rows[1]["decision"], "denied");
+        assert_eq!(audit_rows[2]["actor"], "op-proj-outside");
+        assert_eq!(audit_rows[2]["decision"], "denied");
+        assert_eq!(audit_rows[3]["actor"], "op-proj-ok");
+        assert_eq!(audit_rows[3]["decision"], "allowed");
+        assert_eq!(audit_rows[4]["actor"], "op-shell-denied");
+        assert_eq!(audit_rows[4]["decision"], "denied");
+        assert_eq!(audit_rows[5]["actor"], "op-shell-ok");
+        assert_eq!(audit_rows[5]["decision"], "allowed");
+    }
+}

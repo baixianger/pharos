@@ -1,8 +1,28 @@
 ---
-summary: pharos serve owns one host daemon; private-file pairing updates its existing Core endpoint and routes without a UI or daemon restart.
+summary: pharos serve owns one host daemon; pairing updates its routes, and the Swift hosted workspace uses a separate ephemeral Web session.
 ---
 
 # CLI and daemon
+
+## Hosted workspace
+
+In the Swift app, choose **Workspace → Open Hosted Workspace…** and enter the hosted server's origin. The window uses the server's Web login, tenant and Channel interface; it does not use the local daemon's owner token. Enter an HTTPS origin, or an HTTP loopback origin for a local test server. The window starts with no default server.
+
+The hosted window uses a separate in-memory WebKit data store. Choosing **New session** or connecting again starts a fresh session; the hosted login is not saved across app launches. Network failures can be retried in the window. External HTTPS links selected by the user open in the system browser. A hosted login that requires an embedded cross-origin identity page or popup may not work in this window.
+
+## Best-effort agent hooks
+
+`pharos hook -- <client command arguments>` runs the same executable with a one-second deadline. It forwards stdin (so `session status` can read vendor hook JSON), discards stdout and stderr, and exits successfully for invalid arguments, command failure or timeout; a timeout kills and reaps the child process group. Only client command roots are accepted, so hooks cannot start `serve` or another hook. It does not retry: a timed-out request may already have been accepted, and a successful wrapper exit does not establish delivery. Normal CLI invocations retain their normal errors.
+
+Failures may append a short category to the private `hook-diagnostics.log` in the existing default Pharos data directory, up to 64 KiB; log failure is ignored. Symlinked directory components suppress this diagnostic. No command arguments, input or output are logged. The exact retired forms `mesh mark --hook`, `mesh unread --hook-stop`, and `mesh unread --hook-post-tool` silently report a retired category; they do not perform mesh actions. Migrate old hook configuration to a supported client command. `mesh session-start` remains an ordinary unsupported command.
+
+For a Codex hook, configure an asynchronous command, a harness deadline, and a shell-level guard around the executable as well. This covers a missing executable, an OS loader failure, or an older binary without the wrapper. The following example is illustrative; the token path is the only per-install secret. Vendor stdin supplies `session_id` and `hook_event_name` (see [ADR-0016](adr/0016-agent-status-via-hooks.md)):
+
+```json
+{"hooks":{"Stop":[{"matcher":"*","hooks":[{"type":"command","async":true,"timeout":3,"command":"pharos hook -- session status --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"}]}]}}
+```
+
+`pharos session status` posts a display-only observation to `POST /api/v1/sessions/status` with `{ "vendorSessionId", "state", "hookEventName"?, "vendor"? }`. It never carries prompt or tool payloads. Without explicit `--session`/`--state`, it reads non-TTY stdin (or `--from-hook-stdin`) and maps `hook_event_name` to `idle|working|waiting_human|offline|unknown`. Node later translates `vendorSessionId` via the local binding table and drops unbound sessions. Through `pharos hook --`, failure or timeout remains silent and exit 0. Vendor maps: [ADR-0016 companion](adr/0016-vendor-hook-status-mapping.md). Zero-touch global examples and verify: [agent-status-hooks](operations/agent-status-hooks.md), `examples/hooks/`, `Scripts/verify_agent_status_hooks.py`. This documentation does not enable project hooks.
 
 The Rust Core owns Machines, Sessions, Channels and child Threads. Agents operate it through the CLI or API. Web and Swift UI are human clients of the same Core and state. The daemon does not require either UI.
 
@@ -71,7 +91,7 @@ Activation publishes verified Session, Chat and Machines routes into existing AP
 
 `status` reports `unbound`, `active`, `inactive` or `closed`, the bound endpoint ID, and transport counters/listener diagnostics when bound. `active` means the local configuration was published; it does not prove a peer is online, a provider is authenticated, or a Thread is authorized. Unpaired startup binds no mesh endpoint until an explicit pairing/activation operation needs it. Daemon shutdown closes its currently owned endpoint, including one created after startup.
 
-Owner API equivalents: `GET /api/v1/pairing/status`; `POST /api/v1/pairing/activate`, `/invitations`, `/join`, `/publish`. Successful responses use `Cache-Control: no-store`. Scoped member credentials cannot invoke these controls; the existing owner bearer policy applies, including the existing unauthenticated loopback mode when no owner token was configured. CLI pairing always requires its token-file flag.
+Node API equivalents (local loopback daemon; formerly Owner): `GET /api/v1/pairing/status`; `POST /api/v1/pairing/activate`, `/invitations`, `/join`, `/publish`. Successful responses use `Cache-Control: no-store`. Scoped member credentials cannot invoke these controls; the existing owner bearer policy applies, including the existing unauthenticated loopback mode when no owner token was configured. CLI pairing always requires its token-file flag.
 
 Pairing currently exchanges Iroh contact hints. An explicitly configured TCP hint selects TCP; the application does not automatically fall back from TCP to Iroh. Iroh's own direct/relay path selection remains inside Iroh. Neither pairing nor route activation proves full physical cross-host acceptance; consult the [cross-device compatibility table](CROSS-DEVICE-COMPATIBILITY.md).
 
@@ -97,7 +117,7 @@ pharos pairing route --machine PEER_ID --transport iroh --owner-token-file /priv
 
 The command updates the existing paired record's address hint and republishes the current shared Session/Chat/Machines routes. It preserves the pinned endpoint, device identity, group, roles, listener and existing action receipts. Unknown or removed machines cannot be enrolled through this command. New requests use the selected route; already accepted work keeps its original route once. Changing routes never retries a task, and a configured route is not proof of connectivity.
 
-Owner API: `POST /api/v1/pairing/route` with `{"machineId":"PEER_ID","route":{"transport":"tcp","host":"peer.local","port":43127}}`, or `route:{"transport":"iroh"}`. `GET /api/v1/pairing/route/{machineId}` reads committed configuration and runtime activation state. Unknown fields and invalid addresses are rejected. These endpoints use the existing owner bearer policy and return `Cache-Control: no-store`.
+Node API: `POST /api/v1/pairing/route` with `{"machineId":"PEER_ID","route":{"transport":"tcp","host":"peer.local","port":43127}}`, or `route:{"transport":"iroh"}`. `GET /api/v1/pairing/route/{machineId}` reads committed configuration and runtime activation state. Unknown fields and invalid addresses are rejected. These endpoints use the existing owner bearer policy and return `Cache-Control: no-store`.
 
 If route persistence succeeds but activation fails, the response reports `activationError` and the CLI exits unsuccessfully. Read the route and runtime state before explicit reconciliation with `pairing activate`. Do not replay an action whose outcome is unknown. Routes and group permissions are independent; this command does not grant Channel/Thread access.
 
@@ -108,7 +128,7 @@ If route persistence succeeds but activation fails, the response reports `activa
 pharos machine discover --wait-ms 2000 --owner-token-file /private/path/owner-token
 ```
 
-Owner API: `POST /api/v1/machines/discovery` with `{"waitMs":2000}`. The default is 2000 ms; allowed values are 250–10000 ms. Concurrent scans on one daemon fail with a conflict rather than replacing each other's subscription. Cancellation releases the scan slot. Responses use `Cache-Control: no-store`.
+Node API: `POST /api/v1/machines/discovery` with `{"waitMs":2000}`. The default is 2000 ms; allowed values are 250–10000 ms. Concurrent scans on one daemon fail with a conflict rather than replacing each other's subscription. Cancellation releases the scan slot. Responses use `Cache-Control: no-store`.
 
 An active mesh runtime advertises `_pharos._tcp.local.` using its existing machine ID, pinned Iroh endpoint key and TCP listener. The service instance is new for each discovery runtime; it is not the persistent machine identity. Unpaired discovery alone starts a browser, not a mesh endpoint or an advertisement. Multicast availability and firewall policy can prevent discovery without disabling the existing authenticated routes.
 

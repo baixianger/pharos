@@ -1,4 +1,4 @@
-/** Direct, authenticated Node-owner reads. Never use a hosted tenant endpoint. */
+/** Direct, authenticated Node reads (formerly Owner). Never use a hosted tenant endpoint. */
 export type OwnerConnection = {
   source: 'node-owner'
   endpoint: string

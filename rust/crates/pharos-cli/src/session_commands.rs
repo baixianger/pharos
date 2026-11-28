@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-pub(crate) const HELP: &str = "pharos machine list|get|sessions|usage [--machine ID]; pharos machine discover [--wait-ms 2000]; pharos session list --machine ID; pharos session get|history|config|send|status|stop|revive --session ID. Remote Session IDs use peer:OWNER:SESSION. send requires --text TEXT or --text-file PATH and --request-id ID. status reports display-only agent state (ADR-0016): explicit --session/--state, or stdin hook JSON (session_id + hook_event_name) via --from-hook-stdin / non-TTY stdin; optional --vendor NAME. Use --owner-token-file PATH, optional --base-url URL / --data-dir PATH. JSON observations retain stale/provenance/capability fields. Unsupported operations fail explicitly. Transport failures have unknown outcomes: inspect owner history before any retry.";
+pub(crate) const HELP: &str = "pharos machine list|get|sessions|usage [--machine ID]; pharos machine discover [--wait-ms 2000]; pharos session list --machine ID; pharos session get|history|config|send|status|stop|revive --session ID. Remote Session IDs use peer:OWNER:SESSION. send requires --text TEXT or --text-file PATH and --request-id ID. status reports display-only agent state (ADR-0016): explicit --session/--state, or stdin hook JSON (session_id + hook_event_name) via --from-hook-stdin / non-TTY stdin; optional --vendor NAME. Use --owner-token-file PATH (alias --node-token-file), optional --base-url URL / --data-dir PATH. JSON observations retain stale/provenance/capability fields. Unsupported operations fail explicitly. Transport failures have unknown outcomes: inspect node history before any retry.";
 
 const STATUS_STATES: &[&str] = &["idle", "working", "waiting_human", "offline", "unknown"];
 const STATUS_STDIN_MAX: usize = 64 * 1024;
@@ -112,7 +112,13 @@ fn prepare(
         (method, path, permitted)
     };
     for key in options.keys() {
-        if !["--base-url", "--data-dir", "--owner-token-file"].contains(&key.as_str())
+        if ![
+            "--base-url",
+            "--data-dir",
+            "--owner-token-file",
+            "--node-token-file",
+        ]
+        .contains(&key.as_str())
             && !permitted.contains(&key.as_str())
         {
             return Err(format!("{key} is not valid for this command"));
@@ -390,6 +396,17 @@ fn parse_args(
     Ok((options, from_hook_stdin))
 }
 
+/// `--node-token-file` is a terminology alias for `--owner-token-file` (wire/config key kept).
+fn normalize_node_token_alias(options: &mut HashMap<String, String>) -> Result<(), (u8, String)> {
+    if let Some(v) = options.remove("--node-token-file") {
+        if options.contains_key("--owner-token-file") {
+            return Err((2, "--node-token-file and --owner-token-file conflict".into()));
+        }
+        options.insert("--owner-token-file".into(), v);
+    }
+    Ok(())
+}
+
 pub(crate) fn run(machine: bool, args: Vec<String>) -> ExitCode {
     match execute(machine, args) {
         Ok(value) => {
@@ -408,7 +425,8 @@ fn execute(machine: bool, args: Vec<String>) -> Result<Value, (u8, String)> {
     if matches!(operation.as_str(), "help" | "--help" | "-h") {
         return Ok(json!({"usage":HELP}));
     }
-    let (options, from_hook_stdin) = parse_args(&args[1..])?;
+    let (mut options, from_hook_stdin) = parse_args(&args[1..])?;
+    normalize_node_token_alias(&mut options)?;
 
     if !machine && operation == "status" {
         for key in options.keys() {

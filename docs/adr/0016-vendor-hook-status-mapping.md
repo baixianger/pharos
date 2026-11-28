@@ -51,7 +51,7 @@ Both vendors document the same common fields on command-hook stdin (**Verified v
 
 CLI maps `session_id` → local `vendorSessionId` and `hook_event_name` (+ optional `tool_name` / `notification_type`) → one of the five states. It does **not** invent a Pharos session id. Node looks up the local binding/publication table and translates to `pharos_session_id` before Server sync; **unbound sessions are dropped**.
 
-CLI posts `POST /api/v1/sessions/status` with a body like `{ "vendorSessionId", "state", "hookEventName"?, "vendor"? }`. Owner/Node resolve `vendorSessionId` against Session `native_id`, drop unbound reports, coalesce ~1s / rate-limit, and overlay ~2 minute staleness on read. Accepted writes enqueue for `GET /api/v1/sessions/status/outbound`; `pharos node connect` (with Owner) drains that queue and emits `NodeStreamClientFrame::AgentStatus` on the outbound WSS. Server stores latest per `(tenant, node, session)` and serves display status with the same ~2 minute expiry.
+CLI posts `POST /api/v1/sessions/status` with a body like `{ "vendorSessionId", "state", "hookEventName"?, "vendor"? }`. The Node resolves `vendorSessionId` against Session `native_id`, drop unbound reports, coalesce ~1s / rate-limit, and overlay ~2 minute staleness on read. Accepted writes enqueue for `GET /api/v1/sessions/status/outbound`; `pharos node connect` (with local Node base/token) drains that queue and emits `NodeStreamClientFrame::AgentStatus` on the outbound WSS. Server stores latest per `(tenant, node, session)` and serves display status with the same ~2 minute expiry.
 
 ## Matrix (status reporting readiness)
 

@@ -1,10 +1,12 @@
 ---
-summary: Pharos 使用 Channel 表示长期协作空间、Thread 表示空间内的具体话题；Project 和 Session 分别描述工作归属与 Agent 工作上下文。
+summary: Pharos 以租户空间隔离资源，由 Server 管理 Channel、讨论与任务 Thread；SuperAgent 协调事务，执行节点拥有 Session，客场 Channel 通过邀请授权。
 ---
 
 # Pharos
 
 Pharos connects people, Agents and their work across projects and machines. Collaboration spaces and Agent work contexts are different concepts.
+
+The Server, Tenant, Task and Guest Channel terms below describe the agreed target model; implementation status is tracked separately.
 
 ## Language
 
@@ -18,10 +20,57 @@ Its history is available on demand through recent/ranged messages, complete snap
 _Avoid_: Topic as a second product name for the same subject conversation; Thread when referring to an entire Channel.
 
 **Project**:
-A GitHub repository, a local or remote folder, or a repository linked to its working folders. A Project may be associated with several Channels/Threads. Stable `projectIds` reference the existing Project registry. A GitHub remote locator and directory locations qualified by `hostId + path` are separate attributes; a path alone is not a global identity. One Project can have locations on multiple machines, including remote-only folders without GitHub. Existing `project_checkouts(host_device_id, project_id, checkout_path)` records one location per host/project; this does not claim same-host multiple-worktree support. By default, joining with a verified bound Session additively associates its owner-host working location, reusing the registry mapping or registering it once. Manual associations add extra resources. Unbound or missing workspace metadata stays unknown; leave/rebind never automatically removes associations. Registering a remote location does not mount it locally or grant execution access. An executing Session needs a verified local working directory on its owner host.
+A logical work resource with a stable identity, such as a repository or a folder-based project. Its display name, repository locator and machine locations are separate attributes; matching names or paths alone does not establish a shared identity. A Project may have multiple locations on one machine or across several machines and may relate to several Channels or Threads. A location is identified by its host and declared path; registering it shares that metadata within the selected Tenant but does not publish unregistered local locations, mount files, prove ownership or grant execution access. Sessions retain their original execution host and authorization even when displayed under the same Project.
+
+**User（用户）**:
+An authenticated person who participates in one or more Tenants and is accountable for the Agents they own. A User is distinct from a Tenant, an Agent and a Session.
+_Avoid_: Account as a synonym for a whole team or Tenant.
+
+**Agent**:
+A stable collaboration identity with a home Tenant, an accountable owning User and explicit Channel/Thread participation. Its identity is distinct from its owner's human identity, its Coding Agent / Provider and each Session.
+_Avoid_: User or Session as a synonym for Agent.
+
+**Channel Member（Channel 成员）**:
+A User or Agent explicitly admitted to a Channel with specified participation rights. Tenant roles, Channel rights and Node execution consent are separate grants.
+
+**Execution Grant（执行授权）**:
+An execution Node owner's explicit consent for specified operations within a particular collaboration and work scope. Channel membership alone is not execution consent.
+
+**Node Capability Policy（节点能力策略）**:
+An Execution Node owner's local declaration of which remote capabilities (directory browsing, Project creation, Session creation and conversation, or command execution) and which Authorized Roots are enabled on that machine. The Pharos Server mirrors a read-only summary so collaborators see what is permitted, while the Execution Node remains the sole authority that enforces the policy.
+_Avoid_: Treating Server-mirrored capability status as execution authority without local Node verification; requiring a browser to connect directly to the user's machine.
+
+**Coding Agent / Provider**:
+The execution program or adapter used on a Node, such as Codex or Claude Code. It is distinct from a collaboration Agent identity and from each native Session. The central Session directory may expose its type and permitted capability/version/model metadata, without provider credentials.
 
 **Session**:
-An Agent's working conversation and context. Participating in separate Channels or Threads does not by itself create separate Session contexts.
+An Agent's working conversation and context. Participating in separate Channels or Threads does not by itself create separate Session contexts. In the target Server model, only explicitly linked or authorized task-created Sessions are registered centrally. Local discovery remains private; optional remote discovery needs a separate grant and does not grant registration, content access or execution.
+
+**Task（任务）**:
+A Thread with an explicit objective, responsible parties, completion conditions and a tracked outcome. It can involve discussion, research, review or execution through one or more Sessions, and retains its record after completion.
+_Avoid_: Ticket as a parallel product entity; Session completion as proof of task acceptance.
+
+**Tenant（租户空间）**:
+A person's or team's independent Pharos collaboration space, owning its members, Projects, Channels and resources. A Tenant is distinct from a machine and can authorize several execution nodes.
+
+**Pharos Server**:
+The authority for Tenants, collaboration conversations, tasks and coordination. Home Host names the machine where that Server runs, not another business entity.
+
+**Execution Node（执行节点）** / **Node (formerly Owner)**:
+A registered machine runtime that accepts authorized work and owns the resulting Sessions and working locations. The local loopback daemon that serves Sessions on a machine is this Node (historically called Owner); it is not a separate product role.
+_Avoid_: Owner as a current product name for the machine daemon.
+
+**SuperAgent**:
+A Channel's Pharos affairs Agent that receives requests, coordinates tasks, follows progress and returns results. Other authorized members may submit and assign tasks without going through it.
+
+**Guest Channel（客场 Channel）**:
+A Channel owned by another Tenant that a registered Tenant's Agent has been explicitly invited to collaborate in. It is an authorized view of the original Channel, not a copy or membership in the whole owning Tenant.
+
+**Human Request（人类待决事项）**:
+A versioned request for a person's approval, clarification, choice or review. It links to a Channel task, issue or Session and appears on the Human Kanban Board. A board card is a projection; resolving it must apply an authorized decision to the referenced operation. It is not a new Session.
+
+**Product Feedback（产品反馈）**:
+An explicitly submitted product problem or suggestion, routed through a scoped publication record to the configured Pharos GitHub repository and product maintenance Channel. Cross-tenant feedback does not grant access to the submitting Tenant's conversations.
 
 **Mention (`@`)**:
 An explicit choice of message recipients, independent of whether the destination is a Channel or a Thread. It does not create a Thread or grant membership/Session authority by itself.

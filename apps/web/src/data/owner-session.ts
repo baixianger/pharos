@@ -87,7 +87,7 @@ export function createOwnerSession(connection: OwnerConnection, selection: Sessi
   }
   async function verify(): Promise<unknown> {
     const hosts = record(await request('/api/v1/hosts')).hosts
-    if (!Array.isArray(hosts) || !hosts.some(item => { const h = record(item); return h.hostId === connection.hostId && h.isThisHost === true })) throw new Error('Owner endpoint does not match machine')
+    if (!Array.isArray(hosts) || !hosts.some(item => { const h = record(item); return h.hostId === connection.hostId && h.isThisHost === true })) throw new Error('Node endpoint does not match machine')
     const inventory = record(await request(`/api/v1/machines/${segment(connection.hostId)}/sessions`))
     if (inventory.machineId !== connection.hostId || !Array.isArray(inventory.sessions)) throw new Error('Invalid machine inventory')
     const matches = inventory.sessions.filter(item => { const s = record(item); return s.machineId === connection.hostId && s.sessionId === selection.sessionId })
@@ -184,7 +184,7 @@ export function createOwnerSession(connection: OwnerConnection, selection: Sessi
         const card = shownCards.get(JSON.stringify([kind, id, fence.revision, fence.fingerprint]))
         if (!card) throw new Error('Interaction card was not presented in this session')
         const operationKey = await interactionKey(kind, id)
-        if (localStorage.getItem(operationKey)) throw new Error('Interaction outcome is pending or uncertain; check its owner record')
+        if (localStorage.getItem(operationKey)) throw new Error('Interaction outcome is pending or uncertain; check its node record')
         const operationId = crypto.randomUUID()
         localStorage.setItem(operationKey, operationId)
         const indexKey = `${await submissionKey()}.interactions`
@@ -197,7 +197,7 @@ export function createOwnerSession(connection: OwnerConnection, selection: Sessi
           : { ...record(args[2]), revision: fence.revision, fingerprint: fence.fingerprint, operationId }
         const path = kind === 'approval' ? `${prefix}/approval` : `${prefix}/questions/${segment(id)}/resolve`
         const result = record(await request(path, { method: 'POST', body }))
-        if (result.deliveryState !== 'sentUnconfirmed' && result.deliveryState !== 'acknowledged') throw new Error('Interaction outcome is pending or uncertain; check its owner record')
+        if (result.deliveryState !== 'sentUnconfirmed' && result.deliveryState !== 'acknowledged') throw new Error('Interaction outcome is pending or uncertain; check its node record')
         // A successful local dispatch does not establish provider application.
         if (result.deliveryState === 'sentUnconfirmed') throw new Error('Decision sent; provider confirmation is not available')
         return result

@@ -23,11 +23,11 @@ it('new frame reads pending send and unknown stop without replaying either POST'
  act(()=>{channels[0].port1.onmessage?.({data:{type:'ready',nonce}} as MessageEvent);channels[0].port1.onmessage?.({data:{type:'call',id:1,method:'sendMessage',args:['s','synthetic',{requestId:'request-a',mode:'queue'}]}} as MessageEvent)})
  await waitFor(()=>expect(sends).toBe(1))
  act(()=>channels[0].port1.onmessage?.({data:{type:'call',id:2,method:'stopSession',args:['s']}} as MessageEvent))
- await waitFor(()=>expect(screen.getByText('Stop outcome is unknown. Check the owner record.')).toBeTruthy());expect(stops).toBe(1)
+ await waitFor(()=>expect(screen.getByText('Stop outcome is unknown. Check the node record.')).toBeTruthy());expect(stops).toBe(1)
  act(()=>channels[0].port1.onmessage?.({data:{type:'recovery-status',sessionId:'s',ok:false}} as MessageEvent));fireEvent.click(screen.getByRole('button',{name:'Retry'}))
  const second=screen.getByTitle('Session') as HTMLIFrameElement;expect(second).not.toBe(first);const post2=vi.spyOn(second.contentWindow!,'postMessage');fireEvent.load(second);const nonce2=(post2.mock.calls[0][0] as {nonce:string}).nonce
  act(()=>{channels[1].port1.onmessage?.({data:{type:'ready',nonce:nonce2}} as MessageEvent);channels[1].port1.onmessage?.({data:{type:'recovery-status',sessionId:'s',ok:true}} as MessageEvent)})
- await waitFor(()=>expect(screen.getByText('A previous submission is still uncertain.')).toBeTruthy());await waitFor(()=>expect(screen.getByText('Stop outcome is unknown. Check the owner record.')).toBeTruthy())
+ await waitFor(()=>expect(screen.getByText('A previous submission is still uncertain.')).toBeTruthy());await waitFor(()=>expect(screen.getByText('Stop outcome is unknown. Check the node record.')).toBeTruthy())
  expect(sends).toBe(1);expect(stops).toBe(1);expect(requestGets).toBeGreaterThan(0);expect(stopGets).toBeGreaterThan(1)
  expect(Object.values(localStorage).some(v=>String(v).includes('request-a'))).toBe(true);expect(Object.values(localStorage).some(v=>String(v).includes(operationId))).toBe(true)
  finishSend(Response.json({sessionId:'s',turnId:'t',status:'completed'}))

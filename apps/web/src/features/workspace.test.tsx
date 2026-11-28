@@ -177,7 +177,7 @@ describe('workspace ownership', () => {
     mount(<WorkspaceView scope={scope} section="sessions" mode="demo" client={typed(api)} projectProjection={{ contextKey: 'real-tenant', loading: false, projects: [{ projectId: 'private', name: 'Private tenant project', locations: [{ hostId: 'demo-mac-mini', path: '/demo/alpha' }] }] }} />)
     expect((await screen.findAllByRole('button', { name: 'Demo project · demo-alpha group' })).length).toBeGreaterThan(0)
     expect(screen.queryByText(/Private tenant project/)).toBeNull()
-    expect(screen.queryByText('Owner sessions · Tenant project groups')).toBeNull()
+    expect(screen.queryByText('Node sessions · Tenant project groups')).toBeNull()
   })
   it('replaces owner projects, reclassifies on same-context refresh and resets selection across contexts', async () => {
     const api = client()

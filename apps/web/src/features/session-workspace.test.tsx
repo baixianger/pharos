@@ -37,7 +37,7 @@ describe('SessionWorkspace isolation', () => {
     fireEvent.load(frame);const init=post.mock.calls[0][0] as {nonce:string}
     channels[0].port1.onmessage?.({data:{type:'ready',nonce:init.nonce}} as MessageEvent)
     channels[0].port1.onmessage?.({data:{type:'call',id:8,method:'stopSession',args:['s']}} as MessageEvent)
-    await waitFor(() => expect(screen.getByText('Stop outcome is unknown. Check the owner record.')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Stop outcome is unknown. Check the node record.')).toBeTruthy())
     fireEvent.click(screen.getByRole('button',{name:'Check stop status'}))
     await waitFor(() => expect(live.invoke).toHaveBeenCalledWith('recoverInterrupts',['s']))
     expect(live.invoke.mock.calls.filter(([method]) => method === 'stopSession')).toHaveLength(1)

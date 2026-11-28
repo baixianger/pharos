@@ -13,7 +13,7 @@ import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status
 type Result<T> = { state: 'loading' } | { state: 'error'; error: unknown } | { state: 'ready'; value: T }
 export type MachineDetailsProps = { reader: MachineReader; displayName: string; onSelectSession: (machineId: string, sessionId: string) => void }
 
-/** The reader must be an explicit owner connection; tenant directory data uses a separate view. */
+/** The reader must be an explicit node connection; tenant directory data uses a separate view. */
 export function MachineDetails(props: MachineDetailsProps) {
   return <MachineDetailsContent key={props.reader.scopeKey} {...props} />
 }

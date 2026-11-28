@@ -10,7 +10,7 @@ type InteractionReceipt = { state: string }
 function interactionMessage(key: string, records: InteractionReceipt[]) {
   const rejected = records.some(item => item.state === 'rejected')
   const other = records.filter(item => item.state !== 'rejected')
-  const status = other.length ? `Owner delivery: ${other.map(item => item.state).join(', ')}. Provider application may still be unconfirmed.` : ''
+  const status = other.length ? `Node delivery: ${other.map(item => item.state).join(', ')}. Provider application may still be unconfirmed.` : ''
   return { key, refresh: rejected, text: rejected ? `A decision was rejected before delivery. Review the current card. ${status}` : status }
 }
 
@@ -23,11 +23,11 @@ function stopMessage(value: unknown): string | null {
   if (!receipt || receipt.state === 'none') return null
   if (receipt.state === 'pending') return 'Stop requested; waiting for the current turn.'
   if (receipt.state === 'dispatched') return 'Stop sent; waiting for the final result.'
-  if (receipt.state === 'unknown' || receipt.state === 'not_found') return 'Stop outcome is unknown. Check the owner record.'
+  if (receipt.state === 'unknown' || receipt.state === 'not_found') return 'Stop outcome is unknown. Check the node record.'
   if (receipt.state === 'terminal' && receipt.terminalStatus === 'cancelled') return 'The request was cancelled.'
   if (receipt.state === 'terminal' && receipt.terminalStatus === 'completed') return 'The request completed before it stopped.'
   if (receipt.state === 'terminal' && receipt.terminalStatus === 'failed') return 'The request failed.'
-  return 'Stop outcome is unknown. Check the owner record.'
+  return 'Stop outcome is unknown. Check the node record.'
 }
 
 /** frameUrl must be a trusted same-origin, isolated DSH entry, never the owner endpoint. */
@@ -106,7 +106,7 @@ export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
           void client.invoke('recoverInteractions', [selection.sessionId]).then(value => {
             const records = value as InteractionReceipt[]
             if (current() && records.length) setInteractionStatus(interactionMessage(key, records))
-          }, () => { if (current()) setInteractionStatus({ key, text: 'Could not read owner delivery status.' }) })
+          }, () => { if (current()) setInteractionStatus({ key, text: 'Could not read node delivery status.' }) })
           void client.invoke('recoverInterrupts', [selection.sessionId]).then(value => {
             const text = stopMessage(value)
             if (current() && text) setStopStatus({ key, text })
@@ -143,8 +143,8 @@ export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
           currentPort.postMessage({ type: 'result', id: data.id, value })
         }, error => {
           if (!current()) return
-          if (data.method === 'stopSession') setStopStatus({ key, text: error?.code === 'unsupportedOperation' ? 'This provider cannot safely stop the current request.' : 'Stop outcome is unknown. Check the owner record.' })
-          if (data.method === 'resolveApproval' || data.method === 'resolveQuestion') setInteractionStatus({ key, text: 'Decision delivery is unconfirmed. Check the owner record before taking further action.' })
+          if (data.method === 'stopSession') setStopStatus({ key, text: error?.code === 'unsupportedOperation' ? 'This provider cannot safely stop the current request.' : 'Stop outcome is unknown. Check the node record.' })
+          if (data.method === 'resolveApproval' || data.method === 'resolveQuestion') setInteractionStatus({ key, text: 'Decision delivery is unconfirmed. Check the node record before taking further action.' })
           currentPort.postMessage({ type: 'result', id: data.id, error: { message: error instanceof Error ? error.message : 'Owner request failed', code: typeof error?.code === 'string' ? error.code : 'owner/error' } })
         })
       }
@@ -163,7 +163,7 @@ export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
       if (activeClient.current !== client) return
       const records = value as InteractionReceipt[]
       setInteractionStatus(records.length ? interactionMessage(key, records) : { key, text: 'No matching owner receipt found.' })
-    }, () => { if (activeClient.current === client) setInteractionStatus({ key, text: 'Could not read owner delivery status.' }) })
+    }, () => { if (activeClient.current === client) setInteractionStatus({ key, text: 'Could not read node delivery status.' }) })
   }
   const checkStop = () => {
     const client = activeClient.current
