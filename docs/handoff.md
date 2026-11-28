@@ -8,6 +8,14 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Phase 0: Agentation DEV overlay (UI tooling exception)
+
+- Added npm `agentation@3.1.2` (devDependency) to `apps/web`. Toolbar mounts only when `import.meta.env.DEV` is true via lazy `src/dev/agentation-overlay.tsx` (no static `agentation` import in `App.tsx`; production Vite build DCE-drops the chunk).
+- **How to use:** `cd apps/web && npm run dev` → bottom-right Agentation toolbar → activate → click / select elements → add notes → **Copy** structured markdown (selectors, path, bounding box). Paste that markdown into the coding-agent chat.
+- **Optional MCP sync:** run `npx -y agentation-mcp server` (default HTTP `http://localhost:4747`), set `VITE_AGENTATION_ENDPOINT=http://localhost:4747` when starting Vite, then ask the agent to call `agentation_get_all_pending` after creating a test annotation. Without `endpoint`, copy/paste is the handoff path.
+- **Tests:** `src/dev/agentation-gate.test.ts` (DEV gate); `agentation-app-gate.test.ts` (App has no static `agentation` import; lazy DEV path only).
+- **Open:** none for this phase. Production profile (`VITE_PHAROS_PROFILE`) is unrelated; DEV gate is Vite `import.meta.env.DEV` only.
+
 ### 2026-11-28 — Server/Node focus plan (web UI paused)
 
 **Priority:** stop web UI polish (layout/styling/placeholders). Finish ADRs, then implement **Server / Node / protocol only** with tests. UI for new surfaces is deferred.

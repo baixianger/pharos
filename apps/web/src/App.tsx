@@ -1,5 +1,5 @@
 import { clearNativeOperations, reconcileNativeOperations } from '@/data/native-human-pending'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createRootRoute, createRoute, createRouter, Link, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { QueryClient, QueryClientProvider, useQueries, useQuery } from '@tanstack/react-query'
 import { Bot, FileIcon, FolderKanban, Home, KanbanIcon, Menu, MessagesSquare, Monitor, Settings, Terminal } from 'lucide-react'
@@ -852,6 +852,10 @@ const workspace = createRoute({ getParentRoute: () => root, path: '$section', co
 })
 export const router = createRouter({ routeTree: root.addChildren([index, workspace]) })
 declare module '@tanstack/react-router' { interface Register { router: typeof router } }
+// Literal `import.meta.env.DEV` so Vite DCE drops the agentation chunk from production builds.
+const DevAgentation = import.meta.env.DEV
+  ? lazy(() => import('./dev/agentation-overlay').then(module => ({ default: module.AgentationOverlay })))
+  : null
 export default function App({ profile = BUILD_PROFILE }: { profile?: AppProfile }) {
   const [inviteToken, setInviteToken] = useState(() => window.location.pathname === '/invite' ? new URLSearchParams(window.location.hash.slice(1)).get('token') ?? '' : '')
   useEffect(() => { if (window.location.pathname === '/invite' && window.location.hash) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search) }, [])
@@ -865,5 +869,5 @@ export default function App({ profile = BUILD_PROFILE }: { profile?: AppProfile 
   const contextKey = JSON.stringify([identity.identity?.principal.id, identity.tenant?.tenantId, identity.identityRevision, settings.mode, settings.ownerRevision])
   const currentOwnerScope = ownerScope(identity.identity?.principal.id, identity.tenant?.tenantId, identity.identityRevision)
   useEffect(() => { let current = true; queueMicrotask(() => { if (current) setOwner(value => value && value.scope !== currentOwnerScope ? null : value) }); return () => { current = false } }, [currentOwnerScope])
-  return <OwnerContext.Provider value={{ owner, setOwner }}><HostedIntentContext.Provider value={{ intent: hostedIntent, setIntent: setHostedIntent }}><InvitationContext.Provider value={{ token: inviteToken, clearToken: () => setInviteToken(''), locked: inviteLock, setLocked: setInviteLock, acceptUncertain, setAcceptUncertain }}><ProfileContext.Provider value={profile}><RecoveryContext.Provider value={{ items: receipts, update: updateRecovery }}><IdentityContext.Provider value={identity}><SettingsContext.Provider value={settings}><QueryClientProvider client={queryClient}><TooltipProvider><ProjectionRoot contextKey={contextKey}><RouterProvider router={router} /></ProjectionRoot></TooltipProvider></QueryClientProvider></SettingsContext.Provider></IdentityContext.Provider></RecoveryContext.Provider></ProfileContext.Provider></InvitationContext.Provider></HostedIntentContext.Provider></OwnerContext.Provider>
+  return <OwnerContext.Provider value={{ owner, setOwner }}><HostedIntentContext.Provider value={{ intent: hostedIntent, setIntent: setHostedIntent }}><InvitationContext.Provider value={{ token: inviteToken, clearToken: () => setInviteToken(''), locked: inviteLock, setLocked: setInviteLock, acceptUncertain, setAcceptUncertain }}><ProfileContext.Provider value={profile}><RecoveryContext.Provider value={{ items: receipts, update: updateRecovery }}><IdentityContext.Provider value={identity}><SettingsContext.Provider value={settings}><QueryClientProvider client={queryClient}><TooltipProvider><ProjectionRoot contextKey={contextKey}><RouterProvider router={router} />{DevAgentation ? <Suspense fallback={null}><DevAgentation /></Suspense> : null}</ProjectionRoot></TooltipProvider></QueryClientProvider></SettingsContext.Provider></IdentityContext.Provider></RecoveryContext.Provider></ProfileContext.Provider></InvitationContext.Provider></HostedIntentContext.Provider></OwnerContext.Provider>
 }
