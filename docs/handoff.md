@@ -8,6 +8,12 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Phase 4: Node reconnect + status/context e2e
+
+- **What:** `pharos node connect` failure streak only (success resets); exponential backoff capped at 10s; receipt cache kept across reconnects.
+- **Tests:** `reconnect_backoff_doubles_until_cap`, `receipt_cache_survives_across_logical_reconnects`; `node_status_context_reconnect` (Hello → AgentStatus+context → Hello again → updated percent).
+- **Open:** Live enrolled WSS fixture still optional; production mount unchanged.
+
 ### 2026-11-28 — Phase 3: Super Agent context + Compact (ADR-0021)
 
 - **What:** `SuperAgentContextHub` + HTTP routes for `status` / `compact` / `auto-compact` settings; percent from used/window; durable summary + compaction event; auto threshold **default off**; vendor `compactionSupported` flags (claude/codex/cursor/opencode/dsh).

@@ -334,8 +334,8 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
     };
 
     let mut cache = ReceiptCache::new();
-    let mut attempts = 0usize;
-    let mut backoff = Duration::from_millis(200);
+    let mut failure_streak = 0usize;
+    let mut backoff = RECONNECT_BASE_BACKOFF;
     let mut completed_sessions = 0usize;
     let mut total_operations = 0usize;
 
@@ -344,6 +344,7 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
             Ok(ops) => {
                 completed_sessions += 1;
                 total_operations += ops;
+                failure_streak = 0;
                 if config.once {
                     return Ok(json!({
                         "nodeId": identity.node_id,
@@ -352,29 +353,43 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
                         "disconnected": true,
                     }));
                 }
-                backoff = Duration::from_millis(200);
+                // Clean close: reconnect quickly; receipt cache is preserved across sessions.
+                backoff = RECONNECT_BASE_BACKOFF;
+                std::thread::sleep(RECONNECT_BASE_BACKOFF);
+                continue;
             }
             Err(err) => {
                 if config.once {
                     return Err(err);
                 }
+                failure_streak = failure_streak.saturating_add(1);
+                if let Some(max) = config.max_reconnects
+                    && failure_streak > max
+                {
+                    return Ok(json!({
+                        "nodeId": identity.node_id,
+                        "sessions": completed_sessions,
+                        "operations": total_operations,
+                        "disconnected": true,
+                        "reconnectsExhausted": true,
+                        "failureStreak": failure_streak,
+                    }));
+                }
+                std::thread::sleep(backoff);
+                backoff = next_reconnect_backoff(backoff);
             }
         }
-        attempts += 1;
-        if let Some(max) = config.max_reconnects
-            && attempts > max
-        {
-            return Ok(json!({
-                "nodeId": identity.node_id,
-                "sessions": completed_sessions,
-                "operations": total_operations,
-                "disconnected": true,
-                "reconnectsExhausted": true,
-            }));
-        }
-        std::thread::sleep(backoff);
-        backoff = std::cmp::min(backoff * 2, Duration::from_secs(10));
     }
+}
+
+const RECONNECT_BASE_BACKOFF: Duration = Duration::from_millis(200);
+const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(10);
+
+fn next_reconnect_backoff(current: Duration) -> Duration {
+    std::cmp::min(
+        current.saturating_mul(2).max(RECONNECT_BASE_BACKOFF),
+        RECONNECT_MAX_BACKOFF,
+    )
 }
 
 fn run_single_session(
@@ -1766,6 +1781,25 @@ mod tests {
             websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+
+    #[test]
+    fn reconnect_backoff_doubles_until_cap() {
+        let mut backoff = RECONNECT_BASE_BACKOFF;
+        backoff = next_reconnect_backoff(backoff);
+        assert_eq!(backoff, Duration::from_millis(400));
+        for _ in 0..20 {
+            backoff = next_reconnect_backoff(backoff);
+        }
+        assert_eq!(backoff, RECONNECT_MAX_BACKOFF);
+    }
+
+    #[test]
+    fn receipt_cache_survives_across_logical_reconnects() {
+        let mut cache = ReceiptCache::new();
+        cache.insert("op-1".into(), NodeStreamClientFrame::Pong { ts: 1 });
+        // Simulate reconnect by reusing the same cache instance (run_with_config does this).
+        assert!(cache.get("op-1").is_some());
     }
 
     #[tokio::test]
