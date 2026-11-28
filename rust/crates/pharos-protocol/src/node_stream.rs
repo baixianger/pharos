@@ -161,6 +161,13 @@ pub enum NodeStreamClientFrame {
         /// Wire ADR-0016 state: `idle|working|waiting_human|offline|unknown`.
         state: String,
         observed_at_ms: i64,
+        /// Display-only context fill; omit when unknown. Never used for auth.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_used_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_window_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_percent: Option<u8>,
     },
 }
 
@@ -278,6 +285,9 @@ mod tests {
                 pharos_session_id: "sess-1".into(),
                 state: "working".into(),
                 observed_at_ms: 1_700_000_000_000,
+                context_used_tokens: Some(50_000),
+                context_window_tokens: Some(200_000),
+                context_percent: Some(25),
             },
         ];
         for frame in frames {
@@ -298,6 +308,9 @@ mod tests {
                 pharos_session_id: "sess-1".into(),
                 state: "waiting_human".into(),
                 observed_at_ms: 42,
+                context_used_tokens: None,
+                context_window_tokens: None,
+                context_percent: None,
             }
         );
         let bad_agent = json!({

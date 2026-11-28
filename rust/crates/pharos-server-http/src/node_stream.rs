@@ -42,6 +42,9 @@ const HEARTBEAT_INTERVAL_MS: u64 = 15_000;
 struct StatusRecord {
     state: String,
     observed_at_ms: i64,
+    context_used_tokens: Option<u64>,
+    context_window_tokens: Option<u64>,
+    context_percent: Option<u8>,
 }
 
 #[derive(Default)]
@@ -123,6 +126,9 @@ impl NodeStreamHub {
         pharos_session_id: &str,
         state: &str,
         observed_at_ms: i64,
+        context_used_tokens: Option<u64>,
+        context_window_tokens: Option<u64>,
+        context_percent: Option<u8>,
     ) -> bool {
         let Some(state) = Self::parse_state(state) else {
             return false;
@@ -147,11 +153,24 @@ impl NodeStreamHub {
             // Keep newer observation (multi-source: latest wins).
             return true;
         }
+        // Unknown context: store none when used or window missing (do not invent).
+        let (used, window, percent) =
+            match (context_used_tokens, context_window_tokens, context_percent) {
+                (Some(u), Some(w), p) if w > 0 => (
+                    Some(u),
+                    Some(w),
+                    p.or_else(|| pharos_protocol::session_surface::context_fill_percent(Some(u), Some(w))),
+                ),
+                _ => (None, None, None),
+            };
         g.statuses.insert(
             key,
             StatusRecord {
                 state: state.to_owned(),
                 observed_at_ms,
+                context_used_tokens: used,
+                context_window_tokens: window,
+                context_percent: percent,
             },
         );
         true
@@ -171,14 +190,24 @@ impl NodeStreamHub {
         ))?;
         let now = Self::now_ms();
         let display = Self::display_state(&rec.state, rec.observed_at_ms, now);
-        Some(json!({
+        let mut body = json!({
             "tenant": tenant,
             "nodeId": node_id,
             "sessionId": pharos_session_id,
             "state": rec.state,
             "displayState": display,
             "observedAtMs": rec.observed_at_ms,
-        }))
+        });
+        if let (Some(used), Some(window), Some(percent)) = (
+            rec.context_used_tokens,
+            rec.context_window_tokens,
+            rec.context_percent,
+        ) {
+            body["contextUsedTokens"] = json!(used);
+            body["contextWindowTokens"] = json!(window);
+            body["contextPercent"] = json!(percent);
+        }
+        Some(body)
     }
 
     pub fn capabilities(&self, tenant: &str, node_id: &str) -> serde_json::Value {
@@ -227,12 +256,18 @@ impl NodeStreamHub {
                 pharos_session_id,
                 state,
                 observed_at_ms,
+                context_used_tokens,
+                context_window_tokens,
+                context_percent,
             } => self.upsert_agent_status(
                 &binding.tenant,
                 &binding.node_id,
                 &pharos_session_id,
                 &state,
                 observed_at_ms,
+                context_used_tokens,
+                context_window_tokens,
+                context_percent,
             ),
             NodeStreamClientFrame::Pong { .. }
             | NodeStreamClientFrame::OperationAck { .. }
@@ -510,10 +545,10 @@ mod tests {
     #[test]
     fn upsert_and_read_agent_status() {
         let hub = NodeStreamHub::new();
-        assert!(hub.upsert_agent_status("t", "n", "s1", "working", 100));
-        assert!(!hub.upsert_agent_status("t", "n", "s1", "bogus", 200));
+        assert!(hub.upsert_agent_status("t", "n", "s1", "working", 100, None, None, None));
+        assert!(!hub.upsert_agent_status("t", "n", "s1", "bogus", 200, None, None, None));
         // Older observation must not clobber.
-        assert!(hub.upsert_agent_status("t", "n", "s1", "idle", 50));
+        assert!(hub.upsert_agent_status("t", "n", "s1", "idle", 50, None, None, None));
         let v = hub.get_agent_status("t", "n", "s1").unwrap();
         assert_eq!(v["state"], "working");
         assert_eq!(v["observedAtMs"], 100);
@@ -550,6 +585,9 @@ mod tests {
                 pharos_session_id: "sess".into(),
                 state: "waiting_human".into(),
                 observed_at_ms: now,
+                context_used_tokens: Some(80_000),
+                context_window_tokens: Some(200_000),
+                context_percent: None,
             }
         ));
         let caps = hub.capabilities("t", &binding.node_id);
@@ -559,5 +597,8 @@ mod tests {
         assert_eq!(st["state"], "waiting_human");
         assert_eq!(st["displayState"], "waiting_human");
         assert_eq!(st["observedAtMs"], now);
+        assert_eq!(st["contextUsedTokens"], 80_000);
+        assert_eq!(st["contextWindowTokens"], 200_000);
+        assert_eq!(st["contextPercent"], 40);
     }
 }

@@ -54,9 +54,12 @@ pub(super) fn install(doc: &mut Value) {
                     "type": "string",
                     "enum": ["idle", "working", "waiting_human", "offline", "unknown"]
                 },
-                "observedAtMs": {"type": "integer", "format": "int64"}
+                "observedAtMs": {"type": "integer", "format": "int64"},
+                "contextUsedTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextWindowTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextPercent": {"type": "integer", "minimum": 0, "maximum": 100}
             },
-            "description": "Node→Server display-only agent activity (ADR-0016). No prompt/tool payloads."
+            "description": "Node→Server display-only agent activity (ADR-0016). Optional context fill; no prompt/tool payloads."
         }),
     );
     schemas.insert(
@@ -83,9 +86,12 @@ pub(super) fn install(doc: &mut Value) {
                         {"type": "integer", "format": "int64"},
                         {"type": "null"}
                     ]
-                }
+                },
+                "contextUsedTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextWindowTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextPercent": {"type": "integer", "minimum": 0, "maximum": 100}
             },
-            "description": "Latest mirrored status; non-offline older than ~2 minutes overlays as unknown."
+            "description": "Latest mirrored status; non-offline older than ~2 minutes overlays as unknown. Context fields omitted when unknown."
         }),
     );
     schemas.insert(

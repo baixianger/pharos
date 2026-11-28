@@ -1260,10 +1260,19 @@ fn flush_outbound_agent_status(owner: &OwnerEndpoint, ws: &mut WsClient) -> Resu
             .get("observedAtMs")
             .and_then(|v| v.as_u64())
             .ok_or("invalid outbound observedAtMs")? as i64;
+        let context_used_tokens = item.get("contextUsedTokens").and_then(|v| v.as_u64());
+        let context_window_tokens = item.get("contextWindowTokens").and_then(|v| v.as_u64());
+        let context_percent = item
+            .get("contextPercent")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u8::try_from(v).ok());
         ws.send_json(&NodeStreamClientFrame::AgentStatus {
             pharos_session_id: session_id.to_owned(),
             state: state.to_owned(),
             observed_at_ms,
+            context_used_tokens,
+            context_window_tokens,
+            context_percent,
         })?;
     }
     Ok(())

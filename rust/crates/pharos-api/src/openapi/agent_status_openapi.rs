@@ -28,9 +28,11 @@ pub(super) fn install(doc: &mut Value) {
                 "vendorSessionId": {"type": "string", "minLength": 1, "maxLength": 256},
                 "state": {"$ref": "#/components/schemas/AgentDisplayState"},
                 "hookEventName": {"type": "string", "maxLength": 128},
-                "vendor": {"type": "string"}
+                "vendor": {"type": "string"},
+                "usedTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextWindow": {"type": "integer", "format": "int64", "minimum": 0}
             },
-            "description": "Hook intake body. Must not include prompt, tool parameters, or tool output."
+            "description": "Hook intake body. Optional usedTokens/contextWindow are display-only; omit either for unknown. Must not include prompt, tool parameters, or tool output."
         }),
     );
     schemas.insert(
@@ -47,7 +49,10 @@ pub(super) fn install(doc: &mut Value) {
                 "state": {"$ref": "#/components/schemas/AgentDisplayState"},
                 "displayState": {"$ref": "#/components/schemas/AgentDisplayState"},
                 "observedAtMs": {"type": "integer", "format": "int64"},
-                "hookEventName": {"type": "string"}
+                "hookEventName": {"type": "string"},
+                "contextUsedTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextWindowTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextPercent": {"type": "integer", "minimum": 0, "maximum": 100}
             }
         }),
     );
@@ -59,7 +64,10 @@ pub(super) fn install(doc: &mut Value) {
             "properties": {
                 "sessionId": {"type": "string"},
                 "state": {"$ref": "#/components/schemas/AgentDisplayState"},
-                "observedAtMs": {"type": "integer", "format": "int64"}
+                "observedAtMs": {"type": "integer", "format": "int64"},
+                "contextUsedTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextWindowTokens": {"type": "integer", "format": "int64", "minimum": 0},
+                "contextPercent": {"type": "integer", "minimum": 0, "maximum": 100}
             }
         }),
     );

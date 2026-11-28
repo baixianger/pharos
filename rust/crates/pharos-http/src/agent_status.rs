@@ -30,6 +30,11 @@ pub struct AgentStatusReport {
     pub hook_event_name: Option<String>,
     #[serde(default)]
     pub vendor: Option<String>,
+    /// Display-only; omit when unknown. Never authorizes delivery.
+    #[serde(default)]
+    pub used_tokens: Option<u64>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +57,12 @@ pub struct AgentStatusResponse {
     pub observed_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hook_event_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_used_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +81,9 @@ struct Observation {
     status: SessionActivityStatus,
     observed_at: Instant,
     last_write: Instant,
+    context_used_tokens: Option<u64>,
+    context_window_tokens: Option<u64>,
+    context_percent: Option<u8>,
 }
 
 /// Accepted status waiting for Node→Server `agentStatus` frame sync.
@@ -79,6 +93,19 @@ pub struct OutboundAgentStatus {
     pub session_id: String,
     pub state: &'static str,
     pub observed_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_used_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<u8>,
+}
+
+fn normalize_context(used: Option<u64>, window: Option<u64>) -> (Option<u64>, Option<u64>, Option<u8>) {
+    match pharos_protocol::session_surface::context_fill_percent(used, window) {
+        Some(percent) => (used, window, Some(percent)),
+        None => (None, None, None),
+    }
 }
 
 #[derive(Default)]
@@ -181,6 +208,9 @@ impl AgentStatusGate {
             display_state: Some(Self::wire_state(display)),
             observed_at_ms: Some(instant_to_epoch_ms(obs.observed_at)),
             hook_event_name: None,
+            context_used_tokens: obs.context_used_tokens,
+            context_window_tokens: obs.context_window_tokens,
+            context_percent: obs.context_percent,
         })
     }
 }
@@ -274,6 +304,7 @@ async fn post_agent_status(
         .into());
     }
     let status = AgentStatusGate::map_state(&body.state)?;
+    let (ctx_used, ctx_window, ctx_percent) = normalize_context(body.used_tokens, body.context_window);
     let Some(bound) = resolve_bound_session(
         &state.sessions,
         vendor_session_id,
@@ -292,6 +323,9 @@ async fn post_agent_status(
             display_state: None,
             observed_at_ms: None,
             hook_event_name: body.hook_event_name,
+            context_used_tokens: None,
+            context_window_tokens: None,
+            context_percent: None,
         }));
     };
 
@@ -320,11 +354,17 @@ async fn post_agent_status(
                 display_state: None,
                 observed_at_ms: None,
                 hook_event_name: body.hook_event_name,
+                context_used_tokens: None,
+                context_window_tokens: None,
+                context_percent: None,
             }));
         }
         if let Some(prev) = gate.by_session.get(&bound.session_id)
             && now.saturating_duration_since(prev.last_write) < SESSION_COALESCE
             && prev.status == status
+            && prev.context_percent == ctx_percent
+            && prev.context_used_tokens == ctx_used
+            && prev.context_window_tokens == ctx_window
         {
             return Ok(Json(AgentStatusResponse {
                 accepted: true,
@@ -336,6 +376,9 @@ async fn post_agent_status(
                 display_state: Some(AgentStatusGate::wire_state(status)),
                 observed_at_ms: Some(instant_to_epoch_ms(prev.observed_at)),
                 hook_event_name: body.hook_event_name,
+                context_used_tokens: prev.context_used_tokens,
+                context_window_tokens: prev.context_window_tokens,
+                context_percent: prev.context_percent,
             }));
         }
         gate.node_writes.push_back(now);
@@ -349,6 +392,9 @@ async fn post_agent_status(
                 status,
                 observed_at: now,
                 last_write: now,
+                context_used_tokens: ctx_used,
+                context_window_tokens: ctx_window,
+                context_percent: ctx_percent,
             },
         );
         // Cap outbound backlog; Node connect drains via /sessions/status/outbound.
@@ -359,6 +405,9 @@ async fn post_agent_status(
             session_id: bound.session_id.clone(),
             state: AgentStatusGate::wire_state(status),
             observed_at_ms: instant_to_epoch_ms(now),
+            context_used_tokens: ctx_used,
+            context_window_tokens: ctx_window,
+            context_percent: ctx_percent,
         });
         bound.session_id.clone()
     };
@@ -388,6 +437,9 @@ async fn post_agent_status(
         display_state: Some(AgentStatusGate::wire_state(status)),
         observed_at_ms: Some(instant_to_epoch_ms(now)),
         hook_event_name: body.hook_event_name,
+        context_used_tokens: ctx_used,
+        context_window_tokens: ctx_window,
+        context_percent: ctx_percent,
     }))
 }
 
@@ -415,6 +467,9 @@ async fn get_agent_status(
             display_state: Some("unknown"),
             observed_at_ms: None,
             hook_event_name: None,
+            context_used_tokens: None,
+            context_window_tokens: None,
+            context_percent: None,
         }));
     };
     if let Some(session_id) = response.session_id.clone()

@@ -129,6 +129,54 @@ async fn identical_updates_within_one_second_are_coalesced() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_tokens_normalize_to_percent_on_outbound() {
+    let sessions = Arc::new(FakeSessionService::new(EventBus::new(8)));
+    sessions
+        .set_native_id(ids::SESSION, "thr_ctx", Some("claude"))
+        .await
+        .unwrap();
+    let app = app(sessions);
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/sessions/status",
+        Some(json!({
+            "vendorSessionId": "thr_ctx",
+            "state": "working",
+            "vendor": "claude",
+            "usedTokens": 50_000,
+            "contextWindow": 200_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["accepted"], true);
+    assert_eq!(body["contextUsedTokens"], 50_000);
+    assert_eq!(body["contextWindowTokens"], 200_000);
+    assert_eq!(body["contextPercent"], 25);
+
+    let (missing_status, missing) = call(
+        &app,
+        "POST",
+        "/api/v1/sessions/status",
+        Some(json!({
+            "vendorSessionId": "thr_ctx",
+            "state": "idle",
+            "vendor": "claude",
+            "usedTokens": 10
+        })),
+    )
+    .await;
+    assert_eq!(missing_status, StatusCode::OK);
+    assert!(missing.get("contextPercent").is_none());
+
+    let (out_status, out) = call(&app, "GET", "/api/v1/sessions/status/outbound", None).await;
+    assert_eq!(out_status, StatusCode::OK);
+    let items = out["items"].as_array().expect("items");
+    assert!(items.iter().any(|item| item["contextPercent"] == 25));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn accepted_status_is_queued_for_server_outbound_sync() {
     let sessions = Arc::new(FakeSessionService::new(EventBus::new(8)));
     sessions

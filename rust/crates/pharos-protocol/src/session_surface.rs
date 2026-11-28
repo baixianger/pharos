@@ -966,6 +966,18 @@ pub struct SurfaceGoal {
     pub status: String,
 }
 
+/// Display-only window fill from used/limit. Returns `None` (unknown) when either
+/// side is missing or the window is zero — never invents a default window.
+pub fn context_fill_percent(used_tokens: Option<u64>, context_window: Option<u64>) -> Option<u8> {
+    match (used_tokens, context_window) {
+        (Some(used), Some(window)) if window > 0 => {
+            let capped = used.min(window);
+            Some((((capped as u128) * 100) / (window as u128)).min(100) as u8)
+        }
+        _ => None,
+    }
+}
+
 /// Context / token usage. `usageSource` is `"vendor" | "derived"`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1567,6 +1579,15 @@ mod tests {
         assert!(value["sections"].get("todos").is_none());
         let decoded: SessionSurface = serde_json::from_value(value).expect("deserialize");
         assert_eq!(decoded, surface);
+    }
+
+    #[test]
+    fn context_fill_percent_unknown_when_incomplete() {
+        assert_eq!(context_fill_percent(Some(50), Some(200)), Some(25));
+        assert_eq!(context_fill_percent(Some(250), Some(200)), Some(100));
+        assert_eq!(context_fill_percent(None, Some(200)), None);
+        assert_eq!(context_fill_percent(Some(50), None), None);
+        assert_eq!(context_fill_percent(Some(50), Some(0)), None);
     }
 
     #[test]
