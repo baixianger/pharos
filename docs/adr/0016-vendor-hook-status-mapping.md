@@ -232,6 +232,6 @@ Only Claude Code and Codex have **Verified** command-hook evidence aligned with 
 
 - Whether timeout should differ per vendor (ADR-0016 unresolved).
 - Whether Channel members other than the session owner may read status.
-- Cursor / agy install proofs and OpenCode plugin bridge design.
+- OpenCode plugin bridge design (Cursor / agy Step-1 examples + live `-p` proofs recorded 2026-11-28).
 - dsh adapter-observed status feed.
 - One-click install that fills `SESSION` and token paths without enabling project hooks prematurely.
