@@ -6,56 +6,71 @@
 
 ## Goals (v1)
 
-Ship a new SwiftUI iOS client that talks to Pharos **Server** and **Node** through a **generated** OpenAPI client (no hand-written DTOs for endpoints that exist in the specs). v1: sign-in; web-mirrored two-column navigation (Sessions / Channels / Machines); Channel chat + channel-scoped Threads / Super Agent / Kanban / Files; Sessions (status + context ring); Machines list/detail; Approvals as a top banner; member/agent + Thread sheets. English + zh-Hans. iPhone drawer first; iPad persistent sidebar second.
+Ship a new SwiftUI iOS client that talks to Pharos **Server** and **Node** through a **generated** OpenAPI client (no hand-written DTOs for endpoints that exist in the specs). v1: sign-in; web-mirrored shell with **two symmetric rounded drawers** (left nav / right detail) around a main column; Sessions / Channels / Machines; Channel chat + right-panel Threads / Super Agent / Kanban / Files / member detail; Approvals top banner. English + zh-Hans. DSH semantic light/dark.
 
-## Navigation (owner decision — 2026-11-28)
+## Navigation (owner decision — 2026-11-28, revised)
 
-Mirror the **web two-column** workspace ([`docs/architecture/web-workspace.md`](../architecture/web-workspace.md)): left navigator + main content. Reuse the DSH iOS visual language (semantic light/dark colors, drawer reveal, content-first). Do **not** use a root `TabView` of peer destinations.
+Mirror the **web workspace** ([`docs/architecture/web-workspace.md`](../architecture/web-workspace.md)) with a **three-slot shell**: left navigator · main · right detail. Reuse the DSH iOS visual language (semantic light/dark, inset rounded side panels that hug the display corner radius). Do **not** use a root `TabView`. **Supersedes** the earlier “bottom sheets for Thread/member” note — those surfaces live in the **right drawer** instead.
 
-### Shell
+### Shell (phone overlay mode)
 
 ```
-┌─ Left navigator ──────────┐  ┌─ Main area ─────────────────────────────┐
-│ [ Sessions | Channels |   │  │ [optional Approvals banner]             │
-│   Machines ]  (segmented) │  │                                         │
-│                           │  │  Last-opened item for current section   │
-│  list for selected section│  │  (Session / Channel / Machine detail) │
-│  (+ channel sub-nav when  │  │                                         │
-│     a Channel is selected)│  │                                         │
-└───────────────────────────┘  └─────────────────────────────────────────┘
+┌ LEFT drawer (nav) ┐  ┌ MAIN (rounded card) ┐  ┌ RIGHT drawer (detail) ┐
+│ Sessions|Channels │  │ Approvals banner?   │  │ Thread / member /     │
+│ |Machines         │  │                     │  │ Super Agent / Kanban /│
+│ list (+ channel   │  │ last-opened item    │  │ Files / Session or    │
+│  sub-links)       │  │ (chat / session…)   │  │ Machine detail        │
+└───────────────────┘  └─────────────────────┘  └───────────────────────┘
 ```
 
-### iPhone
+Both drawers are **symmetric inset rounded cards** whose **corner radius matches the device display corner radius** (DSH left-sidebar pattern: panel hugs the physical screen edge on the outer side; inner corners ~device radius, e.g. ~44pt iPhone / ~28pt iPad). Consistent look left and right. Slide in/out anytime; **swipe to dismiss**. No modal dimming scrim that blocks the other surfaces’ interaction (DSH rule).
 
-- **Left drawer** (DSH-style reveal): open via **left-edge swipe** and a **toolbar menu button**. Closing: swipe back, toolbar, or selecting an item.
-- Drawer **top**: segmented control **Sessions | Channels | Machines**.
-- Drawer **body**: list for the selected section. Tapping an item **closes the drawer** and shows that item **full-screen** in the main area.
-- **Restore last opened item per section** (same as web): switching segments restores that section’s remembered selection; cold start restores last section + item when available (DemoData / UserDefaults until live).
-- **Channel (phone):** main area is **chat full screen**. Under the selected channel in the drawer (web left-bottom navigator analogue), expose: **Threads**, **Super Agent**, **Kanban**, **Files**. Choosing one opens that surface in the main area (or as appropriate sheet — see below).
-- **Thread** and **member/agent detail**: **bottom sheets** only — **no split** on iPhone.
-- **Pending approvals**: **top banner** on the main area, tappable → approval flow (approve/reject). Not a separate root tab.
+### Left drawer — navigation
 
-### iPad
+- Open: **left-edge swipe** and a **toolbar button**.
+- Top: segmented **Sessions | Channels | Machines**.
+- Body: list for the selected section. Under a **selected Channel**, channel nav links (web left-bottom analogue): **Threads**, **Super Agent**, **Kanban**, **Files** (and member/agent affordances as needed).
+- Tapping a **section list item** closes the left drawer and shows that item in the **main** area (full-screen under the main card).
+- Tapping a **channel nav link** / avatar / Thread row opens/updates the **right** drawer (does not replace main chat unless product later says otherwise — main stays Channel chat when in Channels).
 
-- **`NavigationSplitView`** with the **sidebar persistently visible** (= web two columns). Same segmented Sessions / Channels / Machines + lists + channel sub-nav.
-- **Thread may split** like web (sidebar/channel context retained; thread content in the secondary column). Member/agent detail may remain a sheet or inspector; prefer consistency with web when in doubt.
-- Approvals banner still tops the detail column.
+### Right drawer — detail panel
+
+- Open: **right-edge swipe**, or by tapping a **Thread**, **member/agent avatar**, **Super Agent**, **Kanban**, **Files**, or (for Sessions/Machines sections) requesting the item’s **detail** while main shows a summary/work surface as needed.
+- Hosts:
+  - **Thread** view
+  - **Member/agent session detail** (context ring, status, current task, tool calls)
+  - **Super Agent** panel (context ring; Compact stub until API/OpenAPI ready)
+  - **Kanban**
+  - **Files**
+  - For **Sessions** / **Machines**: that item’s detail when opened from the right affordance
+- Dismiss: swipe (toward the right edge) or explicit close; may stay open while main continues.
+
+### Main area
+
+- Restores the **last opened item per section** (same as web): switching Sessions/Channels/Machines restores that section’s remembered selection.
+- **Channel:** chat **full screen** in main; secondary surfaces use the **right drawer**, not bottom sheets.
+- **Pending approvals:** **top banner** on main, tappable → decide UI. Not a root tab.
+
+### iPad / wide width
+
+- Same left/right panel chrome and content mapping.
+- When width allows, **pin one or both** panels as **persistent columns** (left nav + main + right detail = web multi-column). When narrow, fall back to **overlay drawers** (same gestures).
+- Prefer a custom three-column / adaptive shell over a plain two-column-only `NavigationSplitView` so the right detail can pin symmetrically with the left.
 
 ### Navigation state (app model)
 
-Track at least:
-
 | State | Purpose |
 | --- | --- |
-| `section: sessions \| channels \| machines` | Segmented switch |
-| `lastSessionId` / `lastChannelId` / `lastMachineId` | Per-section restore |
-| `channelSurface: chat \| threads \| superAgent \| kanban \| files` | Channel sub-nav |
-| `drawerOpen` (iPhone) | Reveal progress |
+| `section: sessions \| channels \| machines` | Left segmented switch |
+| `lastSessionId` / `lastChannelId` / `lastMachineId` | Per-section restore in main |
+| `leftDrawerOpen` / `rightDrawerOpen` (+ progress) | Overlay reveal; ignored when pinned |
+| `leftPinned` / `rightPinned` | Wide-layout columns |
+| `rightContent: thread \| member \| superAgent \| kanban \| files \| sessionDetail \| machineDetail \| none` | Right panel payload |
 | `pendingApprovalCount` / banner payload | Approvals banner |
 
 ### Scaffold debt
 
-The first scaffold used a temporary root `TabView` (Channels / Sessions / Approvals / Settings). **Replace it** with the shell above in the next UI navigation commit; keep DemoData screens as destinations inside the new shell.
+The first scaffold used a temporary root `TabView` and later plan text mentioned bottom sheets. **Replace** with the dual-drawer shell above; keep DemoData screens as left-list / main / right-panel destinations.
 
 ## Architecture
 
@@ -155,17 +170,17 @@ accessModifier: public
 | Screen | Primary operationIds (Server unless noted) | Notes |
 | --- | --- | --- |
 | Sign-in | `hostedAuthSignInEmail`, `hostedAuthDeviceCode`, `hostedAuthDeviceToken`, `hostedAuthGetSession`, `serverAccessibleTenants` | Server URL + email/device pairing; Keychain |
-| Sessions list (drawer) | Node: `listSessions`, `getAgentStatus` | **DemoData** until Node schemas typed; status dot + context ring |
-| Session detail (main) | Node: `getSession`, status/stream ops | Full-screen on phone; member sheet from chrome |
-| Channels list (drawer) | `listHostedChannels` | Tenant-scoped |
-| Channel chat (main) | `listServerChannelMainMessages`, `sendServerChannelMainMessage` | Phone: full-screen chat |
-| Channel → Threads | `listHostedThreads`, `createHostedThread`, `listHostedMessages`, `createHostedMessage` | Drawer sub-nav; Thread = **sheet** on iPhone, **may split** on iPad |
-| Channel → Super Agent | `getServerSuperAgent`, `sendServerSuperAgentMessage`, `getServerSuperAgentRun` (+ status/compact when exported) | Drawer sub-nav; context ring; Compact stub until OpenAPI exports ADR-0021 |
-| Channel → Kanban | Server/Node kanban ops (e.g. Node `getApiV1ChannelsByChannelIdKanban` when typed) | Drawer sub-nav; DemoData if untyped |
-| Channel → Files | `listServerChannelFiles`, download/upload ops | Drawer sub-nav |
-| Machines list/detail | Node: `listHosts`, `getHost`, machine sessions/usage | Drawer section; DemoData until typed |
-| Member / agent detail | `listHostedMembers`, Node session/member getters | **Bottom sheet** (iPhone); DemoData for Node detail |
-| Approvals banner | Server: `listServerHumanRequests`, `decideServerHumanRequest`; Node: `listPendingApprovals`, `resolveApproval` | Top banner → decide UI; not a root tab |
+| Sessions list (**left**) | Node: `listSessions`, `getAgentStatus` | **DemoData** until typed; status dot + context ring in list |
+| Session detail (**main** / **right**) | Node: `getSession`, status/stream ops | Main = work surface; richer detail in **right** drawer when opened |
+| Channels list (**left**) | `listHostedChannels` | Tenant-scoped |
+| Channel chat (**main**) | `listServerChannelMainMessages`, `sendServerChannelMainMessage` | Full-screen chat in main |
+| Thread (**right**) | `listHostedThreads`, `createHostedThread`, `listHostedMessages`, `createHostedMessage` | Opened from left channel nav or thread chip → **right** drawer |
+| Super Agent (**right**) | `getServerSuperAgent`, `sendServerSuperAgentMessage`, `getServerSuperAgentRun` (+ status/compact when exported) | **Right** panel; Compact stub until OpenAPI export |
+| Kanban (**right**) | Server/Node kanban ops (e.g. Node typed kanban when ready) | **Right** panel; DemoData if untyped |
+| Files (**right**) | `listServerChannelFiles`, download/upload ops | **Right** panel |
+| Machines list (**left**) / detail (**main**/**right**) | Node: `listHosts`, `getHost`, machine sessions/usage | DemoData until typed |
+| Member / agent detail (**right**) | `listHostedMembers`, Node session/member getters | Context ring, status, task, tool calls in **right** drawer — **not** bottom sheets |
+| Approvals banner (**main**) | Server: `listServerHumanRequests`, `decideServerHumanRequest`; Node: `listPendingApprovals`, `resolveApproval` | Top banner → decide UI; not a root tab |
 
 ### Streaming (generator gaps)
 
@@ -181,8 +196,8 @@ accessModifier: public
 Re-implement (do not copy DSH networking):
 
 - Semantic light/dark tokens (`backgroundPrimary`, `surfaceElevated`, `accentBlue`, …) as in `UI_DESIGN_SPEC.md` / `Theme.swift`.
-- **iPhone drawer** matches DSH reveal (underlying sidebar + sliding rounded main surface, no dimming scrim that blocks interaction); **iPad** uses persistent `NavigationSplitView` sidebar.
-- Chat bubbles, composer capsule, ApprovalCard / QuestionCard patterns, status dots, context ring; approvals **banner** uses the same semantic surfaces.
+- **Dual drawers**: left and right are the same inset rounded-card language; outer edge hugs the display; corner radius ≈ device display corner radius (DSH §5.1: ~44pt iPhone, ~28pt iPad as starting points). Main card slides/scales with open progress; **no** blocking dim scrim.
+- Chat bubbles, composer capsule, ApprovalCard / QuestionCard patterns, status dots, context ring; approvals **banner** on main.
 - System fonts, SF Symbols, content-first, no neon/glow.
 - Bundle ID: `me.pai.pharos.ios` (prefix `me.pai` per repo identity). Copyright © 2026 Pai.
 
@@ -216,13 +231,13 @@ Never use `~/personal/pharos` on the Air. Screenshots only from the real simulat
 
 1. **Plan docs** — `docs/ios/plan.md` (+ status / api-requests / attribution). ✓
 2. **Scaffold** — `apps/ios` XcodeGen + PharosAPI OpenAPI package + sync script + empty App shell. ✓
-3. **Navigation shell** — replace root TabView with iPhone drawer + iPad `NavigationSplitView`; segmented Sessions/Channels/Machines; last-opened restore; approvals banner. ← next
+3. **Dual-drawer shell** — replace root TabView; left/right rounded drawers + main; segmented Sessions/Channels/Machines; last-opened restore; approvals banner; adaptive pin on iPad. ← next
 4. **Theme + Sign-in polish** — tokens, localization, Keychain stub (continue)
-5. **Sessions + Machines** — lists + main detail + context ring; DemoData then typed Node
-6. **Channels** — chat main + drawer sub-nav (Threads / Super Agent / Kanban / Files); Thread & member sheets on phone
+5. **Sessions + Machines** — left lists; main + right detail; context ring; DemoData then typed Node
+6. **Channels** — main chat; left channel sub-nav; right panel for Thread / Super Agent / Kanban / Files / member
 7. **Approvals banner + decide UI**
 8. **Super Agent + Compact** (wire when OpenAPI exports status/compact)
-9. **iPad Thread split + Air simulator build/test + screenshots**
+9. **Wide pin polish + Air simulator build/test + screenshots**
 
 ## Open questions
 
@@ -230,7 +245,8 @@ Never use `~/personal/pharos` on the Air. Screenshots only from the real simulat
 2. Device-code vs email sign-in as primary mobile path?
 3. When will Node `current.json` gain typed schemas for `listSessions`, `listHosts`, `listPendingApprovals`? (tracked in `api-requests.md`)
 4. Super Agent Compact: wait for OpenAPI export of ADR-0021 routes before real wire — UI stub until then.
-5. **Closed:** root IA — owner decided web two-column / drawer (this section); no peer TabView.
+5. **Closed:** root IA — dual rounded drawers + main (no peer TabView; **no** bottom sheets for Thread/member — use right drawer).
+6. Pin breakpoints (exact pt widths to pin left/right on iPad/landscape) — follow DSH ~320pt sidebar baseline unless owner tunes later.
 
 ## Demo-data policy
 

@@ -17,7 +17,7 @@ Last updated: 2026-11-28
 
 ## In progress
 
-- [ ] **Navigation shell** per owner decision (replace TabView): iPhone left drawer + segmented Sessions/Channels/Machines; iPad `NavigationSplitView`; channel sub-nav; approvals banner; last-opened restore — see `plan.md` § Navigation
+- [ ] **Dual-drawer shell** per owner revision (replace TabView + drop bottom sheets): left nav drawer + right detail drawer (symmetric rounded cards); main chat/work; adaptive pin on iPad; approvals banner — see `plan.md` § Navigation
 - [ ] Keychain-backed live auth wiring (still DemoData sign-in)
 - [ ] Simulator run + real screenshots (blocked on Air CoreSimulator)
 
