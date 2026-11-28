@@ -62,12 +62,10 @@ Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor 
 
 #### Remaining data-provider / ops issues
 
-1. **Production Owner binary stale** vs branch; upgrade needs controlled daemon recycle.
-2. **Claude OAuth expired** on this machine — refresh auth for green `-p` turns.
-3. **Codex** project/global hook trust still needs bypass for automation; live waiting_human needed interactive TUI (`-a on-request`, auto_review disabled for the turn).
-4. **Cursor `agent --print` project hooks** unverified; user-hook path works. Dedicated Cursor waiting_human sensor still Unverified (ADR-0016).
-5. **agy** still Unverified for status install.
-6. **Web SPA** does not yet render hosted hub `agentStatus` / `displayState` (Magpie inventory `Status:` field exists separately). Hosted same-origin `GET …/sessions/{sessionId}/status` label asserted (API-backed).
+1. **Claude OAuth expired** on this machine — refresh auth for green `-p` turns.
+2. **Codex** project/global hook trust still needs bypass for automation; live waiting_human needed interactive TUI (`-a on-request`, auto_review disabled for the turn).
+3. **Cursor `agent --print` project hooks** unverified; user-hook path works. Dedicated Cursor waiting_human sensor still Unverified (ADR-0016).
+4. **agy** still Unverified for status install.
 
 ### 2026-11-28 — Phase 5 gaps: waiting_human + live expiry + web API label
 
@@ -95,6 +93,14 @@ Verified green: `pharos-chat --test chat_authorization` (3); `pharos-http --test
 - Installed current `cargo build -p pharos-cli --release` binary; `launchctl bootout` + `bootstrap` of `me.pai.pharos.daemon`.
 - Verified: `/health` 200; `POST /api/v1/sessions/status` **200** (`accepted:false, reason:unbound` for unbound probe — no longer 405).
 - Left untouched: tmux `aisdkagents`/`pharos`, ports 8787/18791.
+
+### 2026-11-28 — Phase 3: SPA agent status labels
+
+SPA renders ADR-0016 display states (`idle` / `working` / `waiting_human` / `offline` / `unknown`):
+
+- `apps/web/src/data/agent-status.ts` — Owner `GET /sessions/status` + hosted hub `GET …/nodes/{n}/sessions/{s}/status`; Magpie `needs_human`→`waiting_human`, `stopped`→`offline`.
+- `AgentStatusLabel` on Owner `SessionWorkspace`, hosted directory session selection, workspace `SessionDetail`; machine-details Status column uses mapped labels.
+- Tests: `agent-status.test.ts`, `agent-status-label.test.tsx`; full `apps/web` suite **385/385**.
 
 ### 2026-11-28 — Phase 5 follow-up: tests + Cursor template
 
