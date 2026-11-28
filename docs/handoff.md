@@ -54,22 +54,28 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 | Vendor | Hooks (real events) | Real states produced | Bind | Owner final | Server mirror | Channel/Thread | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | SessionStart, UserPromptSubmit, StopFailure, SessionEnd | idle, working, unknown, offline | ok | offline | offline | message posted; web `/` 200 | exit 1 oauth_expired; no waiting_human on short `-p` turn |
-| Codex | SessionStart, UserPromptSubmit, Stop, SessionEnd | idle, working, offline | ok | offline | offline | same Channel | exit 0; hook-trust bypass; no waiting_human |
+| Codex | SessionStart, UserPromptSubmit, PermissionRequest, Stop, SessionEnd | idle, working, waiting_human, offline (+ display unknown after expiry) | ok | idle → display unknown | waiting_human → idle → display unknown | same Channel; hosted status API label asserted | live TUI in tmux `p5-codex`; outside-workspace shell → PermissionRequest; answered → idle; stop hooks → Server `displayState=unknown` after ~130s |
 | Cursor | sessionStart, sessionEnd (user hooks) | idle, offline | ok | offline | offline | same Channel | project hooks unverified for `agent --print`; no beforeSubmitPrompt/stop in this turn; no waiting_human sensor |
 | agy | not run | — | — | — | — | — | named-group schema still Unverified |
 
-Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor turns finish before live bind; script replays **captured** hook stdin after bind (not invented `--state` POSTs).
+Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor turns finish before live bind; script replays **captured** hook stdin after bind (not invented `--state` POSTs). Codex waiting_human / expiry / web API proofs: `.tmp/pharos-p5-waiting/results/`.
 
 #### Remaining data-provider / ops issues
 
 1. **Production Owner binary stale** vs branch; upgrade needs controlled daemon recycle.
 2. **Claude OAuth expired** on this machine — refresh auth for green `-p` turns.
-3. **Codex** project hook trust still needs bypass for automation.
-4. **Cursor `agent --print` project hooks** unverified; user-hook path works. Dedicated waiting_human sensor still Unverified (ADR-0016).
+3. **Codex** project/global hook trust still needs bypass for automation; live waiting_human needed interactive TUI (`-a on-request`, auto_review disabled for the turn).
+4. **Cursor `agent --print` project hooks** unverified; user-hook path works. Dedicated Cursor waiting_human sensor still Unverified (ADR-0016).
 5. **agy** still Unverified for status install.
-6. **waiting_human** not observed on short non-interactive turns (needs PermissionRequest / AskUserQuestion / Codex notification).
-7. **Live 2-minute expiry** not waited (hub unit tests cover overlay).
-8. Web UI shows SPA shell; agentStatus labels in UI not separately asserted beyond Server API + index 200.
+6. **Web SPA** does not yet render hosted hub `agentStatus` / `displayState` (Magpie inventory `Status:` field exists separately). Hosted same-origin `GET …/sessions/{sessionId}/status` label asserted (API-backed).
+
+### 2026-11-28 — Phase 5 gaps: waiting_human + live expiry + web API label
+
+Constraints: did not touch production Owner `:18790`, tmux `aisdkagents`/`pharos`, or dirty approvals/chat WIP.
+
+1. **Live waiting_human (Codex):** throwaway tmux `p5-codex`; real interactive Codex with temporary global hooks + `approvals_reviewer` disabled for the turn; outside-workspace `printf` → PermissionRequest UI; Owner+Server `displayState=waiting_human`; after approve → `idle`. Config/hooks restored afterward.
+2. **Live expiry:** stopped hook source; waited **130s**; Owner+Server `displayState=unknown` (raw `state` still `working`).
+3. **Web UI label:** same-origin hosted `getHostedAgentStatus` returned `displayState` (not just `/` 200). SPA hub label still missing (see remaining #6).
 
 ### 2026-11-28 — Phase 5 follow-up: tests + Cursor template
 
