@@ -82,12 +82,21 @@ Each remote capability is **explicitly enabled locally** by the user (examples: 
 
 ### Distribution channels
 
+**Primary (default):**
+
 | Channel | Notes |
 | --- | --- |
-| Homebrew formula/cask | `brew install pharos`; service via `brew services start pharos` (= launchd). First `pharos` run offers to start/register if not running. |
 | curl one-liner | `curl -fsSL <host>/install.sh \| sh` — download binary, verify checksum/signature, then `pharos node install-service` (still prompts unless non-interactive flags are set). |
-| Native packages | `.pkg`/`.dmg`, `.msi`, `.deb`/`.rpm` register the service on install. |
+| Native desktop installers | `.pkg`/`.dmg`, `.msi`, `.deb`/`.rpm` register the service on install. |
+
+**Secondary:**
+
+| Channel | Notes |
+| --- | --- |
+| Own Homebrew tap | Repo `homebrew-pharos`; `brew install <org>/pharos/pharos`. Formula auto-bumped by release CI. Service via `brew services start pharos` (= launchd); first `pharos` run offers to start/register if not running. **Do not** target `homebrew-core` now (notability); revisit later. |
 | Later | Winget / Scoop on Windows. |
+
+**Release prerequisites (signing):** macOS installers and binaries need Apple Developer ID signing + notarization; Windows needs code signing. Record and enforce these in the release pipeline before publishing primary channels.
 
 ### After the service starts
 

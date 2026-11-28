@@ -55,7 +55,7 @@ Web UI 只能打 Server。本机 Node（localhost）已有完整 Session / 终�
 - `pharos` CLI 首次运行：探测 Node 系统服务是否已注册；未注册则**询问**用户是否注册，**禁止静默安装**。
 - **Node 服务**（非 CLI）持有对 Server 的长连接，并独占云→本机操作：启停本地 agent session（ACP/headless/hooks）、中继 Channel/跨机 session 消息、发现本机会话并上报 status + context %、采集机器指标（CPU/内存/磁盘/电池/网络）供机器状态与 Super Agent 调度。
 - **权限分级：** 每项能力须用户在本机显式勾选（如允许云端启 session、允许资源指标）；本地敏感操作审计日志；一键 kill switch 关闭全部远程操作。
-- 安装渠道与 onboarding：见 [design.md § Install and first-run flow](../desktop/design.md#install-and-first-run-flow)（Homebrew / curl+校验 / 原生包；服务启动后登录与能力清单；OS 权限深链；无头机非交互 flag；卸载拆除服务）。
+- 安装渠道与 onboarding：见 [design.md § Install and first-run flow](../desktop/design.md#install-and-first-run-flow)。**主渠道** curl 一键脚本 + 原生安装包；**次渠道** 自有 tap `homebrew-pharos`（`brew install <org>/pharos/pharos`，CI 自动 bump；暂不进 homebrew-core）。发布前置：macOS Developer ID 签名+公证、Windows 代码签名。服务启动后登录与能力清单；OS 权限深链；无头机非交互 flag；卸载拆除服务。
 
 ## 后果
 
@@ -65,6 +65,6 @@ Web UI 只能打 Server。本机 Node（localhost）已有完整 Session / 终�
 
 ## Sources
 
-- Owner request 2026-11-28（Desktop client design + CLI/Node packaging addendum；first-run / permission tiers / install channels）.
+- Owner request 2026-11-28（Desktop client design + CLI/Node packaging；first-run / permission tiers；install channels: curl+native primary, homebrew-pharos tap secondary, signing prerequisites）.
 - OpenAPI snapshots: `contracts/openapi/`；workflow: `docs/api/openapi-workflow.md`.
 - Connection layer: [ADR-0024](0024-server-connection-layer-and-scaling-roadmap.md).
