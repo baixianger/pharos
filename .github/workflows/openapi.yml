@@ -16,3 +16,63 @@ jobs:
         run: |
           chmod +x Scripts/export_openapi.sh Scripts/ci_openapi_gate.sh
           Scripts/ci_openapi_gate.sh
+
+  openapi-lint:
+    name: Spectral lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Spectral
+        run: |
+          chmod +x Scripts/lint_openapi.sh
+          Scripts/lint_openapi.sh
+
+  openapi-breaking:
+    name: oasdiff breaking
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Allow intentional breaks
+        id: allow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ok=0
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            if gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels" \
+              --jq '.[].name' 2>/dev/null | grep -Fxq 'openapi-breaking-ok'; then
+              ok=1
+            fi
+            if git log --format=%B -n 1 "${{ github.event.pull_request.head.sha }}" \
+              | grep -Fiq 'OpenAPI-Breaking: ok'; then
+              ok=1
+            fi
+          fi
+          if git log --format=%B -n 1 HEAD | grep -Fiq 'OpenAPI-Breaking: ok'; then
+            ok=1
+          fi
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+      - name: Install oasdiff
+        if: steps.allow.outputs.ok != '1'
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/oasdiff/oasdiff/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # Fallback: go install when install.sh is unavailable
+          if ! command -v oasdiff >/dev/null 2>&1; then
+            go install github.com/oasdiff/oasdiff@latest
+            echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Breaking gate
+        env:
+          OPENAPI_BREAKING_OK: ${{ steps.allow.outputs.ok }}
+          OPENAPI_BASE_REF: origin/${{ github.base_ref || 'main' }}
+        run: |
+          chmod +x Scripts/check_openapi_breaking.sh
+          git fetch --depth=1 origin "${{ github.base_ref || 'main' }}" || true
+          Scripts/check_openapi_breaking.sh

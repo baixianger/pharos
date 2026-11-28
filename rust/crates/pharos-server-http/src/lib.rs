@@ -1,6 +1,7 @@
 //! Tenant Server HTTP adapters. This crate does not mount Node or combined routes.
 pub mod bridges;
 pub mod ephemeral_runs;
+pub mod openapi_docs;
 pub mod server_identity;
 pub mod skills_registry;
 pub mod superagent_context;

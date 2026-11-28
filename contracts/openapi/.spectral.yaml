@@ -1,0 +1,21 @@
+extends:
+  - spectral:oas
+rules:
+  operation-operationId: error
+  operation-operationId-unique: error
+  # Noise until tags/descriptions are filled during utoipa migration.
+  operation-tags: off
+  operation-description: off
+  operation-success-response: warn
+  # Existing incomplete builders still omit items on some arrays; ratchet later.
+  array-items: warn
+  oas3-unused-component: off
+  info-contact: off
+  oas3-api-servers: off
+  pharos-2xx-has-json-schema:
+    description: 200/201 responses should declare application/json content schema (not description-only).
+    severity: warn
+    given: "$.paths[*][get,post,put,patch,delete].responses[?(@property == '200' || @property == '201')]"
+    then:
+      field: content.application/json.schema
+      function: truthy
