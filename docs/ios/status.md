@@ -19,7 +19,7 @@ Last updated: 2026-11-28
 
 - [ ] Keychain-backed live auth wiring (still DemoData sign-in)
 - [ ] iPad sidebar layout polish
-- [ ] MacBook Air `xcodegen` / simulator build + screenshots
+- [ ] Simulator run + real screenshots (blocked on Air CoreSimulator)
 
 ## Blocked / waiting on other Cursor
 
@@ -30,6 +30,17 @@ Last updated: 2026-11-28
 | Confirm live local Server/Node base URL + that it is OK to hit from this client | Live testing policy; until then DemoData only | P1 |
 | Super Agent `status` + `compact` routes (ADR-0021 sketch) | Compact button is UI stub until these exist | P2 |
 
+## MacBook Air notes (2026-11-28)
+
+- Installed XcodeGen **2.49.0** under `~/personal/pharos-ios-build/tools/xcodegen` (no Homebrew on Air).
+- Set `IDESkipPackagePluginFingerprintValidation` so OpenAPIGenerator plugin validates non-interactively.
+- **`xcodebuild … generic/platform=iOS CODE_SIGNING_ALLOWED=NO build` → SUCCEEDED** (App + generated clients compile).
+- Simulator blocked: CoreSimulator **1174.9.2** older than Xcode build **1174.21.0**; install requires interactive authorization. No screenshots until that is fixed on the Air.
+
 ## Need from other Cursor
 
 See `docs/ios/api-requests.md` for concrete endpoint/schema requests.
+
+## Need from human (Air)
+
+Update CoreSimulator / accept Xcode additional components so `simctl` works (for tests + screenshots).

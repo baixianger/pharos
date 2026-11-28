@@ -149,15 +149,14 @@ Pure Swift packages and smoke checks run here. Do **not** expect `xcodebuild` / 
 ### MacBook Air (Xcode 27.2)
 
 ```bash
-rsync -a --delete --exclude .build --exclude DerivedData \
-  apps/ios/ mac-air:personal/pharos-ios-build/ios/
-ssh mac-air 'cd personal/pharos-ios-build/ios && xcodegen generate && \
-  xcrun simctl list devices available | head && \
-  xcodebuild -scheme PharosIOS \
-    -destination "platform=iOS Simulator,name=iPhone 16" build test'
+# helper (rsync + xcodegen under ~/personal/pharos-ios-build/tools)
+apps/ios/Scripts/build-on-air.sh            # generic/platform=iOS compile
+apps/ios/Scripts/build-on-air.sh "iPhone 16"  # simulator (needs healthy CoreSimulator)
 ```
 
 Never use `~/personal/pharos` on the Air. Screenshots only from the real simulator.
+
+**Air caveat (2026-11-28):** CoreSimulator is out of date vs Xcode 27.2 (`1174.9.2` < `1174.21.0`), so simulator destinations fail until macOS/Xcode components are authorized. Generic iOS device build works with OpenAPIGenerator after enabling package-plugin fingerprint skip.
 
 ## Implementation steps (one commit each)
 
