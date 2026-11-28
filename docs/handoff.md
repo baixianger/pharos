@@ -89,6 +89,13 @@ Fixes:
 
 Verified green: `pharos-chat --test chat_authorization` (3); `pharos-http --test approvals_api` (9); `pharos-http --lib` (227); `pharos-web --test approvals_persistence` (2).
 
+### 2026-11-28 — Phase 2: production Owner :18790 upgrade
+
+- Backed up binary/plist/token/manifest to `internal/run/pharos-daemon/backup-20261128-122138/`.
+- Installed current `cargo build -p pharos-cli --release` binary; `launchctl bootout` + `bootstrap` of `me.pai.pharos.daemon`.
+- Verified: `/health` 200; `POST /api/v1/sessions/status` **200** (`accepted:false, reason:unbound` for unbound probe — no longer 405).
+- Left untouched: tmux `aisdkagents`/`pharos`, ports 8787/18791.
+
 ### 2026-11-28 — Phase 5 follow-up: tests + Cursor template
 
 - Cursor template: `examples/hooks/cursor.status.hooks.json`; CLI maps camelCase + `conversation_id`; verify script covers Cursor.
