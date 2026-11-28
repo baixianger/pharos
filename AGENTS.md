@@ -26,3 +26,11 @@ A **personal** macOS app: a project manager + coding-agent launcher.
   service layer settles.
 - Design language follows Wick: Liquid Glass surfaces, hidden title bar, a
   watchlist-style sidebar, and minimal ticker-like rows.
+
+## Vendor integration
+When integrating any agent vendor (Claude Code, Codex, Cursor, Antigravity,
+OpenCode, DeepSeek Harness, etc.) and something is unclear or breaks, always
+check that vendor's latest source code and official docs first (not memory or
+old notes). Start from `docs/research/vendor-integration/README.md` and the
+per-vendor file; if the source/docs differ from the research note, trust the
+source and update the research note with the date.
