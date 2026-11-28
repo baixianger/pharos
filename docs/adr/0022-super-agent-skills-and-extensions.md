@@ -4,7 +4,7 @@ summary: Super Agent 按 Channel 安装 SKILL.md 风格技能与 MCP 等扩展�
 
 # Super Agent skills and extensions
 
-状态：**提议（Proposed）**，未实现。扩展 [ADR-0017](0017-super-agent.md)、派活 brief（[ADR-0019](0019-ephemeral-headless-members.md)）。**本轮只定 Server/Node/协议与存储；Web UI 延后。**
+状态：**部分落地（Partial）** — `pharos-server-http::skills_registry` 提供 Channel 技能草稿/批准、蒸馏草稿、MCP 扩展注册与安装审批、brief `skillIds`；密钥仅 `credential_ref`。尚未接 PG 与 Node 厂商目录导出。扩展 [ADR-0017](0017-super-agent.md)、派活 brief（[ADR-0019](0019-ephemeral-headless-members.md)）。**Web UI 延后。**
 
 Skill / MCP 形态于 **2026-11-28** 对照各厂商与 MCP 规范（见 Sources）。实现前再核最新文档。
 

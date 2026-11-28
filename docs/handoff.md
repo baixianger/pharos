@@ -8,6 +8,12 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Phase 6: Skill store + extension registry (ADR-0022)
+
+- **What:** `SkillExtensionRegistry` — Channel skill drafts/distill/approve, enabled `skillIds` for briefs; MCP extension register with pending approval when tools/credentials added; audit log; reject live secret material in `credential_ref`.
+- **Tests:** distill→approve→brief ids; extension pending until admin approve.
+- **Open:** PG persistence; Node export to vendor skill dirs; HTTP OpenAPI mount.
+
 ### 2026-11-28 — Phase 5: Bridge connector contract (ADR-0020)
 
 - **What:** `BridgeConnector` + `MemoryBridgeHub` (dedup, credential refs only); Slack Events skeleton (`chat.postMessage` outbound shape); WeChat ClawBot 1:1 stub (`notGroupBridge`).
