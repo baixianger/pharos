@@ -1,7 +1,7 @@
 //! Live / scripted CLI checks for ephemeral adapters (ADR-0019).
 //!
-//! Live vendor turns are ignored by default (`PHAROS_EPHEMERAL_LIVE=1` to enable).
-//! Claude live OAuth may be expired — fixture coverage lives in the lib unit tests.
+//! Live vendor turns: `PHAROS_EPHEMERAL_LIVE=1 cargo test -p pharos-agent-session --test ephemeral_cli_adapters -- --ignored`.
+//! Claude: use **real HOME** (macOS Keychain OAuth). Isolate only via temp project dir + `.claude/settings.json` (`--settings`). Never print credentials.
 
 use pharos_agent_session::{
     ClaudeEphemeral, CodexEphemeral, CursorEphemeral, EphemeralBrief, EphemeralRunRequest,
@@ -139,21 +139,46 @@ fn live_codex_exec_ephemeral() {
 }
 
 #[test]
-#[ignore = "Claude OAuth may be expired; use stream-json fixture unit test instead"]
-fn live_claude_print_ephemeral_pending_oauth() {
+#[ignore = "set PHAROS_EPHEMERAL_LIVE=1; hits real Claude with login Keychain (real HOME)"]
+fn live_claude_print_ephemeral() {
     if env::var("PHAROS_EPHEMERAL_LIVE").ok().as_deref() != Some("1") {
         return;
     }
-    let mut vendor = ClaudeEphemeral::from_path().expect("claude on PATH");
+    // Real HOME required: Claude OAuth is in the macOS login Keychain, not ~/.claude.json.
+    assert!(
+        env::var_os("HOME").is_some(),
+        "HOME must be set to the login home for Keychain OAuth"
+    );
     let workspace = temp_workspace();
+    let settings_dir = workspace.join(".claude");
+    fs::create_dir_all(&settings_dir).expect("settings dir");
+    // Project-local settings only (hooks isolation). Do not rewrite HOME or copy credentials.
+    fs::write(
+        settings_dir.join("settings.json"),
+        r#"{"hooks":{}}"#,
+    )
+    .expect("settings");
+    let mut vendor = ClaudeEphemeral::from_path().expect("claude on PATH");
     let mut ownership = ProcessOwnership::default();
-    let result = run_ephemeral(&mut vendor, &mut ownership, &request(workspace.clone()));
-    // Mark pending when auth fails rather than silently green.
-    if result.raw_stderr.to_lowercase().contains("authenticat")
-        || result.raw_stdout.to_lowercase().contains("authenticat")
-    {
-        eprintln!("NEEDS OWNER / live Claude: OAuth expired — fixture path remains green");
-    }
+    let mut req = request(workspace.clone());
+    req.timeout = Duration::from_secs(180);
+    req.brief.goal = "Return only the required Pharos structured JSON report. conclusion must be exactly: claude-live-ok".into();
+    req.brief.done_criteria = "Valid structured report with conclusion claude-live-ok.".into();
+    let result = run_ephemeral(&mut vendor, &mut ownership, &req);
+    // Do not print stdout/stderr (may include paths or session metadata).
+    assert_eq!(
+        result.status,
+        EphemeralStatus::Delivered,
+        "status={:?} attempts={} escalate={} stderr_bytes={}",
+        result.status,
+        result.attempts,
+        result.escalate_to_super_agent,
+        result.raw_stderr.len()
+    );
+    assert_eq!(
+        result.report.as_ref().map(|r| r.conclusion.as_str()),
+        Some("claude-live-ok")
+    );
     assert!(ownership.is_torn_down());
     let _ = fs::remove_dir_all(workspace);
 }

@@ -1,4 +1,8 @@
 //! Claude Code ephemeral: `claude -p --output-format stream-json`.
+//!
+//! On macOS, OAuth lives in the login Keychain. Keep the process **real HOME**
+//! (never isolate credentials via a fake HOME). Isolate hooks/project policy with
+//! a temp workspace and optional `--settings` only.
 
 use super::cli::{resolve_on_path, run_command};
 use crate::error::AdapterError;
@@ -43,11 +47,21 @@ impl EphemeralVendor for ClaudeEphemeral {
         request: &EphemeralRunRequest,
     ) -> Result<VendorRunOutput, AdapterError> {
         self.torn_down = false;
+        // Inherit ambient HOME so Keychain OAuth works. Do not clear or rewrite HOME.
+        // `-p` + `stream-json` requires `--verbose` (Claude CLI 2.x).
         let mut args = vec![
             "-p".into(),
+            "--verbose".into(),
             "--output-format".into(),
             "stream-json".into(),
+            "--max-turns".into(),
+            "4".into(),
         ];
+        let settings = request.workspace.join(".claude").join("settings.json");
+        if settings.is_file() {
+            args.push("--settings".into());
+            args.push(settings.display().to_string());
+        }
         if let Some(model) = &request.model {
             args.push("--model".into());
             args.push(model.clone());
@@ -65,18 +79,6 @@ impl EphemeralVendor for ClaudeEphemeral {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ephemeral::parse_structured_report_from_stream_json;
-
-    /// Recorded-shape Claude stream-json (live OAuth may be expired; keep fixture green).
-    const CLAUDE_STREAM_FIXTURE: &str = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"```json\n{\"conclusion\":\"fixture ok\",\"changes\":[],\"artifacts\":[],\"open_issues\":[]}\n```"}]}}
-{"type":"result","subtype":"success","result":"done"}
-"#;
-
-    #[test]
-    fn fixture_stream_json_yields_report() {
-        let report = parse_structured_report_from_stream_json(CLAUDE_STREAM_FIXTURE).expect("fixture report");
-        assert_eq!(report.conclusion, "fixture ok");
-    }
 
     #[test]
     fn capabilities_are_oneshot_exclusive_session() {

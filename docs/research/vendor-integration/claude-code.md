@@ -44,7 +44,8 @@
 - `docs/providers/SUPPORT-AUDIT.md` — transport labeled `tool-callback`; **Context Summary = n/a** (not implemented)
 - `integrations/claude-channel/README.md` — MCP Channel contract; **does not write Claude's private inbox-socket protocol**
 - Pitfalls: `internal/pitfalls/2026-11-17_threads-binding-hook-lifecycle.md` (Stop ≠ process exit), `2026-11-17_claude-exit-recovery.md`, `2026-11-20_claude-ssh-login-context.md`
-- Last-night (2026-11-28) real hook E2E on Pro: Claude produced **idle / working / offline / unknown**. `waiting_human` was **not** live-fired for Claude (Codex reached it via `PermissionRequest`). Claude OAuth later expired. Script: `Scripts/run_agent_status_e2e.sh`
+- Last-night (2026-11-28) real hook E2E on Pro: Claude produced **idle / working / offline / unknown**. `waiting_human` was **not** live-fired for Claude (Codex reached it via `PermissionRequest`). Script: `Scripts/run_agent_status_e2e.sh`
+- **Auth pitfall (owner 2026-11-28):** macOS OAuth is in the **login Keychain**, not `~/.claude.json`. Isolated HOME E2E wrongly looked “expired.” Live turns must use **real HOME**; isolate hooks via temp project / `--settings` only. `-p --output-format stream-json` also needs `--verbose`.
 
 User global `~/.claude/settings.json` on the Pro currently has **no hooks** (only `theme`, `skipWorkflowUsageWarning`) — **Verified (on-disk keys only)**.
 

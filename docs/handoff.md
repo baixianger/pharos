@@ -8,6 +8,13 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Claude live ephemeral: real HOME (Keychain)
+
+- Owner correction: Pro Claude is logged in (CLI 2.1.328). Prior “OAuth expired” was from E2E **isolated HOME**; Keychain credentials are not in `~/.claude.json`.
+- Adapter: `claude -p --verbose --output-format stream-json` (stream-json requires `--verbose`); optional workspace `--settings`.
+- Live test **green**: `PHAROS_EPHEMERAL_LIVE=1 cargo test -p pharos-agent-session --test ephemeral_cli_adapters live_claude_print_ephemeral -- --ignored` → Delivered `conclusion=claude-live-ok`. Real HOME + temp project settings only; no credential print/copy.
+- E2E script `Scripts/run_agent_status_e2e.sh` Claude path updated the same way (no fake HOME).
+
 ### 2026-11-28 — Phase 6: Skill store + extension registry (ADR-0022)
 
 - **What:** `SkillExtensionRegistry` — Channel skill drafts/distill/approve, enabled `skillIds` for briefs; MCP extension register with pending approval when tools/credentials added; audit log; reject live secret material in `credential_ref`.
@@ -42,7 +49,8 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 ### 2026-11-28 — Phase 1: Ephemeral runner core (ADR-0019)
 
 - **What:** `pharos-agent-session::ephemeral` — `EphemeralVendor` + capability flags, `ProcessOwnership` busy/approval guards, task brief template, structured report parser (JSON / stream-json), `run_ephemeral` (teardown on deliver; undelivered → retry once → escalate). Adapters: Codex `exec --json`, Claude `-p --output-format stream-json`, Cursor `agent -p` (no `--resume`), OpenCode `run --format json`.
-- **Tests:** lib `ephemeral::*` (15); `tests/ephemeral_cli_adapters.rs` scripted CLI + OpenCode missing-bin; live Codex/Cursor/Claude `#[ignore]` (`PHAROS_EPHEMERAL_LIVE=1`). Claude live marked pending (OAuth expiry) — fixture stream-json unit test green.
+- **Tests:** lib `ephemeral::*`; `tests/ephemeral_cli_adapters.rs` scripted CLI + OpenCode missing-bin; live Codex/Cursor/Claude `#[ignore]` (`PHAROS_EPHEMERAL_LIVE=1`).
+- **Claude auth (owner 2026-11-28):** Pro is logged in (CLI 2.1.328). macOS OAuth is in the **login Keychain**, not `~/.claude.json`. Live Claude tests must use **real HOME**; isolate only via temp project + `--settings`. Do not fake HOME / copy credentials.
 - **Open:** Server dispatch / Thread progress-card (phase 2). OpenCode binary not on this machine. No app-server shared-process path yet (oneshot `exec` first).
 
 ### 2026-11-28 — Phase 0: Agentation DEV overlay (UI tooling exception)
@@ -119,7 +127,7 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 **Hook wrapper bug fixed:** E2E `pharos-status-hook.sh` must re-feed captured stdin into `pharos` (`<$raw`); earlier runs only logged stdin and left pharos with EOF (manual POSTs had masked this).
 
-**Claude exit 1:** isolated HOME now copies `~/.claude.json`; remaining failure is **OAuth session expired** (`Failed to authenticate…`). Hooks still fire (`SessionStart`→`SessionEnd` / `StopFailure`).
+**Claude exit 1 (superseded 2026-11-28):** earlier E2E used an isolated HOME; macOS OAuth is Keychain-backed, so fake HOME cannot auth. Fix: real HOME + `--settings` / temp project only. Owner verified `claude -p` returns ok on this Pro.
 
 **Cursor:** added `examples/hooks/cursor.status.hooks.json` + CLI camelCase / `conversation_id` mapping. Live `agent --print` did **not** load project `.cursor/hooks.json`; temp `~/.cursor/hooks.json` for one turn produced `sessionStart`/`sessionEnd`. Restored/absent afterward.
 
@@ -136,7 +144,7 @@ Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor 
 
 #### Remaining data-provider / ops issues
 
-1. **Claude OAuth expired** on this machine — refresh auth for green `-p` turns.
+1. ~~Claude OAuth expired~~ — **fixed understanding:** Keychain login works with real HOME; do not isolate credentials.
 2. **Codex** project/global hook trust still needs bypass for automation; live waiting_human needed interactive TUI (`-a on-request`, auto_review disabled for the turn).
 3. **Cursor `agent --print` project hooks** unverified; user-hook path works. Dedicated Cursor waiting_human sensor still Unverified (ADR-0016).
 4. **agy** waiting_human remains Unsupported (no vendor PermissionRequest); bound Magpie session still needed for `accepted:true` display (live proof used unbound conversationIds).

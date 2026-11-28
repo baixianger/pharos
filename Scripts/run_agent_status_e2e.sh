@@ -211,29 +211,19 @@ run_vendor() {
         notes="claude CLI missing"
       else
         # Short non-interactive turn; do not use --bare (skips hooks).
-        # Global ~/.claude settings/enterprise policy can suppress project hooks;
-        # use an isolated HOME that keeps auth material but installs our hooks.
-        iso="$SCRATCH/claude-iso-home"
-        mkdir -p "$iso/.claude"
-        if [[ -d "$HOME/.claude" ]]; then
-          rsync -a --exclude settings.json --exclude settings.local.json \
-            "$HOME/.claude/" "$iso/.claude/" 2>/dev/null || true
-        fi
-        # Claude reads ~/.claude.json for auth/onboarding; missing file → exit 1.
-        if [[ -f "$HOME/.claude.json" ]]; then
-          cp "$HOME/.claude.json" "$iso/.claude.json"
-        fi
-        cp "$SCRATCH/workspace/.claude/settings.json" "$iso/.claude/settings.json"
+        # macOS OAuth is in the login Keychain — keep real HOME. Isolate hooks via
+        # temp project dir + --settings only (never copy credentials / fake HOME).
         set +e
         (
           cd "$SCRATCH/workspace"
-          HOME="$iso" claude -p "Reply with exactly: p5-ok" \
+          claude -p "Reply with exactly: p5-ok" \
+            --settings "$SCRATCH/workspace/.claude/settings.json" \
             --allowedTools "" \
             --max-turns 1
         ) >"$SCRATCH/results/claude.out" 2>"$SCRATCH/results/claude.err"
         ec=$?
         set -e
-        notes="claude_exit=$ec;isolated_home_hooks=1"
+        notes="claude_exit=$ec;real_home_keychain=1;settings_isolated=1"
       fi
       ;;
     codex)
