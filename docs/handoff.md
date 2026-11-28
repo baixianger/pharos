@@ -75,7 +75,36 @@ Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor 
 
 - Cursor template: `examples/hooks/cursor.status.hooks.json`; CLI maps camelCase + `conversation_id`; verify script covers Cursor.
 - `.tmp/` in `.gitignore`.
-- WebCanvas: `surface-wire` assertion relaxed for `turnOutline` alongside `plan` — **219/219 pass**.
-- ADR crates green: `pharos-protocol` lib 40; `pharos-api` lib 27 + openapi/agent_status/server_identity tests; `pharos-cli` bin 56 + hook_fail_open 3 + session_commands 7; `agent_status_api` 5; `pharos-server-http --features server-identity --lib` 22; `pharos-meshd` 37 (capability assert updated to `host-session-action-v2`).
-- Regenerated `contracts/openapi/{current,protected,server}.json` after agent-status OpenAPI.
-- Full `cargo test --workspace --no-fail-fast`: **19 targets still fail** on this dirty branch (approvals revision required, asset_sync, pairing_live, chat_authorization, etc.) — appear **pre-existing / unrelated** to ADR-0016 status path; not fixed overnight. Details in `.tmp/cargo-failures.txt`.
+- WebCanvas: restored NO_VALUE for unknown unary; fixed `projectionsFor` to stamp `outlineSeq` via `followSnapshot` **before** building values (was mutating turns after first outline → spurious `turnOutline` deltas). Exact `['plan']` assertion kept. **219/219 pass**.
+- Regenerated `contracts/openapi/{current,protected,server}.json`; dirty-tree OpenAPI tests green after wiring.
+
+### 2026-11-28 — Baseline proof (a0bebd5 vs clean df453b5 vs dirty worktree)
+
+Worktrees: `.tmp/baseline` @ `a0bebd5`, `.tmp/df453b5` @ `df453b5`, separate `CARGO_TARGET_DIR`s. Logs under `.tmp/baseline-logs/`, `.tmp/df453b5-logs/`, `.tmp/now-logs/`.
+
+| Target | Exists @ a0bebd5? | a0bebd5 | clean df453b5 (tonight commit only) | dirty worktree (now) | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| `pharos-api --test openapi_contract` | no | n/a | no test target (wiring not in commit) | **PASS** (with dirty `openapi.rs`/`lib.rs`/tests) | Complete OpenAPI wiring in follow-up commit |
+| `pharos-api --test server_identity_openapi` | no | n/a | no test target | **PASS** | same |
+| `pharos-chat --test chat_authorization` | yes | **PASS** | **PASS** | FAIL (`member_profile…` deliveries) | **Not tonight** — dirty chat WIP |
+| `pharos-http --test approvals_api` | yes | **PASS** | **PASS** | FAIL (revision required) | **Not tonight** — dirty approvals WIP |
+| `pharos-http --lib` (incl. stale-card) | yes | **PASS** | **PASS** | FAIL (stale-card 409≠200) | **Not tonight** — dirty router/approvals WIP |
+| `pharos-http --test real_state_http` | yes | **PASS** | **PASS** | FAIL | dirty WIP |
+| `pharos-http --test threads_core_api` | yes | **PASS** | **PASS** | FAIL | dirty WIP |
+| `pharos-http --test web_endpoints` | yes | **PASS** | **PASS** | FAIL | dirty WIP |
+| `pharos-web --lib` | yes | **PASS** | **PASS** | FAIL | dirty WIP |
+| `pharos-web --test approvals_persistence` | yes | **PASS** | **PASS** | FAIL | dirty WIP |
+| `pharos-web --test asset_sync` | yes | **PASS** | **PASS** | FAIL | dirty WIP (webui≠WebCanvas) |
+| `pharos-cli --test pairing_live` | yes | FAIL | (not re-run; same flake) | FAIL | **pre-existing @ baseline** |
+| `pharos-http --test paired_session_startup` | yes | FAIL | (not re-run) | FAIL | **pre-existing @ baseline** |
+| server-* / node_store_migration / … | no | n/a | n/a | FAIL in earlier workspace run | new since a0bebd5; not in tonight commit |
+
+**Conclusion:** Tonight’s clean commit `df453b5` does **not** regress the security/approval suites vs `a0bebd5`. Failures seen on the dirty worktree are from **uncommitted** branch WIP (approval revision fence, chat guest paths, web asset drift), not from ADR-0016 agent-status.
+
+**Agent status ↛ auth/approvals:** `pharos-http` approvals/HITL paths have no reads of `AgentStatusGate` / `agent_status` / display overlays. Status posts only resolve bound sessions for display + outbound WSS mirror; `record_provider_hook` note stays empty. `pharos-chat` has no agent-status imports.
+
+### Open questions / remaining dirty-WIP (not agent-status)
+
+- Dirty approvals require `revision` but several tests omit it → update callers or soften fence in a dedicated approvals commit.
+- Dirty chat `send_with_member_capability` still schedules deliveries when membership kind is forged — security test red until that WIP is fixed.
+- Sync `webui/` ↔ `Sources/Pharos/Resources/WebCanvas` when packaging.

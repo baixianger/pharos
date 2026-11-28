@@ -3,9 +3,32 @@
 //! DTOs and routes for streams S1–S6. No HTTP server lives here — S4 mounts
 //! these shapes. Swift ClientKit (S6) mirrors the same JSON.
 
+pub mod directory;
+pub mod hosted;
+pub mod human_requests;
+pub mod channel_stream;
+pub mod feedback;
+mod machine_inventory;
+pub use machine_inventory::OwnerMachineSessionsPage;
+pub mod superagent_surface;
+
 pub use pharos_protocol::{AdapterKind, DeliveryState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+mod openapi;
+pub use openapi::{
+    OpenApiAuthProfile, openapi_json, openapi_json_for_profile, server_openapi_json,
+};
+
+pub mod identity;
+pub mod tenant_project;
+
+mod kanban;
+pub use kanban::{
+    ChannelKanbanBoardResponse, ChannelKanbanCardView, CreateChannelKanbanCardRequest,
+    UpdateChannelKanbanCardRequest,
+};
 
 pub mod chat;
 pub use chat::{
@@ -56,6 +79,10 @@ pub mod routes {
 
     pub fn sessions() -> String {
         format!("{API_V1_PREFIX}/sessions")
+    }
+    /// ADR-0016 display-status intake / read (`POST`/`GET`).
+    pub fn sessions_status() -> String {
+        format!("{API_V1_PREFIX}/sessions/status")
     }
     pub fn session(id: &str) -> String {
         format!("{API_V1_PREFIX}/sessions/{id}")
@@ -1453,15 +1480,20 @@ pub enum ClientEvent {
 // Re-export wake kind for OpenAPI docs.
 pub use pharos_protocol::{ChatMentionWake, WebhookKind as ProtocolWebhookKind};
 
-/// Minimal OpenAPI 3.0 stub — S4 may expand; paths are frozen for 0.1.0.
+/// Partial OpenAPI contract. Export with the `export_openapi` example.
+///
+/// Coverage is explicit: this does not yet describe every implemented route or
+/// payload. Keep the legacy function name until consumers migrate together.
 pub fn openapi_stub_json() -> Value {
-    serde_json::json!({
+    let mut document = serde_json::json!({
         "openapi": "3.0.3",
         "info": {
             "title": "Pharos Backend API",
             "version": CONTRACTS_VERSION,
-            "description": "RFC-007 Phase 0 contract stub. Implementations in S4."
+            "description": "Partial current HTTP contract; coverage metadata identifies operations that still need payload schemas. Not a complete SDK-generation input."
         },
+        "x-pharos-coverage": "partial",
+        "x-pharos-contract-source": "rust/crates/pharos-api/src/lib.rs",
         "paths": {
             "/health": {
                 "get": {
@@ -1473,8 +1505,8 @@ pub fn openapi_stub_json() -> Value {
                 "get": { "operationId": "listSessions", "responses": { "200": { "description": "SessionSummary[]" } } }
             },
             "/api/v1/threads": {
-                "get": {"responses":{"410":{"description":"legacyThreadsRouteRetired"}}},
-                "post": {"responses":{"410":{"description":"legacyThreadsRouteRetired"}}}
+                "get": {"operationId":"retiredListThreads","responses":{"410":{"description":"legacyThreadsRouteRetired"}}},
+                "post": {"operationId":"retiredCreateThread","responses":{"410":{"description":"legacyThreadsRouteRetired"}}}
             },
             "/api/v1/sessions/{sessionId}/messages": {
                 "post": { "operationId": "sendSessionMessage", "responses": { "200": { "description": "CanonicalTurn" } } }
@@ -1498,7 +1530,7 @@ pub fn openapi_stub_json() -> Value {
             "/api/v1/sessions/{sessionId}/surface": {
                 "get": {
                     "operationId": "sessionSurface",
-                    "description": "Additive union right-panel snapshot: capability flags + small sections only. Phase 2 implements it; Phase 0/1 are contract only.",
+                    "description": "Union right-panel snapshot: capability flags and small sections. Availability depends on the provider capability.",
                     "parameters": [
                         { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
                         { "name": "sections", "in": "query", "required": false, "schema": { "type": "string" }, "description": "comma-separated SurfaceSectionKind filter" },
@@ -1621,7 +1653,24 @@ pub fn openapi_stub_json() -> Value {
             "surfaceNotFound", "sectionUnsupported", "artifactNotFound",
             "contentTooLarge", "previewUnsupported"
         ]
-    })
+    });
+    document["components"] = serde_json::json!({"schemas": {
+        "HealthResponse": {
+            "type": "object",
+            "required": ["ok", "contractsVersion", "service"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "contractsVersion": {"type": "string"},
+                "service": {"type": "string"}
+            }
+        }
+    }});
+    let health = &mut document["paths"]["/health"]["get"];
+    health["responses"]["200"]["content"] = serde_json::json!({
+        "application/json": {"schema": {"$ref": "#/components/schemas/HealthResponse"}}
+    });
+    health["x-pharos-schema-status"] = serde_json::json!("complete");
+    document
 }
 
 #[cfg(test)]
@@ -2307,5 +2356,63 @@ mod session_surface_tests {
         assert_eq!(value["turn"]["status"], "in_progress");
         assert_eq!(value["turn"]["parts"][0]["type"], "userText");
         assert_eq!(value["turn"]["parts"][1]["text"], "partial");
+    }
+}
+
+/// Owner-scoped request for a durable interruption of one original request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeInterruptRequest {
+    pub request_id: String,
+    pub interrupt_operation_id: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeInterruptState { Pending, Unknown, Dispatched, Terminal, NotFound }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeInterruptTerminal { Cancelled, Completed, Failed }
+/// A receipt never implies cancellation unless an exact canonical terminal says so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeInterruptReceipt {
+    pub session_id: String,
+    pub operation_id: String,
+    pub request_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub state: NodeInterruptState,
+    pub terminal_status: Option<NodeInterruptTerminal>,
+}
+fn node_interrupt_id_valid(v: &str) -> bool { !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control) }
+impl NodeInterruptRequest {
+    pub fn validate(&self) -> bool { node_interrupt_id_valid(&self.request_id) && node_interrupt_id_valid(&self.interrupt_operation_id) && self.request_id != self.interrupt_operation_id }
+}
+impl NodeInterruptReceipt {
+    pub fn validate(&self) -> bool {
+        if !node_interrupt_id_valid(&self.session_id) || !node_interrupt_id_valid(&self.operation_id) { return false; }
+        match self.state {
+            NodeInterruptState::NotFound => self.request_id.is_none() && self.turn_id.is_none() && self.terminal_status.is_none(),
+            NodeInterruptState::Pending => self.request_id.as_deref().is_some_and(node_interrupt_id_valid) && self.turn_id.is_none() && self.terminal_status.is_none(),
+            NodeInterruptState::Unknown | NodeInterruptState::Dispatched => self.request_id.as_deref().is_some_and(node_interrupt_id_valid) && self.turn_id.as_deref().is_some_and(node_interrupt_id_valid) && self.terminal_status.is_none(),
+            NodeInterruptState::Terminal => self.request_id.as_deref().is_some_and(node_interrupt_id_valid) && self.turn_id.as_deref().is_some_and(node_interrupt_id_valid) && self.terminal_status.is_some(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod interrupt_wire_tests {
+    use super::*;
+    #[test]
+    fn interrupt_receipt_state_invariants_and_utf8_bytes() {
+        let mut value=NodeInterruptReceipt {session_id:"s".into(),operation_id:"op".into(),request_id:Some("r".into()),turn_id:Some("t".into()),state:NodeInterruptState::Terminal,terminal_status:Some(NodeInterruptTerminal::Cancelled)};
+        assert!(value.validate());
+        for terminal in [NodeInterruptTerminal::Cancelled,NodeInterruptTerminal::Completed,NodeInterruptTerminal::Failed] { value.terminal_status=Some(terminal); assert!(value.validate()); }
+        value.terminal_status=None;assert!(!value.validate());
+        value.state=NodeInterruptState::NotFound;assert!(!value.validate());
+        value.request_id=None;value.turn_id=None;assert!(value.validate());
+        assert!(!NodeInterruptRequest {request_id:"é".repeat(65),interrupt_operation_id:"op".into()}.validate());
+        assert!(!NodeInterruptRequest {request_id:"r".into(),interrupt_operation_id:"bad\nid".into()}.validate());
+        assert!(!NodeInterruptRequest {request_id:"same".into(),interrupt_operation_id:"same".into()}.validate());
+        assert!(serde_json::from_str::<NodeInterruptRequest>(r#"{"requestId":"r","interruptOperationId":"op","extra":1}"#).is_err());
     }
 }
