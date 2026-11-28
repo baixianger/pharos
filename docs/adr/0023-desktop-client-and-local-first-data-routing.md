@@ -1,0 +1,62 @@
+---
+summary: Desktop 客户端用 Tauri（非 Electron）包装 apps/web；UI 经 data source router 在本地 Node OpenAPI 与 Server OpenAPI 之间分流；本机会话/状态/终端走 Node，Channel/Thread/Super Agent 走 Server；安装器默认捆绑 CLI/Node 并注册系统后台服务，保证单 Node；移动端仍仅 Server。为提议，尚无实现。
+---
+
+# Desktop client and local-first data routing
+
+状态：**提议（Proposed）** — 设计见 [docs/desktop/design.md](../desktop/design.md)。未实现；不据此声称桌面客户端可用。
+
+## 背景
+
+Web UI 只能打 Server。本机 Node（localhost）已有完整 Session / 终端 / 文件 / context 面，且数据更适合留在本机。需要一个桌面壳：同一套 UI，优先本地 Node，协作面仍走 Server；并与 CLI 共用同一 Node 进程，避免双开。
+
+## 决定
+
+### 1. Desktop = Tauri（Rust），永不 Electron
+
+- 代码位置：`apps/desktop`，内嵌 `apps/web` UI。
+- 目标平台：macOS、Windows、Linux。
+- Rust 侧可复用 `pharos-protocol` 与从 `contracts/openapi` 生成的客户端。
+
+### 2. 单一 UI + 可插拔数据源
+
+- UI 只依赖 **data source router**。
+- 两个生成客户端：Node（`current.json`）与 Server（`server.json`）。
+- **路由：**
+  - 本地 sessions、本机状态、terminals、本地文件、context usage → **本地 Node**。
+  - Channels、Threads、Super Agent、members、其他机器的 sessions → **Server**。
+- Web：无本地 Node → 全部 Server。
+- Desktop：探测本地 Node，本地实体优先 Node。
+- Mobile（`apps/ios`，日后 `apps/android`）：**仅 Server**。
+
+### 3. 去重与陈旧
+
+- 键：`(node_id, pharos_session_id)`；桌面只展示一个实体，**优先本地副本**。
+- 本地 Node 宕机 → 回退 Server **只读**视图；禁用仅 Node 可写的操作。
+- 冲突：Node 可达时本地写路径优先；重连后按 id + 单调状态时钟调和（显示态覆盖不授权写入）。
+
+### 4. 本机鉴权
+
+- Desktop ↔ Node：OS keychain 中的 local token；**永不记入日志**。
+- Desktop ↔ Server：既有托管会话。
+- Node 宕机不影响已登录的 Server 会话。
+
+### 5. CLI / Node 打包（与桌面同装）
+
+- 默认安装器捆绑 `pharos` CLI 与 Node（同一 Rust 二进制族）。
+- Node 注册为登录自启后台服务：macOS LaunchAgent、Windows Service/计划任务、Linux `systemd --user`；崩溃自启；关桌面窗口不杀 Node。
+- 桌面与终端 `pharos` **共用同一个 Node**；若已有独立 Node 在跑，则附着而非再起一个。
+- 支持仅 CLI 安装（`pharos node install-service`）。
+- 托盘：状态 / 启停 / 打开桌面 / 日志。
+- 更新：桌面更新器同步更新捆绑 CLI/Node；主协议版本不兼容则提示双端升级。
+
+## 后果
+
+- 正面：离线/低延迟本机工作；协作仍集中；安装体验接近 Docker Desktop；OpenAPI 客户端与 iOS/web 同源。
+- 负面：需维护服务安装与单实例探测；router 与去重逻辑成为桌面特有复杂度；Tauri WebView 与 web 构建管道需对齐。
+- 不做：Electron；WebView 内再嵌一套 Node；移动端直连任意远程 Node。
+
+## Sources
+
+- Owner request 2026-11-28（Desktop client design + CLI/Node packaging addendum）.
+- OpenAPI snapshots: `contracts/openapi/`；workflow: `docs/api/openapi-workflow.md`.

@@ -1,5 +1,5 @@
 ---
-summary: Pharos 当前架构决策（ADR-0001 至 0022）的目录，按主题分组并标明状态；0009–0022 中托管/SaaS 相关多为提议，尚无完整实现。
+summary: Pharos 当前架构决策（ADR-0001 至 0023）的目录，按主题分组并标明状态；0009–0023 中托管/SaaS/桌面相关多为提议，尚无完整实现。
 ---
 
 # 架构决策目录
@@ -49,6 +49,13 @@ summary: Pharos 当前架构决策（ADR-0001 至 0022）的目录，按主题�
 | [0020](0020-external-chat-bridges.md) | External chat bridges | 双向群桥映射 Channel/Thread；微信 ClawBot 仅为 admin↔Super Agent 1:1；套餐范围与外部审批未决 |
 | [0021](0021-super-agent-context-and-compaction.md) | Super Agent context + compaction | SA 与成员同一套 context %；一键 Compact + 可选自动阈值；厂商不支持则隐藏 |
 | [0022](0022-super-agent-skills-and-extensions.md) | Super Agent skills / extensions | Channel 作用域 SKILL.md + MCP；安装须 admin 批；蒸馏草稿审核版本化；brief 可下发技能 |
+| [0023](0023-desktop-client-and-local-first-data-routing.md) | Desktop Tauri + local-first routing | Tauri 包装 web；Node/Server 分流；捆绑 CLI/Node 系统服务；移动端仅 Server |
+
+## 客户端
+
+| 编号 | 决定 | 状态 |
+| --- | --- | --- |
+| [0023](0023-desktop-client-and-local-first-data-routing.md) | Desktop = Tauri；data source router；CLI/Node 打包为后台服务 | 提议 |
 
 ## 已知的未决事项
 
@@ -57,4 +64,4 @@ summary: Pharos 当前架构决策（ADR-0001 至 0022）的目录，按主题�
 - 个人订阅额度能否转售给他人，须先取得上游确认（0012）。
 - 个人档转化路径：1–2 guest seats vs 14 天组织试用（或组合 / 皆无），见 0018；选定前不得默认实现。
 - 外部聊天桥：仅组织套餐 vs 个人也可用；外部平台是否允许完成审批（0020）。
-- 0009–0013、0017–0022 的数据模型、API 契约和验收均未设计，不能据此声称对应功能已可用。
+- 0009–0013、0017–0023 的数据模型、API 契约和验收均未设计，不能据此声称对应功能已可用。
