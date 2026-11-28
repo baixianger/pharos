@@ -4,7 +4,7 @@ summary: 双向外部聊天桥（Slack/Discord/飞书/钉钉/企微/Telegram/Tea
 
 # External chat bridges
 
-状态：**提议（Proposed）**，未实现。承接 Channel 协作、入站 Webhook（[ADR-0013](0013-channel-inbound-webhook.md)）、聊天经 Node 送达（[ADR-0015](0015-chat-wake-via-node.md)）与 Super Agent（[ADR-0017](0017-super-agent.md)）。**本轮只定 Server/Node/协议边界；Web UI 延后。**
+状态：**部分落地（Partial）** — `pharos-server-http::bridges` 已有 connector 契约、`MemoryBridgeHub`、Slack Events 骨架、微信 ClawBot 1:1 stub（无 live token）。套餐范围与外部审批仍 **NEEDS OWNER**。承接 Channel 协作、入站 Webhook（[ADR-0013](0013-channel-inbound-webhook.md)）、聊天经 Node 送达（[ADR-0015](0015-chat-wake-via-node.md)）与 Super Agent（[ADR-0017](0017-super-agent.md)）。**Web UI 延后。**
 
 Checked official platform docs/SDKs on **2026-11-28** (see Sources). Re-check before implementation per `AGENTS.md`.
 

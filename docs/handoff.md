@@ -8,6 +8,13 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Phase 5: Bridge connector contract (ADR-0020)
+
+- **What:** `BridgeConnector` + `MemoryBridgeHub` (dedup, credential refs only); Slack Events skeleton (`chat.postMessage` outbound shape); WeChat ClawBot 1:1 stub (`notGroupBridge`).
+- **Tests:** slack dedup/outbound; clawbot not-group.
+- **NEEDS OWNER:** (1) Bridge plan scope — paid Organization only vs Personal partial? (2) May external platforms complete HITL approve/reject, or Pharos-only?
+- **Open:** Live tokens / Node workers; mount HTTP; other platform connectors.
+
 ### 2026-11-28 — Phase 4: Node reconnect + status/context e2e
 
 - **What:** `pharos node connect` failure streak only (success resets); exponential backoff capped at 10s; receipt cache kept across reconnects.
