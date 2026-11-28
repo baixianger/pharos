@@ -12,9 +12,15 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 - No persistent Channel details column. Left-bottom navigator selects Chat / Super Agent / Threads / Kanban / Files into the right main area; Thread only temporarily splits chat | thread with **Close**; member/agent detail is a Sheet.
 - Codex context fill uses `last.totalTokens / modelContextWindow` (earlier). Agent-status coalesce compares `context_percent` only.
-- Finished two-column chat path:
+- UI screenshots (real `apps/web` renders — not mockups). Produced 2026-11-28 by running Vite (`VITE_PHAROS_PROFILE=production`, port 5179) and a one-off Playwright capture under `.tmp/capture-web-ui/capture.mjs` (not checked in). That script route-mocks same-origin `/auth/*` and `/api/v1/*` with fixture channel/session/status JSON, signs in, then screenshots the live DOM. Re-run: `node .tmp/capture-web-ui/capture.mjs` (requires Playwright Chromium installed in that `.tmp` folder).
 
-![Two-column Channel chat](assets/two-column-channel-chat.jpg)
+![Two-column Channel chat](assets/two-column-channel-chat.png)
+
+![Thread temporary split with Close](assets/two-column-thread-split.png)
+
+![Sessions list with status dots and context rings](assets/sessions-status-dots-context-rings.png)
+
+![Agent member Sheet with context meter](assets/channel-agent-member-sheet.png)
 
 ### 2026-11-28 — ADR-0017 owner decisions
 
