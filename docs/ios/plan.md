@@ -6,7 +6,56 @@
 
 ## Goals (v1)
 
-Ship a new SwiftUI iOS client that talks to Pharos **Server** and **Node** through a **generated** OpenAPI client (no hand-written DTOs for endpoints that exist in the specs). v1 screens: sign-in, Channels, Channel chat + Threads, Sessions (status + context ring), member/agent detail sheet, Approvals, Super Agent chat (context ring; Compact stub until API exists). English + zh-Hans. iPhone first, iPad sidebar second.
+Ship a new SwiftUI iOS client that talks to Pharos **Server** and **Node** through a **generated** OpenAPI client (no hand-written DTOs for endpoints that exist in the specs). v1: sign-in; web-mirrored two-column navigation (Sessions / Channels / Machines); Channel chat + channel-scoped Threads / Super Agent / Kanban / Files; Sessions (status + context ring); Machines list/detail; Approvals as a top banner; member/agent + Thread sheets. English + zh-Hans. iPhone drawer first; iPad persistent sidebar second.
+
+## Navigation (owner decision — 2026-11-28)
+
+Mirror the **web two-column** workspace ([`docs/architecture/web-workspace.md`](../architecture/web-workspace.md)): left navigator + main content. Reuse the DSH iOS visual language (semantic light/dark colors, drawer reveal, content-first). Do **not** use a root `TabView` of peer destinations.
+
+### Shell
+
+```
+┌─ Left navigator ──────────┐  ┌─ Main area ─────────────────────────────┐
+│ [ Sessions | Channels |   │  │ [optional Approvals banner]             │
+│   Machines ]  (segmented) │  │                                         │
+│                           │  │  Last-opened item for current section   │
+│  list for selected section│  │  (Session / Channel / Machine detail) │
+│  (+ channel sub-nav when  │  │                                         │
+│     a Channel is selected)│  │                                         │
+└───────────────────────────┘  └─────────────────────────────────────────┘
+```
+
+### iPhone
+
+- **Left drawer** (DSH-style reveal): open via **left-edge swipe** and a **toolbar menu button**. Closing: swipe back, toolbar, or selecting an item.
+- Drawer **top**: segmented control **Sessions | Channels | Machines**.
+- Drawer **body**: list for the selected section. Tapping an item **closes the drawer** and shows that item **full-screen** in the main area.
+- **Restore last opened item per section** (same as web): switching segments restores that section’s remembered selection; cold start restores last section + item when available (DemoData / UserDefaults until live).
+- **Channel (phone):** main area is **chat full screen**. Under the selected channel in the drawer (web left-bottom navigator analogue), expose: **Threads**, **Super Agent**, **Kanban**, **Files**. Choosing one opens that surface in the main area (or as appropriate sheet — see below).
+- **Thread** and **member/agent detail**: **bottom sheets** only — **no split** on iPhone.
+- **Pending approvals**: **top banner** on the main area, tappable → approval flow (approve/reject). Not a separate root tab.
+
+### iPad
+
+- **`NavigationSplitView`** with the **sidebar persistently visible** (= web two columns). Same segmented Sessions / Channels / Machines + lists + channel sub-nav.
+- **Thread may split** like web (sidebar/channel context retained; thread content in the secondary column). Member/agent detail may remain a sheet or inspector; prefer consistency with web when in doubt.
+- Approvals banner still tops the detail column.
+
+### Navigation state (app model)
+
+Track at least:
+
+| State | Purpose |
+| --- | --- |
+| `section: sessions \| channels \| machines` | Segmented switch |
+| `lastSessionId` / `lastChannelId` / `lastMachineId` | Per-section restore |
+| `channelSurface: chat \| threads \| superAgent \| kanban \| files` | Channel sub-nav |
+| `drawerOpen` (iPhone) | Reveal progress |
+| `pendingApprovalCount` / banner payload | Approvals banner |
+
+### Scaffold debt
+
+The first scaffold used a temporary root `TabView` (Channels / Sessions / Approvals / Settings). **Replace it** with the shell above in the next UI navigation commit; keep DemoData screens as destinations inside the new shell.
 
 ## Architecture
 
@@ -106,13 +155,17 @@ accessModifier: public
 | Screen | Primary operationIds (Server unless noted) | Notes |
 | --- | --- | --- |
 | Sign-in | `hostedAuthSignInEmail`, `hostedAuthDeviceCode`, `hostedAuthDeviceToken`, `hostedAuthGetSession`, `serverAccessibleTenants` | Server URL + email/device pairing; Keychain |
-| Channels list | `listHostedChannels` | Tenant-scoped |
-| Channel chat | `listServerChannelMainMessages`, `sendServerChannelMainMessage` | Bubbles / streaming via poll or future SSE |
-| Threads | `listHostedThreads`, `createHostedThread`, `listHostedMessages`, `createHostedMessage` | Push/split from Channel |
-| Sessions list | Node: `listSessions`, `getAgentStatus` | **DemoData** until Node schemas typed; context ring from status % |
-| Member / agent detail | `listHostedMembers`, Node session/member getters | Sheet; DemoData for Node detail |
-| Approvals | Server: `listServerHumanRequests`, `decideServerHumanRequest`; Node: `listPendingApprovals`, `resolveApproval` | Server HITL first; Node approvals DemoData |
-| Super Agent chat | `getServerSuperAgent`, `sendServerSuperAgentMessage`, `getServerSuperAgentRun` | Context ring from Super Agent status when available; **Compact button stub** (ADR-0021 APIs not shipped) |
+| Sessions list (drawer) | Node: `listSessions`, `getAgentStatus` | **DemoData** until Node schemas typed; status dot + context ring |
+| Session detail (main) | Node: `getSession`, status/stream ops | Full-screen on phone; member sheet from chrome |
+| Channels list (drawer) | `listHostedChannels` | Tenant-scoped |
+| Channel chat (main) | `listServerChannelMainMessages`, `sendServerChannelMainMessage` | Phone: full-screen chat |
+| Channel → Threads | `listHostedThreads`, `createHostedThread`, `listHostedMessages`, `createHostedMessage` | Drawer sub-nav; Thread = **sheet** on iPhone, **may split** on iPad |
+| Channel → Super Agent | `getServerSuperAgent`, `sendServerSuperAgentMessage`, `getServerSuperAgentRun` (+ status/compact when exported) | Drawer sub-nav; context ring; Compact stub until OpenAPI exports ADR-0021 |
+| Channel → Kanban | Server/Node kanban ops (e.g. Node `getApiV1ChannelsByChannelIdKanban` when typed) | Drawer sub-nav; DemoData if untyped |
+| Channel → Files | `listServerChannelFiles`, download/upload ops | Drawer sub-nav |
+| Machines list/detail | Node: `listHosts`, `getHost`, machine sessions/usage | Drawer section; DemoData until typed |
+| Member / agent detail | `listHostedMembers`, Node session/member getters | **Bottom sheet** (iPhone); DemoData for Node detail |
+| Approvals banner | Server: `listServerHumanRequests`, `decideServerHumanRequest`; Node: `listPendingApprovals`, `resolveApproval` | Top banner → decide UI; not a root tab |
 
 ### Streaming (generator gaps)
 
@@ -128,7 +181,8 @@ accessModifier: public
 Re-implement (do not copy DSH networking):
 
 - Semantic light/dark tokens (`backgroundPrimary`, `surfaceElevated`, `accentBlue`, …) as in `UI_DESIGN_SPEC.md` / `Theme.swift`.
-- Sidebar reveal (iPhone drawer → iPad split), chat bubbles, composer capsule, ApprovalCard / QuestionCard patterns, status dots, context ring.
+- **iPhone drawer** matches DSH reveal (underlying sidebar + sliding rounded main surface, no dimming scrim that blocks interaction); **iPad** uses persistent `NavigationSplitView` sidebar.
+- Chat bubbles, composer capsule, ApprovalCard / QuestionCard patterns, status dots, context ring; approvals **banner** uses the same semantic surfaces.
 - System fonts, SF Symbols, content-first, no neon/glow.
 - Bundle ID: `me.pai.pharos.ios` (prefix `me.pai` per repo identity). Copyright © 2026 Pai.
 
@@ -160,22 +214,23 @@ Never use `~/personal/pharos` on the Air. Screenshots only from the real simulat
 
 ## Implementation steps (one commit each)
 
-1. **Plan docs** — `docs/ios/plan.md` (+ status / api-requests / attribution). ← this commit set
-2. **Scaffold** — `apps/ios` XcodeGen + PharosAPI OpenAPI package + sync script + empty App shell
-3. **DemoData + protocols** — fixtures for Channels / Sessions / Approvals / Super Agent
-4. **Theme + Root / Sign-in** — tokens, localization, Keychain stub
-5. **Channels + Chat + Threads** — list/detail UI on DemoData (then Server client where typed)
-6. **Sessions + context ring + member sheet**
-7. **Approvals**
-8. **Super Agent chat + Compact stub**
-9. **iPad sidebar polish + Air simulator build/test evidence**
+1. **Plan docs** — `docs/ios/plan.md` (+ status / api-requests / attribution). ✓
+2. **Scaffold** — `apps/ios` XcodeGen + PharosAPI OpenAPI package + sync script + empty App shell. ✓
+3. **Navigation shell** — replace root TabView with iPhone drawer + iPad `NavigationSplitView`; segmented Sessions/Channels/Machines; last-opened restore; approvals banner. ← next
+4. **Theme + Sign-in polish** — tokens, localization, Keychain stub (continue)
+5. **Sessions + Machines** — lists + main detail + context ring; DemoData then typed Node
+6. **Channels** — chat main + drawer sub-nav (Threads / Super Agent / Kanban / Files); Thread & member sheets on phone
+7. **Approvals banner + decide UI**
+8. **Super Agent + Compact** (wire when OpenAPI exports status/compact)
+9. **iPad Thread split + Air simulator build/test + screenshots**
 
 ## Open questions
 
 1. Preferred default Server base URL for hosted vs local loopback (macOS ClientKit historically used `http://127.0.0.1:18790` for Node — Server may differ)? Confirm with other Cursor.
 2. Device-code vs email sign-in as primary mobile path?
-3. When will Node `current.json` gain typed schemas for `listSessions`, `listPendingApprovals`, channel message lists? (tracked in `api-requests.md`)
-4. Super Agent Compact: wait for ADR-0021 routes (`…/superagent/status`, `…/superagent/compact`) before any real wire — UI stub only.
+3. When will Node `current.json` gain typed schemas for `listSessions`, `listHosts`, `listPendingApprovals`? (tracked in `api-requests.md`)
+4. Super Agent Compact: wait for OpenAPI export of ADR-0021 routes before real wire — UI stub until then.
+5. **Closed:** root IA — owner decided web two-column / drawer (this section); no peer TabView.
 
 ## Demo-data policy
 

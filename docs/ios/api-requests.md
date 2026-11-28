@@ -41,6 +41,12 @@ v1 prefers **Server** (`listHostedChannels`, `listServerChannelMainMessages`, �
 
 - **Priority:** P1 (not blocking if Server path is the mobile authority)
 
+### 5b. `GET /api/v1/hosts` — `listHosts` (+ `getHost`, machine sessions/usage)
+
+- **Why:** Owner navigation adds a **Machines** section in the left navigator (web parity).
+- **Expected:** typed host/machine summaries (id, name, online, session counts, …).
+- **Priority:** P0 for Machines UI; DemoData until typed.
+
 ---
 
 ## P1 — Streaming / events schemas
