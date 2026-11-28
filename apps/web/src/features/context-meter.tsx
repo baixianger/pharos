@@ -6,11 +6,13 @@ export function ContextMeter({
   usedTokens,
   windowTokens,
   className,
+  size = 'default',
 }: {
   percent: number | null | undefined
   usedTokens?: number | null
   windowTokens?: number | null
   className?: string
+  size?: 'default' | 'sm'
 }) {
   const known = typeof percent === 'number' && Number.isFinite(percent)
   const value = known ? Math.max(0, Math.min(100, Math.round(percent))) : null
@@ -18,7 +20,8 @@ export function ContextMeter({
     value === null ? 'text-muted-foreground' : value >= 90 ? 'text-destructive' : value >= 75 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
   const stroke =
     value === null ? 'stroke-muted-foreground/40' : value >= 90 ? 'stroke-destructive' : value >= 75 ? 'stroke-amber-500' : 'stroke-emerald-500'
-  const radius = 16
+  const radius = size === 'sm' ? 10 : 16
+  const view = size === 'sm' ? 28 : 40
   const circumference = 2 * Math.PI * radius
   const dash = value === null ? 0 : (value / 100) * circumference
   const detail =
@@ -37,28 +40,32 @@ export function ContextMeter({
       aria-valuetext={detail}
       aria-label="Context window usage"
       data-context-percent={value === null ? 'unknown' : String(value)}
-      className={cn('flex items-center gap-3', className)}
+      className={cn(size === 'sm' ? 'inline-flex shrink-0' : 'flex items-center gap-3', className)}
     >
-      <svg viewBox="0 0 40 40" className="size-10 shrink-0" aria-hidden>
-        <circle cx="20" cy="20" r={radius} className="fill-none stroke-muted" strokeWidth="4" />
+      <svg viewBox={`0 0 ${view} ${view}`} className={size === 'sm' ? 'size-5 shrink-0' : 'size-10 shrink-0'} aria-hidden>
+        <circle cx={view / 2} cy={view / 2} r={radius} className="fill-none stroke-muted" strokeWidth={size === 'sm' ? 3 : 4} />
         <circle
-          cx="20"
-          cy="20"
+          cx={view / 2}
+          cy={view / 2}
           r={radius}
           className={cn('fill-none transition-[stroke-dasharray] duration-300', stroke)}
-          strokeWidth="4"
+          strokeWidth={size === 'sm' ? 3 : 4}
           strokeLinecap="round"
           strokeDasharray={`${dash} ${circumference}`}
-          transform="rotate(-90 20 20)"
+          transform={`rotate(-90 ${view / 2} ${view / 2})`}
         />
-        <text x="20" y="22" textAnchor="middle" className={cn('fill-current text-[9px] font-semibold', tone)}>
-          {value === null ? '?' : `${value}%`}
-        </text>
+        {size !== 'sm' && (
+          <text x={view / 2} y={view / 2 + 2} textAnchor="middle" className={cn('fill-current text-[9px] font-semibold', tone)}>
+            {value === null ? '?' : `${value}%`}
+          </text>
+        )}
       </svg>
-      <div className="min-w-0 text-sm">
-        <p className="font-medium">Context window</p>
-        <p className="text-muted-foreground truncate">{detail}</p>
-      </div>
+      {size !== 'sm' && (
+        <div className="min-w-0 text-sm">
+          <p className="font-medium">Context window</p>
+          <p className="text-muted-foreground truncate">{detail}</p>
+        </div>
+      )}
     </div>
   )
 }

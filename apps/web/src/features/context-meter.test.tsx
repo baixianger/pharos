@@ -20,4 +20,10 @@ describe('ContextMeter', () => {
     expect(meter.getAttribute('aria-valuenow')).toBe('92')
     expect(screen.getByText(/184,000 \/ 200,000/)).toBeTruthy()
   })
+
+  it('renders a compact ring without caption text', () => {
+    render(<ContextMeter size="sm" percent={40} />)
+    expect(screen.getByRole('meter').getAttribute('data-context-percent')).toBe('40')
+    expect(screen.queryByText('Context window')).toBeNull()
+  })
 })
