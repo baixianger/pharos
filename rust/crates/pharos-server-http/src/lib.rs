@@ -1,6 +1,7 @@
 //! Tenant Server HTTP adapters. This crate does not mount Node or combined routes.
 pub mod ephemeral_runs;
 pub mod server_identity;
+pub mod superagent_context;
 pub mod tenant_projects;
 
 #[cfg(feature = "server-identity")]

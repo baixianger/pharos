@@ -4,7 +4,7 @@ summary: Super Agent 按 Channel 实例跟踪 context 用量（与成员 session
 
 # Super Agent context tracking and compaction
 
-状态：**提议（Proposed）**，未实现。扩展 [ADR-0017](0017-super-agent.md) 与状态/用量面（[ADR-0016](0016-agent-status-via-hooks.md)）。**本轮只定 Server/Node/协议；Web 展示延后。**
+状态：**部分落地（Partial）** — `pharos-server-http::superagent_context` 提供 in-memory status / compact / auto-compact（默认关）与厂商能力位；尚未接 PG Super Agent 实例与 Node 厂商 compact 转发。扩展 [ADR-0017](0017-super-agent.md) 与状态/用量面（[ADR-0016](0016-agent-status-via-hooks.md)）。**Web 展示延后。**
 
 Vendor compact/skills 能力于 **2026-11-28** 对照官方文档与 `docs/research/vendor-integration/` 核对（见 Sources）。实现前再核源码。
 

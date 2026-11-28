@@ -8,6 +8,12 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Phase 3: Super Agent context + Compact (ADR-0021)
+
+- **What:** `SuperAgentContextHub` + HTTP routes for `status` / `compact` / `auto-compact` settings; percent from used/window; durable summary + compaction event; auto threshold **default off**; vendor `compactionSupported` flags (claude/codex/cursor/opencode/dsh).
+- **Tests:** hub unit (member forbidden on compact; admin reduces percent; auto off until set).
+- **Open:** Persist on PG Super Agent instance; Node vendor compact adapters; mount on production host.
+
 ### 2026-11-28 — Phase 2: Server ephemeral dispatch + Thread cards
 
 - **What:** `MemoryEphemeralHub` (dispatch/claim/progress/result/cancel + authz), objective envelope, progress/final Thread message cards; HTTP router `pharos-server-http::ephemeral_runs`; OpenAPI schemas/routes for ephemeral run APIs; `HostedCommand.operation` allows `ephemeral.run`.
