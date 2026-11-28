@@ -103,6 +103,12 @@ pub struct InterruptOutcome {
 }
 
 /// Vendor session driver consumed by S2 (`dyn SessionAdapter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeReplyDelivery {
+    SentUnconfirmed,
+    Acknowledged,
+}
+
 pub trait SessionAdapter: Send {
     fn kind(&self) -> AdapterKind;
     fn manifest(&self) -> AdapterManifest;
@@ -173,6 +179,15 @@ pub trait SessionAdapter: Send {
 
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError>;
 
+    /// Return the current native turn only when the adapter can fence an
+    /// interrupt against it under the same adapter lock.
+    fn active_turn_id(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+    fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
+        false
+    }
+
     fn wait_turn(
         &mut self,
         session_id: &str,
@@ -228,6 +243,17 @@ pub trait SessionAdapter: Send {
         Err(AdapterError::new(
             "this adapter has no native channel for deferred provider questions",
         ))
+    }
+
+    /// An adapter may report acknowledged only after an explicit provider RPC
+    /// response. A completed one-way write is merely sent-unconfirmed.
+    fn respond_native_question_delivery(
+        &mut self,
+        request: &NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<NativeReplyDelivery, AdapterError> {
+        self.respond_native_question(request, reply)?;
+        Ok(NativeReplyDelivery::SentUnconfirmed)
     }
 
     /// Provider todo/goal activity observed since the last poll, keyed by

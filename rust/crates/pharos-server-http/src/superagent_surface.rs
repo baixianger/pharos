@@ -1,0 +1,530 @@
+//! Authenticated, owner-scoped SuperAgent information desk routes.
+use crate::server_identity::{
+    tenant_bridge::{IdentityTenantBridge, SessionAuthenticator},
+    ReadError,
+};
+use axum::{
+    body::{to_bytes, Body},
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use pharos_server::{
+    collaboration::{ChatActor, ChatActorKind},
+    superagent_surface::{
+        Availability, ConfiguredAgent, ConfiguredAgents, DirectStore, PublicConsent, RunStatus,
+        VisibleRole,
+    },
+    tenant_access::{AccessError, MembershipAuthority},
+    Error, TenantId, TenantRuntime,
+};
+use serde_json::{json, Value};
+use std::{collections::HashSet, sync::Arc};
+
+struct App<S, A, D> {
+    bridge: Arc<IdentityTenantBridge<S, A>>,
+    configured: ConfiguredAgents,
+    direct: D,
+    origins: HashSet<String>,
+}
+fn response(status: StatusCode, value: Value) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+fn error(status: StatusCode, code: &str) -> Response {
+    response(status, json!({"error":{"code":code}}))
+}
+fn failure(e: Error) -> Response {
+    match e {
+        Error::NotFound => error(StatusCode::NOT_FOUND, "notFound"),
+        Error::Conflict => error(StatusCode::CONFLICT, "conflict"),
+        Error::InvalidPath => error(StatusCode::BAD_REQUEST, "invalidRequest"),
+        _ => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+fn metadata(c: &ConfiguredAgent) -> Value {
+    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }})
+}
+async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D>(
+    s: &App<S, A, D>,
+    h: &HeaderMap,
+    tenant: &str,
+) -> Result<(ChatActor, TenantRuntime), Response> {
+    if h.contains_key(header::AUTHORIZATION) {
+        return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
+    }
+    let p = s
+        .bridge
+        .sessions
+        .authenticate(h)
+        .await
+        .map_err(|e| match e {
+            ReadError::Unauthenticated => error(StatusCode::UNAUTHORIZED, "unauthorized"),
+            ReadError::Invalid => error(StatusCode::BAD_REQUEST, "invalidRequest"),
+            ReadError::Denied => error(StatusCode::FORBIDDEN, "forbidden"),
+            _ => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        })?;
+    let tid = TenantId::parse(tenant).map_err(|_| error(StatusCode::FORBIDDEN, "forbidden"))?;
+    let (_, rt) = s
+        .bridge
+        .tenants
+        .resolve(&p.id, &tid)
+        .await
+        .map_err(|e| match e {
+            AccessError::Denied => error(StatusCode::FORBIDDEN, "forbidden"),
+            _ => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        })?;
+    let membership = s
+        .bridge
+        .tenants
+        .membership_id(&p.id, &tid)
+        .await
+        .map_err(|_| error(StatusCode::FORBIDDEN, "forbidden"))?;
+    Ok((
+        ChatActor {
+            kind: ChatActorKind::User,
+            actor_id: p.id.clone(),
+            owner_principal_id: p.id,
+            membership_instance: membership,
+            session_ref: None,
+        },
+        rt,
+    ))
+}
+fn channel_authorized(
+    rt: &TenantRuntime,
+    actor: &ChatActor,
+    channel: &str,
+) -> Result<(), Response> {
+    // hosted_threads verifies active channel membership even when the channel is empty.
+    rt.collaboration()
+        .and_then(|s| s.threads(actor, channel))
+        .map(|_| ())
+        .map_err(failure)
+}
+fn configured<'a, S, A, D>(
+    s: &'a App<S, A, D>,
+    tenant: &str,
+    channel: &str,
+) -> Result<&'a ConfiguredAgent, Response> {
+    s.configured
+        .get(tenant, channel)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "notFound"))
+}
+fn origin(h: &HeaderMap, allowed: &HashSet<String>) -> bool {
+    let mut a = h.get_all(header::ORIGIN).iter();
+    matches!((a.next(),a.next()),(Some(v),None) if v.to_str().ok().is_some_and(|v|allowed.contains(v)))
+}
+fn valid_request_key(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+}
+fn request_key(h: &HeaderMap) -> Option<&str> {
+    let mut a = h.get_all("idempotency-key").iter();
+    match (a.next(), a.next()) {
+        (Some(v), None) => v.to_str().ok().filter(|s| valid_request_key(s)),
+        _ => None,
+    }
+}
+
+/// The caller must supply the actual active worker's validated configuration and
+/// a persistent direct store; this router never constructs a placeholder store.
+pub fn superagent_surface_router<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+    D: DirectStore,
+>(
+    bridge: Arc<IdentityTenantBridge<S, A>>,
+    configured: ConfiguredAgents,
+    direct: D,
+    origins: HashSet<String>,
+) -> Router {
+    Router::new()
+        .route("/api/v1/tenants/{tenant}/superagents", get(list::<S, A, D>))
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent",
+            get(single::<S, A, D>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/messages",
+            get(messages::<S, A, D>).post(send::<S, A, D>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/runs/{run}",
+            get(run::<S, A, D>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/requests/{request}",
+            get(request::<S, A, D>),
+        )
+        .with_state(Arc::new(App {
+            bridge,
+            configured,
+            direct,
+            origins,
+        }))
+}
+async fn list<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+    D: DirectStore,
+>(
+    State(s): State<Arc<App<S, A, D>>>,
+    Path(t): Path<String>,
+    h: HeaderMap,
+) -> Response {
+    let (actor, rt) = match user(&s, &h, &t).await {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let channels = match rt.collaboration().and_then(|c| c.channels(&actor)) {
+        Ok(v) => v,
+        Err(e) => return failure(e),
+    };
+    let v: Vec<_> = channels
+        .into_iter()
+        .filter_map(|c| s.configured.get(&t, &c.channel_id).map(metadata))
+        .collect();
+    response(StatusCode::OK, json!({"superagents":v}))
+}
+async fn single<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+    D: DirectStore,
+>(
+    State(s): State<Arc<App<S, A, D>>>,
+    Path((t, c)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Response {
+    let (actor, rt) = match user(&s, &h, &t).await {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if let Err(e) = channel_authorized(&rt, &actor, &c) {
+        return e;
+    };
+    response(
+        StatusCode::OK,
+        json!({"superagent":s.configured.get(&t,&c).map(metadata)}),
+    )
+}
+async fn send<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+    D: DirectStore,
+>(
+    State(s): State<Arc<App<S, A, D>>>,
+    Path((t, c)): Path<(String, String)>,
+    h: HeaderMap,
+    body: Body,
+) -> Response {
+    if !origin(&h, &s.origins) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let (actor, rt) = match user(&s, &h, &t).await {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if let Err(e) = channel_authorized(&rt, &actor, &c) {
+        return e;
+    };
+    let b = match configured(&s, &t, &c) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if b.availability.get() != Availability::Ready {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    let key = match request_key(&h) {
+        Some(x) => x,
+        None => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    if h.get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::trim)
+        != Some("application/json")
+    {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let bytes = match to_bytes(body, 17000).await {
+        Ok(x) => x,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let parsed: pharos_api::superagent_surface::SendMessage = match serde_json::from_slice(&bytes) {
+        Ok(x) => x,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    if parsed.body.trim().is_empty() || parsed.body.len() > 16384 {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let consent = parsed
+        .consent
+        .map(|c| PublicConsent {
+            actions: c.actions,
+            thread_ids: c.thread_ids,
+        })
+        .unwrap_or(PublicConsent {
+            actions: vec![],
+            thread_ids: vec![],
+        });
+    if consent.actions.len() > 3
+        || consent.thread_ids.len() > 32
+        || consent.actions.iter().any(|a| {
+            !matches!(
+                a.as_str(),
+                "create_thread" | "create_task" | "publish_message"
+            )
+        })
+        || consent
+            .thread_ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+        || (consent.actions.is_empty() && !consent.thread_ids.is_empty())
+        || (consent.thread_ids.is_empty()
+            && consent.actions.iter().any(|a| a != "create_thread")
+            && !consent.actions.iter().any(|a| a == "create_thread"))
+        || consent.actions.iter().collect::<HashSet<_>>().len() != consent.actions.len()
+        || consent.thread_ids.iter().collect::<HashSet<_>>().len() != consent.thread_ids.len()
+    {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let binding = b.binding.clone();
+    let key = key.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        s.direct
+            .send(&rt, &actor, &binding, &key, &parsed.body, &consent)
+    })
+    .await;
+    match result {
+        Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        Ok(result) => match result {
+            Ok(v) => response(
+                StatusCode::ACCEPTED,
+                json!({"messageId":v.message_id,"runId":v.run_id,"status":"accepted"}),
+            ),
+            Err(e) => failure(e),
+        },
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageQuery {
+    after: Option<String>,
+    before: Option<String>,
+    window: Option<String>,
+    limit: Option<u32>,
+}
+async fn messages<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+    D: DirectStore,
+>(
+    State(s): State<Arc<App<S, A, D>>>,
+    Path((t, c)): Path<(String, String)>,
+    h: HeaderMap,
+    Query(query): Query<MessageQuery>,
+) -> Response {
+    let (actor, rt) = match user(&s, &h, &t).await {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if let Err(e) = channel_authorized(&rt, &actor, &c) {
+        return e;
+    };
+    let b = match configured(&s, &t, &c) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let cursor = |value: Option<&str>| -> Result<Option<i64>, ()> {
+        match value {
+            None => Ok(None),
+            Some(s) if !s.is_empty() && s.len() <= 19 => {
+                s.parse::<i64>().ok().filter(|n| *n > 0).map(Some).ok_or(())
+            }
+            _ => Err(()),
+        }
+    };
+    let latest = match query.window.as_deref() {
+        None if query.before.is_none() => false,
+        Some("latest") if query.after.is_none() => true,
+        _ => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let position = match cursor(if latest {
+        query.before.as_deref()
+    } else {
+        query.after.as_deref()
+    }) {
+        Ok(v) => v,
+        Err(()) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let binding = b.binding.clone();
+    let result = match tokio::task::spawn_blocking(move || {
+        if latest {
+            s.direct.recent(&rt, &actor, &binding, position, limit)
+        } else {
+            s.direct
+                .messages(&rt, &actor, &binding, position.unwrap_or(0), limit)
+        }
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    };
+    match result {
+        Ok(v) if v.len() <= limit as usize => {
+            let page_cursor = if v.len() == limit as usize {
+                if latest { v.first() } else { v.last() }.map(|m| m.id.clone())
+            } else {
+                None
+            };
+            let messages=v.into_iter().map(|m|json!({"id":m.id,"runId":m.run_id,"role":match m.role {VisibleRole::User=>"user",VisibleRole::Assistant=>"assistant"},"body":m.body})).collect::<Vec<_>>();
+            if latest {
+                response(
+                    StatusCode::OK,
+                    json!({"messages":messages,"previousCursor":page_cursor}),
+                )
+            } else {
+                response(
+                    StatusCode::OK,
+                    json!({"messages":messages,"nextCursor":page_cursor}),
+                )
+            }
+        }
+        Ok(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        Err(e) => failure(e),
+    }
+}
+async fn run<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+    D: DirectStore,
+>(
+    State(s): State<Arc<App<S, A, D>>>,
+    Path((t, c, id)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Response {
+    let (actor, rt) = match user(&s, &h, &t).await {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if let Err(e) = channel_authorized(&rt, &actor, &c) {
+        return e;
+    };
+    let b = match configured(&s, &t, &c) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let binding = b.binding.clone();
+    let result =
+        match tokio::task::spawn_blocking(move || s.direct.run(&rt, &actor, &binding, &id)).await {
+            Ok(v) => v,
+            Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        };
+    match result {
+        Ok(v) => response(
+            StatusCode::OK,
+            json!({"runId":v.id,"status":match v.status {RunStatus::Accepted=>"accepted",RunStatus::Running=>"running",RunStatus::Waiting=>"waiting",RunStatus::Completed=>"completed",RunStatus::Failed=>"failed",RunStatus::Cancelled=>"cancelled",RunStatus::Uncertain=>"uncertain"}}),
+        ),
+        Err(e) => failure(e),
+    }
+}
+
+async fn request<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+    D: DirectStore,
+>(
+    State(s): State<Arc<App<S, A, D>>>,
+    Path((t, c, id)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Response {
+    let (actor, rt) = match user(&s, &h, &t).await {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if let Err(e) = channel_authorized(&rt, &actor, &c) {
+        return e;
+    };
+    if !valid_request_key(&id) {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let b = match configured(&s, &t, &c) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let binding = b.binding.clone();
+    let result =
+        match tokio::task::spawn_blocking(move || s.direct.request(&rt, &actor, &binding, &id))
+            .await
+        {
+            Ok(v) => v,
+            Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        };
+    match result {
+        Ok(v) => response(
+            StatusCode::OK,
+            json!({"messageId":v.message_id,"runId":v.run_id,"status":status_name(v.status)}),
+        ),
+        Err(e) => failure(e),
+    }
+}
+fn status_name(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Accepted => "accepted",
+        RunStatus::Running => "running",
+        RunStatus::Waiting => "waiting",
+        RunStatus::Completed => "completed",
+        RunStatus::Failed => "failed",
+        RunStatus::Cancelled => "cancelled",
+        RunStatus::Uncertain => "uncertain",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pharos_server::{orchestration::Binding, superagent_surface::LiveAvailability};
+    #[test]
+    fn metadata_observes_worker_lifetime_without_exposing_binding_secrets() {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let live = LiveAvailability::with_cancel(cancel.clone());
+        let configured = ConfiguredAgent {
+            availability: live.clone(),
+            binding: Binding {
+                tenant: "tenant".into(),
+                channel: "channel".into(),
+                principal: "private-principal".into(),
+                member_instance: "private-membership".into(),
+                agent: "agent".into(),
+                model_ref: "private-model".into(),
+                model_config_revision: "private-fingerprint".into(),
+                max_steps: 1,
+                max_tools: 0,
+                budget_ms: 1000,
+                human_input_allow_members: false,
+                human_input_max_wait_seconds: 86400,
+            },
+        };
+        assert_eq!(
+            metadata(&configured),
+            json!({"channelId":"channel","agentId":"agent","availability":"unknown"})
+        );
+        live.set(Availability::Ready);
+        assert_eq!(metadata(&configured)["availability"], "ready");
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(metadata(&configured)["availability"], "unavailable");
+        let wire = metadata(&configured).to_string();
+        assert!(!wire.contains("private"));
+    }
+}

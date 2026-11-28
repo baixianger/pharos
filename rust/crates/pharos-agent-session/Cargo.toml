@@ -13,3 +13,6 @@ serde.workspace = true
 uuid.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
 sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

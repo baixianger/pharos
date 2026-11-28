@@ -81,3 +81,38 @@ pub struct Command {
 pub struct CancelTask {
     pub expected_revision: i64,
 }
+
+/// Super Agent → Node ephemeral dispatch (ADR-0019). Objective carries the vendor envelope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DispatchEphemeralRun {
+    pub channel_id: String,
+    pub thread_id: String,
+    pub node_id: String,
+    /// JSON string: `{ "pharos":"ephemeral.run", "version":1, "vendor":..., "workspace":..., "brief":{...} }`.
+    pub objective: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EphemeralProgressUpdate {
+    pub run_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<u8>,
+    #[serde(default)]
+    pub recent_tools: Vec<String>,
+    pub attempt: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EphemeralRunResult {
+    pub run_id: String,
+    pub delivered: bool,
+    pub attempts: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}

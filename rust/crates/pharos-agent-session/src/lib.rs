@@ -15,10 +15,13 @@ pub fn request_fingerprint(text: &str) -> String {
 
 pub use delivery::{DeliveryDispatchResult, DeliveryJob, DeliveryWorker, format_delivery_prompt};
 pub use ephemeral::{
-    ApprovalHandle, ClaudeEphemeral, CodexEphemeral, CursorEphemeral, EphemeralBrief,
-    EphemeralProgress, EphemeralResult, EphemeralRunRequest, EphemeralStatus, EphemeralVendor,
-    FakeEphemeral, OpenCodeEphemeral, ProcessOwnership, StructuredReport, VendorCapabilities,
-    VendorRunOutput, parse_structured_report, render_brief, resolve_on_path, run_ephemeral,
+    ApprovalHandle, ClaimedEphemeralRun, ClaudeEphemeral, CodexEphemeral, CursorEphemeral,
+    DispatchEphemeralRequest, EPHEMERAL_OPERATION, EphemeralBrief, EphemeralBriefWire,
+    EphemeralObjective, EphemeralProgress, EphemeralResult, EphemeralRunRecord,
+    EphemeralRunRequest, EphemeralStatus, EphemeralVendor, FakeEphemeral, MemoryEphemeralHub,
+    OBJECTIVE_MARKER, OpenCodeEphemeral, ProcessOwnership, StructuredReport, ThreadMessage,
+    VendorCapabilities, VendorRunOutput, execute_claimed_on_hub, format_final_message,
+    format_progress_card, parse_structured_report, render_brief, resolve_on_path, run_ephemeral,
 };
 pub use error::{AdapterError, SendFailureStage};
 pub use session::{

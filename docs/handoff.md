@@ -8,6 +8,12 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Phase 2: Server ephemeral dispatch + Thread cards
+
+- **What:** `MemoryEphemeralHub` (dispatch/claim/progress/result/cancel + authz), objective envelope, progress/final Thread message cards; HTTP router `pharos-server-http::ephemeral_runs`; OpenAPI schemas/routes for ephemeral run APIs; `HostedCommand.operation` allows `ephemeral.run`.
+- **Tests:** hub unit authz; `ephemeral_server_loopback` (fake runner + real `/bin/sh` CLI → Thread messages); `ephemeral_runs` HTTP oneshot (dispatch → execute-local → Conclusion message). Live Codex hub path `#[ignore]`.
+- **Open:** Wire hub into PG collaboration / worker_grants (still memory hub). Mount router in production host binary. Node `node_worker` still uses `session.send` until claim branch lands.
+
 ### 2026-11-28 — Phase 1: Ephemeral runner core (ADR-0019)
 
 - **What:** `pharos-agent-session::ephemeral` — `EphemeralVendor` + capability flags, `ProcessOwnership` busy/approval guards, task brief template, structured report parser (JSON / stream-json), `run_ephemeral` (teardown on deliver; undelivered → retry once → escalate). Adapters: Codex `exec --json`, Claude `-p --output-format stream-json`, Cursor `agent -p` (no `--resume`), OpenCode `run --format json`.

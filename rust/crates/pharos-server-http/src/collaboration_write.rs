@@ -1,0 +1,135 @@
+//! Shared HTTP admission for collaboration writes; adapters own live authority.
+use super::*;
+use async_trait::async_trait;
+use pharos_server::business::{BusinessLedger, BusinessScope, BusinessError};
+
+#[async_trait]
+pub(super) trait WriteTenant: Send + Sync {
+    async fn task(&self,thread:&str)->Result<Value,Response>;
+    async fn tasks(&self,channel:&str)->Result<Value,Response>;
+    async fn create_task(&self,key:&str,thread:&str,objective:&str,policy:&str)->Result<Value,Response>;
+    async fn channels(&self) -> Result<Value,Response>;
+    async fn threads(&self,channel:&str) -> Result<Value,Response>;
+    async fn messages(&self,thread:&str) -> Result<Value,Response>;
+    async fn channel(&self, key: &str, name: &str) -> Result<Value, Response>;
+    async fn thread(&self, key: &str, channel: &str, title: &str) -> Result<Value, Response>;
+    async fn message(&self, key: &str, thread: &str, body: &str) -> Result<Value, Response>;
+}
+#[async_trait]
+pub(super) trait WriteBackend: Send + Sync {
+    async fn authorize(&self, headers: &HeaderMap, tenant: &str, capability: Option<&str>) -> Result<Box<dyn WriteTenant>, Response>;
+}
+struct WriteState { backend: Arc<dyn WriteBackend>, origins: HashSet<String> }
+pub(super) fn routes<B: WriteBackend + 'static>(backend: Arc<B>, origins: HashSet<String>) -> Router {
+    Router::new()
+        .route("/api/v1/tenants/{tenant}/tasks/{thread}", get(task).post(create_task))
+        .route("/api/v1/tenants/{tenant}/channels/{channel}/tasks", get(tasks))
+        .route("/api/v1/tenants/{tenant}/channels", get(channels).post(channel))
+        .route("/api/v1/tenants/{tenant}/channels/{channel}/threads", get(threads).post(thread))
+        .route("/api/v1/tenants/{tenant}/threads/{thread}/messages", get(messages).post(message))
+        .with_state(Arc::new(WriteState { backend, origins }))
+}
+async fn parse_write<'a>(headers: &'a HeaderMap, origins:&HashSet<String>, body_value:Body, field:&str) -> Result<(&'a str,String),Response> {
+    if !origin(headers,origins) { return Err(err(StatusCode::FORBIDDEN,"forbidden")) }
+    let key=key(headers).ok_or_else(||err(StatusCode::BAD_REQUEST,"invalidRequest"))?;
+    let value=body(headers,body_value).await?;
+    let text=text(&value,field).ok_or_else(||err(StatusCode::BAD_REQUEST,"invalidRequest"))?.to_owned();
+    Ok((key,text))
+}
+async fn task(State(s):State<Arc<WriteState>>,Path((tenant,thread)):Path<(String,String)>,headers:HeaderMap)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,Some("channel.read")).await {Ok(x)=>x,Err(e)=>return e};
+    match target.task(&thread).await {Ok(value)=>success(value),Err(e)=>e}
+}
+async fn tasks(State(s):State<Arc<WriteState>>,Path((tenant,channel)):Path<(String,String)>,headers:HeaderMap)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,Some("channel.read")).await {Ok(x)=>x,Err(e)=>return e};
+    match target.tasks(&channel).await {Ok(value)=>success(value),Err(e)=>e}
+}
+async fn create_task(State(s):State<Arc<WriteState>>,Path((tenant,thread)):Path<(String,String)>,headers:HeaderMap,payload:Body)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,Some("task.create")).await {Ok(x)=>x,Err(e)=>return e};
+    if !origin(&headers,&s.origins) {return err(StatusCode::FORBIDDEN,"forbidden")}
+    let key=match key(&headers){Some(k)=>k,None=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
+    let value=match body(&headers,payload).await {Ok(x)=>x,Err(e)=>return e};
+    if serde_json::from_value::<pharos_api::hosted::CreateTask>(value.clone()).is_err(){return err(StatusCode::BAD_REQUEST,"invalidRequest")}
+    let objective=match text(&value,"objective"){Some(x)=>x,None=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
+    let policy=match text(&value,"reviewPolicy"){Some(x)=>x,None=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
+    match target.create_task(key,&thread,objective,policy).await {Ok(value)=>success(value),Err(e)=>e}
+}
+async fn channels(State(s):State<Arc<WriteState>>,Path(tenant):Path<String>,headers:HeaderMap)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,Some("channel.read")).await {Ok(x)=>x,Err(e)=>return e};
+    match target.channels().await {Ok(value)=>success(value),Err(e)=>e}
+}
+async fn threads(State(s):State<Arc<WriteState>>,Path((tenant,channel)):Path<(String,String)>,headers:HeaderMap)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,Some("channel.read")).await {Ok(x)=>x,Err(e)=>return e};
+    match target.threads(&channel).await {Ok(value)=>success(value),Err(e)=>e}
+}
+async fn messages(State(s):State<Arc<WriteState>>,Path((tenant,thread)):Path<(String,String)>,headers:HeaderMap)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,Some("channel.read")).await {Ok(x)=>x,Err(e)=>return e};
+    match target.messages(&thread).await {Ok(value)=>success(value),Err(e)=>e}
+}
+async fn channel(State(s):State<Arc<WriteState>>,Path(tenant):Path<String>,headers:HeaderMap, payload:Body)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,None).await {Ok(x)=>x,Err(e)=>return e};
+    let (key,name)=match parse_write(&headers,&s.origins,payload,"name").await {Ok(x)=>x,Err(e)=>return e};
+    match target.channel(key,&name).await {Ok(value)=>success(value),Err(e)=>e}
+}
+async fn thread(State(s):State<Arc<WriteState>>,Path((tenant,channel)):Path<(String,String)>,headers:HeaderMap,payload:Body)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,Some("channel.post")).await {Ok(x)=>x,Err(e)=>return e};
+    let (key,title)=match parse_write(&headers,&s.origins,payload,"title").await {Ok(x)=>x,Err(e)=>return e};
+    match target.thread(key,&channel,&title).await {Ok(value)=>success(value),Err(e)=>e}
+}
+async fn message(State(s):State<Arc<WriteState>>,Path((tenant,thread)):Path<(String,String)>,headers:HeaderMap,payload:Body)->Response {
+    let target=match s.backend.authorize(&headers,&tenant,Some("channel.post")).await {Ok(x)=>x,Err(e)=>return e};
+    let (key,body)=match parse_write(&headers,&s.origins,payload,"body").await {Ok(x)=>x,Err(e)=>return e};
+    match target.message(key,&thread,&body).await {Ok(value)=>success(value),Err(e)=>e}
+}
+pub(super) struct LocalWrites<S,A> { pub(super) app:Arc<App<S,A>>, pub(super) ledger:BusinessLedger, pub(super) authority:pharos_server::identity::LocalSessionAuthority }
+#[async_trait]
+impl<S:SessionAuthenticator,A:MembershipAuthority+Send+Sync+'static> WriteBackend for LocalWrites<S,A> {
+    async fn authorize(&self,headers:&HeaderMap,tenant:&str,capability:Option<&str>)->Result<Box<dyn WriteTenant>,Response> {
+        let (actor,runtime)=user(&self.app,headers,tenant,capability).await?;
+        if actor.kind==ChatActorKind::Agent {
+            let capability=capability.ok_or_else(||err(StatusCode::FORBIDDEN,"forbidden"))?;
+            let mut values=headers.get_all(header::AUTHORIZATION).iter();
+            let token=match (values.next(),values.next()) {(Some(v),None)=>v.to_str().ok().and_then(|v|v.strip_prefix("Bearer ")),_=>None}.ok_or_else(||err(StatusCode::UNAUTHORIZED,"unauthorized"))?;
+            let registry=pharos_server::agents::Registry::open(&runtime).map_err(|_|err(StatusCode::SERVICE_UNAVAILABLE,"unavailable"))?;
+            let proof=registry.credential_proof(token,capability).map_err(|_|err(StatusCode::FORBIDDEN,"forbidden"))?;
+            let scope=self.ledger.bind_local_agent(runtime,proof).map_err(business_error)?;
+            return Ok(Box::new(LedgerTenant{scope}));
+        }
+        let proof=self.authority.authenticate(headers).await.map_err(|_|err(StatusCode::SERVICE_UNAVAILABLE,"unavailable"))?.ok_or_else(||err(StatusCode::UNAUTHORIZED,"unauthorized"))?;
+        let scope=self.ledger.bind_local(runtime,actor,proof).map_err(business_error)?;
+        Ok(Box::new(LedgerTenant{scope}))
+    }
+}
+struct LedgerTenant { scope: BusinessScope }
+fn business_error(error:BusinessError)->Response { match error {
+    BusinessError::Invalid=>err(StatusCode::BAD_REQUEST,"invalidRequest"),
+    BusinessError::Denied|BusinessError::NotFound=>err(StatusCode::NOT_FOUND,"notFound"),
+    BusinessError::Conflict=>err(StatusCode::CONFLICT,"conflict"),
+    BusinessError::UnknownCommit=>err(StatusCode::SERVICE_UNAVAILABLE,"uncertain"),
+    BusinessError::Unavailable|BusinessError::MissingCapability=>err(StatusCode::SERVICE_UNAVAILABLE,"unavailable"),
+}}
+#[async_trait]
+impl WriteTenant for LedgerTenant {
+    async fn task(&self,thread:&str)->Result<Value,Response>{self.scope.task(thread).await.map(task_json).map_err(business_error)}
+    async fn tasks(&self,channel:&str)->Result<Value,Response>{let rows=self.scope.tasks(channel).await.map_err(business_error)?;Ok(json!({"tasks":rows.into_iter().map(task_json).collect::<Vec<_>>()}))}
+    async fn create_task(&self,key:&str,thread:&str,objective:&str,policy:&str)->Result<Value,Response>{self.scope.create_task(key,thread,objective,policy).await.map(task_json).map_err(business_error)}
+
+    async fn channels(&self)->Result<Value,Response> {let rows=self.scope.channels().await.map_err(business_error)?;Ok(json!({"channels":rows.into_iter().map(|x|json!({"id":x.id,"name":x.name})).collect::<Vec<_>>()}))}
+    async fn threads(&self,channel:&str)->Result<Value,Response> {let rows=self.scope.threads(channel).await.map_err(business_error)?;Ok(json!({"threads":rows.into_iter().map(|x|json!({"id":x.id,"channelId":x.channel_id,"title":x.title})).collect::<Vec<_>>()}))}
+    async fn messages(&self,thread:&str)->Result<Value,Response> {let rows=self.scope.messages(thread).await.map_err(business_error)?;Ok(json!({"messages":rows.into_iter().map(message_json).collect::<Vec<_>>()}))}
+    async fn channel(&self,key:&str,name:&str)->Result<Value,Response> {let x=self.scope.create_channel(key,name).await.map_err(business_error)?;Ok(json!({"id":x.id,"name":x.name}))}
+    async fn thread(&self,key:&str,channel:&str,title:&str)->Result<Value,Response> {let x=self.scope.create_thread(key,channel,title).await.map_err(business_error)?;Ok(json!({"id":x.id,"channelId":x.channel_id,"title":x.title}))}
+    async fn message(&self,key:&str,thread:&str,body:&str)->Result<Value,Response> {self.scope.send_thread(key,thread,body).await.map_err(business_error).map(message_json)}
+}
+fn message_json(x:pharos_server::business::BusinessMessage)->Value {json!({"id":x.id,"threadId":x.thread_id,"author":{"kind":x.author.kind,"actorId":x.author.actor_id,"ownerPrincipalId":x.author.owner_principal_id,"sessionRef":x.author.session_ref,"origin":x.author.origin,"homeTenantId":x.author.home_tenant_id},"body":x.body})}
+pub(super) struct PgWrites { pub(super) authority:pharos_server::identity::PgSessionAuthority, pub(super) ledger:BusinessLedger }
+#[async_trait]
+impl WriteBackend for PgWrites {
+    async fn authorize(&self,headers:&HeaderMap,tenant:&str,_capability:Option<&str>)->Result<Box<dyn WriteTenant>,Response> {
+        if headers.get(header::AUTHORIZATION).and_then(|x|x.to_str().ok()).is_some_and(|x|x.starts_with("Bearer pha1_")) {return Err(err(StatusCode::FORBIDDEN,"forbidden"))}
+        let proof=self.authority.authenticate(headers).await.map_err(|code|match code {StatusCode::BAD_REQUEST=>err(code,"invalidRequest"),_=>err(StatusCode::SERVICE_UNAVAILABLE,"unavailable")})?.ok_or_else(||err(StatusCode::UNAUTHORIZED,"unauthorized"))?;
+        let tenant=TenantId::parse(tenant).map_err(|_|err(StatusCode::FORBIDDEN,"forbidden"))?;
+        let scope=self.ledger.bind_postgres(&tenant,proof).await.map_err(|e|match e {BusinessError::Denied=>err(StatusCode::FORBIDDEN,"forbidden"),other=>business_error(other)})?;
+        Ok(Box::new(LedgerTenant{scope}))
+    }
+}

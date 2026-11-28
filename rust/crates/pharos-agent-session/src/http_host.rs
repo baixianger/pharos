@@ -81,6 +81,16 @@ impl HttpServerManager {
         &self,
         backend: &B,
     ) -> Result<(ServerIdentity, B::Connection), AcquireError<B::Error>> {
+        self.acquire_with_start_observer(backend, observe_start_time)
+    }
+
+    // The observer is used only to prepare this process's new guarded-start
+    // marker. Existing ledger and marker identity checks always use the real observer.
+    fn acquire_with_start_observer<B: HttpServerBackend>(
+        &self,
+        backend: &B,
+        observe_owner: impl FnOnce(u32) -> io::Result<Option<String>>,
+    ) -> Result<(ServerIdentity, B::Connection), AcquireError<B::Error>> {
         let _guard = InstanceLock::acquire(&self.lock_path).map_err(AcquireError::Io)?;
         if let Some(identity) = read_ledger(&self.ledger_path).map_err(AcquireError::Io)? {
             if identity.instance != backend.instance() {
@@ -156,6 +166,29 @@ impl HttpServerManager {
                 .map_err(AcquireError::Unhealthy)?;
             fs::remove_file(&self.pending_path).map_err(AcquireError::Io)?;
         }
+        // Refuse an existing ambiguous marker before attempting a new owner
+        // observation. create_new below remains the final race-safe check.
+        match fs::symlink_metadata(&self.pending_path) {
+            Ok(_) => return Err(AcquireError::StartUncertain),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(AcquireError::Io(error)),
+        }
+        // Observe and serialize before creating any marker: if identity cannot
+        // be verified, no start was attempted and there is nothing to recover.
+        let marker_bytes = if backend.supports_guarded_start() {
+            let owner_pid = std::process::id();
+            let owner_started = observe_owner(owner_pid)
+                .map_err(AcquireError::Io)?
+                .ok_or_else(|| AcquireError::Io(io::Error::other("owner identity missing")))?;
+            serde_json::to_vec(&GuardedStart {
+                protocol: "guarded-child-v1".into(),
+                owner_pid,
+                owner_started,
+            })
+            .map_err(|error| AcquireError::Io(io::Error::other(error)))?
+        } else {
+            Vec::new()
+        };
         let mut marker = match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -167,21 +200,7 @@ impl HttpServerManager {
             }
             Err(error) => return Err(AcquireError::Io(error)),
         };
-        if backend.supports_guarded_start() {
-            let owner_pid = std::process::id();
-            let owner_started = observe_start_time(owner_pid)
-                .map_err(AcquireError::Io)?
-                .ok_or_else(|| AcquireError::Io(io::Error::other("owner identity missing")))?;
-            serde_json::to_writer(
-                &mut marker,
-                &GuardedStart {
-                    protocol: "guarded-child-v1".into(),
-                    owner_pid,
-                    owner_started,
-                },
-            )
-            .map_err(|error| AcquireError::Io(io::Error::other(error)))?;
-        }
+        marker.write_all(&marker_bytes).map_err(AcquireError::Io)?;
         marker.sync_all().map_err(AcquireError::Io)?;
         let (identity, connection) = backend.start_owned().map_err(AcquireError::Start)?;
         if identity.instance != backend.instance()
@@ -329,6 +348,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn guarded_start_observation_failure_does_not_create_pending_marker() {
+        struct FailingStart(AtomicUsize);
+        impl HttpServerBackend for FailingStart {
+            type Connection = ();
+            type Error = ();
+            fn instance(&self) -> &str {
+                "guarded"
+            }
+            fn connect_and_check(&self, _: &ServerIdentity) -> Result<(ServerIdentity, ()), ()> {
+                Err(())
+            }
+            fn start_owned(&self) -> Result<(ServerIdentity, ()), ()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(())
+            }
+            fn supports_guarded_start(&self) -> bool {
+                true
+            }
+        }
+        let root = std::env::temp_dir().join(format!("pharos-observer-{}", uuid::Uuid::new_v4()));
+        let manager = HttpServerManager::new(&root);
+        let backend = FailingStart(AtomicUsize::new(0));
+        let result = manager.acquire_with_start_observer(&backend, |pid| {
+            assert_eq!(pid, std::process::id());
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected"))
+        });
+        assert!(
+            matches!(result, Err(AcquireError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert!(!root.join("start.pending").exists());
+        assert_eq!(backend.0.load(Ordering::SeqCst), 0);
+        let result = manager.acquire_with_start_observer(&backend, |pid| {
+            assert_eq!(pid, std::process::id());
+            Ok(Some("injected-observed-start".into()))
+        });
+        assert!(matches!(result, Err(AcquireError::Start(()))));
+        assert_eq!(backend.0.load(Ordering::SeqCst), 1);
+        let pending = fs::read(root.join("start.pending")).unwrap();
+        let marker: GuardedStart = serde_json::from_slice(&pending).unwrap();
+        assert_eq!(marker.owner_pid, std::process::id());
+        assert_eq!(marker.owner_started, "injected-observed-start");
+        // A start error is ambiguous; preserve the exact existing marker and
+        // refuse it before any new owner observation.
+        fs::write(root.join("start.pending"), b"ambiguous fixture").unwrap();
+        let result =
+            manager.acquire_with_start_observer(&backend, |_| panic!("observer must not run"));
+        assert!(matches!(result, Err(AcquireError::StartUncertain)));
+        assert_eq!(
+            fs::read(root.join("start.pending")).unwrap(),
+            b"ambiguous fixture"
+        );
+        assert_eq!(backend.0.load(Ordering::SeqCst), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn concurrent_acquires_create_only_one_owned_instance() {
         let root = std::env::temp_dir().join(format!("pharos-owner-test-{}", uuid::Uuid::new_v4()));
