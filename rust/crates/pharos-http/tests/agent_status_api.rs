@@ -129,6 +129,50 @@ async fn identical_updates_within_one_second_are_coalesced() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_percent_coalesces_despite_token_jitter() {
+    let sessions = Arc::new(FakeSessionService::new(EventBus::new(8)));
+    sessions
+        .set_native_id(ids::SESSION, "thr_jitter", Some("claude"))
+        .await
+        .unwrap();
+    let app = app(sessions);
+    let (a, first) = call(
+        &app,
+        "POST",
+        "/api/v1/sessions/status",
+        Some(json!({
+            "vendorSessionId": "thr_jitter",
+            "state": "working",
+            "vendor": "claude",
+            "usedTokens": 50_000,
+            "contextWindow": 200_000
+        })),
+    )
+    .await;
+    let (b, second) = call(
+        &app,
+        "POST",
+        "/api/v1/sessions/status",
+        Some(json!({
+            "vendorSessionId": "thr_jitter",
+            "state": "working",
+            "vendor": "claude",
+            "usedTokens": 50_100,
+            "contextWindow": 200_000
+        })),
+    )
+    .await;
+    assert_eq!(a, StatusCode::OK);
+    assert_eq!(b, StatusCode::OK);
+    assert_eq!(first["coalesced"], false);
+    assert_eq!(first["contextPercent"], 25);
+    assert_eq!(second["accepted"], true);
+    assert_eq!(second["coalesced"], true);
+    assert_eq!(second["contextPercent"], 25);
+    assert_eq!(second["contextUsedTokens"], 50_000);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_tokens_normalize_to_percent_on_outbound() {
     let sessions = Arc::new(FakeSessionService::new(EventBus::new(8)));
     sessions

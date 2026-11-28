@@ -359,12 +359,12 @@ async fn post_agent_status(
                 context_percent: None,
             }));
         }
+        // Coalesce on display state + context_percent only. Raw used/window
+        // tokens jitter every hook; comparing them defeats coalesce.
         if let Some(prev) = gate.by_session.get(&bound.session_id)
             && now.saturating_duration_since(prev.last_write) < SESSION_COALESCE
             && prev.status == status
             && prev.context_percent == ctx_percent
-            && prev.context_used_tokens == ctx_used
-            && prev.context_window_tokens == ctx_window
         {
             return Ok(Json(AgentStatusResponse {
                 accepted: true,
