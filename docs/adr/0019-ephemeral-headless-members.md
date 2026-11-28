@@ -6,6 +6,8 @@ summary: Super Agent 默认向 ephemeral 成员派活；Node 优先拉起厂商 
 
 状态：**提议（Proposed）**，未实现。承接 Super Agent 派活（[ADR-0017](0017-super-agent.md)）、聊天经 Node 送达（[ADR-0015](0015-chat-wake-via-node.md)）与厂商入口调研（[vendor-integration README](../research/vendor-integration/README.md)），把「默认一次性成员如何跑、如何发帖、如何交卷」钉死。
 
+进程所有权、能力位、空闲拆除与审批清理参考开源宿主 **T3 Code**（[调研笔记 t3code.md](../research/vendor-integration/t3code.md)，2026-11-28）：T3 用 Node 服务拥有厂商进程（如共享 `codex app-server`），以 `ProviderAdapter` 能力标志抽象多厂商，并在空闲/进程死亡/二进制替换时释放或重开 session。Pharos **采纳其边界与护栏**，但 ephemeral 默认比 T3 的「线程保活 + 空闲 2–30 分钟」更严——**任务交卷即拆除**，避免 Channel 里假在线成员。
+
 ## 决定
 
 ### 1. 默认 ephemeral；常驻例外
@@ -21,13 +23,26 @@ summary: Super Agent 默认向 ephemeral 成员派活；Node 优先拉起厂商 
 | Vendor | 优先入口 |
 | --- | --- |
 | Claude Code | `claude -p` + stream-json |
-| Codex | `codex exec`，或 app-server 临时 thread |
+| Codex | `codex exec`，或 **Node 拥有的** `codex app-server` 上专属 thread（可参考 T3 共享 app-server + per-thread unload；须隔离 `CODEX_HOME` / 凭据，任务结束 unload；无其它 Pharos 任务时优先拆进程） |
 | Cursor | `agent -p`（**不用** `--resume`） |
 | OpenCode | `opencode run`，或 serve 临时 session |
 | Antigravity | Node 拥有的 `agy acp --stdio` |
 | DeepSeek Harness | **隔离** HTTP headless：`dsh --profile web --no-open --host 127.0.0.1 --port 0`，私有 `DSH_HOME`（无 UI）；`session/create` + `session/prompt`，事后 archive/teardown。**禁止**占用用户本机 `:3080` 宿主 |
+| 其它 ACP | 严格 ACP；按能力位降级（T3 对第三方 ACP 的策略） |
 
 无可用 headless 时走第 1 条的 Node 临时 session 回退，不静默跳过任务。
+
+### 2b. Node runner 从 T3 Code 采纳的护栏（Server/Node）
+
+实现 ephemeral runner 时对齐下列点（细节与出处见 [t3code.md](../research/vendor-integration/t3code.md)）：
+
+1. **Node 拥有进程**：spawn/stdio/HTTP 宿主只在 Node；编排层读 **capability flags**，不写 `if vendor == …` 主干分支。
+2. **忙时不拆**：有进行中的 turn、待交付的子任务、或 **live** 审批回调时，禁止 idle/teardown（T3 `releaseIfStillIdle` / approval 清理教训）。
+3. **审批只活在 session 上**：session 释放、进程死亡、Reject 拆除时，把未决审批标为取消 / not_resumable；禁止残留可点按钮。
+4. **进程死亡可恢复路径**：事件流失败 → 失败当前 turn → 释放 session；按 §5 标 undelivered 或单次重试，下一次再 spawn（T3 PR #26188 类行为）。
+5. **结构化流**：进度卡与 context % 来自适配器事件，不刮 TTY。
+6. **共享进程慎用**：仅 Codex 等声明 multi-thread session 的厂商可在同一 Node 实例内复用；**不得**跨租户/Channel 共享；二进制替换后须重开（fingerprint）。
+7. **Resume 仅常驻**：idle 保活 / native resume 用于 resident 或「升级常驻」；ephemeral 成功交卷后默认不 resume。
 
 ### 3. 发帖与进度（Node 代成员发）
 
@@ -71,7 +86,7 @@ summary: Super Agent 默认向 ephemeral 成员派活；Node 优先拉起厂商 
 
 ## 需要做的事（实现时）
 
-- Node：厂商 runner 矩阵（headless + 临时 session 回退）、brief 注入、结构化报告校验、undelivered / 单次重试 / @ Super Agent。  
-- 协作面：progress card、成员代发最终消息、Super Agent 频道一行摘要、中途按钮暂停与 approve 重跑。  
+- Node：厂商 runner 矩阵（headless + 临时 session 回退）、capability 表、brief 注入、结构化报告校验、undelivered / 单次重试 / @ Super Agent；采纳 §2b 护栏（进程所有权、忙时不拆、审批取消、死亡恢复、隔离共享 Codex）。  
+- 协作面：progress card、成员代发最终消息、Super Agent 频道一行摘要、中途按钮暂停与 approve 重跑（**UI 延后**；先做 Server/Node API 与事件）。  
 - 安全：仍受项目白名单、HITL、0015 唤醒路径约束；不因 ephemeral 旁路审批。  
-- 验收：无报告不标完成、拒绝静默丢弃、DSH 永不绑用户 `:3080`、无 headless 时回退临时 session 且任务后拆除。
+- 验收：无报告不标完成、拒绝静默丢弃、DSH 永不绑用户 `:3080`、无 headless 时回退临时 session 且任务后拆除；session 拆除后无残留 pending 审批。

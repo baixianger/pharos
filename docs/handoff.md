@@ -14,7 +14,7 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 | Track | ADR | Next Server/Node work (no UI) |
 | --- | --- | --- |
-| Ephemeral headless members | [0019](adr/0019-ephemeral-headless-members.md) (exists) | Per-vendor headless/ephemeral runner on Node; progress card + structured result delivery; authz on spawn/teardown |
+| Ephemeral headless members | [0019](adr/0019-ephemeral-headless-members.md) (exists; cites [t3code.md](research/vendor-integration/t3code.md)) | Per-vendor headless/ephemeral runner on Node; adopt T3 process-ownership / approval-cancel / busy-guard patterns; progress card + structured result delivery; authz on spawn/teardown |
 | External chat bridges | [0020](adr/0020-external-chat-bridges.md) | Connector contracts + Node relay inbound/outbound; WeChat ClawBot 1:1 admin↔Super Agent poller path |
 | Super Agent context + compaction | [0021](adr/0021-super-agent-context-and-compaction.md) | SA context feed (same % as ADR-0016); Compact API; optional auto threshold; vendor compact where supported |
 | Super Agent skills / extensions | [0022](adr/0022-super-agent-skills-and-extensions.md) | Channel-scoped skill store + MCP extension registry; admin approve installs; distillation draft→review; secrets never logged |
