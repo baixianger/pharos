@@ -1,0 +1,37 @@
+# OpenAPI workflow
+
+Rust exporters in `rust/crates/pharos-api` are the source of truth. Committed snapshots live in `contracts/openapi/`. Generated clients (Swift / TypeScript) must consume those snapshots — do not hand-write wire DTOs.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `Scripts/export_openapi.sh` | Regenerate `contracts/openapi/{current,protected,server,node,node-protected}.json` (sorted keys). |
+| `Scripts/export_openapi.sh --check` | Exit non-zero if committed files differ. Message: run export and commit. |
+| `Scripts/ci_openapi_gate.sh` | Drift check + incomplete ratchet + `Tests.Contracts.test_openapi`. |
+| `Scripts/lint_openapi.sh` | Spectral lint (`contracts/openapi/.spectral.yaml`). Errors fail; warnings OK until coverage=complete. |
+| `Scripts/check_openapi_breaking.sh` | `oasdiff breaking` vs `origin/main` (or `OPENAPI_BASE_REF`). |
+| `Scripts/install_openapi_git_hooks.sh` | Opt-in pre-commit (and `--with-pre-push`) hook. |
+
+## Add or change an endpoint
+
+1. Implement the axum handler (Node: `pharos-http`; Server: `pharos-server-http`).
+2. Document it in the hand-built OpenAPI installer for that surface (`rust/crates/pharos-api/src/openapi*.rs` or `src/openapi/*.rs`). Prefer `$ref` component schemas; set `x-pharos-schema-status: complete` when request + all success responses have typed `content` schemas.
+3. Keep `operationId` stable (verbNoun camelCase, unique) — Swift generator turns these into method names.
+4. Do **not** put JSON Schema `not` on parameters (swift-openapi-generator 1.14 drops them). Prefer `pattern` / length. Finalize strips residual `not`.
+5. Run `Scripts/export_openapi.sh` and commit the changed `contracts/openapi/*.json`.
+6. If incomplete count drops, lower `contracts/openapi/incomplete-baseline.json` ceilings in the same commit.
+7. Breaking wire changes need PR label `openapi-breaking-ok` or commit trailer `OpenAPI-Breaking: ok`, and bump `CONTRACTS_VERSION` / `info.version`.
+
+## iOS coordination
+
+Read `docs/ios/api-requests.md` before each OpenAPI pass; treat entries as the backlog. Mark ops complete in the Rust builders; do not invent client-side wire types for incomplete ops.
+
+## Runtime docs
+
+- Node already serves `/openapi.json` (bare or protected profile).
+- Server: mount `pharos_server_http::openapi_docs::openapi_docs_router()` for `/openapi.json` and `/docs` (Scalar).
+
+## Utoipa migration (later)
+
+Preferred end state: `utoipa` 5 + `utoipa-axum` so handlers and the spec cannot diverge. Migrate tag by tag while keeping hand-built installers for unmigrated ops. Until then, hand-fill typed schemas for client-needed ops first.

@@ -34,3 +34,8 @@ check that vendor's latest source code and official docs first (not memory or
 old notes). Start from `docs/research/vendor-integration/README.md` and the
 per-vendor file; if the source/docs differ from the research note, trust the
 source and update the research note with the date.
+
+## OpenAPI
+Rust exporters → committed `contracts/openapi/*.json`. After API changes run
+`Scripts/export_openapi.sh` and commit; CI fails on drift. Full workflow:
+`docs/api/openapi-workflow.md`. Opt-in hooks: `Scripts/install_openapi_git_hooks.sh`.
