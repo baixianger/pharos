@@ -66,8 +66,8 @@ export function ChannelSuperAgentPanel({
   if (error && !agent) return <Empty><EmptyHeader><EmptyTitle>Super Agent</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty>
   if (!agent) return <Empty><EmptyHeader><EmptyTitle>No Super Agent</EmptyTitle><EmptyDescription>This channel has no Super Agent bound yet.</EmptyDescription></EmptyHeader></Empty>
   return (
-    <section aria-label="Super Agent conversation" className="flex min-h-0 flex-col gap-3">
-      <p className="text-muted-foreground text-sm">{channelName ?? channelId} · {agent.availability}</p>
+    <section aria-label="Super Agent conversation" className="flex min-h-0 flex-col gap-2 text-sm">
+      <p className="text-muted-foreground text-xs">{channelName ?? channelId} · {agent.availability}</p>
       {agent.availability !== 'ready' && <Alert><AlertTitle>{agent.availability === 'unknown' ? 'Status unknown' : 'Super Agent unavailable'}</AlertTitle></Alert>}
       {error && <Alert><AlertTitle>{error}</AlertTitle></Alert>}
       {messages === null && !error && <Skeleton className="h-20 w-full" />}
@@ -99,11 +99,11 @@ export function ChannelSuperAgentPanel({
 
 export function ChannelFilesPanel() {
   return (
-    <section aria-label="Channel files" className="flex flex-col gap-3">
-      <Empty>
+    <section aria-label="Channel files" className="flex flex-col gap-2 text-sm">
+      <Empty className="border-0 p-2">
         <EmptyHeader>
-          <EmptyTitle>Files</EmptyTitle>
-          <EmptyDescription>Channel file APIs are not available yet. Placeholder attachments below.</EmptyDescription>
+          <EmptyTitle className="text-sm">Files</EmptyTitle>
+          <EmptyDescription className="text-xs">Channel file APIs are not available yet. Placeholder attachments below.</EmptyDescription>
         </EmptyHeader>
       </Empty>
       <Attachment state="idle" orientation="horizontal">
@@ -131,23 +131,23 @@ export function ChannelKanbanPanel({
   const awaiting = tasks?.filter(item => item.state === 'awaiting_review') ?? []
   const active = tasks?.filter(item => item.state !== 'awaiting_review' && item.state !== 'done') ?? []
   return (
-    <section aria-label="Human Kanban" className="flex flex-col gap-4">
-      {loading && <p role="status">Loading tasks…</p>}
+    <section aria-label="Human Kanban" className="flex flex-col gap-2 text-sm">
+      {loading && <p role="status" className="text-xs">Loading tasks…</p>}
       {error && <Alert variant="destructive"><AlertTitle>Tasks unavailable</AlertTitle></Alert>}
-      <div className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium">Pending approvals</h3>
-        {!error && !loading && awaiting.length === 0 && <p className="text-muted-foreground text-sm">No tasks awaiting review.</p>}
+      <div className="flex flex-col gap-1">
+        <h3 className="text-xs font-medium text-muted-foreground">Pending approvals</h3>
+        {!error && !loading && awaiting.length === 0 && <p className="text-muted-foreground text-xs">No tasks awaiting review.</p>}
         {awaiting.map(item => (
-          <Button key={item.threadId} variant="outline" className="justify-start" onClick={() => onOpenThread(item.threadId)}>
+          <Button key={item.threadId} size="sm" variant="outline" className="h-8 justify-start text-xs" onClick={() => onOpenThread(item.threadId)}>
             {item.objective} · {item.state}
           </Button>
         ))}
       </div>
-      <div className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium">Agent tasks</h3>
-        {!error && !loading && active.length === 0 && <p className="text-muted-foreground text-sm">No in-flight agent tasks.</p>}
+      <div className="flex flex-col gap-1">
+        <h3 className="text-xs font-medium text-muted-foreground">Agent tasks</h3>
+        {!error && !loading && active.length === 0 && <p className="text-muted-foreground text-xs">No in-flight agent tasks.</p>}
         {active.map(item => (
-          <Button key={item.threadId} variant="ghost" className="justify-start" onClick={() => onOpenThread(item.threadId)}>
+          <Button key={item.threadId} size="sm" variant="ghost" className="h-8 justify-start text-xs" onClick={() => onOpenThread(item.threadId)}>
             {item.objective} · {item.state}
           </Button>
         ))}

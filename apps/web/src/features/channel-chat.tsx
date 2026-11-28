@@ -71,7 +71,7 @@ function renderMentions(text: string): ReactNode[] {
 export function ChannelMessageBody({ body }: { body: string }) {
   const segments = body.split(/(```[\s\S]*?```)/g)
   return (
-    <div className="flex flex-col gap-2 text-sm">
+    <div className="flex flex-col gap-1 text-sm leading-snug">
       {segments.map((segment, index) => {
         if (segment.startsWith('```') && segment.endsWith('```')) {
           const inner = segment.slice(3, -3)
@@ -129,7 +129,7 @@ export function ChannelChatEntry({
       </MessageAvatar>
       <MessageContent className="relative min-w-0 gap-1">
         {showHeader && (
-          <MessageHeader className="gap-2 px-0">
+          <MessageHeader className="gap-1 px-0 text-xs">
             <button
               type="button"
               className="font-medium text-foreground hover:underline"

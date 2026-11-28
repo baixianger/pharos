@@ -1,8 +1,8 @@
 import { clearNativeOperations, reconcileNativeOperations } from '@/data/native-human-pending'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createRootRoute, createRoute, createRouter, Link, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { QueryClient, QueryClientProvider, useQueries, useQuery } from '@tanstack/react-query'
-import { Bot, FolderKanban, Home, Menu, MessagesSquare, Monitor, Settings, Terminal } from 'lucide-react'
+import { Bot, FileIcon, FolderKanban, Home, KanbanIcon, Menu, MessagesSquare, Monitor, Settings, Terminal } from 'lucide-react'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -12,7 +12,24 @@ import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { SidebarProvider, Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
+import { Separator } from '@/components/ui/separator'
+import {
+  SidebarProvider,
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
+  SidebarTrigger,
+} from '@/components/ui/sidebar'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -509,95 +526,272 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
   }, [directoryScope, goChannels, identity, ownerState, scopedOwner, section, selectedDirectory, selection?.channelId, tenant])
   const matchingRecovery = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const lockKey = JSON.stringify([identity?.principal.id, tenant?.tenantId])
-  const primarySections = (
-    <nav aria-label="Primary sections" className="flex flex-col gap-1 border-b pb-3">
-      {([
-        { id: 'sessions', label: 'Sessions' },
-        { id: 'channels', label: 'Channels' },
-        { id: 'machines', label: 'Machines' },
-      ] as const).map(item => (
-        <Button
-          key={item.id}
-          variant={section === item.id ? 'secondary' : 'ghost'}
-          className="justify-start"
-          onClick={() => { void navigate({ to: '/$section', params: { section: item.id }, search: {} }); setOpen(false) }}
-        >
-          {item.label}
-        </Button>
-      ))}
-    </nav>
-  )
   const channelPanel = selection?.panel === 'files' || selection?.panel === 'kanban' || selection?.panel === 'superagent'
     ? selection.panel
     : selection?.threadId ? undefined : 'superagent'
-  const nav = <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
-    {primarySections}
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto">
-      {section === 'home' && <>{projects.isLoading && <Skeleton className="h-8 w-full" />}{projects.error && <Alert variant="destructive"><AlertTitle>Projects unavailable</AlertTitle></Alert>}{!projects.error && !projects.isFetching && projects.data?.map(project => <p key={project.projectId} className="truncate" title={project.name}>{project.name}</p>)}</>}
-      {section === 'channels' && <>
-        <h2 className="text-sm font-medium">Channels</h2>
-        {channelDirectory.isFetching && <Skeleton className="h-8 w-full" />}
-        {channelDirectory.error && <Alert variant="destructive"><AlertTitle>Channels unavailable</AlertTitle></Alert>}
-        {!channelDirectory.error && channelDirectory.data?.map(channel => {
-          const active = selection?.channelId === channel.id
-          return <div key={channel.id} className="flex flex-col gap-1">
-            <Button variant={active ? 'secondary' : 'ghost'} className="w-full justify-start gap-2" disabled={channelDirectory.isFetching || Boolean(hosted.intent)} onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>
-              <span className="min-w-0 truncate">{channel.name}</span>
-              {identity && tenant ? <ChannelAgentDots tenant={tenant.tenantId} channelId={channel.id} principal={identity.principal.id} revision={identityRevision} /> : null}
-            </Button>
-            {active && <div className="ms-3 flex flex-col gap-1 border-l pl-2">
-              <Button size="sm" variant={!selection?.threadId && channelPanel === 'superagent' ? 'secondary' : 'ghost'} className="justify-start" onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>Super Agent</Button>
-              <div className="flex flex-col gap-1">
-                <p className="px-2 text-xs font-medium text-muted-foreground">Threads</p>
-                {selectedChannelThreads.isFetching && <Skeleton className="h-7 w-full" />}
-                {selectedChannelThreads.error && <p className="px-2 text-xs text-destructive">Threads unavailable</p>}
-                {!selectedChannelThreads.error && selectedChannelThreads.data?.map(thread => (
-                  <Button key={thread.id} size="sm" variant={selection?.threadId === thread.id ? 'secondary' : 'ghost'} className="justify-start" onClick={() => goChannels({ channelId: channel.id, threadId: thread.id })}>{thread.title}</Button>
-                ))}
-              </div>
-              <Button size="sm" variant={!selection?.threadId && channelPanel === 'kanban' ? 'secondary' : 'ghost'} className="justify-start" onClick={() => goChannels({ channelId: channel.id, panel: 'kanban' })}>Human Kanban</Button>
-              <Button size="sm" variant={!selection?.threadId && channelPanel === 'files' ? 'secondary' : 'ghost'} className="justify-start" onClick={() => goChannels({ channelId: channel.id, panel: 'files' })}>Files</Button>
-            </div>}
-          </div>
-        })}
-      </>}
-      {(section === 'sessions' || section === 'machines') && identity && tenant && <HostedDirectory key={JSON.stringify([directoryScope, section])} tenant={tenant.tenantId} principal={identity.principal.id} revision={identityRevision} projects={!projects.error ? projects.data ?? [] : []} mode={section} owner={scopedOwner?.connection} ownerScope={scopedOwner?.scope} onSelectLocal={sessionId => {if(scopedOwner){rememberSessionNav({ machineId: scopedOwner.connection.hostId, sessionId });setDirectorySelection(null);ownerState.setOwner({...scopedOwner,sessionId});setOpen(false)}}} onSelectNode={node => {rememberMachineNav({ nodeId: node.nodeId });setDirectorySelection({scope:directoryScope,node});setOpen(false)}} onSelectSession={session => {rememberSessionNav({ machineId: session.nodeId, sessionId: session.sessionRef });setDirectorySelection({scope:directoryScope,session});setOpen(false)}} />}
-      {section === 'superagent' && <p className="text-muted-foreground text-sm">Cross-channel Super Agent overview.</p>}
+  const primaryItems = [
+    { id: 'sessions' as const, label: 'Sessions', icon: Terminal },
+    { id: 'channels' as const, label: 'Channels', icon: MessagesSquare },
+    { id: 'machines' as const, label: 'Machines', icon: Monitor },
+  ]
+  const insetTitle = section === 'channels' ? 'Channels' : section === 'sessions' ? 'Sessions' : section === 'machines' ? 'Machines' : section === 'superagent' ? 'Super Agent' : 'Projects'
+  const resources = (
+    <>
+      <SidebarHeader className="gap-1 border-b p-2">
+        <SidebarGroup className="p-0">
+          <SidebarGroupLabel>Workspace</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {primaryItems.map(item => (
+                <SidebarMenuItem key={item.id}>
+                  <SidebarMenuButton
+                    size="sm"
+                    isActive={section === item.id}
+                    tooltip={item.label}
+                    onClick={() => { void navigate({ to: '/$section', params: { section: item.id }, search: {} }); setOpen(false) }}
+                  >
+                    <item.icon />
+                    <span>{item.label}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarHeader>
+      <SidebarContent>
+        {section === 'home' && (
+          <SidebarGroup>
+            <SidebarGroupLabel>Projects</SidebarGroupLabel>
+            <SidebarGroupContent className="flex flex-col gap-1 px-2">
+              {projects.isLoading && <Skeleton className="h-7 w-full" />}
+              {projects.error && <p className="px-2 text-xs text-destructive">Projects unavailable</p>}
+              {!projects.error && !projects.isFetching && projects.data?.map(project => (
+                <p key={project.projectId} className="truncate px-2 text-xs" title={project.name}>{project.name}</p>
+              ))}
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+        {section === 'channels' && (
+          <SidebarGroup>
+            <SidebarGroupLabel>Channels</SidebarGroupLabel>
+            <SidebarGroupContent>
+              {channelDirectory.isFetching && <div className="px-2"><Skeleton className="h-7 w-full" /></div>}
+              {channelDirectory.error && <p className="px-2 text-xs text-destructive">Channels unavailable</p>}
+              <SidebarMenu>
+                {!channelDirectory.error && channelDirectory.data?.map(channel => {
+                  const active = selection?.channelId === channel.id
+                  return (
+                    <SidebarMenuItem key={channel.id}>
+                      <SidebarMenuButton
+                        size="sm"
+                        isActive={active}
+                        disabled={channelDirectory.isFetching || Boolean(hosted.intent)}
+                        tooltip={channel.name}
+                        onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{channel.name}</span>
+                        {identity && tenant ? <ChannelAgentDots tenant={tenant.tenantId} channelId={channel.id} principal={identity.principal.id} revision={identityRevision} /> : null}
+                      </SidebarMenuButton>
+                      {active && (
+                        <SidebarMenuSub>
+                          <SidebarMenuSubItem>
+                            <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && channelPanel === 'superagent'} onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>
+                              <Bot />
+                              <span>Super Agent</span>
+                            </SidebarMenuSubButton>
+                          </SidebarMenuSubItem>
+                          <SidebarMenuSubItem>
+                            <SidebarGroupLabel className="h-6 px-2">Threads</SidebarGroupLabel>
+                          </SidebarMenuSubItem>
+                          {selectedChannelThreads.isFetching && <SidebarMenuSubItem><Skeleton className="mx-2 h-6 w-full" /></SidebarMenuSubItem>}
+                          {selectedChannelThreads.error && <SidebarMenuSubItem><p className="px-2 text-xs text-destructive">Threads unavailable</p></SidebarMenuSubItem>}
+                          {!selectedChannelThreads.error && selectedChannelThreads.data?.map(thread => (
+                            <SidebarMenuSubItem key={thread.id}>
+                              <SidebarMenuSubButton size="sm" isActive={selection?.threadId === thread.id} onClick={() => goChannels({ channelId: channel.id, threadId: thread.id })}>
+                                <span>{thread.title}</span>
+                              </SidebarMenuSubButton>
+                            </SidebarMenuSubItem>
+                          ))}
+                          <SidebarMenuSubItem>
+                            <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && channelPanel === 'kanban'} onClick={() => goChannels({ channelId: channel.id, panel: 'kanban' })}>
+                              <KanbanIcon />
+                              <span>Human Kanban</span>
+                            </SidebarMenuSubButton>
+                          </SidebarMenuSubItem>
+                          <SidebarMenuSubItem>
+                            <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && channelPanel === 'files'} onClick={() => goChannels({ channelId: channel.id, panel: 'files' })}>
+                              <FileIcon />
+                              <span>Files</span>
+                            </SidebarMenuSubButton>
+                          </SidebarMenuSubItem>
+                        </SidebarMenuSub>
+                      )}
+                    </SidebarMenuItem>
+                  )
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+        {(section === 'sessions' || section === 'machines') && identity && tenant && (
+          <SidebarGroup className="min-h-0 flex-1">
+            <SidebarGroupLabel>{section === 'sessions' ? 'Sessions' : 'Machines'}</SidebarGroupLabel>
+            <SidebarGroupContent className="min-h-0 overflow-auto">
+              <HostedDirectory
+                key={JSON.stringify([directoryScope, section])}
+                tenant={tenant.tenantId}
+                principal={identity.principal.id}
+                revision={identityRevision}
+                projects={!projects.error ? projects.data ?? [] : []}
+                mode={section}
+                dense
+                owner={scopedOwner?.connection}
+                ownerScope={scopedOwner?.scope}
+                onSelectLocal={sessionId => { if (scopedOwner) { rememberSessionNav({ machineId: scopedOwner.connection.hostId, sessionId }); setDirectorySelection(null); ownerState.setOwner({ ...scopedOwner, sessionId }); setOpen(false) } }}
+                onSelectNode={node => { rememberMachineNav({ nodeId: node.nodeId }); setDirectorySelection({ scope: directoryScope, node }); setOpen(false) }}
+                onSelectSession={session => { rememberSessionNav({ machineId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); setOpen(false) }}
+              />
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+        {section === 'superagent' && (
+          <SidebarGroup>
+            <SidebarGroupLabel>Super Agent</SidebarGroupLabel>
+            <SidebarGroupContent className="px-2">
+              <p className="text-muted-foreground text-xs">Cross-channel overview.</p>
+              <div ref={setDeskDesktopNav} className="mt-1" />
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+      </SidebarContent>
+    </>
+  )
+  const mainBody = section === 'superagent' && identity && tenant ? (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-3">
+      <SuperAgentDesk navigationTarget={open ? deskMobileNav : deskDesktopNav} tenant={tenant.tenantId} account={identity.principal.id} principal={identity.principal.id} authRevision={identityRevision} channels={deskChannelOptions} onOpenThread={(channelId, threadId) => goChannels({ channelId, threadId })} onUnauthorized={onDeskUnauthorized} />
+      {open ? <div ref={setDeskMobileNav} className="hidden" /> : null}
     </div>
-  </div>
-  return <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
-    <AppSidebar rail={<Rail />} resources={<aside aria-label="Workspace navigation" className="flex min-h-0 min-w-0 flex-1 flex-col">{nav}{section === 'superagent' && <div ref={setDeskDesktopNav} />}</aside>} />
-    <div className="p-3 md:hidden"><Sheet open={open} onOpenChange={setOpen}><SheetTrigger asChild><Button variant="outline">Browse workspace</Button></SheetTrigger><SheetContent side="left"><SheetTitle>Workspace navigation</SheetTitle>{nav}{section === 'superagent' && <div ref={setDeskMobileNav} />}</SheetContent></Sheet></div>
-    {section === 'superagent' && identity && tenant ? <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-auto p-6"><SuperAgentDesk navigationTarget={open ? deskMobileNav : deskDesktopNav} tenant={tenant.tenantId} account={identity.principal.id} principal={identity.principal.id} authRevision={identityRevision} channels={deskChannelOptions} onOpenThread={(channelId, threadId) => goChannels({ channelId, threadId })} onUnauthorized={onDeskUnauthorized} /></div>
-      : section === 'sessions' || section === 'machines' ? <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-auto p-6"><h1>{section === 'sessions' ? 'Sessions' : 'Machines'}</h1>{selectedDirectory ? <><h2>{selectedDirectory.node?.displayName ?? selectedDirectory.session?.name}</h2><p>{selectedDirectory.node?.presence ?? selectedDirectory.session?.presence}</p>{selectedDirectory.session && tenant ? <AgentStatusLabel mode="hosted" tenant={tenant.tenantId} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} /> : null}{selectedDirectory.node && scopedOwner && identity && tenant && selectedDirectory.node.ownerPrincipalId === identity.principal.id ? (
-        <OpenDirectoryMachine
-          key={JSON.stringify([directoryScope, scopedOwner.connection.authorizationRevision, selectedDirectory.node.nodeId, selectedDirectory.node.ownerPrincipalId])}
-          connection={scopedOwner.connection}
-          principal={identity.principal.id}
-          tenant={tenant.tenantId}
-          node={selectedDirectory.node}
-          onSelectSession={(machineId, sessionId) => {
-            if (machineId !== scopedOwner.connection.hostId) return
-            rememberSessionNav({ machineId, sessionId })
-            ownerState.setOwner({ ...scopedOwner, sessionId })
-            setDirectorySelection(null)
-            void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} })
-          }}
-        />
-      ) : selectedDirectory.node && identity && selectedDirectory.node.ownerPrincipalId !== identity.principal.id ? (
-        <p>Machine details unavailable.</p>
-      ) : selectedDirectory.session && scopedOwner ? <OpenDirectorySession key={JSON.stringify([directoryScope,scopedOwner.connection.authorizationRevision,selectedDirectory.session.nodeId,selectedDirectory.session.sessionRef])} connection={scopedOwner.connection} tenant={tenant!.tenantId} session={selectedDirectory.session} onOpen={(machineId,sessionId)=>{if(machineId!==scopedOwner.connection.hostId)return;rememberSessionNav({ machineId, sessionId });ownerState.setOwner({...scopedOwner,sessionId});setDirectorySelection(null)}} /> : <Button variant="outline" onClick={() => openSettings('owner')}>Connect machine</Button>}</> : scopedOwner ? section === 'sessions' ? scopedOwner.sessionId ? <SessionWorkspace connection={scopedOwner.connection} selection={{ machineId: scopedOwner.connection.hostId, sessionId: scopedOwner.sessionId }} frameUrl="/dsh-session/index.html" /> : <p>Select a session.</p> : <OwnerMachineView owner={scopedOwner} onSelectSession={(machineId, sessionId) => { if (machineId !== scopedOwner.connection.hostId) return; rememberSessionNav({ machineId, sessionId }); ownerState.setOwner({ ...scopedOwner, sessionId }); void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} }) }} /> : <><p>{section === 'sessions' ? 'Select an authorized machine to view its sessions.' : 'Connect an authorized machine to view its details.'}</p><Button className="self-start" variant="outline" onClick={() => openSettings('owner')}>Connect machine</Button></>}</main>
-      : section === 'channels' && identity && tenant ? <HostedWorkspace key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} tenant={tenant.tenantId} principal={identity.principal.id} accountRevision={identityRevision} intent={hosted.intent} setIntent={hosted.setIntent} onUnauthorized={invalidateNow} initialSelection={selection} onThreadChange={(channelId, threadId, panel) => goChannels({ channelId, threadId, panel })} onPanelChange={(channelId, panel) => goChannels({ channelId, panel })} externalNavigation />
-      : <main className="min-w-0 flex-1 overflow-auto p-6"><div className="flex max-w-4xl flex-col gap-4"><h1>Projects</h1>
+  ) : section === 'sessions' || section === 'machines' ? (
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-3 text-sm">
+      <h1 className="text-sm font-medium">{section === 'sessions' ? 'Sessions' : 'Machines'}</h1>
+      {selectedDirectory ? (
+        <>
+          <h2 className="text-sm font-medium">{selectedDirectory.node?.displayName ?? selectedDirectory.session?.name}</h2>
+          <p className="text-muted-foreground text-xs">{selectedDirectory.node?.presence ?? selectedDirectory.session?.presence}</p>
+          {selectedDirectory.session && tenant ? <AgentStatusLabel mode="hosted" tenant={tenant.tenantId} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} /> : null}
+          {selectedDirectory.node && scopedOwner && identity && tenant && selectedDirectory.node.ownerPrincipalId === identity.principal.id ? (
+            <OpenDirectoryMachine
+              key={JSON.stringify([directoryScope, scopedOwner.connection.authorizationRevision, selectedDirectory.node.nodeId, selectedDirectory.node.ownerPrincipalId])}
+              connection={scopedOwner.connection}
+              principal={identity.principal.id}
+              tenant={tenant.tenantId}
+              node={selectedDirectory.node}
+              onSelectSession={(machineId, sessionId) => {
+                if (machineId !== scopedOwner.connection.hostId) return
+                rememberSessionNav({ machineId, sessionId })
+                ownerState.setOwner({ ...scopedOwner, sessionId })
+                setDirectorySelection(null)
+                void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} })
+              }}
+            />
+          ) : selectedDirectory.node && identity && selectedDirectory.node.ownerPrincipalId !== identity.principal.id ? (
+            <p className="text-muted-foreground text-xs">Machine details unavailable.</p>
+          ) : selectedDirectory.session && scopedOwner ? (
+            <OpenDirectorySession
+              key={JSON.stringify([directoryScope, scopedOwner.connection.authorizationRevision, selectedDirectory.session.nodeId, selectedDirectory.session.sessionRef])}
+              connection={scopedOwner.connection}
+              tenant={tenant!.tenantId}
+              session={selectedDirectory.session}
+              onOpen={(machineId, sessionId) => {
+                if (machineId !== scopedOwner.connection.hostId) return
+                rememberSessionNav({ machineId, sessionId })
+                ownerState.setOwner({ ...scopedOwner, sessionId })
+                setDirectorySelection(null)
+              }}
+            />
+          ) : (
+            <Button size="sm" variant="outline" className="self-start" onClick={() => openSettings('owner')}>Connect machine</Button>
+          )}
+        </>
+      ) : scopedOwner ? (
+        section === 'sessions' ? (
+          scopedOwner.sessionId ? (
+            <SessionWorkspace connection={scopedOwner.connection} selection={{ machineId: scopedOwner.connection.hostId, sessionId: scopedOwner.sessionId }} frameUrl="/dsh-session/index.html" />
+          ) : (
+            <p className="text-muted-foreground text-xs">Select a session.</p>
+          )
+        ) : (
+          <OwnerMachineView
+            owner={scopedOwner}
+            onSelectSession={(machineId, sessionId) => {
+              if (machineId !== scopedOwner.connection.hostId) return
+              rememberSessionNav({ machineId, sessionId })
+              ownerState.setOwner({ ...scopedOwner, sessionId })
+              void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} })
+            }}
+          />
+        )
+      ) : (
+        <>
+          <p className="text-muted-foreground text-xs">{section === 'sessions' ? 'Select an authorized machine to view its sessions.' : 'Connect an authorized machine to view its details.'}</p>
+          <Button size="sm" className="self-start" variant="outline" onClick={() => openSettings('owner')}>Connect machine</Button>
+        </>
+      )}
+    </main>
+  ) : section === 'channels' && identity && tenant ? (
+    <HostedWorkspace
+      key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])}
+      tenant={tenant.tenantId}
+      principal={identity.principal.id}
+      accountRevision={identityRevision}
+      intent={hosted.intent}
+      setIntent={hosted.setIntent}
+      onUnauthorized={invalidateNow}
+      initialSelection={selection}
+      onThreadChange={(channelId, threadId, panel) => goChannels({ channelId, threadId, panel })}
+      onPanelChange={(channelId, panel) => goChannels({ channelId, panel })}
+      externalNavigation
+    />
+  ) : (
+    <main className="min-h-0 min-w-0 flex-1 overflow-auto p-3">
+      <div className="flex max-w-4xl flex-col gap-3 text-sm">
+        <h1 className="text-sm font-medium">Projects</h1>
         {accessError && <Alert variant="destructive"><AlertTitle>Access denied</AlertTitle><AlertDescription>{accessError}</AlertDescription></Alert>}
         {error && <Alert variant="destructive"><AlertTitle>Account request failed</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
-        {pending && <Skeleton className="h-10 w-full" />}
+        {pending && <Skeleton className="h-8 w-full" />}
         {!pending && !identity?.tenants.length && <Empty><EmptyHeader><EmptyTitle>No accessible organizations</EmptyTitle><EmptyDescription>Your account has no available tenant.</EmptyDescription></EmptyHeader></Empty>}
         {!pending && identity?.tenants.length && !tenant ? <Empty><EmptyHeader><EmptyTitle>Select an organization</EmptyTitle></EmptyHeader></Empty> : null}
         {identity && tenant && <ProjectRegistration showHeading={false} key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} recovery={matchingRecovery} onIntentChange={locked => setIntentLockedFor(locked ? lockKey : null)} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onAccessLost={kind => { setAutoBlocked(true); if (kind === 'unauthorized') invalidateNow(); else { setAccessError('Project access is unavailable for this organization.'); invalidateTenant() } }} onProjectsChanged={() => { void queryClient.invalidateQueries({ queryKey: ['tenant-projects'] }) }} />}
-        {identity && tenant && <Dialog><DialogTrigger asChild><Button className="self-start" variant="outline">Manage invitations</Button></DialogTrigger><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogTitle>Manage invitations</DialogTitle><DialogDescription className="sr-only">Manage invitations for this organization.</DialogDescription><Invitations key={JSON.stringify(['invitations', identity.principal.id, tenant.tenantId, identityRevision])} tenantId={tenant.tenantId} uncertain={invites.locked === lockKey} onUncertain={() => invites.setLocked(lockKey)} onSettled={() => invites.setLocked('')} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else { setAccessError('Invitation management is unavailable for this account.'); void refreshIdentityForInvitation() } }} /></DialogContent></Dialog>}
-      </div></main>}
-  </div>
+        {identity && tenant && <Dialog><DialogTrigger asChild><Button size="sm" className="self-start" variant="outline">Manage invitations</Button></DialogTrigger><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogTitle>Manage invitations</DialogTitle><DialogDescription className="sr-only">Manage invitations for this organization.</DialogDescription><Invitations key={JSON.stringify(['invitations', identity.principal.id, tenant.tenantId, identityRevision])} tenantId={tenant.tenantId} uncertain={invites.locked === lockKey} onUncertain={() => invites.setLocked(lockKey)} onSettled={() => invites.setLocked('')} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else { setAccessError('Invitation management is unavailable for this account.'); void refreshIdentityForInvitation() } }} /></DialogContent></Dialog>}
+      </div>
+    </main>
+  )
+  return (
+    <SidebarProvider
+      className="min-h-0 min-w-0 flex-1"
+      style={{ '--sidebar-width': '18rem', '--header-height': '2.5rem' } as CSSProperties}
+    >
+      <AppSidebar rail={<Rail close={() => setOpen(false)} />} resources={<div aria-label="Workspace navigation" className="flex min-h-0 min-w-0 flex-1 flex-col">{resources}</div>} />
+      <SidebarInset className="min-h-0 overflow-hidden">
+        <header className="flex h-10 shrink-0 items-center gap-2 border-b px-2">
+          <SidebarTrigger className="-ms-0.5" />
+          <Separator orientation="vertical" className="mr-1 data-vertical:h-4 data-vertical:self-auto" />
+          <h1 className="text-sm font-medium">{insetTitle}</h1>
+          <div className="ms-auto md:hidden">
+            <Sheet open={open} onOpenChange={setOpen}>
+              <SheetTrigger asChild><Button size="sm" variant="outline">Browse</Button></SheetTrigger>
+              <SheetContent side="left" className="w-72 p-0">
+                <SheetTitle className="sr-only">Workspace navigation</SheetTitle>
+                <div className="flex h-full flex-col overflow-auto">{resources}{section === 'superagent' && <div ref={setDeskMobileNav} className="p-2" />}</div>
+              </SheetContent>
+            </Sheet>
+          </div>
+        </header>
+        {mainBody}
+      </SidebarInset>
+    </SidebarProvider>
+  )
 }
 function Page() {
   const { section } = useParams({ from: '/$section' })
