@@ -25,8 +25,8 @@ use http_body_util::BodyExt;
 use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest, ClientEvent};
 use pharos_hitl::{HITL_TIMEOUT_SECS, PendingApprovalStore, WallClock};
 use pharos_http::{
-    AppState, ApprovalService, EventBus, FakeSessionService, FileApprovalService, SessionService,
-    SqliteChatStore, api_router,
+    AppState, ApprovalService, EventBus, FakeSessionService, FileApprovalService,
+    NativeApprovalService, SessionService, SqliteChatStore, api_router,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -923,4 +923,88 @@ async fn failed_session_dispatch_leaves_approval_pending_and_retryable() {
         vec!["orphan-1".to_string()],
         "a retry that fails dispatch again must still leave the approval pending"
     );
+}
+
+/// Native-fenced approvals must not be resolvable by omitting the fence tuple.
+/// Legacy resolve stays available only for revision-less durable cards.
+#[tokio::test]
+async fn fenced_approval_cannot_resolve_without_revision_tuple() {
+    let dir = TempDir::new().expect("tempdir");
+    let approvals: Arc<dyn ApprovalService> = Arc::new(
+        NativeApprovalService::open(&dir.path().join("native-approvals.json"))
+            .expect("open native approval store"),
+    );
+    let state = state_with(approvals.clone());
+    state
+        .approvals
+        .record(approval("fenced-1", FAKE_SESSION))
+        .await
+        .expect("record fenced approval");
+    let current = state
+        .approvals
+        .get("fenced-1")
+        .await
+        .expect("lookup")
+        .expect("approval present");
+    assert!(
+        current.revision.is_some() && current.fingerprint.is_some(),
+        "native store must expose a revision fence on the card"
+    );
+    let app = api_router(state);
+
+    let resolve_uri = format!("/api/v1/sessions/{FAKE_SESSION}/approval");
+    let (status, json) = post(
+        &app,
+        &resolve_uri,
+        json!({ "approvalId": "fenced-1", "decision": "allowedOnce" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "omitting the fence tuple on a revision-bearing card must not resolve; body: {json}"
+    );
+    assert_eq!(json["error"]["code"], "conflict");
+    let message = json["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("revision fence required"),
+        "error must name the missing fence; got {message:?}"
+    );
+
+    let pending = snapshot(&app).await;
+    assert_eq!(
+        ids(&pending),
+        vec!["fenced-1".to_string()],
+        "a rejected legacy resolve must leave the fenced approval pending"
+    );
+    assert_eq!(pending[0]["state"], "pending");
+
+    // Full fence tuple still resolves (stale-card path remains available).
+    let (status, json) = post(
+        &app,
+        &resolve_uri,
+        json!({
+            "approvalId": "fenced-1",
+            "decision": "allowedOnce",
+            "revision": current.revision,
+            "fingerprint": current.fingerprint,
+            "operationId": "op-fence-1"
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the fence tuple must still resolve; body: {json}"
+    );
+    assert_eq!(json["approvalId"], "fenced-1");
+    assert_eq!(json["alreadyResolved"], false);
+    let (status, receipt) = get(
+        &app,
+        &format!("/api/v1/approvals?state=resolved&sessionId={FAKE_SESSION}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(receipt["approvals"][0]["approvalId"], "fenced-1");
+    assert_eq!(receipt["approvals"][0]["operationId"], "op-fence-1");
 }

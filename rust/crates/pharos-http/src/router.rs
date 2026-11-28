@@ -634,8 +634,10 @@ pub(crate) async fn resolve_approval_core(
         body.operation_id.is_some(),
     );
     // Revision-bound native fence when the client supplies the fence tuple.
-    // Legacy durable JSON approvals keep the pre-fence resolve path when the
-    // tuple is absent. Partial tuples are rejected as invalid.
+    // Legacy durable JSON approvals (revision absent) keep the pre-fence resolve
+    // path when the tuple is absent. A card that already carries a revision is
+    // always fenced: omitting the tuple must not skip stale-card protection.
+    // Partial tuples are rejected as invalid.
     match native_fields {
         (true, true, true) => {
             if approval.state == "expired" && approval.revision.is_none() {
@@ -747,6 +749,12 @@ pub(crate) async fn resolve_approval_core(
             }))
         }
         (false, false, false) => {
+            if approval.revision.is_some() {
+                return Err(PharosApiError::Conflict {
+                    message: "revision fence required".into(),
+                }
+                .into());
+            }
             if approval.state == "expired" {
                 return Err(PharosApiError::Conflict {
                     message: format!("approval {} expired", body.approval_id),

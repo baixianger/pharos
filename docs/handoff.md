@@ -102,6 +102,12 @@ SPA renders ADR-0016 display states (`idle` / `working` / `waiting_human` / `off
 - `AgentStatusLabel` on Owner `SessionWorkspace`, hosted directory session selection, workspace `SessionDetail`; machine-details Status column uses mapped labels.
 - Tests: `agent-status.test.ts`, `agent-status-label.test.tsx`; full `apps/web` suite **385/385**.
 
+### 2026-11-28 — HITL: reject legacy resolve on revision-fenced approvals
+
+Supervisor follow-up on `b23c60f2`: `resolve_approval_core` legacy `(false,false,false)` branch no longer resolves when `approval.revision.is_some()`. Returns Conflict `"revision fence required"`. Legacy path remains only for revision-less durable cards.
+
+Verified: `pharos-http --test approvals_api` (10, incl. `fenced_approval_cannot_resolve_without_revision_tuple`); `pharos-http --lib` (227); `pharos-chat --test chat_authorization` (3).
+
 ### 2026-11-28 — Phase 4: agy (Antigravity) status hooks
 
 - Template: `examples/hooks/agy.status.hooks.json` (named group `pharos-agent-status`); `Scripts/verify_agent_status_hooks.py` covers agy (**4/4 vendors ok**).
