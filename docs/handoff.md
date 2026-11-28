@@ -8,6 +8,14 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Two-column Channel shell (reviewer corrections)
+
+- No persistent Channel details column. Left-bottom navigator selects Chat / Super Agent / Threads / Kanban / Files into the right main area; Thread only temporarily splits chat | thread with **Close**; member/agent detail is a Sheet.
+- Codex context fill uses `last.totalTokens / modelContextWindow` (earlier). Agent-status coalesce compares `context_percent` only.
+- Finished two-column chat path:
+
+![Two-column Channel chat](assets/two-column-channel-chat.jpg)
+
 ### 2026-11-28 — ADR-0017 owner decisions
 
 - Updated `docs/adr/0017-super-agent.md`: hosted-only paid Super Agent; one instance per Channel; no templates/catalog/versioning (duplicate to reuse); reputation v1 display-only (quality labels + 30-day completion rate for owner/admins). Open questions closed.
