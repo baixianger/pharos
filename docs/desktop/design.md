@@ -101,6 +101,15 @@ Nothing is published unsigned. Release CI must produce and verify:
 | Linux | Packages (`.deb`/`.rpm` and tarball artifacts) **GPG-signed** |
 | install.sh | Verifies **checksum + signature** before install / `pharos node install-service` |
 
+#### macOS signing and notarization (design)
+
+Owner already holds a paid **Apple Developer Program** membership. Pipeline design (doc only; not implemented yet):
+
+- **Certificates:** **Developer ID Application** (sign Mach-O binaries / app bundles / bottles that Gatekeeper checks as code) and **Developer ID Installer** (sign `.pkg`). Never use App Store distribution certs for these channels.
+- **Notarization:** `notarytool` submit with an **App Store Connect API key** (Issuer ID + Key ID + `.p8`), then staple tickets on `.dmg`/`.pkg`/app where applicable.
+- **Secrets:** certs, private keys, and the ASC API `.p8` live only in **CI encrypted secrets** or the **local login keychain**. Never commit them, never print them in logs or CI output, never embed them in install scripts.
+- **Local builds:** ad-hoc or unsigned is fine for dev; release artifacts must go through the signed+notarized path above before any of the three channels publishes them.
+
 ### After the service starts
 
 1. Onboarding: sign in / enroll with the Server.
