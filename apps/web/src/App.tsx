@@ -457,9 +457,11 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
   const deskUnauthorized = section === 'superagent' && [channelDirectory.error, ...deskThreads.map(result => result.error)].some(error => error instanceof HostedError && error.status === 401)
   useEffect(() => { if (deskUnauthorized) onDeskUnauthorized() }, [deskUnauthorized, onDeskUnauthorized])
   const hostedScope = identity && tenant ? JSON.stringify(['hosted', identity.principal.id, tenant.tenantId]) : ''
+  const navMemoryScope = identity && tenant ? `${identity.principal.id}:${tenant.tenantId}` : ''
+  const rawSearch = useSearch({ from: '/$section' })
   const goChannels = useCallback((next: { channelId?: string; threadId?: string; panel?: ChannelDetailPanel }) => {
     if (!identity || !tenant) return
-    rememberChannelNav({ channelId: next.channelId, threadId: next.threadId, panel: next.panel })
+    rememberChannelNav(navMemoryScope, { channelId: next.channelId, threadId: next.threadId, panel: next.panel })
     void navigate({
       to: '/$section',
       params: { section: 'channels' },
@@ -471,17 +473,23 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       state: previous => ({ ...previous, pharosHostedScope: hostedScope }),
     })
     setOpen(false)
-  }, [hostedScope, identity, navigate, tenant])
+  }, [hostedScope, identity, navMemoryScope, navigate, tenant])
   useEffect(() => { restoredSections.current = new Set() }, [identity?.principal.id, tenant?.tenantId])
   useEffect(() => {
     if (!identity || !tenant || restoredSections.current.has(section)) return
-    const memory = readWorkspaceNavMemory()
+    const memory = readWorkspaceNavMemory(navMemoryScope)
     if (section === 'channels') {
-      if (!memory.channels?.channelId) {
+      if (selection?.channelId) {
         restoredSections.current.add('channels')
         return
       }
-      if (selection?.channelId) {
+      // URL carried a channel/thread without matching account scope — do not
+      // promote those IDs (or last-opened memory) into a trusted selection.
+      if (rawSearch.channelId || rawSearch.threadId) {
+        restoredSections.current.add('channels')
+        return
+      }
+      if (!memory.channels?.channelId) {
         restoredSections.current.add('channels')
         return
       }
@@ -489,7 +497,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       goChannels({
         channelId: memory.channels.channelId,
         threadId: memory.channels.threadId,
-        panel: memory.channels.panel ?? 'superagent',
+        panel: memory.channels.panel,
       })
       return
     }
@@ -523,12 +531,12 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       }, () => { /* Restore is best-effort. */ })
       return () => { cancelled = true }
     }
-  }, [directoryScope, goChannels, identity, ownerState, scopedOwner, section, selectedDirectory, selection?.channelId, tenant])
+  }, [directoryScope, goChannels, identity, navMemoryScope, ownerState, rawSearch.channelId, rawSearch.threadId, scopedOwner, section, selectedDirectory, selection?.channelId, tenant])
   const matchingRecovery = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const lockKey = JSON.stringify([identity?.principal.id, tenant?.tenantId])
   const channelPanel = selection?.panel === 'files' || selection?.panel === 'kanban' || selection?.panel === 'superagent'
     ? selection.panel
-    : selection?.threadId ? undefined : 'superagent'
+    : undefined
   const primaryItems = [
     { id: 'sessions' as const, label: 'Sessions', icon: Terminal },
     { id: 'channels' as const, label: 'Channels', icon: MessagesSquare },
@@ -588,13 +596,19 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
                         isActive={active}
                         disabled={channelDirectory.isFetching || Boolean(hosted.intent)}
                         tooltip={channel.name}
-                        onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}
+                        onClick={() => goChannels({ channelId: channel.id })}
                       >
                         <span className="min-w-0 flex-1 truncate">{channel.name}</span>
                         {identity && tenant ? <ChannelAgentDots tenant={tenant.tenantId} channelId={channel.id} principal={identity.principal.id} revision={identityRevision} /> : null}
                       </SidebarMenuButton>
                       {active && (
                         <SidebarMenuSub>
+                          <SidebarMenuSubItem>
+                            <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && !channelPanel} onClick={() => goChannels({ channelId: channel.id })}>
+                              <MessagesSquare />
+                              <span>Chat</span>
+                            </SidebarMenuSubButton>
+                          </SidebarMenuSubItem>
                           <SidebarMenuSubItem>
                             <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && channelPanel === 'superagent'} onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>
                               <Bot />
@@ -648,9 +662,9 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
                 dense
                 owner={scopedOwner?.connection}
                 ownerScope={scopedOwner?.scope}
-                onSelectLocal={sessionId => { if (scopedOwner) { rememberSessionNav({ machineId: scopedOwner.connection.hostId, sessionId }); setDirectorySelection(null); ownerState.setOwner({ ...scopedOwner, sessionId }); setOpen(false) } }}
-                onSelectNode={node => { rememberMachineNav({ nodeId: node.nodeId }); setDirectorySelection({ scope: directoryScope, node }); setOpen(false) }}
-                onSelectSession={session => { rememberSessionNav({ machineId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); setOpen(false) }}
+                onSelectLocal={sessionId => { if (scopedOwner) { rememberSessionNav(navMemoryScope, { machineId: scopedOwner.connection.hostId, sessionId }); setDirectorySelection(null); ownerState.setOwner({ ...scopedOwner, sessionId }); setOpen(false) } }}
+                onSelectNode={node => { rememberMachineNav(navMemoryScope, { nodeId: node.nodeId }); setDirectorySelection({ scope: directoryScope, node }); setOpen(false) }}
+                onSelectSession={session => { rememberSessionNav(navMemoryScope, { machineId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); setOpen(false) }}
               />
             </SidebarGroupContent>
           </SidebarGroup>
@@ -673,8 +687,8 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       {open ? <div ref={setDeskMobileNav} className="hidden" /> : null}
     </div>
   ) : section === 'sessions' || section === 'machines' ? (
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-3 text-sm">
-      <h1 className="text-sm font-medium">{section === 'sessions' ? 'Sessions' : 'Machines'}</h1>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-3 text-sm">
+      <h2 className="text-sm font-medium">{section === 'sessions' ? 'Sessions' : 'Machines'}</h2>
       {selectedDirectory ? (
         <>
           <h2 className="text-sm font-medium">{selectedDirectory.node?.displayName ?? selectedDirectory.session?.name}</h2>
@@ -689,7 +703,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
               node={selectedDirectory.node}
               onSelectSession={(machineId, sessionId) => {
                 if (machineId !== scopedOwner.connection.hostId) return
-                rememberSessionNav({ machineId, sessionId })
+                rememberSessionNav(navMemoryScope, { machineId, sessionId })
                 ownerState.setOwner({ ...scopedOwner, sessionId })
                 setDirectorySelection(null)
                 void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} })
@@ -705,7 +719,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
               session={selectedDirectory.session}
               onOpen={(machineId, sessionId) => {
                 if (machineId !== scopedOwner.connection.hostId) return
-                rememberSessionNav({ machineId, sessionId })
+                rememberSessionNav(navMemoryScope, { machineId, sessionId })
                 ownerState.setOwner({ ...scopedOwner, sessionId })
                 setDirectorySelection(null)
               }}
@@ -726,7 +740,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
             owner={scopedOwner}
             onSelectSession={(machineId, sessionId) => {
               if (machineId !== scopedOwner.connection.hostId) return
-              rememberSessionNav({ machineId, sessionId })
+              rememberSessionNav(navMemoryScope, { machineId, sessionId })
               ownerState.setOwner({ ...scopedOwner, sessionId })
               void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} })
             }}
@@ -738,7 +752,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
           <Button size="sm" className="self-start" variant="outline" onClick={() => openSettings('owner')}>Connect machine</Button>
         </>
       )}
-    </main>
+    </div>
   ) : section === 'channels' && identity && tenant ? (
     <HostedWorkspace
       key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])}
@@ -754,9 +768,8 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       externalNavigation
     />
   ) : (
-    <main className="min-h-0 min-w-0 flex-1 overflow-auto p-3">
+    <div className="min-h-0 min-w-0 flex-1 overflow-auto p-3">
       <div className="flex max-w-4xl flex-col gap-3 text-sm">
-        <h1 className="text-sm font-medium">Projects</h1>
         {accessError && <Alert variant="destructive"><AlertTitle>Access denied</AlertTitle><AlertDescription>{accessError}</AlertDescription></Alert>}
         {error && <Alert variant="destructive"><AlertTitle>Account request failed</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
         {pending && <Skeleton className="h-8 w-full" />}
@@ -765,7 +778,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
         {identity && tenant && <ProjectRegistration showHeading={false} key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} recovery={matchingRecovery} onIntentChange={locked => setIntentLockedFor(locked ? lockKey : null)} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onAccessLost={kind => { setAutoBlocked(true); if (kind === 'unauthorized') invalidateNow(); else { setAccessError('Project access is unavailable for this organization.'); invalidateTenant() } }} onProjectsChanged={() => { void queryClient.invalidateQueries({ queryKey: ['tenant-projects'] }) }} />}
         {identity && tenant && <Dialog><DialogTrigger asChild><Button size="sm" className="self-start" variant="outline">Manage invitations</Button></DialogTrigger><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogTitle>Manage invitations</DialogTitle><DialogDescription className="sr-only">Manage invitations for this organization.</DialogDescription><Invitations key={JSON.stringify(['invitations', identity.principal.id, tenant.tenantId, identityRevision])} tenantId={tenant.tenantId} uncertain={invites.locked === lockKey} onUncertain={() => invites.setLocked(lockKey)} onSettled={() => invites.setLocked('')} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else { setAccessError('Invitation management is unavailable for this account.'); void refreshIdentityForInvitation() } }} /></DialogContent></Dialog>}
       </div>
-    </main>
+    </div>
   )
   return (
     <SidebarProvider

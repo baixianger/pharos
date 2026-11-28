@@ -15,6 +15,7 @@ const identity = { principal: { id: 'u1' }, tenants: [{ tenantId: 't1', orgId: '
 const metadata = { name: 'Ada', email: 'ada@example.test', organizations: [{ id: 'o1', name: 'Personal', slug: 'personal' }, { id: 'o2', name: 'Studio', slug: 'studio' }] }
 beforeEach(() => {
   sessionStorage.removeItem('pharos.active-tenant.v1')
+  localStorage.removeItem('pharos.workspace-nav.v1')
   window.scrollTo = vi.fn(); window.matchMedia = vi.fn().mockImplementation(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
   Object.values(api).forEach(mock => mock.mockReset()); api.refresh.mockResolvedValue(identity); api.getDisplayMetadata.mockResolvedValue(metadata)
   api.getTenant.mockImplementation(async (id: string) => ({ tenantId: id, orgId: id === 't1' ? 'o1' : 'o2' }))
@@ -242,7 +243,7 @@ it('places a selected Thread in the URL and removes it on close', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Reload channel' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Reload thread' }))
   await waitFor(() => expect(router.state.location.search.threadId).toBe('reload-th'))
-  fireEvent.click(await screen.findByRole('button', { name: 'Close thread' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Close' }))
   await waitFor(() => expect(router.state.location.search.threadId).toBeUndefined())
   router.history.back()
   await waitFor(() => expect(router.state.location.search.threadId).toBe('reload-th'))

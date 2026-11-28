@@ -1,4 +1,4 @@
-/** Persist last-opened workspace item per section (local only). */
+/** Persist last-opened workspace item per section, scoped to principal+tenant. */
 
 const KEY = 'pharos.workspace-nav.v1'
 
@@ -14,19 +14,21 @@ export type WorkspaceNavMemory = {
   machines?: { nodeId?: string }
 }
 
-function readAll(): WorkspaceNavMemory {
+type ScopedStore = Record<string, WorkspaceNavMemory>
+
+function readStore(): ScopedStore {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return {}
     const value: unknown = JSON.parse(raw)
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-    return value as WorkspaceNavMemory
+    return value as ScopedStore
   } catch {
     return {}
   }
 }
 
-function writeAll(next: WorkspaceNavMemory) {
+function writeStore(next: ScopedStore) {
   try {
     localStorage.setItem(KEY, JSON.stringify(next))
   } catch {
@@ -34,21 +36,28 @@ function writeAll(next: WorkspaceNavMemory) {
   }
 }
 
-export function readWorkspaceNavMemory(): WorkspaceNavMemory {
-  return readAll()
+export function readWorkspaceNavMemory(scope: string): WorkspaceNavMemory {
+  if (!scope) return {}
+  return readStore()[scope] ?? {}
 }
 
-export function rememberChannelNav(value: ChannelNavMemory) {
-  const all = readAll()
-  writeAll({ ...all, channels: { ...all.channels, ...value } })
+export function rememberChannelNav(scope: string, value: ChannelNavMemory) {
+  if (!scope) return
+  const all = readStore()
+  const current = all[scope] ?? {}
+  writeStore({ ...all, [scope]: { ...current, channels: { ...current.channels, ...value } } })
 }
 
-export function rememberSessionNav(value: { machineId?: string; sessionId?: string }) {
-  const all = readAll()
-  writeAll({ ...all, sessions: value })
+export function rememberSessionNav(scope: string, value: { machineId?: string; sessionId?: string }) {
+  if (!scope) return
+  const all = readStore()
+  const current = all[scope] ?? {}
+  writeStore({ ...all, [scope]: { ...current, sessions: value } })
 }
 
-export function rememberMachineNav(value: { nodeId?: string }) {
-  const all = readAll()
-  writeAll({ ...all, machines: value })
+export function rememberMachineNav(scope: string, value: { nodeId?: string }) {
+  if (!scope) return
+  const all = readStore()
+  const current = all[scope] ?? {}
+  writeStore({ ...all, [scope]: { ...current, machines: value } })
 }

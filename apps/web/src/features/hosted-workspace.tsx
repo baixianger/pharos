@@ -22,12 +22,14 @@ import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Message, MessageContent, MessageHeader } from '@/components/ui/message'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem, useMessageScroller } from '@/components/ui/message-scroller'
 import { createHostedClient, HostedError, type ExecutionTarget, type ChatActor, type ChannelMember, type ChannelMessage } from '@/data/hosted-collaboration'
 
 export type ChannelDetailPanel = 'superagent' | 'files' | 'kanban'
+type MainView = 'chat' | ChannelDetailPanel
 
 type Intent = { principal: string; tenant: string; channel: string; thread: string; kind: 'channel' | 'thread' | 'message' | 'task' | 'dispatch' | 'review' | 'channel-message'; key: string; value: string; target?: ExecutionTarget; revision?: number; resultDigest?: string; approve?: boolean }
 export type HostedIntent = Intent
@@ -35,6 +37,9 @@ function ChatEntry({ author, body }: { author: ChatActor; body: string }) {
   const label = author.kind === 'agent' ? 'Agent' : 'User'
   const shortId = author.actorId.length > 12 ? `${author.actorId.slice(0, 8)}…` : author.actorId
   return <Message><MessageContent><MessageHeader><Collapsible><CollapsibleTrigger asChild><Button type="button" variant="ghost" size="xs">{label} · {shortId}</Button></CollapsibleTrigger><CollapsibleContent><span>Actor {author.actorId} · Owner {author.ownerPrincipalId}{author.sessionRef && ` · Session ${author.sessionRef}`}</span></CollapsibleContent></Collapsible></MessageHeader><Bubble variant="secondary"><BubbleContent className="whitespace-pre-wrap">{body}</BubbleContent></Bubble></MessageContent></Message>
+}
+function parseMainView(panel: ChannelDetailPanel | undefined): MainView {
+  return panel === 'files' || panel === 'kanban' || panel === 'superagent' ? panel : 'chat'
 }
 type ScrollPosition = { top: number; messageId?: string; offset?: number }
 type ScrollPositions = Map<string, ScrollPosition>
@@ -69,7 +74,7 @@ function ReadyConversationScroller({ scope, positionsRef, children }: { scope: s
 }
 const client = createHostedClient()
 export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauthorized, initialSelection, onThreadChange, onPanelChange, externalNavigation = false, accountRevision = 0 }: { accountRevision?: string | number; externalNavigation?: boolean; tenant: string; principal: string; intent: Intent | null; setIntent: (value: Intent | null) => void; onUnauthorized: () => void; initialSelection?: { channelId?: string; threadId?: string; panel?: ChannelDetailPanel }; onThreadChange?: (channelId: string, threadId?: string, panel?: ChannelDetailPanel) => void; onPanelChange?: (channelId: string, panel: ChannelDetailPanel) => void }) {
-  const query = useQueryClient(); const [channel, setChannel] = useState(''); const [thread, setThread] = useState(''); const [name, setName] = useState(''); const [title, setTitle] = useState(''); const [text, setText] = useState(''); const [objective, setObjective] = useState(''); const [channelDrafts, setChannelDrafts] = useState<Record<string, string>>({}); const [targetIndex, setTargetIndex] = useState(''); const [pending, setPending] = useState(false); const [error, setError] = useState(''); const [detailTab, setDetailTab] = useState<ChannelDetailPanel>(initialSelection?.panel === 'files' || initialSelection?.panel === 'kanban' ? initialSelection.panel : 'superagent'); const [replyRoot, setReplyRoot] = useState(''); const [memberFocus, setMemberFocus] = useState<MemberFocus | null>(null)
+  const query = useQueryClient(); const [channel, setChannel] = useState(''); const [thread, setThread] = useState(''); const [name, setName] = useState(''); const [title, setTitle] = useState(''); const [text, setText] = useState(''); const [objective, setObjective] = useState(''); const [channelDrafts, setChannelDrafts] = useState<Record<string, string>>({}); const [targetIndex, setTargetIndex] = useState(''); const [pending, setPending] = useState(false); const [error, setError] = useState(''); const [mainView, setMainView] = useState<MainView>(() => parseMainView(initialSelection?.panel)); const [replyRoot, setReplyRoot] = useState(''); const [memberFocus, setMemberFocus] = useState<MemberFocus | null>(null)
   const base = ['hosted', principal, tenant, accountRevision] as const
   const channels = useQuery({ queryKey: [...base, 'channels'], queryFn: ({ signal }) => client.channels(tenant, signal), retry: false })
   const members = useQuery({ queryKey: [...base, channel, 'members'], enabled: Boolean(channel), queryFn: async ({ signal }) => { try { return await client.members(tenant, channel, signal) } catch (failure) { if (!signal.aborted) query.setQueryData([...base, channel, 'members'], null); throw failure } }, retry: false })
@@ -127,44 +132,43 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
   }, [externalNavigation, initialSelection?.channelId, initialSelection?.threadId, channel, thread, threads.data, threads.isSuccess, threads.isFetching, threads.error, intent])
   function chooseThread(next: string) {
     if (next && (!threads.isSuccess || threads.isFetching || threads.error || !threads.data.some(item => item.id === next))) return
-    if (next) { setReplyRoot(''); setMemberFocus(null) }
+    if (next) { setReplyRoot(''); setMainView('chat') }
     if (externalNavigation) {
       if (next) onThreadChange?.(channel, next)
-      else onThreadChange?.(channel, undefined, detailTab === 'files' || detailTab === 'kanban' ? detailTab : 'superagent')
+      else onThreadChange?.(channel, undefined)
     } else setThread(next)
   }
-  function choosePanel(panel: ChannelDetailPanel) {
+  function choosePanel(panel: MainView) {
     setReplyRoot('')
-    setMemberFocus(null)
-    if (thread) chooseThread('')
-    setDetailTab(panel)
-    if (externalNavigation && channel) onPanelChange?.(channel, panel)
-  }
-  function leaveDetail() {
-    setReplyRoot('')
-    setMemberFocus(null)
-    setDetailTab('superagent')
+    setMainView(panel)
     if (thread) {
-      if (externalNavigation) onThreadChange?.(channel, undefined, 'superagent')
+      if (externalNavigation) onThreadChange?.(channel, undefined, panel === 'chat' ? undefined : panel)
       else setThread('')
     } else if (externalNavigation && channel) {
-      onPanelChange?.(channel, 'superagent')
+      if (panel === 'chat') onThreadChange?.(channel, undefined)
+      else onPanelChange?.(channel, panel)
+    }
+  }
+  function closeThread() {
+    setReplyRoot('')
+    setMainView('chat')
+    if (thread) {
+      if (externalNavigation) onThreadChange?.(channel, undefined)
+      else setThread('')
     }
   }
   useEffect(() => {
-    const panel = initialSelection?.panel
-    if (panel === 'superagent' || panel === 'files' || panel === 'kanban') setDetailTab(panel)
-  }, [initialSelection?.panel, channel])
+    if (initialSelection?.threadId) return
+    setMainView(parseMainView(initialSelection?.panel))
+  }, [initialSelection?.panel, initialSelection?.threadId, channel])
   function openReplies(rootId: string) {
     const match = threads.data?.find(item => item.id === rootId)
     if (match) chooseThread(match.id)
-    else { setMemberFocus(null); setReplyRoot(rootId) }
+    else { setReplyRoot(rootId); setMainView('chat') }
   }
   function openMember(author: ChatActor) {
     const match = members.data?.find(item => item.kind === author.kind && item.actorId === author.actorId && item.ownerPrincipalId === author.ownerPrincipalId)
       ?? ({ ...author, role: 'member' } satisfies ChannelMember)
-    setReplyRoot('')
-    if (thread) chooseThread('')
     setMemberFocus(match)
   }
   const channelStream = channel ? ([...(channelMessages.data?.pages ?? [])].reverse().flatMap(page => page.messages) as ChannelMessage[]) : []
@@ -208,7 +212,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
   const humanRole = membership && (membership.role === 'owner' || membership.role === 'reviewer' || membership.role === 'member') ? membership.role : null
   const disabled = pending || Boolean(intent)
   const channelName = channels.data?.find(item => item.id === channel)?.name ?? 'Channels'
-  if ([channels.error, members.error, channelTasks.error, channelMessages.error, threads.error, messages.error, task.error, targets.error].some(value => value instanceof HostedError && (value.status === 401 || value.status === 403))) return <main className="flex min-w-0 flex-1 flex-col gap-2 overflow-auto p-3 text-sm"><h1 className="text-sm font-medium">Channels</h1><Alert variant="destructive"><AlertTitle>Access unavailable</AlertTitle><AlertDescription>Refresh your access to continue.</AlertDescription></Alert><Button size="sm" variant="outline" className="self-start" onClick={() => { void query.invalidateQueries({ queryKey: base }) }}>Refresh workspace</Button></main>
+  if ([channels.error, members.error, channelTasks.error, channelMessages.error, threads.error, messages.error, task.error, targets.error].some(value => value instanceof HostedError && (value.status === 401 || value.status === 403))) return <div className="flex min-w-0 flex-1 flex-col gap-2 overflow-auto p-3 text-sm"><h1 className="text-sm font-medium">Channels</h1><Alert variant="destructive"><AlertTitle>Access unavailable</AlertTitle><AlertDescription>Refresh your access to continue.</AlertDescription></Alert><Button size="sm" variant="outline" className="self-start" onClick={() => { void query.invalidateQueries({ queryKey: base }) }}>Refresh workspace</Button></div>
   const membersMenu = channel ? (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -240,7 +244,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
     </DropdownMenu>
   ) : <h1 className="text-sm font-medium">{channelName}</h1>
   const threadPanel = <>
-    <Button size="sm" variant="outline" className="h-7 self-start" onClick={leaveDetail}>Back</Button>
+    <Button size="sm" variant="outline" className="h-7 self-start" onClick={closeThread}>Close</Button>
     {thread ? <>
       <h2 className="text-xs font-medium text-muted-foreground">Messages</h2>{messages.error && <Alert variant="destructive"><AlertTitle>Messages unavailable</AlertTitle></Alert>}
       <ConversationScroller key={JSON.stringify([positionScope, channel, thread])} scope={JSON.stringify([positionScope, "thread", channel, thread])} positionsRef={positionsRef} ready={messages.isSuccess}>{(!messages.error ? messages.data : undefined)?.map(item => <MessageScrollerItem key={item.id} messageId={item.id} style={{ contentVisibility: 'visible' }}><ChatEntry author={item.author} body={item.body} /></MessageScrollerItem>)}</ConversationScroller>
@@ -258,45 +262,65 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
       {replyThreadMessages.length === 0 && <Empty><EmptyHeader><EmptyTitle>No replies</EmptyTitle></EmptyHeader></Empty>}
     </>}
   </>
-  const detailTabs = externalNavigation ? (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto">
-      {detailTab === 'superagent' && <ChannelSuperAgentPanel tenant={tenant} channelId={channel} channelName={channelName} onUnauthorized={onUnauthorized} />}
-      {detailTab === 'files' && <ChannelFilesPanel />}
-      {detailTab === 'kanban' && <ChannelKanbanPanel tasks={!channelTasks.error ? channelTasks.data : undefined} loading={channelTasks.isLoading} error={Boolean(channelTasks.error)} onOpenThread={chooseThread} />}
-    </div>
-  ) : (
-    <Tabs value={detailTab} onValueChange={value => { if (value === 'superagent' || value === 'files' || value === 'kanban') choosePanel(value) }} className="flex min-h-0 flex-1 flex-col gap-2">
-      <TabsList aria-label="Channel detail" className="h-8"><TabsTrigger value="superagent" className="text-xs">Super Agent</TabsTrigger><TabsTrigger value="files" className="text-xs">Files</TabsTrigger><TabsTrigger value="kanban" className="text-xs">Human Kanban</TabsTrigger></TabsList>
-      <TabsContent value="superagent" className="min-h-0 overflow-auto"><ChannelSuperAgentPanel tenant={tenant} channelId={channel} channelName={channelName} onUnauthorized={onUnauthorized} /></TabsContent>
-      <TabsContent value="files" className="min-h-0 overflow-auto"><ChannelFilesPanel /></TabsContent>
-      <TabsContent value="kanban" className="min-h-0 overflow-auto"><ChannelKanbanPanel tasks={!channelTasks.error ? channelTasks.data : undefined} loading={channelTasks.isLoading} error={Boolean(channelTasks.error)} onOpenThread={chooseThread} /></TabsContent>
-    </Tabs>
-  )
-  const detailAside = !channel ? <aside aria-label="Channel details" className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 border-t p-2 lg:overflow-auto lg:border-t-0 lg:border-l"><Empty><EmptyHeader><EmptyTitle>Select a channel</EmptyTitle></EmptyHeader></Empty></aside>
-    : thread || replyRoot ? <aside aria-label="Thread" className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 border-t p-2 text-sm lg:overflow-auto lg:border-t-0 lg:border-l">{threadPanel}</aside>
-    : memberFocus ? <aside aria-label={memberFocus.kind === 'agent' ? 'Session details' : 'Member details'} className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 border-t p-2 lg:overflow-auto lg:border-t-0 lg:border-l"><ChannelMemberDetail tenant={tenant} member={memberFocus} targets={!targets.error ? targets.data : undefined} tasks={!channelTasks.error ? channelTasks.data : undefined} onBack={() => { setMemberFocus(null); setDetailTab('superagent') }} /></aside>
-    : <aside aria-label="Channel details" className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 border-t p-2 lg:overflow-auto lg:border-t-0 lg:border-l">{detailTabs}</aside>
-  return <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden p-2 text-sm"><header className="flex h-8 items-center justify-between gap-2">{membersMenu}<Button size="sm" variant="outline" className="h-7" onClick={() => { void channels.refetch(); if (channel) { void threads.refetch(); void members.refetch(); void channelTasks.refetch(); void channelMessages.refetch(); void targets.refetch() }; if (thread) { void messages.refetch(); void task.refetch() } }}>Refresh workspace</Button></header>
+  const showingThread = Boolean(thread || replyRoot)
+  const activeView: MainView = showingThread ? 'chat' : mainView
+  const panelBody = activeView === 'superagent' ? <ChannelSuperAgentPanel tenant={tenant} channelId={channel} channelName={channelName} onUnauthorized={onUnauthorized} />
+    : activeView === 'files' ? <ChannelFilesPanel />
+    : activeView === 'kanban' ? <ChannelKanbanPanel tasks={!channelTasks.error ? channelTasks.data : undefined} loading={channelTasks.isLoading} error={Boolean(channelTasks.error)} onOpenThread={chooseThread} />
+    : null
+  const channelChrome = <>
+    {channels.isLoading && <p role="status" className="text-xs">Loading channels…</p>}{channels.error && <Alert variant="destructive"><AlertTitle>Channels unavailable</AlertTitle></Alert>}
+    {!externalNavigation && <div className="flex flex-wrap gap-1">{!channels.error && channels.data?.map(item => <Button key={item.id} size="sm" variant={channel === item.id ? 'secondary' : 'outline'} className="h-7" disabled={disabled} onClick={() => { setChannel(item.id); setThread(''); setTargetIndex(''); setMainView('chat'); setMemberFocus(null); setReplyRoot('') }}>{item.name}</Button>)}</div>}
+    {!externalNavigation && <form onSubmit={e => { e.preventDefault(); start('channel', name) }}><FieldGroup><Field><FieldLabel htmlFor="channel-name">New channel</FieldLabel><Input id="channel-name" className="h-8" value={name} disabled={disabled} onChange={e => setName(e.target.value)} /></Field><Button size="sm" disabled={disabled || !name.trim()}>Create channel</Button></FieldGroup></form>}
+    {externalNavigation && <Dialog><DialogTrigger asChild><Button className="self-start" size="sm" variant="outline" className="h-7" disabled={disabled}>New channel</Button></DialogTrigger><DialogContent><DialogTitle>New channel</DialogTitle><DialogDescription>Create a channel in this organization.</DialogDescription><form onSubmit={e => { e.preventDefault(); start('channel', name) }}><FieldGroup><Field><FieldLabel htmlFor="channel-name">Channel name</FieldLabel><Input id="channel-name" className="h-8" value={name} disabled={disabled} onChange={e => setName(e.target.value)} /></Field><Button size="sm" disabled={disabled || !name.trim()}>Create channel</Button></FieldGroup></form></DialogContent></Dialog>}
+    {channel && <>
+      {channelTasks.data?.some(item => item.state === 'awaiting_review') && <h2 className="text-xs font-medium text-muted-foreground">Awaiting review</h2>}
+      {channelTasks.isLoading && <p role="status" className="text-xs">Loading tasks…</p>}
+      {channelTasks.error && <Alert variant="destructive"><AlertTitle>Tasks unavailable</AlertTitle></Alert>}
+      {!channelTasks.error && !channelTasks.isFetching && channelTasks.data?.filter(item => item.state === 'awaiting_review').map(item => <Button key={item.threadId} size="sm" variant="outline" className="h-7 justify-start text-xs" disabled={disabled || !threads.isSuccess || threads.isFetching || Boolean(threads.error) || !threads.data?.some(threadItem => threadItem.id === item.threadId)} onClick={() => chooseThread(item.threadId)}>{item.objective}</Button>)}
+      {!externalNavigation && <><h2 className="text-xs font-medium text-muted-foreground">Threads</h2>{threads.error && <Alert variant="destructive"><AlertTitle>Threads unavailable</AlertTitle></Alert>}<div className="flex flex-wrap gap-1">{(!threads.error ? threads.data : undefined)?.map(item => <Button key={item.id} size="sm" variant={thread === item.id ? 'secondary' : 'outline'} className="h-7" disabled={disabled} onClick={() => chooseThread(item.id)}>{item.title}</Button>)}</div><form onSubmit={e => { e.preventDefault(); start('thread', title) }}><FieldGroup><Field><FieldLabel htmlFor="thread-title">New thread</FieldLabel><Input id="thread-title" className="h-8" disabled={disabled} value={title} onChange={e => setTitle(e.target.value)} /></Field><Button size="sm" disabled={disabled || !title.trim()}>Create thread</Button></FieldGroup></form></>}
+      {externalNavigation && <Dialog><DialogTrigger asChild><Button className="self-start" size="sm" variant="outline" className="h-7" disabled={disabled}>New thread</Button></DialogTrigger><DialogContent><DialogTitle>New thread</DialogTitle><DialogDescription>Start a discussion in this channel.</DialogDescription><form onSubmit={e => { e.preventDefault(); start('thread', title) }}><FieldGroup><Field><FieldLabel htmlFor="thread-title">Thread title</FieldLabel><Input id="thread-title" className="h-8" disabled={disabled} value={title} onChange={e => setTitle(e.target.value)} /></Field><Button size="sm" disabled={disabled || !title.trim()}>Create thread</Button></FieldGroup></form></DialogContent></Dialog>}
+    </>}
+  </>
+  const chatBody = channel ? <section aria-label="Channel conversation" className="flex min-h-48 min-w-0 flex-1 flex-col gap-2">{channelMessages.error && <Alert variant="destructive"><AlertTitle>Messages unavailable</AlertTitle></Alert>}{(channelMessages.hasNextPage || (channelMessages.data?.pages.length ?? 0) > 1) && <Button size="sm" variant="outline" className="h-7 self-start" disabled={channelMessages.isFetchingNextPage || !channelMessages.hasNextPage} onClick={() => void channelMessages.fetchNextPage()}>{channelMessages.hasNextPage ? 'Load earlier messages' : 'No earlier messages'}</Button>}{!channelMessages.error && <ConversationScroller key={JSON.stringify([positionScope, channel])} scope={JSON.stringify([positionScope, "channel", channel])} positionsRef={positionsRef} ready={channelMessages.isSuccess}>{groupChannelMessages(channelStream).map(row => <MessageScrollerItem key={row.message.id} messageId={row.message.id} style={{ contentVisibility: 'visible' }}><ChannelChatEntry message={row.message} showHeader={row.showHeader} replyCount={row.replyCount} onOpenReplies={openReplies} onAuthorClick={openMember} /></MessageScrollerItem>)}</ConversationScroller>}<form onSubmit={event => { event.preventDefault(); start('channel-message', channelDrafts[channel] ?? '') }}><FieldGroup><Field><FieldLabel htmlFor="channel-message">Message channel</FieldLabel><Input id="channel-message" className="h-8" disabled={disabled || Boolean(channelMessages.error)} value={channelDrafts[channel] ?? ''} onChange={event => setChannelDrafts(previous => ({ ...previous, [channel]: event.target.value }))} /></Field><Button size="sm" disabled={disabled || Boolean(channelMessages.error) || !(channelDrafts[channel] ?? '').trim()}>Send to channel</Button></FieldGroup></form></section> : null
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden p-2 text-sm"><header className="flex h-8 items-center justify-between gap-2">{membersMenu}<Button size="sm" variant="outline" className="h-7" onClick={() => { void channels.refetch(); if (channel) { void threads.refetch(); void members.refetch(); void channelTasks.refetch(); void channelMessages.refetch(); void targets.refetch() }; if (thread) { void messages.refetch(); void task.refetch() } }}>Refresh workspace</Button></header>
     {error && <Alert variant="destructive"><AlertTitle>Request</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
     {members.error && channel && <Alert variant="destructive"><AlertTitle>Members unavailable</AlertTitle></Alert>}
     {intent && <Alert><AlertTitle>Request awaiting confirmation</AlertTitle><AlertDescription>{intent.kind === 'review' ? 'Refresh the task to inspect the result before taking further action.' : <Button size="sm" disabled={pending || intent.principal !== principal || intent.tenant !== tenant} onClick={() => void run(intent)}>Retry same request</Button>}</AlertDescription></Alert>}
+    {!externalNavigation && channel && !showingThread && (
+      <Tabs value={activeView} onValueChange={value => { if (value === 'chat' || value === 'superagent' || value === 'files' || value === 'kanban') choosePanel(value) }} className="shrink-0">
+        <TabsList aria-label="Channel view" className="h-8">
+          <TabsTrigger value="chat" className="text-xs">Chat</TabsTrigger>
+          <TabsTrigger value="superagent" className="text-xs">Super Agent</TabsTrigger>
+          <TabsTrigger value="files" className="text-xs">Files</TabsTrigger>
+          <TabsTrigger value="kanban" className="text-xs">Human Kanban</TabsTrigger>
+        </TabsList>
+      </Tabs>
+    )}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto lg:flex-row lg:overflow-hidden">
-      <section aria-label="Channel" className="flex min-h-0 min-w-0 flex-[1.4] flex-col gap-2 lg:overflow-auto">
-        {channels.isLoading && <p role="status" className="text-xs">Loading channels…</p>}{channels.error && <Alert variant="destructive"><AlertTitle>Channels unavailable</AlertTitle></Alert>}
-        {!externalNavigation && <div className="flex flex-wrap gap-1">{!channels.error && channels.data?.map(item => <Button key={item.id} size="sm" variant={channel === item.id ? 'secondary' : 'outline'} className="h-7" disabled={disabled} onClick={() => { setChannel(item.id); setThread(''); setTargetIndex(''); setDetailTab('superagent'); setMemberFocus(null); setReplyRoot('') }}>{item.name}</Button>)}</div>}
-        {!externalNavigation && <form onSubmit={e => { e.preventDefault(); start('channel', name) }}><FieldGroup><Field><FieldLabel htmlFor="channel-name">New channel</FieldLabel><Input id="channel-name" className="h-8" value={name} disabled={disabled} onChange={e => setName(e.target.value)} /></Field><Button size="sm" disabled={disabled || !name.trim()}>Create channel</Button></FieldGroup></form>}
-        {externalNavigation && <Dialog><DialogTrigger asChild><Button className="self-start" size="sm" variant="outline" className="h-7" disabled={disabled}>New channel</Button></DialogTrigger><DialogContent><DialogTitle>New channel</DialogTitle><DialogDescription>Create a channel in this organization.</DialogDescription><form onSubmit={e => { e.preventDefault(); start('channel', name) }}><FieldGroup><Field><FieldLabel htmlFor="channel-name">Channel name</FieldLabel><Input id="channel-name" className="h-8" value={name} disabled={disabled} onChange={e => setName(e.target.value)} /></Field><Button size="sm" disabled={disabled || !name.trim()}>Create channel</Button></FieldGroup></form></DialogContent></Dialog>}
-        {channel && <>
-          {channelTasks.data?.some(item => item.state === 'awaiting_review') && <h2 className="text-xs font-medium text-muted-foreground">Awaiting review</h2>}
-          {channelTasks.isLoading && <p role="status" className="text-xs">Loading tasks…</p>}
-          {channelTasks.error && <Alert variant="destructive"><AlertTitle>Tasks unavailable</AlertTitle></Alert>}
-          {!channelTasks.error && !channelTasks.isFetching && channelTasks.data?.filter(item => item.state === 'awaiting_review').map(item => <Button key={item.threadId} size="sm" variant="outline" className="h-7 justify-start text-xs" disabled={disabled || !threads.isSuccess || threads.isFetching || Boolean(threads.error) || !threads.data?.some(threadItem => threadItem.id === item.threadId)} onClick={() => chooseThread(item.threadId)}>{item.objective}</Button>)}
-          {!externalNavigation && <><h2 className="text-xs font-medium text-muted-foreground">Threads</h2>{threads.error && <Alert variant="destructive"><AlertTitle>Threads unavailable</AlertTitle></Alert>}<div className="flex flex-wrap gap-1">{(!threads.error ? threads.data : undefined)?.map(item => <Button key={item.id} size="sm" variant={thread === item.id ? 'secondary' : 'outline'} className="h-7" disabled={disabled} onClick={() => chooseThread(item.id)}>{item.title}</Button>)}</div><form onSubmit={e => { e.preventDefault(); start('thread', title) }}><FieldGroup><Field><FieldLabel htmlFor="thread-title">New thread</FieldLabel><Input id="thread-title" className="h-8" disabled={disabled} value={title} onChange={e => setTitle(e.target.value)} /></Field><Button size="sm" disabled={disabled || !title.trim()}>Create thread</Button></FieldGroup></form></>}
-          {externalNavigation && <Dialog><DialogTrigger asChild><Button className="self-start" size="sm" variant="outline" className="h-7" disabled={disabled}>New thread</Button></DialogTrigger><DialogContent><DialogTitle>New thread</DialogTitle><DialogDescription>Start a discussion in this channel.</DialogDescription><form onSubmit={e => { e.preventDefault(); start('thread', title) }}><FieldGroup><Field><FieldLabel htmlFor="thread-title">Thread title</FieldLabel><Input id="thread-title" className="h-8" disabled={disabled} value={title} onChange={e => setTitle(e.target.value)} /></Field><Button size="sm" disabled={disabled || !title.trim()}>Create thread</Button></FieldGroup></form></DialogContent></Dialog>}
-        </>}
-        {channel && <section aria-label="Channel conversation" className="flex min-h-48 min-w-0 flex-1 flex-col gap-2">{channelMessages.error && <Alert variant="destructive"><AlertTitle>Messages unavailable</AlertTitle></Alert>}{(channelMessages.hasNextPage || (channelMessages.data?.pages.length ?? 0) > 1) && <Button size="sm" variant="outline" className="h-7 self-start" disabled={channelMessages.isFetchingNextPage || !channelMessages.hasNextPage} onClick={() => void channelMessages.fetchNextPage()}>{channelMessages.hasNextPage ? 'Load earlier messages' : 'No earlier messages'}</Button>}{!channelMessages.error && <ConversationScroller key={JSON.stringify([positionScope, channel])} scope={JSON.stringify([positionScope, "channel", channel])} positionsRef={positionsRef} ready={channelMessages.isSuccess}>{groupChannelMessages(channelStream).map(row => <MessageScrollerItem key={row.message.id} messageId={row.message.id} style={{ contentVisibility: 'visible' }}><ChannelChatEntry message={row.message} showHeader={row.showHeader} replyCount={row.replyCount} onOpenReplies={openReplies} onAuthorClick={openMember} /></MessageScrollerItem>)}</ConversationScroller>}<form onSubmit={event => { event.preventDefault(); start('channel-message', channelDrafts[channel] ?? '') }}><FieldGroup><Field><FieldLabel htmlFor="channel-message">Message channel</FieldLabel><Input id="channel-message" className="h-8" disabled={disabled || Boolean(channelMessages.error)} value={channelDrafts[channel] ?? ''} onChange={event => setChannelDrafts(previous => ({ ...previous, [channel]: event.target.value }))} /></Field><Button size="sm" disabled={disabled || Boolean(channelMessages.error) || !(channelDrafts[channel] ?? '').trim()}>Send to channel</Button></FieldGroup></form></section>}
+      <section aria-label="Channel" className={`flex min-h-0 min-w-0 flex-col gap-2 lg:overflow-auto ${showingThread ? 'flex-[1.4]' : 'flex-1'}`}>
+        {channelChrome}
+        {(showingThread || activeView === 'chat') && chatBody}
+        {!showingThread && activeView !== 'chat' && channel && <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto">{panelBody}</div>}
+        {!channel && <Empty><EmptyHeader><EmptyTitle>Select a channel</EmptyTitle></EmptyHeader></Empty>}
       </section>
-      {detailAside}
+      {showingThread && <aside aria-label="Thread" className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 border-t p-2 text-sm lg:overflow-auto lg:border-t-0 lg:border-l">{threadPanel}</aside>}
     </div>
-  </main>
+    <Sheet open={Boolean(memberFocus)} onOpenChange={open => { if (!open) setMemberFocus(null) }}>
+      <SheetContent side="right" className="w-full max-w-md overflow-auto p-3 sm:max-w-md">
+        <SheetHeader className="sr-only">
+          <SheetTitle>{memberFocus?.kind === 'agent' ? 'Session details' : 'Member details'}</SheetTitle>
+        </SheetHeader>
+        {memberFocus && (
+          <ChannelMemberDetail
+            tenant={tenant}
+            member={memberFocus}
+            targets={!targets.error ? targets.data : undefined}
+            tasks={!channelTasks.error ? channelTasks.data : undefined}
+            onBack={() => setMemberFocus(null)}
+          />
+        )}
+      </SheetContent>
+    </Sheet>
+  </div>
 }
