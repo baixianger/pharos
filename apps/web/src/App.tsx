@@ -28,12 +28,13 @@ import { SuperAgentDesk } from '@/features/superagent-desk'
 import { MachineDetails } from '@/features/machine-details'
 import { SessionWorkspace } from '@/features/session-workspace'
 import { createOwnerMachineReader, type OwnerConnection } from '@/data/machine-read'
-import { HostedWorkspace, type HostedIntent } from '@/features/hosted-workspace'
+import { HostedWorkspace, type ChannelDetailPanel, type HostedIntent } from '@/features/hosted-workspace'
 import { HostedDirectory } from '@/features/hosted-directory'
 import { OpenDirectorySession } from '@/features/open-directory-session'
 import { OpenDirectoryMachine } from '@/features/open-directory-machine'
 import { AgentStatusLabel } from '@/features/agent-status-label'
 import { ChannelAgentDots } from '@/features/channel-agent-dots'
+import { readWorkspaceNavMemory, rememberChannelNav, rememberMachineNav, rememberSessionNav } from '@/data/workspace-nav-memory'
 import type { DirectoryNode, DirectorySession } from '@/data/hosted-directory'
 import { LoginForm } from '../registry-blocks/login-03/login-form'
 import { AppSidebar } from '../registry-blocks/sidebar-09/app-sidebar'
@@ -391,7 +392,7 @@ function ProductionAccount({ onClose, initialSection }: { onClose?: () => void; 
   const projects = identity && tenant ? <ProjectRegistration key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} recovery={matching} onIntentChange={setLocked} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else invalidateTenant() }} onProjectsChanged={() => { void queryClient.invalidateQueries({ queryKey: ['tenant-projects'] }) }} /> : <p>Select an organization in Account.</p>
   return <SettingsDialog initialSection={initialSection} owner={<OwnerConnectionSettings />} locked={locked || Boolean(matching)} onClose={onClose ?? (() => void navigate({ to: '/$section', params: { section: 'home' }, search: {} }))} account={<><Account showProjects={false} display={display.error ? undefined : display.data} />{display.error && <Alert><AlertTitle>Account details unavailable</AlertTitle></Alert>}</>} projects={projects} />
 }
-function ProductionWorkspace({ section = 'home', selection }: { section?: 'home' | 'channels' | 'sessions' | 'superagent' | 'machines'; selection?: { channelId?: string; threadId?: string } }) {
+function ProductionWorkspace({ section = 'home', selection }: { section?: 'home' | 'channels' | 'sessions' | 'superagent' | 'machines'; selection?: { channelId?: string; threadId?: string; panel?: ChannelDetailPanel } }) {
   const { identity, tenant, identityRevision, pending, error, selectTenant, invalidateNow, invalidateTenant, refresh: refreshIdentityForInvitation } = useContext(IdentityContext)!
   const recovery = useContext(RecoveryContext)!
   const navigate = useNavigate()
@@ -410,6 +411,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
   const [autoBlocked, setAutoBlocked] = useState(false)
   const [accessError, setAccessError] = useState('')
   const attempted = useRef('')
+  const restoredSections = useRef(new Set<string>())
   const single = identity?.tenants.length === 1 ? identity.tenants[0].tenantId : undefined
   const autoKey = JSON.stringify([identity?.principal.id, single, identityRevision])
   useEffect(() => {
@@ -420,6 +422,15 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
   const projects = useQuery({ queryKey: ['tenant-projects', identity?.principal.id, tenant?.tenantId, identityRevision], enabled: Boolean(identity && tenant), retry: false,
     queryFn: ({ signal }) => registryClient.listProjects(tenant!.tenantId, signal) })
   const channelDirectory = useQuery({ queryKey: ['hosted-navigation', identity?.principal.id, tenant?.tenantId, identityRevision], enabled: (section === 'channels' || section === 'superagent') && Boolean(identity && tenant), retry: false, staleTime: 5000, refetchOnWindowFocus: false, queryFn: ({ signal }) => hostedDirectoryClient.channels(tenant!.tenantId, signal) })
+  const selectedChannelId = section === 'channels' ? selection?.channelId : undefined
+  const selectedChannelThreads = useQuery({
+    queryKey: ['channel-nav-threads', identity?.principal.id, tenant?.tenantId, identityRevision, selectedChannelId],
+    enabled: section === 'channels' && Boolean(identity && tenant && selectedChannelId),
+    retry: false,
+    staleTime: 5000,
+    refetchOnWindowFocus: false,
+    queryFn: ({ signal }) => hostedDirectoryClient.threads(tenant!.tenantId, selectedChannelId!, signal),
+  })
   const deskChannels = section === 'superagent' && channelDirectory.isSuccess && !channelDirectory.error ? channelDirectory.data : []
   const deskThreads = useQueries({ queries: deskChannels.map(channel => ({ queryKey: ['desk-threads', identity?.principal.id, tenant?.tenantId, identityRevision, channel.id], retry: false, queryFn: ({ signal }: { signal: AbortSignal }) => hostedDirectoryClient.threads(tenant!.tenantId, channel.id, signal) })) })
   const deskChannelOptions = deskChannels.map((channel, index) => ({ id: channel.id, name: channel.name, threads: deskThreads[index]?.isSuccess && !deskThreads[index].error ? deskThreads[index].data?.map(thread => ({ id: thread.id, title: thread.title })) : undefined }))
@@ -428,19 +439,136 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
   const onDeskUnauthorized = useCallback(() => invalidateRef.current(), [])
   const deskUnauthorized = section === 'superagent' && [channelDirectory.error, ...deskThreads.map(result => result.error)].some(error => error instanceof HostedError && error.status === 401)
   useEffect(() => { if (deskUnauthorized) onDeskUnauthorized() }, [deskUnauthorized, onDeskUnauthorized])
+  const hostedScope = identity && tenant ? JSON.stringify(['hosted', identity.principal.id, tenant.tenantId]) : ''
+  const goChannels = useCallback((next: { channelId?: string; threadId?: string; panel?: ChannelDetailPanel }) => {
+    if (!identity || !tenant) return
+    rememberChannelNav({ channelId: next.channelId, threadId: next.threadId, panel: next.panel })
+    void navigate({
+      to: '/$section',
+      params: { section: 'channels' },
+      search: {
+        ...(next.channelId ? { channelId: next.channelId } : {}),
+        ...(next.threadId ? { threadId: next.threadId } : {}),
+        ...(next.panel && !next.threadId ? { panel: next.panel } : {}),
+      },
+      state: previous => ({ ...previous, pharosHostedScope: hostedScope }),
+    })
+    setOpen(false)
+  }, [hostedScope, identity, navigate, tenant])
+  useEffect(() => { restoredSections.current = new Set() }, [identity?.principal.id, tenant?.tenantId])
+  useEffect(() => {
+    if (!identity || !tenant || restoredSections.current.has(section)) return
+    const memory = readWorkspaceNavMemory()
+    if (section === 'channels') {
+      if (!memory.channels?.channelId) {
+        restoredSections.current.add('channels')
+        return
+      }
+      if (selection?.channelId) {
+        restoredSections.current.add('channels')
+        return
+      }
+      restoredSections.current.add('channels')
+      goChannels({
+        channelId: memory.channels.channelId,
+        threadId: memory.channels.threadId,
+        panel: memory.channels.panel ?? 'superagent',
+      })
+      return
+    }
+    if (section === 'sessions') {
+      if (!memory.sessions?.sessionId) {
+        restoredSections.current.add('sessions')
+        return
+      }
+      if (selectedDirectory || scopedOwner?.sessionId) {
+        restoredSections.current.add('sessions')
+        return
+      }
+      if (!scopedOwner) return
+      restoredSections.current.add('sessions')
+      if (memory.sessions.machineId === scopedOwner.connection.hostId) {
+        ownerState.setOwner({ ...scopedOwner, sessionId: memory.sessions.sessionId })
+      }
+      return
+    }
+    if (section === 'machines') {
+      if (!memory.machines?.nodeId || selectedDirectory) {
+        restoredSections.current.add('machines')
+        return
+      }
+      restoredSections.current.add('machines')
+      let cancelled = false
+      void hostedDirectoryClient.nodes(tenant.tenantId).then(nodes => {
+        if (cancelled) return
+        const node = nodes.find(item => item.nodeId === memory.machines?.nodeId)
+        if (node) setDirectorySelection({ scope: directoryScope, node })
+      }, () => { /* Restore is best-effort. */ })
+      return () => { cancelled = true }
+    }
+  }, [directoryScope, goChannels, identity, ownerState, scopedOwner, section, selectedDirectory, selection?.channelId, tenant])
   const matchingRecovery = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const lockKey = JSON.stringify([identity?.principal.id, tenant?.tenantId])
-  const nav = <div className="flex min-w-0 flex-col gap-3 p-3">
-    {section === 'home' && <>{projects.isLoading && <Skeleton className="h-8 w-full" />}{projects.error && <Alert variant="destructive"><AlertTitle>Projects unavailable</AlertTitle></Alert>}{!projects.error && !projects.isFetching && projects.data?.map(project => <p key={project.projectId} className="truncate" title={project.name}>{project.name}</p>)}</>}
-    {section === 'channels' && <><h2>Channels</h2>{channelDirectory.isFetching && <Skeleton className="h-8 w-full" />}{channelDirectory.error && <Alert variant="destructive"><AlertTitle>Channels unavailable</AlertTitle></Alert>}{!channelDirectory.error && channelDirectory.data?.map(channel => <Button key={channel.id} variant="ghost" className="w-full justify-start gap-2" disabled={channelDirectory.isFetching || Boolean(hosted.intent)} onClick={() => { if (!identity || !tenant) return; void navigate({ to: '/$section', params: { section: 'channels' }, search: { channelId: channel.id }, state: previous => ({ ...previous, pharosHostedScope: JSON.stringify(['hosted', identity.principal.id, tenant.tenantId]) }) }); setOpen(false) }}><span className="min-w-0 truncate">{channel.name}</span>{identity && tenant ? <ChannelAgentDots tenant={tenant.tenantId} channelId={channel.id} principal={identity.principal.id} revision={identityRevision} /> : null}</Button>)}</>}
-
-    {(section === 'sessions' || section === 'machines') && identity && tenant && <HostedDirectory key={JSON.stringify([directoryScope, section])} tenant={tenant.tenantId} principal={identity.principal.id} revision={identityRevision} projects={!projects.error ? projects.data ?? [] : []} mode={section} owner={scopedOwner?.connection} ownerScope={scopedOwner?.scope} onSelectLocal={sessionId => {if(scopedOwner){setDirectorySelection(null);ownerState.setOwner({...scopedOwner,sessionId});setOpen(false)}}} onSelectNode={node => {setDirectorySelection({scope:directoryScope,node});setOpen(false)}} onSelectSession={session => {setDirectorySelection({scope:directoryScope,session});setOpen(false)}} />}
-
+  const primarySections = (
+    <nav aria-label="Primary sections" className="flex flex-col gap-1 border-b pb-3">
+      {([
+        { id: 'sessions', label: 'Sessions' },
+        { id: 'channels', label: 'Channels' },
+        { id: 'machines', label: 'Machines' },
+      ] as const).map(item => (
+        <Button
+          key={item.id}
+          variant={section === item.id ? 'secondary' : 'ghost'}
+          className="justify-start"
+          onClick={() => { void navigate({ to: '/$section', params: { section: item.id }, search: {} }); setOpen(false) }}
+        >
+          {item.label}
+        </Button>
+      ))}
+    </nav>
+  )
+  const channelPanel = selection?.panel === 'files' || selection?.panel === 'kanban' || selection?.panel === 'superagent'
+    ? selection.panel
+    : selection?.threadId ? undefined : 'superagent'
+  const nav = <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
+    {primarySections}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto">
+      {section === 'home' && <>{projects.isLoading && <Skeleton className="h-8 w-full" />}{projects.error && <Alert variant="destructive"><AlertTitle>Projects unavailable</AlertTitle></Alert>}{!projects.error && !projects.isFetching && projects.data?.map(project => <p key={project.projectId} className="truncate" title={project.name}>{project.name}</p>)}</>}
+      {section === 'channels' && <>
+        <h2 className="text-sm font-medium">Channels</h2>
+        {channelDirectory.isFetching && <Skeleton className="h-8 w-full" />}
+        {channelDirectory.error && <Alert variant="destructive"><AlertTitle>Channels unavailable</AlertTitle></Alert>}
+        {!channelDirectory.error && channelDirectory.data?.map(channel => {
+          const active = selection?.channelId === channel.id
+          return <div key={channel.id} className="flex flex-col gap-1">
+            <Button variant={active ? 'secondary' : 'ghost'} className="w-full justify-start gap-2" disabled={channelDirectory.isFetching || Boolean(hosted.intent)} onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>
+              <span className="min-w-0 truncate">{channel.name}</span>
+              {identity && tenant ? <ChannelAgentDots tenant={tenant.tenantId} channelId={channel.id} principal={identity.principal.id} revision={identityRevision} /> : null}
+            </Button>
+            {active && <div className="ms-3 flex flex-col gap-1 border-l pl-2">
+              <Button size="sm" variant={!selection?.threadId && channelPanel === 'superagent' ? 'secondary' : 'ghost'} className="justify-start" onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>Super Agent</Button>
+              <div className="flex flex-col gap-1">
+                <p className="px-2 text-xs font-medium text-muted-foreground">Threads</p>
+                {selectedChannelThreads.isFetching && <Skeleton className="h-7 w-full" />}
+                {selectedChannelThreads.error && <p className="px-2 text-xs text-destructive">Threads unavailable</p>}
+                {!selectedChannelThreads.error && selectedChannelThreads.data?.map(thread => (
+                  <Button key={thread.id} size="sm" variant={selection?.threadId === thread.id ? 'secondary' : 'ghost'} className="justify-start" onClick={() => goChannels({ channelId: channel.id, threadId: thread.id })}>{thread.title}</Button>
+                ))}
+              </div>
+              <Button size="sm" variant={!selection?.threadId && channelPanel === 'kanban' ? 'secondary' : 'ghost'} className="justify-start" onClick={() => goChannels({ channelId: channel.id, panel: 'kanban' })}>Human Kanban</Button>
+              <Button size="sm" variant={!selection?.threadId && channelPanel === 'files' ? 'secondary' : 'ghost'} className="justify-start" onClick={() => goChannels({ channelId: channel.id, panel: 'files' })}>Files</Button>
+            </div>}
+          </div>
+        })}
+      </>}
+      {(section === 'sessions' || section === 'machines') && identity && tenant && <HostedDirectory key={JSON.stringify([directoryScope, section])} tenant={tenant.tenantId} principal={identity.principal.id} revision={identityRevision} projects={!projects.error ? projects.data ?? [] : []} mode={section} owner={scopedOwner?.connection} ownerScope={scopedOwner?.scope} onSelectLocal={sessionId => {if(scopedOwner){rememberSessionNav({ machineId: scopedOwner.connection.hostId, sessionId });setDirectorySelection(null);ownerState.setOwner({...scopedOwner,sessionId});setOpen(false)}}} onSelectNode={node => {rememberMachineNav({ nodeId: node.nodeId });setDirectorySelection({scope:directoryScope,node});setOpen(false)}} onSelectSession={session => {rememberSessionNav({ machineId: session.nodeId, sessionId: session.sessionRef });setDirectorySelection({scope:directoryScope,session});setOpen(false)}} />}
+      {section === 'superagent' && <p className="text-muted-foreground text-sm">Cross-channel Super Agent overview.</p>}
+    </div>
   </div>
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
-    <AppSidebar rail={<Rail />} resources={<aside aria-label="Workspace navigation">{nav}{section === 'superagent' && <div ref={setDeskDesktopNav} />}</aside>} />
+    <AppSidebar rail={<Rail />} resources={<aside aria-label="Workspace navigation" className="flex min-h-0 min-w-0 flex-1 flex-col">{nav}{section === 'superagent' && <div ref={setDeskDesktopNav} />}</aside>} />
     <div className="p-3 md:hidden"><Sheet open={open} onOpenChange={setOpen}><SheetTrigger asChild><Button variant="outline">Browse workspace</Button></SheetTrigger><SheetContent side="left"><SheetTitle>Workspace navigation</SheetTitle>{nav}{section === 'superagent' && <div ref={setDeskMobileNav} />}</SheetContent></Sheet></div>
-    {section === 'superagent' && identity && tenant ? <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-auto p-6"><SuperAgentDesk navigationTarget={open ? deskMobileNav : deskDesktopNav} tenant={tenant.tenantId} account={identity.principal.id} principal={identity.principal.id} authRevision={identityRevision} channels={deskChannelOptions} onOpenThread={(channelId, threadId) => void navigate({ to: '/$section', params: { section: 'channels' }, search: { channelId, threadId }, state: previous => ({ ...previous, pharosHostedScope: JSON.stringify(['hosted', identity.principal.id, tenant.tenantId]) }) })} onUnauthorized={onDeskUnauthorized} /></div>
+    {section === 'superagent' && identity && tenant ? <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-auto p-6"><SuperAgentDesk navigationTarget={open ? deskMobileNav : deskDesktopNav} tenant={tenant.tenantId} account={identity.principal.id} principal={identity.principal.id} authRevision={identityRevision} channels={deskChannelOptions} onOpenThread={(channelId, threadId) => goChannels({ channelId, threadId })} onUnauthorized={onDeskUnauthorized} /></div>
       : section === 'sessions' || section === 'machines' ? <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-auto p-6"><h1>{section === 'sessions' ? 'Sessions' : 'Machines'}</h1>{selectedDirectory ? <><h2>{selectedDirectory.node?.displayName ?? selectedDirectory.session?.name}</h2><p>{selectedDirectory.node?.presence ?? selectedDirectory.session?.presence}</p>{selectedDirectory.session && tenant ? <AgentStatusLabel mode="hosted" tenant={tenant.tenantId} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} /> : null}{selectedDirectory.node && scopedOwner && identity && tenant && selectedDirectory.node.ownerPrincipalId === identity.principal.id ? (
         <OpenDirectoryMachine
           key={JSON.stringify([directoryScope, scopedOwner.connection.authorizationRevision, selectedDirectory.node.nodeId, selectedDirectory.node.ownerPrincipalId])}
@@ -450,6 +578,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
           node={selectedDirectory.node}
           onSelectSession={(machineId, sessionId) => {
             if (machineId !== scopedOwner.connection.hostId) return
+            rememberSessionNav({ machineId, sessionId })
             ownerState.setOwner({ ...scopedOwner, sessionId })
             setDirectorySelection(null)
             void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} })
@@ -457,8 +586,8 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
         />
       ) : selectedDirectory.node && identity && selectedDirectory.node.ownerPrincipalId !== identity.principal.id ? (
         <p>Machine details unavailable.</p>
-      ) : selectedDirectory.session && scopedOwner ? <OpenDirectorySession key={JSON.stringify([directoryScope,scopedOwner.connection.authorizationRevision,selectedDirectory.session.nodeId,selectedDirectory.session.sessionRef])} connection={scopedOwner.connection} tenant={tenant!.tenantId} session={selectedDirectory.session} onOpen={(machineId,sessionId)=>{if(machineId!==scopedOwner.connection.hostId)return;ownerState.setOwner({...scopedOwner,sessionId});setDirectorySelection(null)}} /> : <Button variant="outline" onClick={() => openSettings('owner')}>Connect machine</Button>}</> : scopedOwner ? section === 'sessions' ? scopedOwner.sessionId ? <SessionWorkspace connection={scopedOwner.connection} selection={{ machineId: scopedOwner.connection.hostId, sessionId: scopedOwner.sessionId }} frameUrl="/dsh-session/index.html" /> : <p>Select a session.</p> : <OwnerMachineView owner={scopedOwner} onSelectSession={(machineId, sessionId) => { if (machineId !== scopedOwner.connection.hostId) return; ownerState.setOwner({ ...scopedOwner, sessionId }); void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} }) }} /> : <><p>{section === 'sessions' ? 'Select an authorized machine to view its sessions.' : 'Connect an authorized machine to view its details.'}</p><Button className="self-start" variant="outline" onClick={() => openSettings('owner')}>Connect machine</Button></>}</main>
-      : section === 'channels' && identity && tenant ? <HostedWorkspace key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} tenant={tenant.tenantId} principal={identity.principal.id} accountRevision={identityRevision} intent={hosted.intent} setIntent={hosted.setIntent} onUnauthorized={invalidateNow} initialSelection={selection} onThreadChange={(channelId, threadId) => void navigate({ to: '/$section', params: { section: 'channels' }, search: { channelId, ...(threadId ? { threadId } : {}) }, state: previous => ({ ...previous, pharosHostedScope: JSON.stringify(['hosted', identity.principal.id, tenant.tenantId]) }) })} externalNavigation />
+      ) : selectedDirectory.session && scopedOwner ? <OpenDirectorySession key={JSON.stringify([directoryScope,scopedOwner.connection.authorizationRevision,selectedDirectory.session.nodeId,selectedDirectory.session.sessionRef])} connection={scopedOwner.connection} tenant={tenant!.tenantId} session={selectedDirectory.session} onOpen={(machineId,sessionId)=>{if(machineId!==scopedOwner.connection.hostId)return;rememberSessionNav({ machineId, sessionId });ownerState.setOwner({...scopedOwner,sessionId});setDirectorySelection(null)}} /> : <Button variant="outline" onClick={() => openSettings('owner')}>Connect machine</Button>}</> : scopedOwner ? section === 'sessions' ? scopedOwner.sessionId ? <SessionWorkspace connection={scopedOwner.connection} selection={{ machineId: scopedOwner.connection.hostId, sessionId: scopedOwner.sessionId }} frameUrl="/dsh-session/index.html" /> : <p>Select a session.</p> : <OwnerMachineView owner={scopedOwner} onSelectSession={(machineId, sessionId) => { if (machineId !== scopedOwner.connection.hostId) return; rememberSessionNav({ machineId, sessionId }); ownerState.setOwner({ ...scopedOwner, sessionId }); void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} }) }} /> : <><p>{section === 'sessions' ? 'Select an authorized machine to view its sessions.' : 'Connect an authorized machine to view its details.'}</p><Button className="self-start" variant="outline" onClick={() => openSettings('owner')}>Connect machine</Button></>}</main>
+      : section === 'channels' && identity && tenant ? <HostedWorkspace key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} tenant={tenant.tenantId} principal={identity.principal.id} accountRevision={identityRevision} intent={hosted.intent} setIntent={hosted.setIntent} onUnauthorized={invalidateNow} initialSelection={selection} onThreadChange={(channelId, threadId, panel) => goChannels({ channelId, threadId, panel })} onPanelChange={(channelId, panel) => goChannels({ channelId, panel })} externalNavigation />
       : <main className="min-w-0 flex-1 overflow-auto p-6"><div className="flex max-w-4xl flex-col gap-4"><h1>Projects</h1>
         {accessError && <Alert variant="destructive"><AlertTitle>Access denied</AlertTitle><AlertDescription>{accessError}</AlertDescription></Alert>}
         {error && <Alert variant="destructive"><AlertTitle>Account request failed</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
@@ -504,13 +633,14 @@ const root = createRootRoute({ component: Layout })
 function Index() { const profile = useContext(ProfileContext); const account = useContext(IdentityContext)!; if (profile === 'production' && !account.initialSettled) return <main className="p-6" role="status">Checking identity…</main>; return <Navigate to="/$section" params={{ section: profile === 'production' && !account.identity ? 'login' : 'home' }} replace /> }
 const index = createRoute({ getParentRoute: () => root, path: '/', component: Index })
 const workspace = createRoute({ getParentRoute: () => root, path: '$section', component: Page,
-  validateSearch: (search: Record<string, unknown>): WorkspaceSelection & { user_code?: string } => ({
+  validateSearch: (search: Record<string, unknown>): WorkspaceSelection & { user_code?: string; panel?: ChannelDetailPanel } => ({
     user_code: typeof search.user_code === 'string' && /^[A-Za-z0-9-]{1,32}$/.test(search.user_code) ? search.user_code : undefined,
     machineId: typeof search.machineId === 'string' ? search.machineId : undefined,
     sessionId: typeof search.sessionId === 'string' ? search.sessionId : undefined,
     channelId: typeof search.channelId === 'string' ? search.channelId : undefined,
     threadId: typeof search.threadId === 'string' ? search.threadId : undefined,
     tab: search.tab === 'discussion' || search.tab === 'tasks' || search.tab === 'superagent' ? search.tab : undefined,
+    panel: search.panel === 'superagent' || search.panel === 'files' || search.panel === 'kanban' ? search.panel : undefined,
   }),
 })
 export const router = createRouter({ routeTree: root.addChildren([index, workspace]) })
