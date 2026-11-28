@@ -53,6 +53,12 @@ Channel 已有成员、绑定、投递与入站 Webhook 设计；执行仍落在
 - 审批：高风险动作与现有 HITL 对齐，禁止旁路。
 - 验收：白名单外拒绝、并发上限、超时回收、跨 Channel 串上下文为否、自托管无 Super Agent 面。
 
+## 后续相关 ADR
+
+- Context 用量与一键 Compact：[ADR-0021](0021-super-agent-context-and-compaction.md)
+- Skills / MCP 扩展与蒸馏：[ADR-0022](0022-super-agent-skills-and-extensions.md)
+- 外部聊天桥与微信 ClawBot 控制面：[ADR-0020](0020-external-chat-bridges.md)
+
 ## 未决
 
 （已关闭。）
