@@ -330,6 +330,12 @@ it('keeps the channel panel mounted and its scroll position while a thread opens
   expect(await screen.findByText('No files yet')).toBeTruthy()
   await userEvent.click(screen.getByRole('tab', { name: 'Human Kanban' }))
   expect(await screen.findByText('Pending approvals')).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Channel members for Channel A' }))
+  await userEvent.click(await screen.findByRole('menuitem', { name: /Agent · bot/ }))
+  expect(await screen.findByRole('complementary', { name: 'Session details' })).toBeTruthy()
+  expect(screen.getByText(/Context window/)).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(screen.getByRole('complementary', { name: 'Channel details' })).toBeTruthy()
 })
 it('keeps channel draft and retries an uncertain send with the same key while Thread opens', async () => {
   let writes = 0
