@@ -12,16 +12,76 @@
         ],
         "type": "string"
       },
+      "AgentPresenceSummary": {
+        "additionalProperties": false,
+        "description": "Never includes secret token values.",
+        "properties": {
+          "authMethod": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "loggedIn": {
+            "type": "boolean"
+          },
+          "probe": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "installed",
+          "loggedIn",
+          "capabilities",
+          "probe"
+        ],
+        "type": "object"
+      },
       "AgentStatusReport": {
         "additionalProperties": false,
-        "description": "Hook intake body. Must not include prompt, tool parameters, or tool output.",
+        "description": "Hook intake body. Optional usedTokens/contextWindow are display-only; omit either for unknown. Must not include prompt, tool parameters, or tool output.",
         "properties": {
+          "contextWindow": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "hookEventName": {
             "maxLength": 128,
             "type": "string"
           },
           "state": {
             "$ref": "#/components/schemas/AgentDisplayState"
+          },
+          "usedTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           },
           "vendor": {
             "type": "string"
@@ -45,6 +105,21 @@
           },
           "coalesced": {
             "type": "boolean"
+          },
+          "contextPercent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextUsedTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextWindowTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           },
           "displayState": {
             "$ref": "#/components/schemas/AgentDisplayState"
@@ -766,6 +841,83 @@
         ],
         "type": "object"
       },
+      "HostDescriptor": {
+        "additionalProperties": false,
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentPresenceSummary"
+            },
+            "type": "array"
+          },
+          "arch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "hostId": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isThisHost": {
+            "type": "boolean"
+          },
+          "lastSeenAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "platform": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hostId",
+          "displayName",
+          "roles",
+          "reachable",
+          "isThisHost",
+          "agents"
+        ],
+        "type": "object"
+      },
+      "HostListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/HostDescriptor"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hosts"
+        ],
+        "type": "object"
+      },
       "NodeDirectoryResolveNodeRequest": {
         "additionalProperties": false,
         "description": "Nonempty UTF-8 strings of at most 512 bytes without control characters.",
@@ -1186,6 +1338,21 @@
       },
       "OutboundAgentStatusItem": {
         "properties": {
+          "contextPercent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextUsedTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextWindowTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "observedAtMs": {
             "format": "int64",
             "type": "integer"
@@ -1215,6 +1382,133 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "PendingApprovalItem": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "approvalId": {
+            "type": "string"
+          },
+          "availableChoices": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "description": "RFC3339",
+            "type": "string"
+          },
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deliveryState": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "description": "RFC3339",
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "additionalProperties": true,
+            "description": "ApprovalKind tagged union (toolPermission | structuredQuestionnaire)",
+            "type": "object"
+          },
+          "native": {
+            "additionalProperties": true,
+            "description": "NativeRef correlation (method + provider ids)",
+            "type": "object"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "resolved",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "withdrawn": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "approvalId",
+          "sessionId",
+          "kind",
+          "state",
+          "createdAt",
+          "expiresAt",
+          "withdrawn"
+        ],
+        "type": "object"
+      },
+      "PendingApprovalListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "approvals": {
+            "items": {
+              "$ref": "#/components/schemas/PendingApprovalItem"
+            },
+            "type": "array"
+          },
+          "capabilities": {
+            "description": "Provider HITL capability flags when advertised",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "approvals"
         ],
         "type": "object"
       },
@@ -1251,6 +1545,96 @@
         ],
         "type": "object"
       },
+      "ResolveApprovalRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "approvalId": {
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "allowedOnce",
+              "allowedSession",
+              "allowedAlways",
+              "rejected",
+              "cancelled",
+              "skipped"
+            ],
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "questionnaireAnswers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "approvalId",
+          "decision"
+        ],
+        "type": "object"
+      },
+      "ResolveApprovalResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "alreadyResolved": {
+            "type": "boolean"
+          },
+          "approvalId": {
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "allowedOnce",
+              "allowedSession",
+              "allowedAlways",
+              "rejected",
+              "cancelled",
+              "skipped"
+            ],
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "approvalId",
+          "state",
+          "decision",
+          "alreadyResolved"
+        ],
+        "type": "object"
+      },
       "SendChatMessageRequest": {
         "properties": {
           "idempotencyKey": {
@@ -1277,6 +1661,106 @@
         },
         "required": [
           "text"
+        ],
+        "type": "object"
+      },
+      "SessionActivityStatus": {
+        "description": "Session activity status on the Node list/detail surfaces (ADR-0016 overlay may rewrite status for display).",
+        "enum": [
+          "idle",
+          "working",
+          "needsHuman",
+          "stopped",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "SessionSummary": {
+        "additionalProperties": false,
+        "description": "Wire SessionSummary. Context fill percent is not on this object; use GET /api/v1/sessions/status?sessionId=… (AgentStatusResponse.contextPercent).",
+        "properties": {
+          "agentType": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "archivedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatarSeed": {
+            "type": "string"
+          },
+          "connectionRoute": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inventoryStale": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "latestMessagePreview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machineId": {
+            "type": "string"
+          },
+          "nativeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance": {
+            "description": "live | discovered | both",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resumeCommand": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SessionActivityStatus"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "RFC3339 timestamp",
+            "type": "string"
+          },
+          "workspacePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "machineId",
+          "agentType",
+          "workspacePath",
+          "title",
+          "status",
+          "updatedAt",
+          "avatarSeed",
+          "archived"
         ],
         "type": "object"
       },
@@ -1536,10 +2020,17 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingApprovalListResponse"
+                }
+              }
+            },
             "description": "PendingApprovalListResponse"
           }
         },
-        "x-pharos-schema-status": "incomplete"
+        "x-pharos-schema-status": "complete"
       }
     },
     "/api/v1/attachments/{attachmentId}": {
@@ -5333,10 +5824,17 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "HostDescriptor[]"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostListResponse"
+                }
+              }
+            },
+            "description": "HostListResponse"
           }
         },
-        "x-pharos-schema-status": "incomplete"
+        "x-pharos-schema-status": "complete"
       }
     },
     "/api/v1/hosts/{hostId}": {
@@ -5354,13 +5852,20 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostDescriptor"
+                }
+              }
+            },
             "description": "HostDescriptor"
           },
           "404": {
             "description": "hostNotFound"
           }
         },
-        "x-pharos-schema-status": "incomplete"
+        "x-pharos-schema-status": "complete"
       }
     },
     "/api/v1/hosts/{hostId}/agents": {
@@ -6185,27 +6690,61 @@
     },
     "/api/v1/sessions": {
       "get": {
+        "description": "List sessions as a bare array. For contextPercent, call getAgentStatus.",
         "operationId": "listSessions",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "Archived filter; default hides archived.",
+            "in": "query",
+            "name": "archived",
+            "required": false,
+            "schema": {
+              "enum": [
+                "false",
+                "true",
+                "only",
+                "all"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SessionSummary"
+                  },
+                  "type": "array"
+                }
+              }
+            },
             "description": "SessionSummary[]"
           }
         },
-        "x-pharos-schema-status": "incomplete"
+        "x-pharos-schema-status": "complete"
       },
       "post": {
         "operationId": "createSession",
         "parameters": [],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSummary"
+                }
+              }
+            },
             "description": "SessionSummary"
           },
           "400": {
             "description": "invalidRequest"
           }
         },
-        "x-pharos-schema-status": "incomplete"
+        "x-pharos-schema-status": "complete"
       }
     },
     "/api/v1/sessions/status": {
@@ -6369,13 +6908,20 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSummary"
+                }
+              }
+            },
             "description": "SessionSummary"
           },
           "404": {
             "description": "sessionNotFound"
           }
         },
-        "x-pharos-schema-status": "incomplete"
+        "x-pharos-schema-status": "complete"
       }
     },
     "/api/v1/sessions/{sessionId}/approval": {
@@ -6391,12 +6937,35 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveApprovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
-            "description": "ok"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveApprovalResponse"
+                }
+              }
+            },
+            "description": "ResolveApprovalResponse"
+          },
+          "404": {
+            "description": "approvalNotFound | sessionNotFound"
+          },
+          "409": {
+            "description": "conflict"
           }
         },
-        "x-pharos-schema-status": "incomplete"
+        "x-pharos-schema-status": "complete"
       }
     },
     "/api/v1/sessions/{sessionId}/archive": {

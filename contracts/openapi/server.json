@@ -69,8 +69,23 @@
         "type": "object"
       },
       "HostedAgentStatusResponse": {
-        "description": "Latest mirrored status; non-offline older than ~2 minutes overlays as unknown.",
+        "description": "Latest mirrored status; non-offline older than ~2 minutes overlays as unknown. Context fields omitted when unknown.",
         "properties": {
+          "contextPercent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextUsedTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextWindowTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "displayState": {
             "enum": [
               "idle",
@@ -246,10 +261,14 @@
             "type": "string"
           },
           "objective": {
+            "description": "For ephemeral.run, JSON envelope with pharos=ephemeral.run (ADR-0019).",
             "type": "string"
           },
           "operation": {
-            "const": "session.send"
+            "enum": [
+              "session.send",
+              "ephemeral.run"
+            ]
           },
           "operationId": {
             "type": "string"
@@ -305,6 +324,31 @@
         ],
         "type": "object"
       },
+      "HostedDispatchEphemeralRun": {
+        "additionalProperties": false,
+        "properties": {
+          "channelId": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "string"
+          },
+          "objective": {
+            "description": "JSON ephemeral.run envelope (vendor, workspace, brief).",
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "channelId",
+          "threadId",
+          "nodeId",
+          "objective"
+        ],
+        "type": "object"
+      },
       "HostedDispatchTask": {
         "additionalProperties": false,
         "properties": {
@@ -325,6 +369,76 @@
           "nodeId",
           "grantId",
           "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "HostedEphemeralProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "maximum": 2,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "contextPercent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "recentTools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "status",
+          "attempt"
+        ],
+        "type": "object"
+      },
+      "HostedEphemeralResult": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "maximum": 2,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "delivered": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reportJson": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "delivered",
+          "attempts"
         ],
         "type": "object"
       },
@@ -1239,8 +1353,23 @@
       },
       "NodeStreamAgentStatusFrame": {
         "additionalProperties": false,
-        "description": "Node→Server display-only agent activity (ADR-0016). No prompt/tool payloads.",
+        "description": "Node→Server display-only agent activity (ADR-0016). Optional context fill; no prompt/tool payloads.",
         "properties": {
+          "contextPercent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextUsedTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextWindowTokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "observedAtMs": {
             "format": "int64",
             "type": "integer"
@@ -4623,9 +4752,6 @@
             "type": "string"
           },
           "commitSha": {
-            "not": {
-              "pattern": "[^A-Fa-f0-9]"
-            },
             "pattern": "^(?:[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$",
             "type": "string"
           },
@@ -4665,9 +4791,6 @@
           "sourceRevision": {
             "description": "Canonical decimal taskRevision, checked against the current task on every access.",
             "maxLength": 19,
-            "not": {
-              "pattern": "[^0-9]"
-            },
             "pattern": "^[1-9][0-9]*$",
             "type": "string"
           },
@@ -5396,12 +5519,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -5939,12 +6056,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -7242,12 +7353,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -8004,12 +8109,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -8558,12 +8657,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -8877,12 +8970,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -9420,12 +9507,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -10537,12 +10618,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -11376,12 +11451,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -11970,12 +12039,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -13402,12 +13465,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -13953,12 +14010,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -14504,12 +14555,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -14812,12 +14857,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -15116,12 +15155,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -15424,12 +15457,6 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
@@ -18110,6 +18137,655 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/ephemeral-runs": {
+      "post": {
+        "description": "User only; Agent credentials are rejected. Mutations require exactly one trusted Origin; review is human-only.",
+        "operationId": "dispatchEphemeralRun",
+        "parameters": [
+          {
+            "description": "Exactly one trusted Origin.",
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exactly one value; nonblank after trimming.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedDispatchEphemeralRun"
+              }
+            }
+          },
+          "description": "application/json; body limit 16384 bytes.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "runId": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "runId",
+                    "state"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "invalidRequest"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unauthorized"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "forbidden"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "notFound"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "conflict"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/ephemeral-runs/{runId}/cancel": {
+      "post": {
+        "description": "User only; Agent credentials are rejected. Mutations require exactly one trusted Origin; review is human-only.",
+        "operationId": "cancelEphemeralRun",
+        "parameters": [
+          {
+            "description": "Exactly one trusted Origin.",
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exactly one value; nonblank after trimming.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "maxProperties": 0,
+                "type": "object"
+              }
+            }
+          },
+          "description": "application/json; body limit 16384 bytes.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "runId": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "const": "cancelled"
+                    }
+                  },
+                  "required": [
+                    "runId",
+                    "state"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "invalidRequest"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unauthorized"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "forbidden"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "notFound"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "conflict"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
                 }
               }
             }
@@ -23776,12 +24452,6 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9._~-]{1,128}$",
               "type": "string"
             }
@@ -24066,12 +24736,6 @@
             "name": "requestId",
             "required": true,
             "schema": {
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9._~-]{1,128}$",
               "type": "string"
             }
@@ -25391,12 +26055,6 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9._~-]{1,128}$",
               "type": "string"
             }
@@ -25681,12 +26339,6 @@
             "name": "requestId",
             "required": true,
             "schema": {
-              "not": {
-                "enum": [
-                  ".",
-                  ".."
-                ]
-              },
               "pattern": "^[A-Za-z0-9._~-]{1,128}$",
               "type": "string"
             }
@@ -33093,6 +33745,913 @@
                   "required": [
                     "ok",
                     "leaseExpiresAt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "invalidRequest"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unauthorized"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "forbidden"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "notFound"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "conflict"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "NodeCredential": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/nodes/me/ephemeral-runs/claim": {
+      "post": {
+        "description": "Node bearer only, no Cookie; current bound owner membership required.",
+        "operationId": "claimEphemeralRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "maxProperties": 0,
+                "type": "object"
+              }
+            }
+          },
+          "description": "application/json; body limit 16384 bytes.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "run": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "properties": {
+                            "channelId": {
+                              "type": "string"
+                            },
+                            "memberAgentId": {
+                              "type": "string"
+                            },
+                            "nodeId": {
+                              "type": "string"
+                            },
+                            "objective": {
+                              "type": "object"
+                            },
+                            "operation": {
+                              "const": "ephemeral.run"
+                            },
+                            "runId": {
+                              "type": "string"
+                            },
+                            "threadId": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "runId",
+                            "operation",
+                            "objective",
+                            "channelId",
+                            "threadId",
+                            "nodeId"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "run"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "invalidRequest"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unauthorized"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "forbidden"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "notFound"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "conflict"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "NodeCredential": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/nodes/me/ephemeral-runs/{runId}/progress": {
+      "post": {
+        "description": "Node bearer only, no Cookie; current bound owner membership required.",
+        "operationId": "postEphemeralProgress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedEphemeralProgress"
+              }
+            }
+          },
+          "description": "application/json; body limit 16384 bytes.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "messageId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "messageId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "invalidRequest"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unauthorized"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "forbidden"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "notFound"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "conflict"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/HostedTaskError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "NodeCredential": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/nodes/me/ephemeral-runs/{runId}/result": {
+      "post": {
+        "description": "Node bearer only, no Cookie; current bound owner membership required.",
+        "operationId": "postEphemeralResult",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedEphemeralResult"
+              }
+            }
+          },
+          "description": "application/json; body limit 16384 bytes.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "messageId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "messageId"
                   ],
                   "type": "object"
                 }

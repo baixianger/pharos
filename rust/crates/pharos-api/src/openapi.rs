@@ -2,6 +2,7 @@ mod agent_status_openapi;
 mod chat_openapi;
 mod kanban_openapi;
 mod node_directory_resolve_schema;
+mod node_ios_priority_openapi;
 mod node_receipt_schema;
 mod server_agent_schema;
 mod server_channel_stream_schema;
@@ -92,6 +93,7 @@ pub fn openapi_json_for_profile(profile: OpenApiAuthProfile) -> serde_json::Valu
     kanban_openapi::install(&mut doc, profile);
     node_directory_resolve_schema::install(&mut doc);
     node_receipt_schema::install(&mut doc);
+    node_ios_priority_openapi::install(&mut doc);
     finalize(&mut doc);
     doc
 }
@@ -528,8 +530,29 @@ fn finalize(doc: &mut serde_json::Value) {
             }
         }
     }
+    strip_json_schema_not(doc);
     doc["x-pharos-coverage"] = serde_json::json!("partial");
     doc["x-pharos-contract-source"] = serde_json::json!("rust/crates/pharos-api/src/openapi.rs");
+}
+
+/// apple/swift-openapi-generator 1.14.x drops parameters whose schema uses
+/// JSON Schema `not`, then still emits Client.swift references → compile fail.
+/// Prefer positive `pattern` / length constraints; strip residual `not` keys.
+fn strip_json_schema_not(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove("not");
+            for child in map.values_mut() {
+                strip_json_schema_not(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                strip_json_schema_not(child);
+            }
+        }
+        _ => {}
+    }
 }
 
 // Method and path are the stable identity; path parameters are explicit.
