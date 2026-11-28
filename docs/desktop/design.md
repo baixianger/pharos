@@ -58,6 +58,45 @@ Default desktop installer **bundles** the `pharos` CLI and Node (one Rust binary
 - **Tray / menu bar**: Node status, start/stop/restart, open desktop, open logs.
 - **Updates**: desktop updater also updates bundled CLI/Node; refuse mismatched major protocol versions between desktop and Node until both are updated.
 
+### First-run CLI (never silent)
+
+On the first run of the `pharos` CLI: detect whether the Node system service is registered. If not, **ask** the user whether to register it. Never install or register the service silently.
+
+### Node service owns cloud-to-local work
+
+The **Node service** (not the interactive CLI) owns the long-lived Server connection and all cloud-to-local operations over it:
+
+- Send to / start / stop local agent sessions (ACP, headless, or hooks)
+- Relay Channel and cross-machine session messages
+- Discover all local sessions and report status + context %
+- Collect machine metrics (CPU, memory, disk, battery, network) for machine status and Super Agent placement
+
+### Permission tiers
+
+Each remote capability is **explicitly enabled locally** by the user (examples: “allow cloud to start sessions”, “allow resource metrics”). Unticked = disabled.
+
+- Local **audit log** for sensitive operations
+- One-click **kill switch** that disables all remote operations immediately
+
+## Install and first-run flow
+
+### Distribution channels
+
+| Channel | Notes |
+| --- | --- |
+| Homebrew formula/cask | `brew install pharos`; service via `brew services start pharos` (= launchd). First `pharos` run offers to start/register if not running. |
+| curl one-liner | `curl -fsSL <host>/install.sh \| sh` — download binary, verify checksum/signature, then `pharos node install-service` (still prompts unless non-interactive flags are set). |
+| Native packages | `.pkg`/`.dmg`, `.msi`, `.deb`/`.rpm` register the service on install. |
+| Later | Winget / Scoop on Windows. |
+
+### After the service starts
+
+1. Onboarding: sign in / enroll with the Server.
+2. **Capability checklist** (permission tiers): user explicitly ticks each capability; unticked stays disabled.
+3. OS-level permissions (macOS Full Disk Access, Accessibility, etc.) **cannot** be granted programmatically — prompt with deep links to System Settings at first use.
+4. **Headless** machines: same flow as interactive terminal prompts, plus **non-interactive flags** for automation (explicit opt-in per capability).
+5. **Uninstall** cleanly removes the service units and leaves no orphan LaunchAgent/systemd/Windows service.
+
 ## Non-goals (this design)
 
 - Replacing the macOS Swift app overnight (phased).
