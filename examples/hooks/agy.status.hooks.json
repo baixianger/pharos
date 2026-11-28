@@ -1,0 +1,56 @@
+{
+  "pharos-agent-status": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "timeout": 3,
+        "command": "pharos hook -- session status --vendor agy --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "timeout": 3,
+        "command": "pharos hook -- session status --vendor agy --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "timeout": 3,
+        "command": "pharos hook -- session status --vendor agy --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 3,
+            "command": "pharos hook -- session status --vendor agy --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true; printf '%s' '{\"decision\":\"allow\"}'"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 3,
+            "command": "pharos hook -- session status --vendor agy --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true; printf '%s' '{}'"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "timeout": 3,
+        "command": "pharos hook -- session status --vendor agy --owner-token-file /private/path/owner-token >/dev/null 2>&1 || true; printf '%s' '{\"decision\":\"allow\"}'"
+      }
+    ]
+  }
+}

@@ -50,6 +50,20 @@ EXAMPLES = {
         },
         "async_required": False,
     },
+    "agy": {
+        "path": ROOT / "examples/hooks/agy.status.hooks.json",
+        "schema": "agy",
+        "required_events": {
+            "SessionStart",
+            "PreInvocation",
+            "PostInvocation",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+        },
+        "async_required": False,
+        "required_group": "pharos-agent-status",
+    },
 }
 
 FORBIDDEN_SUBSTRINGS = (
@@ -98,6 +112,33 @@ def cursor_commands(hooks_obj: dict) -> list[str]:
     return out
 
 
+def agy_commands(group: dict) -> list[str]:
+    """Named-group schema: top-level hook name → event → handlers (or matcher + hooks)."""
+    out: list[str] = []
+    for event, entries in group.items():
+        if event == "enabled":
+            continue
+        if not isinstance(entries, list):
+            raise ValueError(f"agy event {event} value must be a list")
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError(f"agy event {event} entry must be an object")
+            if "hooks" in entry:
+                for hook in entry.get("hooks") or []:
+                    if not isinstance(hook, dict):
+                        raise ValueError("agy nested hook must be an object")
+                    cmd = hook.get("command")
+                    if not isinstance(cmd, str) or not cmd.strip():
+                        raise ValueError("agy hook command must be a non-empty string")
+                    out.append(cmd)
+            else:
+                cmd = entry.get("command")
+                if not isinstance(cmd, str) or not cmd.strip():
+                    raise ValueError(f"agy event {event} command must be a non-empty string")
+                out.append(cmd)
+    return out
+
+
 def verify_one(name: str, spec: dict) -> None:
     path: Path = spec["path"]
     raw = path.read_text(encoding="utf-8")
@@ -118,6 +159,12 @@ def verify_one(name: str, spec: dict) -> None:
             raise SystemExit(f"{name}: version must be 1")
         hooks = data["hooks"]
         cmds = cursor_commands(hooks)
+    elif schema == "agy":
+        group_name = spec["required_group"]
+        if group_name not in data or not isinstance(data[group_name], dict):
+            raise SystemExit(f"{name}: missing named group {group_name!r} ({path})")
+        hooks = data[group_name]
+        cmds = agy_commands(hooks)
     else:
         raise SystemExit(f"{name}: unknown schema {schema}")
     if not isinstance(hooks, dict):

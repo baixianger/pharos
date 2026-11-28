@@ -151,7 +151,7 @@ pub(crate) fn map_hook_event_to_state(
             Some("working")
         }
         "PreToolUse" => {
-            if tool_name == Some("AskUserQuestion") {
+            if tool_name == Some("AskUserQuestion") || tool_name == Some("ask_question") {
                 Some("waiting_human")
             } else {
                 Some("working")
@@ -180,6 +180,30 @@ pub(crate) fn map_hook_event_to_state(
         "subagentStart" | "subagentStop" => None,
         _ => Some("unknown"),
     }
+}
+
+/// Antigravity/agy stdin omits `hook_event_name`; infer from documented payload shape.
+fn infer_agy_hook_event(hook: &Value) -> Option<String> {
+    if hook.get("terminationReason").is_some() || hook.get("fullyIdle").is_some() {
+        return Some("Stop".into());
+    }
+    if hook.get("toolCall").is_some() {
+        // PostToolUse carries optional `error`; PreToolUse does not. Prefer Post when present,
+        // else Pre — both map to working (ask_question → waiting_human via tool name).
+        return Some(if hook.get("error").is_some() {
+            "PostToolUse".into()
+        } else {
+            "PreToolUse".into()
+        });
+    }
+    if hook.get("invocationNum").is_some() {
+        return Some("PreInvocation".into());
+    }
+    // SessionStart: common fields only (conversationId + workspace metadata).
+    if hook.get("conversationId").is_some() || hook.get("workspacePaths").is_some() {
+        return Some("SessionStart".into());
+    }
+    None
 }
 
 fn stdin_is_tty() -> bool {
@@ -237,28 +261,45 @@ fn parse_status_observation(
         .transpose()?;
 
     if let Some(hook) = hook {
-        // Claude/Codex: session_id. Cursor: conversation_id (session_id alias on some events).
+        // Claude/Codex: session_id. Cursor: conversation_id. Antigravity/agy: conversationId.
         let session_id = hook
             .get("session_id")
             .or_else(|| hook.get("conversation_id"))
+            .or_else(|| hook.get("conversationId"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "hook stdin requires session_id or conversation_id".to_string())?;
+            .ok_or_else(|| {
+                "hook stdin requires session_id, conversation_id, or conversationId".to_string()
+            })?;
+        let inferred = infer_agy_hook_event(&hook);
         let event = hook
             .get("hook_event_name")
+            .or_else(|| hook.get("hookEventName"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "hook stdin requires hook_event_name".to_string())?;
-        let tool_name = hook.get("tool_name").and_then(Value::as_str);
+            .map(str::to_owned)
+            .or(inferred)
+            .ok_or_else(|| {
+                "hook stdin requires hook_event_name / hookEventName (or agy-shaped fields)"
+                    .to_string()
+            })?;
+        let tool_name = hook
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                hook.get("toolCall")
+                    .and_then(|v| v.get("name"))
+                    .and_then(Value::as_str)
+            });
         let notification_type = hook.get("notification_type").and_then(Value::as_str);
-        let mapped = map_hook_event_to_state(event, tool_name, notification_type);
+        let mapped = map_hook_event_to_state(&event, tool_name, notification_type);
         if mapped.is_none() {
             return Ok(StatusObservation {
                 vendor_session_id: session_id.to_owned(),
                 state: "unknown",
-                hook_event_name: Some(event.to_owned()),
+                hook_event_name: Some(event),
                 vendor,
                 skipped: Some("subagent"),
             });
@@ -268,7 +309,7 @@ fn parse_status_observation(
         return Ok(StatusObservation {
             vendor_session_id,
             state,
-            hook_event_name: Some(event.to_owned()),
+            hook_event_name: Some(event),
             vendor,
             skipped: None,
         });
@@ -497,6 +538,69 @@ mod tests {
         let obs = parse_status_observation(&options, true, Some(hook)).unwrap();
         assert_eq!(obs.vendor_session_id, "conv_cursor_1");
         assert_eq!(obs.state, "working");
+    }
+
+    #[test]
+    fn parses_agy_conversation_id_without_hook_event_name() {
+        let mut options = HashMap::new();
+        options.insert("--vendor".into(), "agy".into());
+        let start = json!({
+            "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+            "workspacePaths": ["/workspace/project"],
+            "modelName": "gemini-3.6-flash-medium"
+        });
+        let obs = parse_status_observation(&options, true, Some(start)).unwrap();
+        assert_eq!(obs.vendor_session_id, "ec33ebf9-0cba-4100-8142-c61503f6c587");
+        assert_eq!(obs.state, "idle");
+        assert_eq!(obs.hook_event_name.as_deref(), Some("SessionStart"));
+        assert_eq!(obs.vendor.as_deref(), Some("agy"));
+
+        let working = json!({
+            "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+            "invocationNum": 1,
+            "initialNumSteps": 2
+        });
+        assert_eq!(
+            parse_status_observation(&options, true, Some(working))
+                .unwrap()
+                .state,
+            "working"
+        );
+
+        let ask = json!({
+            "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+            "toolCall": { "name": "ask_question", "args": {} },
+            "stepIdx": 0
+        });
+        assert_eq!(
+            parse_status_observation(&options, true, Some(ask))
+                .unwrap()
+                .state,
+            "waiting_human"
+        );
+
+        let stop = json!({
+            "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+            "executionNum": 1,
+            "terminationReason": "model_stop",
+            "fullyIdle": true
+        });
+        assert_eq!(
+            parse_status_observation(&options, true, Some(stop))
+                .unwrap()
+                .state,
+            "idle"
+        );
+
+        let camel = json!({
+            "conversationId": "agy-camel",
+            "hookEventName": "PreInvocation",
+            "invocationNum": 0,
+            "initialNumSteps": 1
+        });
+        let obs = parse_status_observation(&options, true, Some(camel)).unwrap();
+        assert_eq!(obs.state, "working");
+        assert_eq!(obs.hook_event_name.as_deref(), Some("PreInvocation"));
     }
 
     #[test]

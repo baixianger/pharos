@@ -60,7 +60,7 @@ CLI posts `POST /api/v1/sessions/status` with a body like `{ "vendorSessionId", 
 | Claude Code | Yes — Verified (vendor docs) | `~/.claude/settings.json`, `.claude/settings.json`, plugin `hooks/hooks.json` | **Yes** |
 | Codex | Yes — Verified (vendor docs + Pharos) | `~/.codex/hooks.json`, trusted `.codex/hooks.json`, optional `[hooks]` in `config.toml` | **Yes** |
 | Cursor | Yes, but **different** schema (`version` + camelCase) — Verified (vendor docs); example + CLI mapping checked in; live `agent --print` needs **user** hooks (project hooks Unverified for CLI) | `~/.cursor/hooks.json`, `.cursor/hooks.json`, enterprise paths | Step-1 example; live user-hook E2E 2026-11-28 |
-| Gemini / Antigravity (`agy`) | Yes — Verified (vendor docs); named hook groups; Pharos status install **Unverified** | `.agents/hooks.json`, `~/.gemini/config/hooks.json` | Later |
+| Gemini / Antigravity (`agy`) | Yes — Verified (vendor docs + Pharos live `-p`); named hook groups; example + CLI camelCase/`conversationId` mapping | `.agents/hooks.json`, `~/.gemini/config/hooks.json` | Step-1 example; live project-hook E2E 2026-11-28 |
 | OpenCode | **No** Claude/Codex `hooks.json` command model — plugin event/hook APIs instead — Verified (vendor docs) | Plugin TypeScript (`ctx.event.subscribe` / `ctx.session.hook`) | Not via this wrapper |
 | dsh | **Unsupported** for vendor hooks.json — in-process Cordis / adapter observation — Verified (Pharos / RFC-003) | Cordis plugin, not a shell hook file | Adapter path, not Step 1 |
 

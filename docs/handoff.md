@@ -56,7 +56,7 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 | Claude Code | SessionStart, UserPromptSubmit, StopFailure, SessionEnd | idle, working, unknown, offline | ok | offline | offline | message posted; web `/` 200 | exit 1 oauth_expired; no waiting_human on short `-p` turn |
 | Codex | SessionStart, UserPromptSubmit, PermissionRequest, Stop, SessionEnd | idle, working, waiting_human, offline (+ display unknown after expiry) | ok | idle → display unknown | waiting_human → idle → display unknown | same Channel; hosted status API label asserted | live TUI in tmux `p5-codex`; outside-workspace shell → PermissionRequest; answered → idle; stop hooks → Server `displayState=unknown` after ~130s |
 | Cursor | sessionStart, sessionEnd (user hooks) | idle, offline | ok | offline | offline | same Channel | project hooks unverified for `agent --print`; no beforeSubmitPrompt/stop in this turn; no waiting_human sensor |
-| agy | not run | — | — | — | — | — | named-group schema still Unverified |
+| agy | SessionStart, PreInvocation, PostInvocation, Stop (+ Pre/PostToolUse in template) | idle, working (+ idle on Stop) | ok (unbound) | not proven (needs bind+expiry) | waiting_human Unsupported by vendor | not run | live `agy -p` via `.agents/hooks.json`; Owner maps idle/working; bind still required for `accepted:true` |
 
 Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor turns finish before live bind; script replays **captured** hook stdin after bind (not invented `--state` POSTs). Codex waiting_human / expiry / web API proofs: `.tmp/pharos-p5-waiting/results/`.
 
@@ -65,7 +65,7 @@ Raw JSON: `.tmp/pharos-p5-hosted-e2e/results/vendor-results.json`. Short vendor 
 1. **Claude OAuth expired** on this machine — refresh auth for green `-p` turns.
 2. **Codex** project/global hook trust still needs bypass for automation; live waiting_human needed interactive TUI (`-a on-request`, auto_review disabled for the turn).
 3. **Cursor `agent --print` project hooks** unverified; user-hook path works. Dedicated Cursor waiting_human sensor still Unverified (ADR-0016).
-4. **agy** still Unverified for status install.
+4. **agy** waiting_human remains Unsupported (no vendor PermissionRequest); bound Magpie session still needed for `accepted:true` display (live proof used unbound conversationIds).
 
 ### 2026-11-28 — Phase 5 gaps: waiting_human + live expiry + web API label
 
@@ -101,6 +101,13 @@ SPA renders ADR-0016 display states (`idle` / `working` / `waiting_human` / `off
 - `apps/web/src/data/agent-status.ts` — Owner `GET /sessions/status` + hosted hub `GET …/nodes/{n}/sessions/{s}/status`; Magpie `needs_human`→`waiting_human`, `stopped`→`offline`.
 - `AgentStatusLabel` on Owner `SessionWorkspace`, hosted directory session selection, workspace `SessionDetail`; machine-details Status column uses mapped labels.
 - Tests: `agent-status.test.ts`, `agent-status-label.test.tsx`; full `apps/web` suite **385/385**.
+
+### 2026-11-28 — Phase 4: agy (Antigravity) status hooks
+
+- Template: `examples/hooks/agy.status.hooks.json` (named group `pharos-agent-status`); `Scripts/verify_agent_status_hooks.py` covers agy (**4/4 vendors ok**).
+- CLI: accept `conversationId` + `hookEventName` (camelCase); infer event from agy payload shape when event name missing; `ask_question` → `waiting_human`; `PreInvocation`/`PostInvocation` already → `working`.
+- Live via project `.agents/hooks.json` + `agy -p`: SessionStart→idle, PreInvocation→working, PostInvocation→working, Stop→idle. Owner returned `accepted:false, reason:unbound` (expected without Magpie bind). Raw: `.tmp/agy-hook-test/results/`.
+- Refreshed `~/.local/bin/pharos` to current release (daemon binary on :18790 left running). Claude OAuth skipped.
 
 ### 2026-11-28 — Phase 5 follow-up: tests + Cursor template
 
