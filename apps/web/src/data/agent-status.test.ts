@@ -30,7 +30,24 @@ describe('agent status labels', () => {
       state: 'working',
       displayState: 'unknown',
       observedAtMs: 1,
-    })).toEqual({ displayState: 'unknown', state: 'working', observedAtMs: 1, sessionId: 's1' })
+    })).toEqual({
+      displayState: 'unknown',
+      state: 'working',
+      observedAtMs: 1,
+      sessionId: 's1',
+      contextUsedTokens: null,
+      contextWindowTokens: null,
+      contextPercent: null,
+    })
+    expect(parseAgentStatusSnapshot({
+      displayState: 'idle',
+      state: 'idle',
+      observedAtMs: 2,
+      sessionId: 's2',
+      contextUsedTokens: 40_000,
+      contextWindowTokens: 200_000,
+      contextPercent: 20,
+    }).contextPercent).toBe(20)
     expect(() => parseAgentStatusSnapshot({ displayState: 'busy' })).toThrow(AgentStatusError)
   })
 
@@ -64,7 +81,15 @@ describe('agent status labels', () => {
       observedAtMs: 9,
     }))
     const snap = await getHostedAgentStatus('t', 'n', 's', undefined, fetcher)
-    expect(snap).toEqual({ displayState: 'waiting_human', state: 'waiting_human', observedAtMs: 9, sessionId: 's' })
+    expect(snap).toEqual({
+      displayState: 'waiting_human',
+      state: 'waiting_human',
+      observedAtMs: 9,
+      sessionId: 's',
+      contextUsedTokens: null,
+      contextWindowTokens: null,
+      contextPercent: null,
+    })
     expect(fetcher.mock.calls[0][0]).toBe('/api/v1/tenants/t/nodes/n/sessions/s/status')
     expect(fetcher.mock.calls[0][1].credentials).toBe('include')
   })

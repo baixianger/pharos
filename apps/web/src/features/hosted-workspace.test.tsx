@@ -333,7 +333,7 @@ it('keeps the channel panel mounted and its scroll position while a thread opens
   await userEvent.click(screen.getByRole('button', { name: 'Channel members for Channel A' }))
   await userEvent.click(await screen.findByRole('menuitem', { name: /Agent · bot/ }))
   expect(await screen.findByRole('complementary', { name: 'Session details' })).toBeTruthy()
-  expect(screen.getByText(/Context window/)).toBeTruthy()
+  expect(screen.getByRole('meter', { name: 'Context window usage' })).toBeTruthy()
   await userEvent.click(screen.getByRole('button', { name: 'Back' }))
   expect(screen.getByRole('complementary', { name: 'Channel details' })).toBeTruthy()
 })

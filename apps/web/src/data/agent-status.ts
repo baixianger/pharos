@@ -27,6 +27,32 @@ export type AgentStatusSnapshot = {
   state: AgentDisplayState | null
   observedAtMs: number | null
   sessionId: string | null
+  /** Display-only window fill; null/absent means unknown. */
+  contextUsedTokens: number | null
+  contextWindowTokens: number | null
+  contextPercent: number | null
+}
+
+function optionalNonNegInt(value: unknown, label: string): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value
+  throw new AgentStatusError('invalid-response', `Invalid ${label}`)
+}
+
+function optionalPercent(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 100) return value
+  throw new AgentStatusError('invalid-response', 'Invalid contextPercent')
+}
+
+function contextFields(x: Record<string, unknown>): Pick<AgentStatusSnapshot, 'contextUsedTokens' | 'contextWindowTokens' | 'contextPercent'> {
+  const contextUsedTokens = optionalNonNegInt(x.contextUsedTokens, 'contextUsedTokens')
+  const contextWindowTokens = optionalNonNegInt(x.contextWindowTokens, 'contextWindowTokens')
+  const contextPercent = optionalPercent(x.contextPercent)
+  if (contextUsedTokens === null || contextWindowTokens === null || contextPercent === null) {
+    return { contextUsedTokens: null, contextWindowTokens: null, contextPercent: null }
+  }
+  return { contextUsedTokens, contextWindowTokens, contextPercent }
 }
 
 function object(v: unknown): Record<string, unknown> {
@@ -63,7 +89,7 @@ export function parseAgentStatusSnapshot(value: unknown): AgentStatusSnapshot {
   const sessionId = x.sessionId === null || x.sessionId === undefined
     ? null
     : typeof x.sessionId === 'string' ? x.sessionId : (() => { throw new AgentStatusError('invalid-response', 'Invalid sessionId') })()
-  return { displayState: display, state, observedAtMs, sessionId }
+  return { displayState: display, state, observedAtMs, sessionId, ...contextFields(x) }
 }
 
 function statusKind(status: number): AgentStatusError['kind'] {
@@ -135,7 +161,7 @@ export async function getHostedAgentStatus(
       : typeof x.observedAtMs === 'number' && Number.isSafeInteger(x.observedAtMs) && x.observedAtMs >= 0
         ? x.observedAtMs
         : (() => { throw new AgentStatusError('invalid-response', 'Invalid observedAtMs') })()
-    return { displayState: display, state, observedAtMs, sessionId }
+    return { displayState: display, state, observedAtMs, sessionId, ...contextFields(x) }
   } catch (error) {
     if (error instanceof AgentStatusError) throw error
     throw new AgentStatusError('invalid-response', 'Invalid agent status response')

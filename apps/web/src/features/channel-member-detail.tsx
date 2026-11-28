@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { MemberAgentStatusDot, resolveAgentNodeId } from '@/features/agent-status-dot'
+import { ContextMeter } from '@/features/context-meter'
+import { getHostedAgentStatus } from '@/data/agent-status'
 import type { ChannelMember, ExecutionTarget, HostedTask } from '@/data/hosted-collaboration'
 
 export type MemberFocus = ChannelMember
@@ -47,6 +50,38 @@ export function ChannelMemberDetail({
   const nodeId = resolveAgentNodeId(member, targets)
   const target = member.sessionRef ? targets?.find(item => item.sessionRef === member.sessionRef) : undefined
   const relatedTask = tasks?.find(item => item.state === 'working' || item.state === 'ready' || item.state === 'awaiting_review')
+  const [contextPercent, setContextPercent] = useState<number | null>(null)
+  const [contextUsed, setContextUsed] = useState<number | null>(null)
+  const [contextWindow, setContextWindow] = useState<number | null>(null)
+  useEffect(() => {
+    if (!nodeId || !member.sessionRef) {
+      setContextPercent(null)
+      setContextUsed(null)
+      setContextWindow(null)
+      return
+    }
+    const controller = new AbortController()
+    let alive = true
+    const load = () => {
+      void getHostedAgentStatus(tenant, nodeId, member.sessionRef!, controller.signal).then(
+        snap => {
+          if (!alive) return
+          setContextPercent(snap.contextPercent)
+          setContextUsed(snap.contextUsedTokens)
+          setContextWindow(snap.contextWindowTokens)
+        },
+        () => {
+          if (!alive) return
+          setContextPercent(null)
+          setContextUsed(null)
+          setContextWindow(null)
+        },
+      )
+    }
+    load()
+    const timer = window.setInterval(load, 15_000)
+    return () => { alive = false; controller.abort(); window.clearInterval(timer) }
+  }, [tenant, nodeId, member.sessionRef])
 
   return (
     <section aria-label="Session details" className="flex flex-col gap-4">
@@ -65,7 +100,7 @@ export function ChannelMemberDetail({
         {target && <p className="text-sm">Grant · {target.grantId} · rev {target.revision}</p>}
       </div>
       <Placeholder label="Vendor · model" detail="Not available from channel membership yet." />
-      <Placeholder label="Context window" detail="Used/limit % not reported on this surface yet (display-only; Phase F)." />
+      <ContextMeter percent={contextPercent} usedTokens={contextUsed} windowTokens={contextWindow} />
       <div className="flex flex-col gap-1">
         <h3 className="text-sm font-medium">Current task</h3>
         {relatedTask ? (
