@@ -100,3 +100,14 @@ Not in committed specs yet (ADR proposed). When implementing Server:
 - Server `server.json` is largely typed (~145+/165); Node `current.json` ~16/151 — auto-export from Rust handlers is the preferred fix.
 - iOS consumes via apple/swift-openapi-generator 1.14.x (`namingStrategy: idiomatic`). Prefer `$ref` component schemas over inline anonymous objects.
 - Do not put secrets in example values.
+
+---
+
+## Fulfilled (Server/Node OpenAPI owner, 2026-11-28)
+
+Local commits on this branch (no push):
+
+- P0 Node typed + `x-pharos-schema-status=complete`: `listSessions`, `getSession`, `listPendingApprovals`, `resolveApproval`, `listHosts`, `getHost` (wire: sessions list is bare `SessionSummary[]`; contextPercent via `getAgentStatus`).
+- JSON Schema `not` stripped on export (swift-openapi-generator param drop fix).
+- `Scripts/export_openapi.sh` (+ `--check`), CI OpenAPI workflow, incomplete ratchet, Spectral, oasdiff breaking gate.
+- Workflow: `docs/api/openapi-workflow.md`.
