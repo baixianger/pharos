@@ -1,5 +1,5 @@
 ---
-summary: Pharos 当前架构决策（ADR-0001 至 0018）的目录，按主题分组并标明状态；0009–0018 中托管/SaaS 相关多为提议，尚无完整实现。
+summary: Pharos 当前架构决策（ADR-0001 至 0019）的目录，按主题分组并标明状态；0009–0019 中托管/SaaS 相关多为提议，尚无完整实现。
 ---
 
 # 架构决策目录
@@ -45,6 +45,7 @@ summary: Pharos 当前架构决策（ADR-0001 至 0018）的目录，按主题�
 | [0015](0015-chat-wake-via-node.md) | 聊天唤醒经 Node 送达 | 待投递变成 `chat.wake` 命令；令牌不进队列，Node 凭自己的凭证现换；Node 本地校验 `session.chat`；回复仍由 Agent 自己运行命令 |
 | [0014](0014-channel-files.md) | Channel 文件库 | 消息引用文件代替长文；@ 授予被引用文件的读取权；发给不信任客人的文件须成员确认；文件库不等于记忆 |
 | [0018](0018-plans-and-organizations.md) | 套餐与组织 | Organization = tenant；个人免费仅本人与本人 Agent；付费组织可同组织邀人并含托管 Super Agent；自托管无 Super Agent；guest seats vs 14 天试用未决 |
+| [0019](0019-ephemeral-headless-members.md) | Ephemeral headless members | Super Agent 默认派 ephemeral；优先厂商 headless，否则 Node 临时 session；Node 代发进度卡与结构化结果；交付靠格式；中途按钮决策 |
 
 ## 已知的未决事项
 
@@ -52,4 +53,4 @@ summary: Pharos 当前架构决策（ADR-0001 至 0018）的目录，按主题�
 - 托管模式的推迟项（设备签名、密钥绑定凭证、双边审计、每租户数据密钥）各有触发条件，见 0009；其中自带 key 上线会把数据密钥提前（0012）。
 - 个人订阅额度能否转售给他人，须先取得上游确认（0012）。
 - 个人档转化路径：1–2 guest seats vs 14 天组织试用（或组合 / 皆无），见 0018；选定前不得默认实现。
-- 0009–0013、0017–0018 的数据模型、API 契约和验收均未设计，不能据此声称对应功能已可用。
+- 0009–0013、0017–0019 的数据模型、API 契约和验收均未设计，不能据此声称对应功能已可用。
