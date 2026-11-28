@@ -82,21 +82,24 @@ Each remote capability is **explicitly enabled locally** by the user (examples: 
 
 ### Distribution channels
 
-**Primary (default):**
+All three are **first-class** (no ranking). Do **not** target `homebrew-core` now (notability); revisit later. Winget / Scoop may come later as extras.
 
 | Channel | Notes |
 | --- | --- |
-| curl one-liner | `curl -fsSL <host>/install.sh \| sh` — download binary, verify checksum/signature, then `pharos node install-service` (still prompts unless non-interactive flags are set). |
+| curl one-liner | `curl -fsSL <host>/install.sh \| sh` — download binary, **verify checksum + signature**, then `pharos node install-service` (still prompts unless non-interactive flags are set). |
+| Own Homebrew tap | Repo `homebrew-pharos`; `brew install <org>/pharos/pharos`. Formula (and bottles) auto-bumped by release CI. Service via `brew services start pharos` (= launchd); first `pharos` run offers to start/register if not running. |
 | Native desktop installers | `.pkg`/`.dmg`, `.msi`, `.deb`/`.rpm` register the service on install. |
 
-**Secondary:**
+### Release requirements (signing — all shipped artifacts)
 
-| Channel | Notes |
+Nothing is published unsigned. Release CI must produce and verify:
+
+| Platform | Requirement |
 | --- | --- |
-| Own Homebrew tap | Repo `homebrew-pharos`; `brew install <org>/pharos/pharos`. Formula auto-bumped by release CI. Service via `brew services start pharos` (= launchd); first `pharos` run offers to start/register if not running. **Do not** target `homebrew-core` now (notability); revisit later. |
-| Later | Winget / Scoop on Windows. |
-
-**Release prerequisites (signing):** macOS installers and binaries need Apple Developer ID signing + notarization; Windows needs code signing. Record and enforce these in the release pipeline before publishing primary channels.
+| macOS | Apple Developer ID signing **and** notarization for binaries, `.pkg`/`.dmg`, and Homebrew tap bottles |
+| Windows | Authenticode code signing (`.msi` / binaries) |
+| Linux | Packages (`.deb`/`.rpm` and tarball artifacts) **GPG-signed** |
+| install.sh | Verifies **checksum + signature** before install / `pharos node install-service` |
 
 ### After the service starts
 
