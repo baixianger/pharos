@@ -8,6 +8,12 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-28 — Phase 1: Ephemeral runner core (ADR-0019)
+
+- **What:** `pharos-agent-session::ephemeral` — `EphemeralVendor` + capability flags, `ProcessOwnership` busy/approval guards, task brief template, structured report parser (JSON / stream-json), `run_ephemeral` (teardown on deliver; undelivered → retry once → escalate). Adapters: Codex `exec --json`, Claude `-p --output-format stream-json`, Cursor `agent -p` (no `--resume`), OpenCode `run --format json`.
+- **Tests:** lib `ephemeral::*` (15); `tests/ephemeral_cli_adapters.rs` scripted CLI + OpenCode missing-bin; live Codex/Cursor/Claude `#[ignore]` (`PHAROS_EPHEMERAL_LIVE=1`). Claude live marked pending (OAuth expiry) — fixture stream-json unit test green.
+- **Open:** Server dispatch / Thread progress-card (phase 2). OpenCode binary not on this machine. No app-server shared-process path yet (oneshot `exec` first).
+
 ### 2026-11-28 — Phase 0: Agentation DEV overlay (UI tooling exception)
 
 - Added npm `agentation@3.1.2` (devDependency) to `apps/web`. Toolbar mounts only when `import.meta.env.DEV` is true via lazy `src/dev/agentation-overlay.tsx` (no static `agentation` import in `App.tsx`; production Vite build DCE-drops the chunk).

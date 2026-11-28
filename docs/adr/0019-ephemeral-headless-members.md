@@ -4,7 +4,7 @@ summary: Super Agent 默认向 ephemeral 成员派活；Node 优先拉起厂商 
 
 # Ephemeral headless members
 
-状态：**提议（Proposed）**，未实现。承接 Super Agent 派活（[ADR-0017](0017-super-agent.md)）、聊天经 Node 送达（[ADR-0015](0015-chat-wake-via-node.md)）与厂商入口调研（[vendor-integration README](../research/vendor-integration/README.md)），把「默认一次性成员如何跑、如何发帖、如何交卷」钉死。
+状态：**部分落地（Partial）** — Node runner 核心已在 `pharos-agent-session::ephemeral`（brief / report / ownership guards / `run_ephemeral` + Codex·Claude·Cursor·OpenCode 适配器）；Server 派发与 Thread 进度卡仍未接。承接 Super Agent 派活（[ADR-0017](0017-super-agent.md)）、聊天经 Node 送达（[ADR-0015](0015-chat-wake-via-node.md)）与厂商入口调研（[vendor-integration README](../research/vendor-integration/README.md)）。
 
 进程所有权、能力位、空闲拆除与审批清理参考开源宿主 **T3 Code**（[调研笔记 t3code.md](../research/vendor-integration/t3code.md)，2026-11-28）：T3 用 Node 服务拥有厂商进程（如共享 `codex app-server`），以 `ProviderAdapter` 能力标志抽象多厂商，并在空闲/进程死亡/二进制替换时释放或重开 session。Pharos **采纳其边界与护栏**，但 ephemeral 默认比 T3 的「线程保活 + 空闲 2–30 分钟」更严——**任务交卷即拆除**，避免 Channel 里假在线成员。
 
