@@ -106,6 +106,21 @@ SPA renders ADR-0016 display states (`idle` / `working` / `waiting_human` / `off
 
 Unified product language: the local loopback daemon is **Node** (formerly Owner). Glossary note added. Web UI / CLI help / ADR-0016 / cli-daemon / handoff wording updated. Wire keys and flags (`--owner-token-file`, `ownerBase`, `source: node-owner`, `peer:OWNER:SESSION`) kept; `--node-token-file` / `--node-base` are aliases.
 
+### 2026-11-28 — Clean-HEAD verify after 59f8e519 (supervisor)
+
+`59f8e519` unintentionally also added previously untracked WIP: `rust/crates/pharos-cli/src/node_connect.rs` (~2k lines, **not** `mod`’d in committed `main.rs` → dead at HEAD), plus `docs/architecture/runtime-layout.md` and `docs/adr/0016-agent-status-via-hooks.md`. No history rewrite.
+
+Isolated check: `git worktree` at `59f8e519` + separate `CARGO_TARGET_DIR`.
+
+| Check | Result |
+| --- | --- |
+| `cargo check -p pharos-cli` | **FAIL** — workspace `Cargo.toml` lists `pharos-server` / `pharos-server-http` / `pharos-server-host`, but those crates’ manifests are still untracked dirty WIP (only `pharos-server-http/src/node_stream.rs` is on HEAD) |
+| `cargo test -p pharos-http --test approvals_api` | **FAIL** — same workspace load error |
+| `cargo test -p pharos-chat --test chat_authorization` | **FAIL** — same workspace load error |
+| `apps/web` `vitest run` | **PASS** 385/385 |
+
+Dirty working tree (with untracked server crates present) still runs those Rust suites; clean tracked tree alone cannot load the workspace today.
+
 ### 2026-11-28 — HITL: reject legacy resolve on revision-fenced approvals
 
 Supervisor follow-up on `b23c60f2`: `resolve_approval_core` legacy `(false,false,false)` branch no longer resolves when `approval.revision.is_some()`. Returns Conflict `"revision fence required"`. Legacy path remains only for revision-less durable cards.
