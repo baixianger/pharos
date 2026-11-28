@@ -383,13 +383,33 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
 }
 
 const RECONNECT_BASE_BACKOFF: Duration = Duration::from_millis(200);
-const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(10);
+const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Exponential backoff with optional jitter (ADR-0024 / tokio-tungstenite practice).
+/// Pass `jitter_ms = 0` in tests for a deterministic curve.
+fn next_reconnect_backoff_with_jitter(current: Duration, jitter_ms: u64) -> Duration {
+    let doubled = current.saturating_mul(2).max(RECONNECT_BASE_BACKOFF);
+    let capped = std::cmp::min(doubled, RECONNECT_MAX_BACKOFF);
+    let max_jitter = (capped.as_millis() as u64 / 4).max(1);
+    capped.saturating_add(Duration::from_millis(jitter_ms.min(max_jitter)))
+}
 
 fn next_reconnect_backoff(current: Duration) -> Duration {
-    std::cmp::min(
+    let capped = std::cmp::min(
         current.saturating_mul(2).max(RECONNECT_BASE_BACKOFF),
         RECONNECT_MAX_BACKOFF,
-    )
+    );
+    let max_jitter = (capped.as_millis() as u64 / 4).max(1);
+    // Full-ish jitter: 0..=25% of the capped delay (OS entropy; never logged).
+    let jitter = {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        std::time::Instant::now().hash(&mut h);
+        std::process::id().hash(&mut h);
+        (h.finish() % (max_jitter + 1)) as u64
+    };
+    next_reconnect_backoff_with_jitter(current, jitter)
 }
 
 fn run_single_session(
@@ -1786,12 +1806,22 @@ mod tests {
     #[test]
     fn reconnect_backoff_doubles_until_cap() {
         let mut backoff = RECONNECT_BASE_BACKOFF;
-        backoff = next_reconnect_backoff(backoff);
+        backoff = next_reconnect_backoff_with_jitter(backoff, 0);
         assert_eq!(backoff, Duration::from_millis(400));
         for _ in 0..20 {
-            backoff = next_reconnect_backoff(backoff);
+            backoff = next_reconnect_backoff_with_jitter(backoff, 0);
         }
         assert_eq!(backoff, RECONNECT_MAX_BACKOFF);
+    }
+
+    #[test]
+    fn reconnect_backoff_jitter_stays_within_band() {
+        let base = Duration::from_secs(1);
+        for jitter in [0u64, 1, 100, 250, 10_000] {
+            let next = next_reconnect_backoff_with_jitter(base, jitter);
+            assert!(next >= Duration::from_secs(2));
+            assert!(next <= RECONNECT_MAX_BACKOFF.saturating_add(Duration::from_secs(8)));
+        }
     }
 
     #[test]

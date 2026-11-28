@@ -36,7 +36,12 @@ use std::{
 };
 
 pub const STATUS_STALE: Duration = Duration::from_secs(120);
-const HEARTBEAT_INTERVAL_MS: u64 = 15_000;
+use crate::connection_hub::{
+    ConnectionHub, DEFAULT_HEARTBEAT_INTERVAL_MS, InboundHandler, InboundNodeFrame,
+    MemoryConnectionHub, PresenceEvent, dispatch_pending,
+};
+
+const HEARTBEAT_INTERVAL_MS: u64 = DEFAULT_HEARTBEAT_INTERVAL_MS;
 
 #[derive(Debug, Clone)]
 struct StatusRecord {
@@ -118,7 +123,12 @@ impl NodeStreamHub {
         }
     }
 
-    /// Upsert display status. Returns false when `state` is not an ADR-0016 wire value.
+    /// Upsert display status.
+    ///
+    /// Returns `Ok(true)` when the stored **state fingerprint** changed
+    /// (`state` + `contextPercent`) and a push should fire; `Ok(false)` when
+    /// accepted but unchanged (token jitter alone must not push); `Err(())`
+    /// when the frame is rejected.
     pub fn upsert_agent_status(
         &self,
         tenant: &str,
@@ -129,18 +139,18 @@ impl NodeStreamHub {
         context_used_tokens: Option<u64>,
         context_window_tokens: Option<u64>,
         context_percent: Option<u8>,
-    ) -> bool {
+    ) -> Result<bool, ()> {
         let Some(state) = Self::parse_state(state) else {
-            return false;
+            return Err(());
         };
         if pharos_session_id.is_empty()
             || pharos_session_id.len() > 256
             || pharos_session_id.chars().any(|c| c.is_control())
         {
-            return false;
+            return Err(());
         }
         let Ok(mut g) = self.inner.lock() else {
-            return false;
+            return Err(());
         };
         let key = (
             tenant.to_owned(),
@@ -151,7 +161,7 @@ impl NodeStreamHub {
             && prev.observed_at_ms > observed_at_ms
         {
             // Keep newer observation (multi-source: latest wins).
-            return true;
+            return Ok(false);
         }
         // Unknown context: store none when used or window missing (do not invent).
         let (used, window, percent) =
@@ -159,10 +169,16 @@ impl NodeStreamHub {
                 (Some(u), Some(w), p) if w > 0 => (
                     Some(u),
                     Some(w),
-                    p.or_else(|| pharos_protocol::session_surface::context_fill_percent(Some(u), Some(w))),
+                    p.or_else(|| {
+                        pharos_protocol::session_surface::context_fill_percent(Some(u), Some(w))
+                    }),
                 ),
                 _ => (None, None, None),
             };
+        let changed = match g.statuses.get(&key) {
+            Some(prev) => prev.state != state || prev.context_percent != percent,
+            None => true,
+        };
         g.statuses.insert(
             key,
             StatusRecord {
@@ -173,7 +189,7 @@ impl NodeStreamHub {
                 context_percent: percent,
             },
         );
-        true
+        Ok(changed)
     }
 
     pub fn get_agent_status(
@@ -259,16 +275,18 @@ impl NodeStreamHub {
                 context_used_tokens,
                 context_window_tokens,
                 context_percent,
-            } => self.upsert_agent_status(
-                &binding.tenant,
-                &binding.node_id,
-                &pharos_session_id,
-                &state,
-                observed_at_ms,
-                context_used_tokens,
-                context_window_tokens,
-                context_percent,
-            ),
+            } => self
+                .upsert_agent_status(
+                    &binding.tenant,
+                    &binding.node_id,
+                    &pharos_session_id,
+                    &state,
+                    observed_at_ms,
+                    context_used_tokens,
+                    context_window_tokens,
+                    context_percent,
+                )
+                .is_ok(),
             NodeStreamClientFrame::Pong { .. }
             | NodeStreamClientFrame::OperationAck { .. }
             | NodeStreamClientFrame::StreamChunk { .. }
@@ -277,10 +295,31 @@ impl NodeStreamHub {
     }
 }
 
+impl InboundHandler for NodeStreamHub {
+    fn on_inbound(&self, frame: &InboundNodeFrame) -> bool {
+        let binding = NodeBinding {
+            tenant: frame.tenant.clone(),
+            principal: String::new(),
+            node_id: frame.node_id.clone(),
+            local_node_id: String::new(),
+            membership_id: String::new(),
+        };
+        self.apply_client_frame(&binding, frame.frame.clone())
+    }
+
+    fn on_presence(&self, event: &PresenceEvent) {
+        match event {
+            PresenceEvent::Online { tenant, node_id } => self.mark_online(tenant, node_id),
+            PresenceEvent::Offline { tenant, node_id } => self.mark_offline(tenant, node_id),
+        }
+    }
+}
+
 struct StreamState<S, A> {
     bridge: Arc<IdentityTenantBridge<S, A>>,
     nodes: NodeStore,
     hub: NodeStreamHub,
+    connections: Arc<MemoryConnectionHub>,
     origins: HashSet<String>,
 }
 
@@ -397,6 +436,7 @@ where
         bridge,
         nodes,
         hub,
+        connections: Arc::new(MemoryConnectionHub::new()),
         origins,
     });
     Router::new()
@@ -439,44 +479,97 @@ async fn connect_stream<S: SessionAuthenticator, A: MembershipAuthority + Send +
         Err(AccessError::Unavailable) => return error(E::Unavailable),
     }
     let hub = state.hub.clone();
-    ws.on_upgrade(move |socket| handle_socket(socket, binding, hub))
+    let connections = state.connections.clone();
+    ws.on_upgrade(move |socket| handle_socket(socket, binding, hub, connections))
 }
 
-async fn handle_socket(mut socket: WebSocket, binding: NodeBinding, hub: NodeStreamHub) {
+/// Connection-layer socket task: owns the WebSocket, heartbeats, and Hub I/O.
+/// Business logic only sees frames via [`InboundHandler`] / [`NodeStreamHub`].
+async fn handle_socket(
+    mut socket: WebSocket,
+    binding: NodeBinding,
+    business: NodeStreamHub,
+    connections: Arc<MemoryConnectionHub>,
+) {
+    let (outbound_tx, mut outbound_rx) = tokio::sync::mpsc::unbounded_channel();
+    if connections
+        .register_node(&binding.tenant, &binding.node_id, outbound_tx)
+        .is_err()
+    {
+        return;
+    }
+    dispatch_pending(connections.as_ref(), &business);
+
     let welcome = NodeStreamServerFrame::Welcome {
         heartbeat_interval_ms: HEARTBEAT_INTERVAL_MS,
     };
-    let Ok(text) = serde_json::to_string(&welcome) else {
-        return;
-    };
-    if socket.send(Message::Text(text.into())).await.is_err() {
+    if connections
+        .send_to_node(&binding.tenant, &binding.node_id, welcome)
+        .is_err()
+    {
+        connections.unregister_node(&binding.tenant, &binding.node_id);
+        dispatch_pending(connections.as_ref(), &business);
         return;
     }
-    hub.mark_online(&binding.tenant, &binding.node_id);
-    while let Some(Ok(msg)) = socket.recv().await {
-        let text = match msg {
-            Message::Text(t) => t.to_string(),
-            Message::Close(_) => break,
-            Message::Ping(p) => {
-                let _ = socket.send(Message::Pong(p)).await;
-                continue;
+
+    let mut heartbeat =
+        tokio::time::interval(Duration::from_millis(HEARTBEAT_INTERVAL_MS.max(1_000)));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Skip the immediate first tick so Welcome is not followed by an instant Ping.
+    heartbeat.tick().await;
+
+    loop {
+        tokio::select! {
+            biased;
+            outbound = outbound_rx.recv() => {
+                let Some(frame) = outbound else { break; };
+                let Ok(text) = serde_json::to_string(&frame) else { break; };
+                if socket.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
             }
-            Message::Pong(_) | Message::Binary(_) => continue,
-        };
-        let Ok(frame) = serde_json::from_str::<NodeStreamClientFrame>(&text) else {
-            continue;
-        };
-        match &frame {
-            NodeStreamClientFrame::Pong { ts } => {
-                // Optionally echo ping; client already answered.
-                let _ = ts;
+            _ = heartbeat.tick() => {
+                let ts = NodeStreamHub::now_ms();
+                if connections
+                    .send_to_node(
+                        &binding.tenant,
+                        &binding.node_id,
+                        NodeStreamServerFrame::Ping { ts },
+                    )
+                    .is_err()
+                {
+                    break;
+                }
             }
-            _ => {
-                let _ = hub.apply_client_frame(&binding, frame);
+            inbound = socket.recv() => {
+                let Some(Ok(msg)) = inbound else { break; };
+                let text = match msg {
+                    Message::Text(t) => t.to_string(),
+                    Message::Close(_) => break,
+                    Message::Ping(p) => {
+                        let _ = socket.send(Message::Pong(p)).await;
+                        continue;
+                    }
+                    Message::Pong(_) | Message::Binary(_) => continue,
+                };
+                let Ok(frame) = serde_json::from_str::<NodeStreamClientFrame>(&text) else {
+                    continue;
+                };
+                if matches!(frame, NodeStreamClientFrame::Pong { .. }) {
+                    continue;
+                }
+                connections.push_inbound(InboundNodeFrame {
+                    tenant: binding.tenant.clone(),
+                    node_id: binding.node_id.clone(),
+                    frame,
+                });
+                dispatch_pending(connections.as_ref(), &business);
             }
         }
     }
-    hub.mark_offline(&binding.tenant, &binding.node_id);
+
+    connections.unregister_node(&binding.tenant, &binding.node_id);
+    dispatch_pending(connections.as_ref(), &business);
 }
 
 async fn get_capabilities<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
@@ -545,13 +638,73 @@ mod tests {
     #[test]
     fn upsert_and_read_agent_status() {
         let hub = NodeStreamHub::new();
-        assert!(hub.upsert_agent_status("t", "n", "s1", "working", 100, None, None, None));
-        assert!(!hub.upsert_agent_status("t", "n", "s1", "bogus", 200, None, None, None));
-        // Older observation must not clobber.
-        assert!(hub.upsert_agent_status("t", "n", "s1", "idle", 50, None, None, None));
+        assert_eq!(
+            hub.upsert_agent_status("t", "n", "s1", "working", 100, None, None, None),
+            Ok(true)
+        );
+        assert_eq!(
+            hub.upsert_agent_status("t", "n", "s1", "bogus", 200, None, None, None),
+            Err(())
+        );
+        // Older observation must not clobber and is not a push.
+        assert_eq!(
+            hub.upsert_agent_status("t", "n", "s1", "idle", 50, None, None, None),
+            Ok(false)
+        );
         let v = hub.get_agent_status("t", "n", "s1").unwrap();
         assert_eq!(v["state"], "working");
         assert_eq!(v["observedAtMs"], 100);
+    }
+
+    #[test]
+    fn status_push_only_on_state_or_percent_change() {
+        let hub = NodeStreamHub::new();
+        assert_eq!(
+            hub.upsert_agent_status(
+                "t",
+                "n",
+                "s1",
+                "working",
+                100,
+                Some(10),
+                Some(100),
+                Some(10)
+            ),
+            Ok(true)
+        );
+        // Same state + percent, newer tokens → no push.
+        assert_eq!(
+            hub.upsert_agent_status(
+                "t",
+                "n",
+                "s1",
+                "working",
+                200,
+                Some(11),
+                Some(100),
+                Some(10)
+            ),
+            Ok(false)
+        );
+        // Percent change → push.
+        assert_eq!(
+            hub.upsert_agent_status(
+                "t",
+                "n",
+                "s1",
+                "working",
+                300,
+                Some(40),
+                Some(100),
+                Some(40)
+            ),
+            Ok(true)
+        );
+        // State change → push.
+        assert_eq!(
+            hub.upsert_agent_status("t", "n", "s1", "idle", 400, None, None, None),
+            Ok(true)
+        );
     }
 
     #[test]
