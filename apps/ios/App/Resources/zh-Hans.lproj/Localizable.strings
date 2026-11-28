@@ -1,0 +1,47 @@
+"tab.channels" = "频道";
+"tab.sessions" = "会话";
+"tab.approvals" = "审批";
+"tab.settings" = "设置";
+
+"signIn.title" = "Pharos";
+"signIn.server" = "服务器";
+"signIn.server.placeholder" = "https://server.example 或 http://127.0.0.1:8788";
+"signIn.continueDemo" = "使用演示数据继续";
+"signIn.demoFooter" = "本地 Server/Node 可用后再接入真实登录。演示数据不会虚构 OpenAPI 类型。";
+
+"channels.empty" = "暂无频道";
+"channel.threads" = "主题";
+"channel.superAgent" = "超级代理";
+"threads.empty" = "暂无主题";
+
+"composer.placeholder" = "输入消息";
+"composer.send" = "发送";
+
+"approvals.empty" = "没有待审批项";
+"approvals.approve" = "批准";
+"approvals.reject" = "拒绝";
+
+"member.title" = "成员";
+"member.name" = "名称";
+"member.role" = "角色";
+"member.model" = "模型";
+"member.status" = "状态";
+"member.context" = "上下文";
+
+"superAgent.compact" = "压缩";
+"superAgent.compactStubTitle" = "压缩不可用";
+"superAgent.compactStubBody" = "ADR-0021 压缩接口尚未上线，此按钮为占位。";
+
+"context.fill" = "上下文占用 %d%%";
+
+"settings.mode" = "数据模式";
+"settings.mode.demo" = "演示";
+"settings.mode.live" = "实时";
+"settings.server" = "服务器地址";
+"settings.signOut" = "退出登录";
+"settings.about" = "关于";
+"settings.attribution" = "界面模式参考 Pocket Dolphin · DSH iOS 重新实现（MIT © 2026 ImPai）。详见 docs/ios/ATTRIBUTION.md。";
+
+"common.close" = "关闭";
+"common.ok" = "好";
+"error.loadFailed" = "加载失败。";

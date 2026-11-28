@@ -1,0 +1,160 @@
+import Foundation
+
+/// TEMPORARY demo / fixture models for UI development when OpenAPI lacks typed
+/// response schemas (esp. Node). Marked clearly; replace with generated types
+/// as soon as `docs/ios/api-requests.md` items land. Do not treat as wire DTOs.
+
+public struct DemoChannel: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var title: String
+    public var unreadCount: Int
+    public var updatedAt: Date
+
+    public init(id: String, title: String, unreadCount: Int = 0, updatedAt: Date = .now) {
+        self.id = id
+        self.title = title
+        self.unreadCount = unreadCount
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct DemoThread: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var channelId: String
+    public var title: String
+    public var updatedAt: Date
+
+    public init(id: String, channelId: String, title: String, updatedAt: Date = .now) {
+        self.id = id
+        self.channelId = channelId
+        self.title = title
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct DemoChatMessage: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var conversationId: String
+    public var senderName: String
+    public var text: String
+    public var isFromCurrentUser: Bool
+    public var createdAt: Date
+
+    public init(
+        id: String,
+        conversationId: String,
+        senderName: String,
+        text: String,
+        isFromCurrentUser: Bool,
+        createdAt: Date = .now
+    ) {
+        self.id = id
+        self.conversationId = conversationId
+        self.senderName = senderName
+        self.text = text
+        self.isFromCurrentUser = isFromCurrentUser
+        self.createdAt = createdAt
+    }
+}
+
+public enum DemoSessionStatus: String, Sendable, Equatable, Hashable {
+    case idle
+    case running
+    case needsHuman
+    case offline
+}
+
+public struct DemoSession: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var title: String
+    public var agentName: String
+    public var status: DemoSessionStatus
+    /// 0…1 context fill; drives the context ring.
+    public var contextFill: Double
+    public var updatedAt: Date
+
+    public init(
+        id: String,
+        title: String,
+        agentName: String,
+        status: DemoSessionStatus,
+        contextFill: Double,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.title = title
+        self.agentName = agentName
+        self.status = status
+        self.contextFill = min(1, max(0, contextFill))
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct DemoMember: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var displayName: String
+    public var role: String
+    public var model: String?
+    public var status: DemoSessionStatus
+    public var contextFill: Double?
+
+    public init(
+        id: String,
+        displayName: String,
+        role: String,
+        model: String? = nil,
+        status: DemoSessionStatus = .idle,
+        contextFill: Double? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.role = role
+        self.model = model
+        self.status = status
+        self.contextFill = contextFill.map { min(1, max(0, $0)) }
+    }
+}
+
+public struct DemoApproval: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var sessionId: String
+    public var summary: String
+    public var detail: String
+    public var createdAt: Date
+
+    public init(
+        id: String,
+        sessionId: String,
+        summary: String,
+        detail: String,
+        createdAt: Date = .now
+    ) {
+        self.id = id
+        self.sessionId = sessionId
+        self.summary = summary
+        self.detail = detail
+        self.createdAt = createdAt
+    }
+}
+
+public struct DemoSuperAgentState: Sendable, Equatable, Hashable {
+    public var channelId: String
+    public var displayName: String
+    public var contextFill: Double
+    public var compactionSupported: Bool
+    public var messages: [DemoChatMessage]
+
+    public init(
+        channelId: String,
+        displayName: String,
+        contextFill: Double,
+        compactionSupported: Bool,
+        messages: [DemoChatMessage]
+    ) {
+        self.channelId = channelId
+        self.displayName = displayName
+        self.contextFill = min(1, max(0, contextFill))
+        self.compactionSupported = compactionSupported
+        self.messages = messages
+    }
+}

@@ -99,7 +99,7 @@ namingStrategy: idiomatic
 accessModifier: public
 ```
 
-`Scripts/sync-openapi.sh` copies (never hand-edits) `contracts/openapi/server.json` → `PharosServerAPI/openapi.json` and `contracts/openapi/current.json` → `PharosNodeAPI/openapi.json` before generate/build.
+`Scripts/sync-openapi.sh` copies (never hand-edits upstream contracts) `contracts/openapi/server.json` → `PharosServerAPI/openapi.json` and `contracts/openapi/current.json` → `PharosNodeAPI/openapi.json` before generate/build. It also strips JSON Schema `not` keywords that break swift-openapi-generator 1.14.x (see `api-requests.md` §10) and injects a default `servers: [{url: "/"}]` when missing.
 
 ## Screens ↔ API mapping (v1)
 
@@ -138,10 +138,13 @@ Re-implement (do not copy DSH networking):
 
 ```bash
 apps/ios/Scripts/sync-openapi.sh
-cd apps/ios/Packages/PharosAPI && swift build && swift test
+cd apps/ios/Packages/PharosAPI
+swift build
+swift run PharosAPISmoke   # CLT-friendly checks (no XCTest on this Mac)
+# swift test               # requires full Xcode (use MacBook Air)
 ```
 
-Pure Swift packages and view-model unit tests run here. Do **not** expect `xcodebuild` on this machine.
+Pure Swift packages and smoke checks run here. Do **not** expect `xcodebuild` / XCTest on this CLT-only machine.
 
 ### MacBook Air (Xcode 27.2)
 

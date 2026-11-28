@@ -1,0 +1,11 @@
+# Xcode / SPM
+.build/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+.swiftpm/
+
+# Synced OpenAPI inputs are committed so CI/Air builds don't require repo-root contracts path;
+# re-run Scripts/sync-openapi.sh after contracts change.
+.DS_Store

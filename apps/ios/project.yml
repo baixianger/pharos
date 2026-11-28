@@ -1,0 +1,55 @@
+name: PharosIOS
+options:
+  bundleIdPrefix: me.pai
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  PharosAPI:
+    path: Packages/PharosAPI
+targets:
+  PharosIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - "**/*.md"
+    dependencies:
+      - package: PharosAPI
+        product: PharosAPI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: me.pai.pharos.ios
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: App/Info.plist
+  PharosIOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        optional: true
+    dependencies:
+      - target: PharosIOS
+      - package: PharosAPI
+        product: PharosAPI
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: me.pai.pharos.ios.tests
+schemes:
+  PharosIOS:
+    build:
+      targets:
+        PharosIOS: all
+        PharosIOSTests: [test]
+    test:
+      targets:
+        - PharosIOSTests
+    run:
+      config: Debug

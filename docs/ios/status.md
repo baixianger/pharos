@@ -9,16 +9,24 @@ Last updated: 2026-11-28
 - [x] Wrote `docs/ios/plan.md`
 - [x] Wrote `docs/ios/api-requests.md` (typed-schema gaps for other Cursor)
 - [x] Wrote `docs/ios/ATTRIBUTION.md` (DSH MIT notice)
+- [x] Scaffolded `apps/ios/` — XcodeGen `project.yml`, App shell (sign-in, channels, threads, sessions+context ring, approvals, super agent stub), en + zh-Hans strings
+- [x] `Packages/PharosAPI` with generated Server+Node clients, Streaming stub, DemoData + tests
+- [x] `Scripts/sync-openapi.sh` (+ `not`-schema sanitize workaround)
+- [x] `swift build` on PharosAPI (this Mac, CLT only) — **pass**
+- [x] `swift run PharosAPISmoke` — CLT substitute for XCTest (XCTest needs full Xcode / Air)
 
 ## In progress
 
-- [ ] Scaffold `apps/ios/` (XcodeGen + PharosAPI OpenAPI package + sync script)
+- [ ] Keychain-backed live auth wiring (still DemoData sign-in)
+- [ ] iPad sidebar layout polish
+- [ ] MacBook Air `xcodegen` / simulator build + screenshots
 
 ## Blocked / waiting on other Cursor
 
 | Need | Why | Priority |
 | --- | --- | --- |
-| Typed response schemas for Node ops used by v1 (sessions list, approvals, channel/thread messages on Node surface) | Spec has ~16/151 typed; cannot invent DTOs | **P0** |
+| Remove / avoid JSON Schema `not` on path/header params in Server OpenAPI | Breaks swift-openapi-generator without sanitize | **P0** |
+| Typed response schemas for Node ops used by v1 (sessions list, approvals, …) | Spec has ~16/151 typed; cannot invent DTOs | **P0** |
 | Confirm live local Server/Node base URL + that it is OK to hit from this client | Live testing policy; until then DemoData only | P1 |
 | Super Agent `status` + `compact` routes (ADR-0021 sketch) | Compact button is UI stub until these exist | P2 |
 

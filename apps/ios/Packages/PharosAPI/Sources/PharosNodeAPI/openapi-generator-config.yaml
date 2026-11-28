@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/apple/swift-openapi-generator/main/Public/openapi-generator-config.schema.json
+generate:
+  - types
+  - client
+namingStrategy: idiomatic
+accessModifier: public
+additionalFileComments:
+  - "swift-format-ignore-file"
+  - "swiftlint:disable all"

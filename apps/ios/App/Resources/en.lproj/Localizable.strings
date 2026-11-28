@@ -1,0 +1,47 @@
+"tab.channels" = "Channels";
+"tab.sessions" = "Sessions";
+"tab.approvals" = "Approvals";
+"tab.settings" = "Settings";
+
+"signIn.title" = "Pharos";
+"signIn.server" = "Server";
+"signIn.server.placeholder" = "https://server.example or http://127.0.0.1:8788";
+"signIn.continueDemo" = "Continue with demo data";
+"signIn.demoFooter" = "Live Server/Node sign-in lands once a local host is available. Demo data does not invent OpenAPI types.";
+
+"channels.empty" = "No channels";
+"channel.threads" = "Threads";
+"channel.superAgent" = "Super Agent";
+"threads.empty" = "No threads";
+
+"composer.placeholder" = "Message";
+"composer.send" = "Send";
+
+"approvals.empty" = "No pending approvals";
+"approvals.approve" = "Approve";
+"approvals.reject" = "Reject";
+
+"member.title" = "Member";
+"member.name" = "Name";
+"member.role" = "Role";
+"member.model" = "Model";
+"member.status" = "Status";
+"member.context" = "Context";
+
+"superAgent.compact" = "Compact";
+"superAgent.compactStubTitle" = "Compact unavailable";
+"superAgent.compactStubBody" = "ADR-0021 compact API is not shipped yet. This control is a stub.";
+
+"context.fill" = "Context %d percent";
+
+"settings.mode" = "Data mode";
+"settings.mode.demo" = "Demo";
+"settings.mode.live" = "Live";
+"settings.server" = "Server URL";
+"settings.signOut" = "Sign Out";
+"settings.about" = "About";
+"settings.attribution" = "UI patterns re-implemented after Pocket Dolphin · DSH iOS (MIT © 2026 ImPai). See docs/ios/ATTRIBUTION.md.";
+
+"common.close" = "Close";
+"common.ok" = "OK";
+"error.loadFailed" = "Could not load data.";

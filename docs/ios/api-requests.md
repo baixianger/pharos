@@ -78,6 +78,17 @@ Not in committed specs yet (ADR proposed). When implementing Server:
 
 ---
 
+## P0 — Generator-breaking schema quirks (Server)
+
+### 10. Avoid `not` alongside `type` on path/header params
+
+- **Why:** apple/swift-openapi-generator 1.14.x treats schemas that include `not` as unsupported (`Schema "not ()" is not supported`) and **drops** the parameter, then still emits `Client.swift` references (e.g. `input.path.requestId`) → **compile failure**. Seen on `getServerChannelMainRequest` / `getServerSuperAgentRequest` path `requestId` and many `Idempotency-Key` headers using `not: { enum: [".",".."] }` plus `type: string`.
+- **Expected:** express exclusions with `pattern` only (already present), or document constraints outside JSON Schema `not`, so generators keep the string parameter.
+- **Priority:** P0 (blocks generated Server client without a client-side sanitize)
+- **iOS workaround:** `apps/ios/Scripts/sync-openapi.sh` strips all `not` keys when copying specs into the package. Prefer fixing the exporter so the sanitize can be removed.
+
+---
+
 ## Notes for exporter
 
 - Server `server.json` is largely typed (~145+/165); Node `current.json` ~16/151 — auto-export from Rust handlers is the preferred fix.
