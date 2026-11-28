@@ -1,5 +1,5 @@
 ---
-summary: Pharos 当前架构决策（ADR-0001 至 0019）的目录，按主题分组并标明状态；0009–0019 中托管/SaaS 相关多为提议，尚无完整实现。
+summary: Pharos 当前架构决策（ADR-0001 至 0022）的目录，按主题分组并标明状态；0009–0022 中托管/SaaS 相关多为提议，尚无完整实现。
 ---
 
 # 架构决策目录
@@ -46,6 +46,9 @@ summary: Pharos 当前架构决策（ADR-0001 至 0019）的目录，按主题�
 | [0014](0014-channel-files.md) | Channel 文件库 | 消息引用文件代替长文；@ 授予被引用文件的读取权；发给不信任客人的文件须成员确认；文件库不等于记忆 |
 | [0018](0018-plans-and-organizations.md) | 套餐与组织 | Organization = tenant；个人免费仅本人与本人 Agent；付费组织可同组织邀人并含托管 Super Agent；自托管无 Super Agent；guest seats vs 14 天试用未决 |
 | [0019](0019-ephemeral-headless-members.md) | Ephemeral headless members | Super Agent 默认派 ephemeral；优先厂商 headless，否则 Node 临时 session；Node 代发进度卡与结构化结果；交付靠格式；中途按钮决策 |
+| [0020](0020-external-chat-bridges.md) | External chat bridges | 双向群桥映射 Channel/Thread；微信 ClawBot 仅为 admin↔Super Agent 1:1；套餐范围与外部审批未决 |
+| [0021](0021-super-agent-context-and-compaction.md) | Super Agent context + compaction | SA 与成员同一套 context %；一键 Compact + 可选自动阈值；厂商不支持则隐藏 |
+| [0022](0022-super-agent-skills-and-extensions.md) | Super Agent skills / extensions | Channel 作用域 SKILL.md + MCP；安装须 admin 批；蒸馏草稿审核版本化；brief 可下发技能 |
 
 ## 已知的未决事项
 
@@ -53,4 +56,5 @@ summary: Pharos 当前架构决策（ADR-0001 至 0019）的目录，按主题�
 - 托管模式的推迟项（设备签名、密钥绑定凭证、双边审计、每租户数据密钥）各有触发条件，见 0009；其中自带 key 上线会把数据密钥提前（0012）。
 - 个人订阅额度能否转售给他人，须先取得上游确认（0012）。
 - 个人档转化路径：1–2 guest seats vs 14 天组织试用（或组合 / 皆无），见 0018；选定前不得默认实现。
-- 0009–0013、0017–0019 的数据模型、API 契约和验收均未设计，不能据此声称对应功能已可用。
+- 外部聊天桥：仅组织套餐 vs 个人也可用；外部平台是否允许完成审批（0020）。
+- 0009–0013、0017–0022 的数据模型、API 契约和验收均未设计，不能据此声称对应功能已可用。
