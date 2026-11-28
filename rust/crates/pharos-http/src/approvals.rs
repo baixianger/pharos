@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::error::ApiResult;
 use crate::services::PendingApprovalListResponse;
-use crate::state::AppState;
+use crate::state::NodeState;
 
 /// Route mounted by [`crate::router::api_router`].
 pub const APPROVALS_ROUTE: &str = "/api/v1/approvals";
@@ -29,7 +29,7 @@ pub struct ApprovalsQuery {
 /// Serve the durable approval snapshot: `pending` (default) or `resolved`
 /// (the read-only answered state, with secret values omitted).
 pub async fn list_approvals(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Query(query): Query<ApprovalsQuery>,
 ) -> ApiResult<Json<PendingApprovalListResponse>> {
     let want_resolved = match query.state.as_deref() {

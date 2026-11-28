@@ -11,6 +11,7 @@
 //! Goal/Todo progress reads come from the durable `pharos-goals` store under
 //! the server data dir. Session events are forwarded to the WS [`EventBus`].
 
+use super::map_session_error;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -31,17 +32,15 @@ use pharos_hitl::{
 use pharos_protocol::AdapterKind;
 use pharos_protocol::session_surface::SurfaceAdapterKind;
 use pharos_session::{
-    AdapterSessionService, ArchivedFilter, ChannelKanbanCardPatch, EventSink, LifecycleStore,
-    SessionError, SessionService as CoreSessionService, SurfaceHub,
+    AdapterSessionService, ArchivedFilter, EventSink, LifecycleStore,
+    SessionService as CoreSessionService, SurfaceHub,
 };
 
 use super::session::{
-    ChannelKanbanBoardResponse, ChannelKanbanCardView, CreateChannelKanbanCardRequest,
     CreateSessionRequest, EnqueueSessionPromptRequest, PatchSessionQueueItemRequest,
     ProviderHookRequest, ProviderHookResponse, SessionCapabilities, SessionConfigPatch,
     SessionConfigView, SessionLifecycleResponse, SessionQueueItemView, SessionQueueListResponse,
-    UpdateChannelKanbanCardRequest, directory_unreadable_error, idempotency_conflict_error,
-    parse_provider_hook_event, session_active_error, standard_modes, unsupported_field,
+    directory_unreadable_error, parse_provider_hook_event, standard_modes, unsupported_field,
     unsupported_operation,
 };
 use super::{EventBus, SessionService};
@@ -184,6 +183,108 @@ fn map_native_frame(
 }
 
 impl RealSessionService {
+    async fn dispatch_fenced_approval(
+        &self,
+        session_id: &str,
+        id: &str,
+        expected: &pharos_api::NativeRef,
+        kind: &pharos_api::ApprovalKind,
+        choices: Option<&[String]>,
+        decision: StoredDecision,
+    ) -> Result<pharos_hitl::NativeDelivery, PharosApiError> {
+        let pending = {
+            let mut guard = self.native_pending.lock().map_err(|_| Self::lock_error())?;
+            let entry = guard.get(id).ok_or_else(|| PharosApiError::Conflict {
+                message: "native approval is no longer active".into(),
+            })?;
+            let matches = entry.native.session_id == session_id
+                && matches!(&entry.family, PendingFamily::Approval { request } if &request.native == expected && &request.kind == kind && request.available_choices.as_deref() == choices);
+            if !matches {
+                return Err(PharosApiError::Conflict {
+                    message: "native approval generation changed".into(),
+                });
+            }
+            guard.remove(id).expect("entry checked while locked")
+        };
+        let PendingFamily::Approval { request } = &pending.family else {
+            unreachable!()
+        };
+        let reply = if matches!(
+            pending.provider,
+            QuestionProvider::CursorAcp | QuestionProvider::Acp | QuestionProvider::AgyAcp
+        ) && pending.native.method == "session/request_permission"
+        {
+            acp_permission_reply(&pending.native.payload, decision)?
+        } else {
+            map_approval_outbound(
+                pending.provider,
+                request
+                    .native
+                    .native_id
+                    .as_ref()
+                    .or(Some(&pending.native.native_id)),
+                matches!(
+                    decision,
+                    StoredDecision::AllowedOnce
+                        | StoredDecision::AllowedSession
+                        | StoredDecision::AllowedAlways
+                ),
+                matches!(decision, StoredDecision::Cancelled),
+            )
+        };
+        let delivery = self.respond_native(pending.native.clone(), reply).await?;
+        if delivery == pharos_hitl::NativeDelivery::Acknowledged
+            && let Some(decision) = decision.to_api()
+        {
+            self.events.publish(ClientEvent::ApprovalResolved {
+                approval_id: id.to_owned(),
+                decision,
+            });
+        }
+        Ok(delivery)
+    }
+    async fn dispatch_fenced_question(
+        &self,
+        session_id: &str,
+        id: &str,
+        card: &super::question::QuestionView,
+        response: &QuestionResponse,
+    ) -> Result<pharos_hitl::NativeDelivery, PharosApiError> {
+        let pending = {
+            let mut guard = self.native_pending.lock().map_err(|_| Self::lock_error())?;
+            let entry = guard.get(id).ok_or_else(|| PharosApiError::Conflict {
+                message: "native question is no longer active".into(),
+            })?;
+            let matches = entry.native.session_id == session_id
+                && matches!(&entry.family, PendingFamily::Question { request } if request.native == card.native && request.questions == card.questions && request.scope == card.scope && request.intent == card.intent && request.title == card.title && request.is_blocking == card.is_blocking && request.timeout_ms == card.timeout_ms);
+            if !matches {
+                return Err(PharosApiError::Conflict {
+                    message: "native question generation or content changed".into(),
+                });
+            }
+            guard.remove(id).expect("entry checked while locked")
+        };
+        let PendingFamily::Question { request } = &pending.family else {
+            unreachable!()
+        };
+        let reply = map_outbound(
+            pending.provider,
+            &request.native,
+            &request.questions,
+            &response.answers,
+            response.outcome,
+        );
+        let delivery = self.respond_native(pending.native.clone(), reply).await?;
+        if delivery == pharos_hitl::NativeDelivery::Acknowledged {
+            self.events.publish(ClientEvent::QuestionResolved {
+                request_id: id.to_owned(),
+                outcome: response.outcome,
+                answers: Vec::new(),
+                notes: response.notes.clone(),
+            });
+        }
+        Ok(delivery)
+    }
     /// Unconfigured service: no vendor adapter, empty session list, explicit
     /// errors for live actions.
     pub fn unconfigured(goals: GoalsStore, _events: EventBus) -> Self {
@@ -305,19 +406,6 @@ impl RealSessionService {
                 unsupported_operation(
                     "queue",
                     "no lifecycle store is configured for queued prompts",
-                )
-            })
-    }
-
-    fn kanban_store(&self) -> Result<&Arc<LifecycleStore>, PharosApiError> {
-        self.live
-            .as_ref()
-            .map(|live| live.lifecycle_store())
-            .or(self.lifecycle.as_ref())
-            .ok_or_else(|| {
-                unsupported_operation(
-                    "kanban",
-                    "no lifecycle store is configured for thread kanban boards",
                 )
             })
     }
@@ -531,10 +619,18 @@ impl RealSessionService {
         &self,
         native: NativeQuestionRequest,
         reply: serde_json::Value,
-    ) -> Result<(), PharosApiError> {
+    ) -> Result<pharos_hitl::NativeDelivery, PharosApiError> {
         self.on_live(move |service| {
             service
-                .respond_native_question(&native, reply)
+                .respond_native_question_delivery(&native, reply)
+                .map(|delivery| match delivery {
+                    pharos_agent_session::NativeReplyDelivery::SentUnconfirmed => {
+                        pharos_hitl::NativeDelivery::SentUnconfirmed
+                    }
+                    pharos_agent_session::NativeReplyDelivery::Acknowledged => {
+                        pharos_hitl::NativeDelivery::Acknowledged
+                    }
+                })
                 .map_err(map_session_error)
         })
         .await
@@ -773,7 +869,10 @@ impl RealSessionService {
 
     /// Background poller for deferred provider interactions. Returns `None`
     /// when no live adapter is configured.
-    pub fn spawn_native_question_poller(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
+    pub fn spawn_native_question_poller(
+        self: &Arc<Self>,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         self.live.as_ref()?;
         // `build_real_app_state` is also called from plain `#[test]` functions;
         // only start the poller when a Tokio runtime is actually available.
@@ -795,7 +894,10 @@ impl RealSessionService {
                     }
                     Ok(Ok(_)) => {}
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(350)) => {}
+                }
             }
         }))
     }
@@ -1188,6 +1290,39 @@ impl SessionService for RealSessionService {
         ))
     }
 
+    async fn interrupt_request(&self, session_id: &str, request_id: &str, operation_id: &str) -> Result<serde_json::Value, PharosApiError> {
+        let session = session_id.to_owned(); let request = request_id.to_owned(); let operation = operation_id.to_owned();
+        self.on_live(move |service| {
+            let receipt = service.durable_interrupt(&session, &request, &operation).map_err(map_session_error)?;
+            interrupt_receipt_json(receipt)
+        }).await
+    }
+    async fn interrupt_receipt(&self, session_id: &str, operation_id: &str) -> Result<serde_json::Value, PharosApiError> {
+        let session=session_id.to_owned();let operation=operation_id.to_owned();
+        self.on_live(move |service| {
+            match service.durable_interrupt_receipt(&session,&operation).map_err(map_session_error)? {
+                Some(r)=>interrupt_receipt_json(r),
+                None=>serde_json::to_value(pharos_api::NodeInterruptReceipt {session_id:session,operation_id:operation,request_id:None,turn_id:None,state:pharos_api::NodeInterruptState::NotFound,terminal_status:None}).map_err(|_| PharosApiError::OperationFailed { message:"interrupt receipt encoding".into() }),
+            }
+        }).await
+    }
+
+    async fn request_receipt(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Result<serde_json::Value, PharosApiError> {
+        let session = session_id.to_owned();
+        let request = request_id.to_owned();
+        self.on_live(move |service| {
+            let receipt = service.request_receipt(&session, &request).map_err(map_session_error)?;
+            match receipt {
+                Some((state, turn)) => Ok(serde_json::json!({"sessionId":session,"requestId":request,"state":state,"turn":turn})),
+                None => Ok(serde_json::json!({"sessionId":session,"requestId":request,"state":"not_found","turn":null})),
+            }
+        }).await
+    }
+
     async fn revive_session(
         &self,
         session_id: &str,
@@ -1457,6 +1592,20 @@ impl SessionService for RealSessionService {
         Ok(())
     }
 
+    async fn resolve_approval_bound(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        native: &pharos_api::NativeRef,
+        kind: &pharos_api::ApprovalKind,
+        choices: Option<&[String]>,
+        decision: StoredDecision,
+        _answers: Option<&[QuestionnaireAnswer]>,
+    ) -> Result<pharos_hitl::NativeDelivery, PharosApiError> {
+        self.dispatch_fenced_approval(session_id, approval_id, native, kind, choices, decision)
+            .await
+    }
+
     async fn resolve_question_with_native(
         &self,
         session_id: &str,
@@ -1506,6 +1655,17 @@ impl SessionService for RealSessionService {
             notes: response.notes.clone(),
         });
         Ok(())
+    }
+
+    async fn resolve_question_bound(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        card: &super::question::QuestionView,
+        response: &QuestionResponse,
+    ) -> Result<pharos_hitl::NativeDelivery, PharosApiError> {
+        self.dispatch_fenced_question(session_id, request_id, card, response)
+            .await
     }
 
     async fn resolve_question_answer(
@@ -1868,105 +2028,6 @@ impl SessionService for RealSessionService {
             session: summary,
         })
     }
-
-    async fn list_channel_kanban_cards(
-        &self,
-        channel_id: &str,
-    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
-        let store = self.kanban_store()?;
-        let cards = store
-            .list_channel_kanban_cards(channel_id)
-            .map_err(map_session_error)?
-            .into_iter()
-            .map(ChannelKanbanCardView::from_record)
-            .collect();
-        Ok(ChannelKanbanBoardResponse {
-            channel_id: channel_id.to_owned(),
-            cards,
-        })
-    }
-
-    async fn create_channel_kanban_card(
-        &self,
-        channel_id: &str,
-        request: CreateChannelKanbanCardRequest,
-    ) -> Result<ChannelKanbanCardView, PharosApiError> {
-        let store = self.kanban_store()?;
-        let record = store
-            .create_channel_kanban_card(
-                channel_id,
-                &request.title,
-                request.status.as_deref(),
-                request.assignee_member_id.as_deref(),
-                request.session_id.as_deref(),
-                request.blocker_reason.as_deref(),
-            )
-            .map_err(map_session_error)?;
-        Ok(ChannelKanbanCardView::from_record(record))
-    }
-
-    async fn update_channel_kanban_card(
-        &self,
-        channel_id: &str,
-        card_id: &str,
-        request: UpdateChannelKanbanCardRequest,
-    ) -> Result<ChannelKanbanCardView, PharosApiError> {
-        let store = self.kanban_store()?;
-        let patch = ChannelKanbanCardPatch {
-            title: request.title,
-            status: request.status,
-            assignee_member_id: normalize_kanban_patch_opt(request.assignee_member_id),
-            session_id: normalize_kanban_patch_opt(request.session_id),
-            blocker_reason: normalize_kanban_patch_opt(request.blocker_reason),
-            position: request.position,
-        };
-        let Some(record) = store
-            .update_channel_kanban_card(channel_id, card_id, patch)
-            .map_err(map_session_error)?
-        else {
-            return Err(PharosApiError::SessionNotFound {
-                id: card_id.to_owned(),
-            });
-        };
-        Ok(ChannelKanbanCardView::from_record(record))
-    }
-
-    async fn delete_channel_kanban_card(
-        &self,
-        channel_id: &str,
-        card_id: &str,
-    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
-        let store = self.kanban_store()?;
-        let deleted = store
-            .delete_channel_kanban_card(channel_id, card_id)
-            .map_err(map_session_error)?;
-        if !deleted {
-            return Err(PharosApiError::SessionNotFound {
-                id: card_id.to_owned(),
-            });
-        }
-        let cards = store
-            .list_channel_kanban_cards(channel_id)
-            .map_err(map_session_error)?
-            .into_iter()
-            .map(ChannelKanbanCardView::from_record)
-            .collect();
-        Ok(ChannelKanbanBoardResponse {
-            channel_id: channel_id.to_owned(),
-            cards,
-        })
-    }
-}
-
-fn normalize_kanban_patch_opt(raw: Option<String>) -> Option<Option<String>> {
-    raw.map(|value| {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
-        }
-    })
 }
 
 fn queue_item_view(record: pharos_session::SessionQueueRecord) -> SessionQueueItemView {
@@ -1981,7 +2042,7 @@ fn queue_item_view(record: pharos_session::SessionQueueRecord) -> SessionQueueIt
     }
 }
 
-/// Rebuild the adapter-facing native request from a durable [`NativeRef`].
+/// Rebuild the adapter-facing native request from a durable [`pharos_api::NativeRef`].
 ///
 /// The payload is the serialized ref (camelCase), so dsh can still read
 /// `eventId`/`clientId`/`callId` and Codex/ACP get the JSON-RPC/ACP id. No
@@ -2112,35 +2173,9 @@ fn surface_adapter_for_agent(agent_type: &str) -> Option<SurfaceAdapterKind> {
     }
 }
 
-pub fn map_session_error(error: SessionError) -> PharosApiError {
-    match error {
-        SessionError::Message(message) => match message.strip_prefix("session not found: ") {
-            Some(id) => PharosApiError::SessionNotFound {
-                id: id.trim().to_string(),
-            },
-            None => PharosApiError::OperationFailed { message },
-        },
-        SessionError::UnsupportedOperation { operation, message } => {
-            unsupported_operation(&operation, message)
-        }
-        SessionError::SessionActive {
-            session_id,
-            message,
-            activity,
-        } => session_active_error(&session_id, message, activity),
-        SessionError::IdempotencyConflict(message) => idempotency_conflict_error(message),
-        SessionError::InvalidRequest(message) => PharosApiError::InvalidRequest { message },
-        SessionError::Adapter(message) => PharosApiError::OperationFailed {
-            message: format!("session adapter: {message}"),
-        },
-        other => PharosApiError::OperationFailed {
-            message: other.to_string(),
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use pharos_session::SessionError;
     use std::time::Duration;
 
     use pharos_agent_session::{
@@ -2874,6 +2909,79 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replies.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn fenced_approval_rejects_same_id_changed_card_before_native_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(16);
+        let mut subscriber = events.subscribe();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let service = RealSessionService::with_live_adapter(
+            Box::new(ReusedAcpPermissionAdapter(QuestionAdapter {
+                replies: Arc::clone(&replies),
+            })),
+            goals(dir.path()),
+            events,
+            "cursor-acp",
+        );
+        service
+            .start_session("/tmp/pharos-fenced-card", Some("safe"))
+            .unwrap();
+        service.drain_native_questions().unwrap();
+        let card = loop {
+            if let ClientEvent::ApprovalRequired { approval } = subscriber.recv().await.unwrap() {
+                break approval;
+            }
+        };
+        {
+            let mut pending = service.native_pending.lock().unwrap();
+            let entry = pending.get_mut(&card.approval_id).unwrap();
+            let PendingFamily::Approval { request } = &mut entry.family else {
+                panic!("wrong family")
+            };
+            request.available_choices = Some(vec!["rejected".into()]);
+        }
+        let result = service
+            .resolve_approval_bound(
+                "live-session-1",
+                &card.approval_id,
+                &card.native,
+                &card.kind,
+                card.available_choices.as_deref(),
+                StoredDecision::AllowedOnce,
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(PharosApiError::Conflict { .. })));
+        assert!(replies.lock().unwrap().is_empty());
+        assert!(
+            service
+                .native_pending
+                .lock()
+                .unwrap()
+                .contains_key(&card.approval_id)
+        );
+        service
+            .native_pending
+            .lock()
+            .unwrap()
+            .remove(&card.approval_id);
+        assert!(
+            service
+                .resolve_approval_bound(
+                    "live-session-1",
+                    &card.approval_id,
+                    &card.native,
+                    &card.kind,
+                    card.available_choices.as_deref(),
+                    StoredDecision::AllowedOnce,
+                    None
+                )
+                .await
+                .is_err()
+        );
+        assert!(replies.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -4078,4 +4186,17 @@ mod tests {
         let recovered = service.get_session("live-wake-1").await.expect("session");
         assert_ne!(recovered.status, SessionActivityStatus::Stopped);
     }
+}
+
+fn interrupt_receipt_json(r: pharos_session::lifecycle_store::InterruptReceipt) -> Result<serde_json::Value, PharosApiError> {
+    use pharos_session::lifecycle_store::{InterruptState,InterruptTerminal};
+    use pharos_api::{NodeInterruptReceipt,NodeInterruptState,NodeInterruptTerminal};
+    let (state, terminal_status) = match r.state {
+        InterruptState::Pending => (NodeInterruptState::Pending,None), InterruptState::Unknown => (NodeInterruptState::Unknown,None),
+        InterruptState::Dispatched => (NodeInterruptState::Dispatched,None),
+        InterruptState::Terminal(t) => (NodeInterruptState::Terminal,Some(match t {InterruptTerminal::Cancelled=>NodeInterruptTerminal::Cancelled,InterruptTerminal::Completed=>NodeInterruptTerminal::Completed,InterruptTerminal::Failed=>NodeInterruptTerminal::Failed})),
+    };
+    let dto=NodeInterruptReceipt {session_id:r.session_id,operation_id:r.operation_id,request_id:Some(r.request_id),turn_id:r.turn_id,state,terminal_status};
+    if !dto.validate() { return Err(PharosApiError::OperationFailed { message:"invalid interrupt receipt".into() }); }
+    serde_json::to_value(dto).map_err(|_| PharosApiError::OperationFailed { message:"interrupt receipt encoding".into() })
 }

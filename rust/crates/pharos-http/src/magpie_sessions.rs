@@ -25,6 +25,9 @@ const AGENTS: &[&str] = &[
     "opencode",
 ];
 const MAX_PAYLOAD: u64 = 16 * 1024 * 1024;
+const MAX_V2_PAYLOAD: u64 = 64 * 1024 * 1024;
+const MAX_V2_FRAME: usize = 256 * 1024;
+const MAX_V2_ROWS: usize = 100_000;
 
 /// One on-demand process at a time. Its exec-based bootstrap keeps the owned
 /// process handle valid across portable-profile initialization and collection.
@@ -83,9 +86,16 @@ impl MagpieSessionReader {
             return unavailable_scan(store, "magpie_session_reader_busy");
         };
         match read_process(&self.executable, &self.profile, Duration::from_secs(30))
-            .and_then(|bytes| parse_scan(&bytes, store))
+            .and_then(|bytes| parse_scan_v2(&bytes, store))
         {
             Ok(scan) => scan,
+            Err("magpie_session_reader_payload_too_large") => {
+                let mut cached = unavailable_scan(store, "magpie_session_reader_payload_too_large");
+                if let Some(observation) = cached.observation.as_mut() {
+                    observation.status = "partial".into();
+                }
+                cached
+            }
             Err(reason) => unavailable_scan(store, reason),
         }
     }
@@ -96,21 +106,39 @@ fn read_process(
     profile: &Path,
     timeout: Duration,
 ) -> Result<Vec<u8>, &'static str> {
+    // The helper keeps accepting v1 requests, but this reader deliberately
+    // requires v2; an old helper fails closed as unavailable until upgraded.
     let mut command = Command::new(executable);
     command
         .arg("--profile")
         .arg(profile)
         .env("MAGPIE_NO_ACCOUNTS", "1");
-    read_helper(command, b"{\"payloadVersion\":1,\"limit\":2000}", timeout)
+    read_helper_with_limit(
+        command,
+        b"{\"payloadVersion\":2,\"limit\":100000}",
+        timeout,
+        MAX_V2_PAYLOAD,
+        Some(MAX_V2_FRAME),
+    )
 }
 
 /// Owned private helper process, including its native CLI descendants. On Unix
 /// the leader is observed without reaping before its process group is ended;
 /// its reserved PID therefore cannot be reused by an unrelated process.
 pub(crate) fn read_helper(
+    command: Command,
+    request: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>, &'static str> {
+    read_helper_with_limit(command, request, timeout, MAX_PAYLOAD, None)
+}
+
+fn read_helper_with_limit(
     mut command: Command,
     request: &[u8],
     timeout: Duration,
+    max_payload: u64,
+    max_frame: Option<usize>,
 ) -> Result<Vec<u8>, &'static str> {
     #[cfg(unix)]
     {
@@ -141,12 +169,32 @@ pub(crate) fn read_helper(
         .stdout
         .take()
         .ok_or("magpie_session_reader_pipe_failed")?;
-    let reader = std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || -> Result<Vec<u8>, &'static str> {
         let mut bytes = Vec::new();
-        output
-            .take(MAX_PAYLOAD + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
+        let mut output = output.take(max_payload + 1);
+        let mut frame_len = 0usize;
+        let mut chunk = [0u8; 8192];
+        loop {
+            let count = output
+                .read(&mut chunk)
+                .map_err(|_| "magpie_session_reader_output_failed")?;
+            if count == 0 {
+                break;
+            }
+            if let Some(limit) = max_frame {
+                for byte in &chunk[..count] {
+                    frame_len += 1;
+                    if frame_len > limit {
+                        return Err("magpie_session_reader_payload_too_large");
+                    }
+                    if *byte == b'\n' {
+                        frame_len = 0;
+                    }
+                }
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        Ok(bytes)
     });
     let started = Instant::now();
     let terminal = loop {
@@ -172,9 +220,8 @@ pub(crate) fn read_helper(
     };
     let bytes = reader
         .join()
-        .map_err(|_| "magpie_session_reader_output_failed")?
-        .map_err(|_| "magpie_session_reader_output_failed")?;
-    if bytes.len() as u64 > MAX_PAYLOAD {
+        .map_err(|_| "magpie_session_reader_output_failed")??;
+    if bytes.len() as u64 > max_payload {
         return Err("magpie_session_reader_payload_too_large");
     }
     if !terminal?.success() {
@@ -289,6 +336,151 @@ pub fn parse_scan(
     {
         return Err("invalid_magpie_session_contract");
     }
+    apply_scan(input, store)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum V2Frame {
+    #[serde(rename_all = "camelCase")]
+    Header {
+        payload_version: u32,
+        upstream_revision: String,
+        snapshot_id: String,
+        sampled_at: String,
+        agents: Vec<String>,
+        source_completeness: String,
+        reason: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Page {
+        snapshot_id: String,
+        sequence: usize,
+        sessions: Vec<Row>,
+    },
+    #[serde(rename_all = "camelCase")]
+    End {
+        snapshot_id: String,
+        pages: usize,
+        count: usize,
+        sha256: String,
+        truncated: bool,
+    },
+}
+
+fn parse_scan_v2(
+    payload: &[u8],
+    store: &LifecycleStore,
+) -> Result<DiscoveryScanResult, &'static str> {
+    use sha2::{Digest, Sha256};
+    if payload.len() as u64 > MAX_V2_PAYLOAD {
+        return Err("magpie_session_reader_payload_too_large");
+    }
+    if !payload.ends_with(b"\n") {
+        return Err("invalid_magpie_v2_payload");
+    }
+    let mut frames = payload.split_inclusive(|b| *b == b'\n');
+    let first = frames.next().ok_or("invalid_magpie_v2_header")?;
+    if first.len() > MAX_V2_FRAME {
+        return Err("magpie_session_reader_payload_too_large");
+    }
+    let header: V2Frame = serde_json::from_slice(first).map_err(|_| "invalid_magpie_v2_header")?;
+    let V2Frame::Header {
+        payload_version,
+        upstream_revision,
+        snapshot_id,
+        sampled_at,
+        agents,
+        source_completeness,
+        reason,
+    } = header
+    else {
+        return Err("invalid_magpie_v2_header");
+    };
+    if payload_version != 2
+        || upstream_revision != MAGPIE_REVISION
+        || snapshot_id.len() != 32
+        || !snapshot_id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || timestamp(&sampled_at).is_none()
+        || source_completeness != "unknown"
+        || reason != "upstream_listing_does_not_report_provider_health"
+        || agents.len() != AGENTS.len()
+        || agents.iter().map(String::as_str).collect::<HashSet<_>>()
+            != AGENTS.iter().copied().collect()
+    {
+        return Err("invalid_magpie_v2_header");
+    }
+    let mut rows = Vec::new();
+    let mut pages = 0usize;
+    let mut digest = Sha256::new();
+    let mut terminal = None;
+    for bytes in frames {
+        if bytes.len() > MAX_V2_FRAME {
+            return Err("magpie_session_reader_payload_too_large");
+        }
+        if terminal.is_some() {
+            return Err("invalid_magpie_v2_frame");
+        }
+        let frame: V2Frame =
+            serde_json::from_slice(bytes).map_err(|_| "invalid_magpie_v2_frame")?;
+        match frame {
+            V2Frame::Page {
+                snapshot_id: id,
+                sequence,
+                sessions,
+            } => {
+                if rows.len().saturating_add(sessions.len()) > MAX_V2_ROWS {
+                    return Err("magpie_session_reader_payload_too_large");
+                }
+                if id != snapshot_id
+                    || sequence != pages
+                    || sessions.is_empty()
+                    || sessions.len() > 100
+                {
+                    return Err("invalid_magpie_v2_page");
+                }
+                digest.update(bytes);
+                pages += 1;
+                rows.extend(sessions);
+            }
+            V2Frame::End {
+                snapshot_id: id,
+                pages: count_pages,
+                count,
+                sha256,
+                truncated,
+            } => {
+                if id != snapshot_id
+                    || pages != count_pages
+                    || count != rows.len()
+                    || sha256 != format!("{:x}", digest.clone().finalize())
+                {
+                    return Err("invalid_magpie_v2_end");
+                }
+                terminal = Some(truncated);
+            }
+            V2Frame::Header { .. } => return Err("invalid_magpie_v2_frame"),
+        }
+    }
+    let truncated = terminal.ok_or("incomplete_magpie_v2_snapshot")?;
+    apply_scan(
+        Listing {
+            payload_version: 2,
+            upstream_revision,
+            sampled_at,
+            agents,
+            source_completeness,
+            reason,
+            truncated,
+            sessions: rows,
+        },
+        store,
+    )
+}
+
+fn apply_scan(input: Listing, store: &LifecycleStore) -> Result<DiscoveryScanResult, &'static str> {
     let mut result = DiscoveryScanResult {
         stale_providers: PROVIDERS.iter().map(|s| s.to_string()).collect(),
         observation: Some(pharos_api::MachineObservation {
@@ -414,6 +606,121 @@ mod tests {
     use crate::machine_discovery::merge_machine_sessions;
     use serde_json::json;
 
+    fn v2_fixture(count: usize, truncated: bool) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut bytes = Vec::new();
+        let mut header = payload();
+        header.as_object_mut().unwrap().remove("sessions");
+        header.as_object_mut().unwrap().remove("truncated");
+        header["type"] = json!("header");
+        header["payloadVersion"] = json!(2);
+        header["snapshotId"] = json!(id);
+        bytes.extend(serde_json::to_vec(&header).unwrap());
+        bytes.push(b'\n');
+        let template = payload()["sessions"][0].clone();
+        let mut hash = Sha256::new();
+        let mut pages = 0;
+        for start in (0..count).step_by(100) {
+            let sessions: Vec<_> = (start..(start + 100).min(count))
+                .map(|i| {
+                    let mut row = template.clone();
+                    row["nativeId"] = json!(format!("native-{i}"));
+                    row
+                })
+                .collect();
+            let frame =
+                json!({"type":"page", "snapshotId":id, "sequence":pages, "sessions":sessions});
+            let mut raw = serde_json::to_vec(&frame).unwrap();
+            raw.push(b'\n');
+            hash.update(&raw);
+            bytes.extend(raw);
+            pages += 1;
+        }
+        let end = json!({"type":"end", "snapshotId":id, "pages":pages, "count":count, "sha256":format!("{:x}",hash.finalize()), "truncated":truncated});
+        bytes.extend(serde_json::to_vec(&end).unwrap());
+        bytes.push(b'\n');
+        bytes
+    }
+
+    #[test]
+    fn v2_multiple_pages_are_complete_as_a_transport_but_provider_health_remains_unknown() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let scan = parse_scan_v2(&v2_fixture(2101, false), &store).unwrap();
+        assert_eq!(scan.records.len(), 2101);
+        assert_eq!(scan.observation.unwrap().status, "partial");
+        assert_eq!(
+            store.list_discovered_sessions(Some("local")).unwrap().len(),
+            2101
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the isolated synthetic Go producer fixture"]
+    fn v2_go_producer_fixture_is_accepted() {
+        let path = std::env::var_os("PHAROS_TEST_V2_FIXTURE").expect("synthetic Go fixture path");
+        let bytes = std::fs::read(path).unwrap();
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let scan = parse_scan_v2(&bytes, &store).unwrap();
+        assert_eq!(scan.records.len(), 2501);
+        assert_eq!(scan.observation.unwrap().status, "partial");
+    }
+
+    #[test]
+    fn v2_interruption_and_bad_digest_never_modify_cached_inventory() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        parse_scan(&serde_json::to_vec(&payload()).unwrap(), &store).unwrap();
+        let before = store.list_discovered_sessions(Some("local")).unwrap();
+        let bytes = v2_fixture(101, false);
+        let cutoff = bytes.iter().rposition(|b| *b == b'\n').unwrap();
+        let previous = bytes[..cutoff].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+        assert!(parse_scan_v2(&bytes[..previous], &store).is_err());
+        let mut corrupt = bytes.clone();
+        let position = corrupt.windows(8).position(|s| s == b"native-0").unwrap();
+        corrupt[position] = b'X';
+        assert!(parse_scan_v2(&corrupt, &store).is_err());
+        assert_eq!(
+            store.list_discovered_sessions(Some("local")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn v2_truncation_and_oversized_frame_are_never_reported_complete() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let scan = parse_scan_v2(&v2_fixture(1, true), &store).unwrap();
+        let observation = scan.observation.unwrap();
+        assert_eq!(observation.status, "partial");
+        assert_eq!(
+            observation.reason.as_deref(),
+            Some("magpie_session_limit_reached")
+        );
+        let mut huge = v2_fixture(1, false);
+        huge.extend(vec![b'x'; MAX_V2_FRAME + 1]);
+        huge.push(b'\n');
+        assert!(parse_scan_v2(&huge, &store).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn v2_oversize_scan_reports_partial_and_preserves_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LifecycleStore::open_in_memory().unwrap();
+        parse_scan(&serde_json::to_vec(&payload()).unwrap(), &store).unwrap();
+        let script = executable(
+            dir.path(),
+            "import sys\nsys.stdout.buffer.write(b'x'*(256*1024+1)+b'\\n')",
+        );
+        let reader = MagpieSessionReader::new(script, dir.path().join("profile")).unwrap();
+        let scan = reader.scan(&store);
+        assert_eq!(scan.records.len(), 1);
+        assert_eq!(scan.observation.unwrap().status, "partial");
+        assert_eq!(
+            store.list_discovered_sessions(Some("local")).unwrap().len(),
+            1
+        );
+    }
+
     #[cfg(unix)]
     fn executable(root: &Path, code: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -518,7 +825,7 @@ mod tests {
         let profile = dir.path().join("profile");
         let script = executable(
             dir.path(),
-            "import sys,json,os\nr=json.load(sys.stdin)\nassert r=={'payloadVersion':1,'limit':2000}\nassert os.environ['MAGPIE_NO_ACCOUNTS']=='1'\nassert sys.argv[1]=='--profile'\nprint('bounded')",
+            "import sys,json,os\nr=json.load(sys.stdin)\nassert r=={'payloadVersion':2,'limit':100000}\nassert os.environ['MAGPIE_NO_ACCOUNTS']=='1'\nassert sys.argv[1]=='--profile'\nprint('bounded')",
         );
         assert_eq!(
             read_process(&script, &profile, Duration::from_secs(2)).unwrap(),
@@ -533,12 +840,26 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         executable(
             dir.path(),
-            "import sys\nsys.stdout.buffer.write(b'x'*(17*1024*1024))",
+            "import sys\nsys.stdout.buffer.write(b'x'*(65*1024*1024))",
         );
         assert_eq!(
             read_process(&script, &profile, Duration::from_secs(3)),
             Err("magpie_session_reader_payload_too_large")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_quota_reader_keeps_its_independent_payload_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = executable(
+            dir.path(),
+            "import sys\nsys.stdin.read()\nsys.stdout.buffer.write(b'x'*(300*1024))",
+        );
+        let mut command = Command::new(script);
+        command.arg("--quota-profile");
+        let bytes = read_helper(command, b"{}", Duration::from_secs(3)).unwrap();
+        assert_eq!(bytes.len(), 300 * 1024);
     }
 
     #[cfg(unix)]
@@ -613,11 +934,11 @@ mod tests {
         use std::sync::Arc;
         use tower::ServiceExt;
         let dir = tempfile::tempdir().unwrap();
-        let data = payload().to_string();
+        let data = String::from_utf8(v2_fixture(1, false)).unwrap();
         let script = executable(
             dir.path(),
             &format!(
-                "import sys,json,os\njson.load(sys.stdin)\nassert os.environ['MAGPIE_NO_ACCOUNTS']=='1'\nopen(sys.argv[2]+'.calls','a').write('read\\n')\nprint({})",
+                "import sys,json,os\njson.load(sys.stdin)\nassert os.environ['MAGPIE_NO_ACCOUNTS']=='1'\nopen(sys.argv[2]+'.calls','a').write('read\\n')\nsys.stdout.write({})",
                 serde_json::to_string(&data).unwrap()
             ),
         );

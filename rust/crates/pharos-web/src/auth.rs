@@ -273,6 +273,23 @@ pub async fn require_bearer(
     require_bearer_with_state(State(auth), request, next).await
 }
 
+/// Node owner auth accepts only the Authorization header; it never accepts
+/// tokens in URLs, member headers, or unauthenticated health exceptions.
+pub fn with_node_owner_auth(router: Router, token: AuthToken) -> Router {
+    router.layer(middleware::from_fn_with_state(token, require_node_owner))
+}
+async fn require_node_owner(
+    State(token): State<AuthToken>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if header_token(&request).is_some_and(|candidate| token.matches(&candidate)) {
+        next.run(request).await
+    } else {
+        unauthorized()
+    }
+}
+
 /// Apply [`require_bearer`] to every route currently in `router`.
 ///
 /// Routes/fallback added after this call are not wrapped, so build the API
@@ -781,5 +798,635 @@ mod tests {
         let rendered = format!("{token:?}", token = token());
         assert!(rendered.contains("redacted"));
         assert!(!rendered.contains("s3cret-token"));
+    }
+}
+
+// Browser streaming is explicitly enabled by an operator-provided Origin. The
+// owner bearer remains the sole authority for issuing short-lived tickets.
+#[derive(Clone)]
+struct BrowserStreamState {
+    owner: AuthToken,
+    node: pharos_http::state::NodeState,
+    origin: axum::http::HeaderValue,
+    tickets: Arc<std::sync::Mutex<HashMap<String, (String, std::time::Instant)>>>,
+    pending: Arc<tokio::sync::Semaphore>,
+}
+
+fn consume_stream_ticket(
+    tickets: &std::sync::Mutex<HashMap<String, (String, std::time::Instant)>>,
+    ticket: &str,
+    path: &str,
+) -> bool {
+    let Ok(mut entries) = tickets.lock() else {
+        return false;
+    };
+    let Some((expected_path, expires)) = entries.remove(ticket) else {
+        return false;
+    };
+    expected_path == path && std::time::Instant::now() < expires
+}
+
+/// Enable scoped browser streams for a Node bound to loopback. `origin` must
+/// come from trusted operator configuration, never from an HTTP request.
+pub fn with_node_browser_streams(
+    router: Router,
+    owner: AuthToken,
+    node: pharos_http::state::NodeState,
+    origin: &str,
+) -> Result<Router, String> {
+    let uri: axum::http::Uri = origin.parse().map_err(|_| "invalid browser Origin")?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || uri.authority().is_none()
+        || origin
+            != format!(
+                "{}://{}",
+                uri.scheme_str().unwrap_or_default(),
+                uri.authority().map_or("", |a| a.as_str())
+            )
+        || uri.authority().is_some_and(|v| v.as_str().contains('@'))
+    {
+        return Err("browser Origin must be an exact HTTP(S) origin".into());
+    }
+    let origin = origin.parse().map_err(|_| "invalid browser Origin")?;
+    let state = BrowserStreamState {
+        owner,
+        node,
+        origin,
+        tickets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        pending: Arc::new(tokio::sync::Semaphore::new(64)),
+    };
+    Ok(router
+        .route(
+            "/api/v1/sessions/{id}/stream-tickets",
+            axum::routing::post(issue_stream_ticket),
+        )
+        .layer(axum::Extension(state.clone()))
+        .layer(middleware::from_fn_with_state(state, browser_stream_auth)))
+}
+
+fn decode_path_segment(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let digits = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            output.push(u8::from_str_radix(digits, 16).ok()?);
+            index += 3;
+        } else {
+            output.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let result = String::from_utf8(output).ok()?;
+    (!result.is_empty()).then_some(result)
+}
+
+fn stream_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/v1/sessions/")?;
+    let parts: Vec<_> = rest.split('/').collect();
+    match parts.as_slice() {
+        [id, "surface", "stream"] => {
+            Some(serde_json::json!([decode_path_segment(id)?, "surface"]).to_string())
+        }
+        [id, "events"] => {
+            Some(serde_json::json!([decode_path_segment(id)?, "session-events"]).to_string())
+        }
+        [id, "terminal", stream] => Some(
+            serde_json::json!([
+                decode_path_segment(id)?,
+                "terminal",
+                decode_path_segment(stream)?
+            ])
+            .to_string(),
+        ),
+        _ => None,
+    }
+}
+
+async fn browser_stream_auth(
+    State(state): State<BrowserStreamState>,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    use axum::http::{HeaderValue, Method};
+    let origin_matches = request.headers().get_all(header::ORIGIN).iter().count() == 1
+        && request.headers().get(header::ORIGIN) == Some(&state.origin);
+    let is_ticket = request.uri().path().starts_with("/api/v1/sessions/")
+        && request.uri().path().ends_with("/stream-tickets");
+    if request.method() == Method::OPTIONS
+        && origin_matches
+        && request.uri().path().starts_with("/api/v1/")
+    {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        let headers = response.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, state.origin.clone());
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PATCH, DELETE"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("authorization, content-type"),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        return response;
+    }
+    let authorized =
+        header_token(&request).is_some_and(|candidate| state.owner.matches(&candidate));
+    if !authorized {
+        let upgrade = request.method() == Method::GET
+            && stream_path(request.uri().path()).is_some()
+            && request
+                .headers()
+                .get(header::UPGRADE)
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+        if !origin_matches || !upgrade {
+            return unauthorized();
+        }
+        let Ok(permit) = state.pending.clone().try_acquire_owned() else {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        };
+        let path = stream_path(request.uri().path()).expect("stream path checked");
+        let tickets = state.tickets.clone();
+        let permit = Arc::new(permit);
+        request
+            .extensions_mut()
+            .insert(pharos_http::surface::StreamFirstFrameAuth(Arc::new(
+                move |ticket| {
+                    let _permit = &permit;
+                    consume_stream_ticket(&tickets, ticket, &path)
+                },
+            )));
+    } else if is_ticket && !origin_matches {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    if origin_matches {
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, state.origin.clone());
+        response
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    response
+}
+
+async fn issue_stream_ticket(
+    axum::Extension(state): axum::Extension<BrowserStreamState>,
+    Path(session): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    use std::io::Read;
+    let Some(object) = body.as_object() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if state.node.sessions.get_session(&session).await.is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let path = match object.get("kind").and_then(|v| v.as_str()) {
+        Some("session-events") if object.len() == 1 => {
+            serde_json::json!([session, "session-events"]).to_string()
+        }
+        Some("surface") if object.len() == 1 => {
+            if state
+                .node
+                .surfaces
+                .snapshot(&session)
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            serde_json::json!([session, "surface"]).to_string()
+        }
+        Some("terminal") if object.len() == 2 => {
+            let Some(snapshot) = state.node.surfaces.snapshot(&session).ok().flatten() else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let Some(stream) = object
+                .get("streamId")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let listed = snapshot
+                .sections
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| terminal.sessions.iter().any(|item| item.id == stream));
+            let retained = state
+                .node
+                .surfaces
+                .store()
+                .and_then(|store| store.read_terminal(&session, stream).ok().flatten())
+                .is_some();
+            if !listed && !retained {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            serde_json::json!([session, "terminal", stream]).to_string()
+        }
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let mut bytes = [0_u8; 32];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let ticket: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let now = std::time::Instant::now();
+    let Ok(mut entries) = state.tickets.lock() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    entries.retain(|_, (_, expiry)| *expiry > now);
+    if entries.len() >= 1024 {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    entries.insert(
+        ticket.clone(),
+        (path, now + std::time::Duration::from_secs(30)),
+    );
+    let mut response =
+        Json(serde_json::json!({"ticket": ticket, "expiresInSeconds": 30})).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+#[cfg(test)]
+mod browser_stream_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{Method, Request},
+    };
+    use tower::ServiceExt;
+
+    fn node() -> (tempfile::TempDir, pharos_http::NodeState) {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = pharos_mesh::load_or_init_node_control(dir.path(), "fixture").unwrap();
+        let node = pharos_http::build_node_state(pharos_http::NodeOptions {
+            data_dir: dir.path().to_path_buf(),
+            identity,
+            session_adapter: pharos_http::services::SessionAdapterChoice::None,
+        })
+        .unwrap();
+        (dir, node)
+    }
+
+    #[test]
+    fn paths_are_scoped_to_decoded_segments() {
+        assert_eq!(
+            stream_path("/api/v1/sessions/a%2Fb/surface/stream"),
+            Some(serde_json::json!(["a/b", "surface"]).to_string())
+        );
+        assert_ne!(
+            stream_path("/api/v1/sessions/a/b/surface/stream"),
+            stream_path("/api/v1/sessions/a%2Fb/surface/stream")
+        );
+        assert_eq!(stream_path("/api/v1/events"), None);
+        assert_eq!(stream_path("/api/v1/sessions/%zz/surface/stream"), None);
+    }
+
+    #[test]
+    fn expired_and_wrong_scope_tickets_are_consumed() {
+        let tickets = std::sync::Mutex::new(HashMap::from([
+            (
+                "expired".to_string(),
+                (
+                    "one".to_string(),
+                    std::time::Instant::now() - std::time::Duration::from_secs(1),
+                ),
+            ),
+            (
+                "wrong".to_string(),
+                (
+                    "one".to_string(),
+                    std::time::Instant::now() + std::time::Duration::from_secs(30),
+                ),
+            ),
+        ]));
+        assert!(!consume_stream_ticket(&tickets, "expired", "one"));
+        assert!(!consume_stream_ticket(&tickets, "wrong", "two"));
+        assert!(!consume_stream_ticket(&tickets, "wrong", "one"));
+    }
+
+    #[tokio::test]
+    async fn origin_preflight_and_header_authority_are_narrow() {
+        let (_dir, node) = node();
+        let router = with_node_browser_streams(
+            pharos_http::node_router(node.clone()),
+            AuthToken::new("owner").unwrap(),
+            node,
+            "https://app.example",
+        )
+        .unwrap();
+        let preflight = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/api/v1/sessions/s/stream-tickets")
+            .header("origin", "https://app.example")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(preflight).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "https://app.example"
+        );
+        assert!(
+            !response
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+        );
+        let foreign = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/sessions/s/stream-tickets")
+            .header("origin", "https://evil.example")
+            .header("authorization", "Bearer owner")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"kind":"surface"}"#))
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(foreign).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let events = Request::builder()
+            .uri("/api/v1/events")
+            .header("origin", "https://app.example")
+            .header("upgrade", "websocket")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            router.oneshot(events).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn ticket_is_consumed_by_one_scoped_socket_before_private_output() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+        let (_dir, mut node) = node();
+        node.sessions = Arc::new(pharos_http::services::FakeSessionService::new(
+            node.events.clone(),
+        ));
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "schemaVersion":1, "sessionId":"fake-session-1", "revision":1,
+            "generatedAt":"2026-11-13T00:00:01Z", "adapterKind":"dsh",
+            "capabilities":[], "sections":{}
+        }))
+        .unwrap();
+        node.surfaces
+            .store()
+            .unwrap()
+            .write_snapshot(&snapshot)
+            .unwrap();
+        node.surfaces
+            .store()
+            .unwrap()
+            .append_terminal(
+                "fake-session-1",
+                "term-1",
+                b"retained output",
+                "2026-11-13T00:00:01Z",
+            )
+            .unwrap();
+        let events = node.events.clone();
+        let summary = node.sessions.get_session("fake-session-1").await.unwrap();
+        let app = with_node_browser_streams(
+            pharos_http::node_router(node.clone()),
+            AuthToken::new("owner").unwrap(),
+            node,
+            "https://app.example",
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!(
+                "http://{addr}/api/v1/sessions/fake-session-1/stream-tickets"
+            ))
+            .header("origin", "https://app.example")
+            .bearer_auth("owner")
+            .json(&serde_json::json!({"kind":"surface"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let missing_terminal = client
+            .post(format!(
+                "http://{addr}/api/v1/sessions/fake-session-1/stream-tickets"
+            ))
+            .header("origin", "https://app.example")
+            .bearer_auth("owner")
+            .json(&serde_json::json!({"kind":"terminal", "streamId":"missing"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_terminal.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body: serde_json::Value = response.json().await.unwrap();
+        let ticket = body["ticket"].as_str().unwrap();
+        let connect = || {
+            let mut request = format!("ws://{addr}/api/v1/sessions/fake-session-1/surface/stream")
+                .into_client_request()
+                .unwrap();
+            request
+                .headers_mut()
+                .insert(header::ORIGIN, "https://app.example".parse().unwrap());
+            request
+        };
+        let (mut first, _) = tokio_tungstenite::connect_async(connect()).await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), first.next())
+                .await
+                .is_err()
+        );
+        first
+            .send(Message::Text(
+                serde_json::json!({"type":"authenticate", "ticket":ticket})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), first.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Message::Text(_)));
+        let (mut replay, _) = tokio_tungstenite::connect_async(connect()).await.unwrap();
+        replay
+            .send(Message::Text(
+                serde_json::json!({"type":"authenticate", "ticket":ticket})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), replay.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Message::Close(Some(close)) if u16::from(close.code) == 1008));
+        let response = client
+            .post(format!(
+                "http://{addr}/api/v1/sessions/fake-session-1/stream-tickets"
+            ))
+            .header("origin", "https://app.example")
+            .bearer_auth("owner")
+            .json(&serde_json::json!({"kind":"terminal", "streamId":"term-1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let terminal_ticket: serde_json::Value = response.json().await.unwrap();
+        let mut terminal_request =
+            format!("ws://{addr}/api/v1/sessions/fake-session-1/terminal/term-1")
+                .into_client_request()
+                .unwrap();
+        terminal_request
+            .headers_mut()
+            .insert(header::ORIGIN, "https://app.example".parse().unwrap());
+        let (mut terminal, _) = tokio_tungstenite::connect_async(terminal_request)
+            .await
+            .unwrap();
+        terminal
+            .send(Message::Text(
+                serde_json::json!({"type":"authenticate", "ticket":terminal_ticket["ticket"]})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), terminal.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Message::Text(text) if text.contains("terminal.attached")));
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), terminal.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(frame, Message::Text(text) if text.contains("terminal.output") && text.contains("cmV0YWluZWQgb3V0cHV0"))
+        );
+        let response = client
+            .post(format!(
+                "http://{addr}/api/v1/sessions/fake-session-1/stream-tickets"
+            ))
+            .header("origin", "https://app.example")
+            .bearer_auth("owner")
+            .json(&serde_json::json!({"kind":"surface"}))
+            .send()
+            .await
+            .unwrap();
+        let second: serde_json::Value = response.json().await.unwrap();
+        let mut foreign_request = format!("ws://{addr}/api/v1/sessions/foreign/surface/stream")
+            .into_client_request()
+            .unwrap();
+        foreign_request
+            .headers_mut()
+            .insert(header::ORIGIN, "https://app.example".parse().unwrap());
+        let (mut foreign, _) = tokio_tungstenite::connect_async(foreign_request)
+            .await
+            .unwrap();
+        foreign
+            .send(Message::Text(
+                serde_json::json!({"type":"authenticate", "ticket":second["ticket"]})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), foreign.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Message::Close(Some(close)) if u16::from(close.code) == 1008));
+        let mut bad_origin = connect();
+        bad_origin
+            .headers_mut()
+            .insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert!(tokio_tungstenite::connect_async(bad_origin).await.is_err());
+        let response = client
+            .post(format!(
+                "http://{addr}/api/v1/sessions/fake-session-1/stream-tickets"
+            ))
+            .header("origin", "https://app.example")
+            .bearer_auth("owner")
+            .json(&serde_json::json!({"kind":"session-events"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let ticket: serde_json::Value = response.json().await.unwrap();
+        let mut event_request = format!("ws://{addr}/api/v1/sessions/fake-session-1/events")
+            .into_client_request()
+            .unwrap();
+        event_request
+            .headers_mut()
+            .insert(header::ORIGIN, "https://app.example".parse().unwrap());
+        let (mut event_socket, _) = tokio_tungstenite::connect_async(event_request)
+            .await
+            .unwrap();
+        event_socket
+            .send(Message::Text(
+                serde_json::json!({"type":"authenticate", "ticket":ticket["ticket"]})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = event_socket.next().await.unwrap().unwrap();
+        assert!(matches!(frame, Message::Text(text) if text.contains("sessionResyncRequired")));
+        let mut other = summary.clone();
+        other.session_id = "foreign".into();
+        events.publish(pharos_api::ClientEvent::SessionUpdated { session: other });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), event_socket.next())
+                .await
+                .is_err()
+        );
+        events.publish(pharos_api::ClientEvent::SessionUpdated { session: summary });
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), event_socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Message::Text(text) if text.contains("fake-session-1")));
+        events.publish(pharos_api::ClientEvent::TurnCompleted {
+            turn: pharos_api::CanonicalTurn {
+                turn_id: "turn-1".into(),
+                session_id: "fake-session-1".into(),
+                turn_number: 1,
+                status: pharos_api::TurnStatus::Completed,
+                created_at: "2026-11-13T00:00:01Z".into(),
+                completed_at: None,
+                assistant_text: vec![],
+                parts: vec![],
+            },
+        });
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), event_socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Message::Text(text) if text.contains("turn-1")));
+        server.abort();
     }
 }

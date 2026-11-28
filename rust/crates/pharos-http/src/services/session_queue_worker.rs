@@ -2,19 +2,18 @@
 
 use pharos_api::{ClientEvent, SessionActivityStatus};
 
-use crate::state::AppState;
+use crate::state::NodeState;
 
 /// Attempt one queued item. The queue store provides durable single-claim and
 /// uncertain-result protection; the Session service serializes actual sends.
-pub(crate) async fn drain_if_ready(state: &AppState, session_id: &str) {
+pub(crate) async fn drain_node_if_ready(state: &NodeState, session_id: &str) {
     drain(state, session_id, false).await;
 }
-
-pub(crate) async fn drain_after_explicit_retry(state: &AppState, session_id: &str) {
+pub(crate) async fn drain_node_after_explicit_retry(state: &NodeState, session_id: &str) {
     drain(state, session_id, true).await;
 }
 
-async fn drain(state: &AppState, session_id: &str, allow_unknown: bool) {
+async fn drain(state: &NodeState, session_id: &str, allow_unknown: bool) {
     let lock = state.session_dispatch_lock(session_id);
     let _guard = lock.lock().await;
     let Ok(session) = state.sessions.get_session(session_id).await else {
@@ -49,7 +48,7 @@ async fn drain(state: &AppState, session_id: &str, allow_unknown: bool) {
     }
 }
 
-async fn reconcile_ready_sessions(state: &AppState) {
+async fn reconcile_ready_sessions(state: &NodeState, tasks: &mut tokio::task::JoinSet<()>) {
     match state.sessions.list_sessions().await {
         Ok(sessions) => {
             for session in sessions {
@@ -58,8 +57,8 @@ async fn reconcile_ready_sessions(state: &AppState) {
                     SessionActivityStatus::Idle | SessionActivityStatus::Stopped
                 ) {
                     let state = state.clone();
-                    tokio::spawn(async move {
-                        drain_if_ready(&state, &session.session_id).await;
+                    tasks.spawn(async move {
+                        drain(&state, &session.session_id, false).await;
                     });
                 }
             }
@@ -68,13 +67,26 @@ async fn reconcile_ready_sessions(state: &AppState) {
     }
 }
 
-/// Start one listener for the application router. No periodic polling is used.
-pub(crate) fn spawn(state: AppState) {
+/// Start one listener for the application runtime. No periodic polling is used.
+pub(crate) fn spawn(
+    state: NodeState,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     let mut events = state.events.subscribe();
     tokio::spawn(async move {
-        reconcile_ready_sessions(&state).await;
+        let mut tasks = tokio::task::JoinSet::new();
+        tokio::select! {
+            biased;
+            _ = stop.changed() => { tasks.shutdown().await; return; },
+            _ = reconcile_ready_sessions(&state, &mut tasks) => {}
+        }
         loop {
-            let session_id = match events.recv().await {
+            let event = tokio::select! {
+                biased;
+                _ = stop.changed() => break,
+                event = events.recv() => event,
+            };
+            let session_id = match event {
                 Ok(ClientEvent::SessionUpdated { session })
                     if session.status == SessionActivityStatus::Idle =>
                 {
@@ -84,13 +96,19 @@ pub(crate) fn spawn(state: AppState) {
                 Ok(_) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     tracing::warn!("session queue event listener lagged; reconciling queues");
-                    reconcile_ready_sessions(&state).await;
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => break,
+                        _ = reconcile_ready_sessions(&state, &mut tasks) => {}
+                    }
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             };
             let state = state.clone();
-            tokio::spawn(async move { drain_if_ready(&state, &session_id).await });
+            tasks.spawn(async move { drain(&state, &session_id, false).await });
+            while tasks.try_join_next().is_some() {}
         }
-    });
+        tasks.shutdown().await;
+    })
 }

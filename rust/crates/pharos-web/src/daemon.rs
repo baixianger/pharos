@@ -30,9 +30,41 @@ struct HeadlessArgs {
     data_dir: Option<PathBuf>,
     #[arg(long, env = "PHAROS_SESSION_ADAPTER", default_value = "none")]
     session_adapter: String,
-    /// Private owner token file; required for non-loopback API listeners.
+    /// Private owner token file; required for Node and non-loopback combined listeners.
     #[arg(long)]
     owner_token_file: Option<PathBuf>,
+    /// Runtime role; combined is the default. Node requires a private owner
+    /// token and loopback HTTP. Stop Node before changing paired configuration.
+    #[arg(long, value_parser = ["combined", "node"], default_value = "combined")]
+    role: String,
+    /// Dedicated Node data root, separate from the combined daemon root.
+    #[arg(long)]
+    node_data_dir: Option<PathBuf>,
+    /// Explicitly run Node locally without paired control transport.
+    #[arg(long)]
+    disable_control: bool,
+}
+
+fn validate_headless_args(args: &HeadlessArgs) -> Result<(), &'static str> {
+    if args.role == "node" {
+        if args.node_data_dir.is_none() {
+            return Err("--node-data-dir is required for --role node");
+        }
+        if args.owner_token_file.is_none() {
+            return Err("--owner-token-file is required for --role node");
+        }
+        if args.data_dir.is_some() {
+            return Err(
+                "--data-dir / PHAROS_DATA_DIR is for combined mode; use --node-data-dir for Node",
+            );
+        }
+        if !args.addr.ip().is_loopback() {
+            return Err("Node HTTP must bind loopback");
+        }
+    } else if args.node_data_dir.is_some() || args.disable_control {
+        return Err("--node-data-dir and --disable-control require --role node");
+    }
+    Ok(())
 }
 
 pub fn run_cli(arguments: Vec<String>) -> std::process::ExitCode {
@@ -47,6 +79,33 @@ pub fn run_cli(arguments: Vec<String>) -> std::process::ExitCode {
         }
     };
     let result = (|| -> Result<(), Error> {
+        validate_headless_args(&args)?;
+        if args.role == "node" {
+            let data_dir = args
+                .node_data_dir
+                .ok_or("--node-data-dir is required for --role node")?;
+            let token_file = args
+                .owner_token_file
+                .ok_or("--owner-token-file is required for --role node")?;
+            if args.data_dir.is_some() {
+                return Err("--data-dir / PHAROS_DATA_DIR is for combined mode; use --node-data-dir for Node".into());
+            }
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            return runtime.block_on(crate::node_daemon::run(
+                crate::node_daemon::NodeDaemonOptions {
+                    addr: args.addr,
+                    data_dir,
+                    token_file,
+                    session_adapter: args.session_adapter,
+                    control_enabled: !args.disable_control,
+                },
+            ));
+        }
+        if args.node_data_dir.is_some() || args.disable_control {
+            return Err("--node-data-dir and --disable-control require --role node".into());
+        }
         let token = args
             .owner_token_file
             .map(std::fs::read_to_string)
@@ -162,4 +221,70 @@ pub async fn run(options: DaemonOptions) -> Result<(), Error> {
     result?;
     mesh_result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod node_role_tests {
+    use super::*;
+    #[test]
+    fn headless_role_is_explicit_and_defaults_to_combined() {
+        let combined = HeadlessArgs::try_parse_from(["pharos serve"]).unwrap();
+        assert_eq!(combined.role, "combined");
+        let node = HeadlessArgs::try_parse_from([
+            "pharos serve",
+            "--role",
+            "node",
+            "--node-data-dir",
+            "/tmp/node",
+            "--owner-token-file",
+            "/tmp/owner",
+            "--disable-control",
+        ])
+        .unwrap();
+        assert_eq!(node.role, "node");
+        assert!(node.disable_control);
+        assert!(HeadlessArgs::try_parse_from(["pharos serve", "--role", "invalid"]).is_err());
+        assert!(
+            validate_headless_args(
+                &HeadlessArgs::try_parse_from(["pharos serve", "--role", "node"]).unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            validate_headless_args(
+                &HeadlessArgs::try_parse_from([
+                    "pharos serve",
+                    "--role",
+                    "node",
+                    "--node-data-dir",
+                    "/tmp/node"
+                ])
+                .unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            validate_headless_args(
+                &HeadlessArgs::try_parse_from([
+                    "pharos serve",
+                    "--role",
+                    "node",
+                    "--node-data-dir",
+                    "/tmp/node",
+                    "--owner-token-file",
+                    "/tmp/token",
+                    "--addr",
+                    "0.0.0.0:18790"
+                ])
+                .unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            validate_headless_args(
+                &HeadlessArgs::try_parse_from(["pharos serve", "--disable-control"]).unwrap()
+            )
+            .is_err()
+        );
+    }
 }

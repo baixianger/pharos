@@ -6,7 +6,19 @@ license.workspace = true
 rust-version.workspace = true
 description = "RFC-007 S4: HTTP/WS API router mounting pharos-api contracts over S1/S2 service traits"
 
+[[example]]
+name = "server_identity_loopback"
+required-features = ["server-identity"]
+
+[features]
+default = []
+server-identity = ["dep:pharos-server", "pharos-server/identity", "dep:better-auth", "dep:better-auth-seaorm", "pharos-server-http/server-identity"]
+
 [dependencies]
+pharos-server-http.workspace = true
+pharos-server = { path = "../pharos-server", optional = true, default-features = false }
+better-auth = { git = "https://github.com/better-auth-rs/better-auth-rs", rev = "23c89f4e51999fe5767804879c82c60249cf9f84", default-features = false, features = ["axum", "seaorm2", "rustls"], optional = true }
+better-auth-seaorm = { git = "https://github.com/better-auth-rs/better-auth-rs", rev = "23c89f4e51999fe5767804879c82c60249cf9f84", optional = true }
 agent-client-protocol-schema.workspace = true
 pharos-agent-session.workspace = true
 uuid.workspace = true
@@ -45,6 +57,7 @@ mach2 = "0.7"
 libc = "0.2"
 
 [dev-dependencies]
+tower-http.workspace = true
 rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
 tower = { workspace = true, features = ["util"] }

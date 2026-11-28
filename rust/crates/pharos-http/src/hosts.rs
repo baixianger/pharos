@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -20,7 +20,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use pharos_api::{
     AdapterKind, AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor,
     MachineProviderUsage, MachineSessionsResponse, MachineSystemMetrics, MachineUsageSnapshot,
-    PharosApiError,
+    OwnerMachineSessionsPage, PharosApiError,
 };
 use pharos_session::{ArchivedFilter, DiscoveredSessionRecord, LifecycleStore};
 use serde::Deserialize;
@@ -30,8 +30,8 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::error::{ApiError, ApiResult};
 use crate::machine_discovery::{
-    DiscoveryScanResult, build_machine_usage, merge_machine_sessions, sample_local_system_metrics,
-    scan_local_sessions,
+    DiscoveryScanResult, build_machine_usage, merge_machine_sessions, merge_owner_machine_sessions,
+    sample_local_system_metrics, scan_local_sessions,
 };
 use crate::state::AppState;
 
@@ -63,6 +63,17 @@ pub struct HostRegistry {
     magpie_sessions: Option<Arc<crate::magpie_sessions::MagpieSessionReader>>,
     native_discovery_expected: bool,
     remote_observations: RwLock<Option<Arc<crate::machine_remote::MachineObservationHub>>>,
+    owner_inventory_snapshots: Mutex<HashMap<String, OwnerInventorySnapshot>>,
+}
+
+#[derive(Clone)]
+struct OwnerInventorySnapshot {
+    host_id: String,
+    archived: String,
+    page_size: usize,
+    expires_at: Instant,
+    as_of: String,
+    inventory: MachineSessionsResponse,
 }
 
 impl std::fmt::Debug for HostRegistry {
@@ -113,7 +124,51 @@ impl HostRegistry {
             magpie_sessions: None,
             native_discovery_expected: false,
             remote_observations: RwLock::new(None),
+            owner_inventory_snapshots: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Construct only the local host view using the caller's resolved identity
+    /// and the same lifecycle store as the Node Session service. Identity
+    /// resolution and transport authentication remain the caller's responsibility.
+    pub fn for_node(
+        identity: &pharos_mesh::MeshNodeIdentity,
+        lifecycle: Arc<LifecycleStore>,
+    ) -> Result<Self, ApiError> {
+        if identity.device_id.trim().is_empty()
+            || identity.device_id.chars().any(char::is_control)
+            || identity.device_id == LOCAL_HOST_ID
+        {
+            return Err(ApiError::invalid_request("invalid Node device identity"));
+        }
+        let hostname = detect_hostname();
+        let local = HostDescriptor {
+            host_id: identity.device_id.clone(),
+            display_name: identity.display_name.clone(),
+            hostname,
+            platform: Some(std::env::consts::OS.to_string()),
+            arch: Some(std::env::consts::ARCH.to_string()),
+            roles: identity.roles.clone(),
+            reachable: true,
+            last_seen_at: Some(rfc3339_now()),
+            is_this_host: true,
+            agents: Vec::new(),
+        };
+        Ok(Self {
+            local_host_id: identity.device_id.clone(),
+            hosts: RwLock::new(HashMap::from([(identity.device_id.clone(), local)])),
+            cache: RwLock::new(HashMap::new()),
+            overrides: RwLock::new(HashMap::new()),
+            usage_overrides: RwLock::new(HashMap::new()),
+            system_metrics_cache: RwLock::new(HashMap::new()),
+            discovery_root: RwLock::new(None),
+            lifecycle,
+            magpie: None,
+            magpie_sessions: None,
+            native_discovery_expected: true,
+            remote_observations: RwLock::new(None),
+            owner_inventory_snapshots: Mutex::new(HashMap::new()),
+        })
     }
 
     /// Open the existing mesh owner and paired-peer inventory. Registration
@@ -657,6 +712,7 @@ async fn build_machine_sessions_internal(
     host_id: &str,
     descriptor: &HostDescriptor,
     live_sessions: Vec<pharos_api::SessionSummary>,
+    owner_unbounded: bool,
 ) -> ApiResult<(MachineSessionsResponse, HashMap<String, u64>)> {
     let discovery = if descriptor.is_this_host && descriptor.reachable {
         let hosts = Arc::clone(&state.hosts);
@@ -683,7 +739,11 @@ async fn build_machine_sessions_internal(
         *tokens_by_agent.entry(key).or_insert(0) += rec.tokens_used;
     }
 
-    let mut response = merge_machine_sessions(host_id, live_sessions, discovery);
+    let mut response = if owner_unbounded {
+        merge_owner_machine_sessions(host_id, live_sessions, discovery)
+    } else {
+        merge_machine_sessions(host_id, live_sessions, discovery)
+    };
     if !descriptor.is_this_host || !descriptor.reachable {
         response.inventory_stale = true;
         for session in &mut response.sessions {
@@ -729,8 +789,151 @@ pub(crate) async fn read_machine_sessions(
     let (descriptor, live_sessions) = resolve_machine_descriptor(&state, host_id).await?;
     let host_id = descriptor.host_id.clone();
     let (response, _) =
-        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
+        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions, false)
+            .await?;
     Ok(response)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerInventoryQuery {
+    pub archived: Option<String>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+async fn owner_inventory(
+    state: &MachineReadState,
+    owner: &HostDescriptor,
+    archived: &str,
+) -> ApiResult<MachineSessionsResponse> {
+    let live = state
+        .sessions
+        .list_sessions_for_machine(owner, ArchivedFilter::IncludeArchived)
+        .await?;
+    let (mut inventory, _) =
+        build_machine_sessions_internal(state, &owner.host_id, owner, live, true).await?;
+    match archived {
+        "hide" => inventory.sessions.retain(|session| !session.archived),
+        "only" => inventory.sessions.retain(|session| session.archived),
+        "include" => {}
+        _ => {
+            return Err(ApiError::invalid_request(
+                "archived must be hide, include, or only",
+            ));
+        }
+    }
+    if inventory.sessions.len() > 20_000 {
+        inventory.sessions.truncate(20_000);
+        inventory.inventory_stale = true;
+        if let Some(observation) = inventory.observation.as_mut() {
+            if observation.status != "unavailable" {
+                if observation.status == "available" || observation.reason.is_none() {
+                    observation.reason = Some("owner_inventory_snapshot_limit".into());
+                }
+                observation.status = "partial".into();
+            }
+        }
+    }
+    Ok(inventory)
+}
+
+fn inventory_restart() -> ApiError {
+    ApiError::Web {
+        status: axum::http::StatusCode::CONFLICT,
+        code: "inventorySnapshotExpired",
+        message: "Inventory snapshot expired or is invalid; restart the listing".into(),
+        field: None,
+    }
+}
+
+/// Owner-only pages, tied to the current Node and a bounded, immutable snapshot.
+pub(crate) async fn read_owner_inventory_page(
+    state: MachineReadState,
+    owner: HostDescriptor,
+    query: OwnerInventoryQuery,
+) -> ApiResult<OwnerMachineSessionsPage> {
+    let archived = query.archived.as_deref().unwrap_or("include");
+    if !matches!(archived, "hide" | "include" | "only") {
+        return Err(ApiError::invalid_request("invalid archived filter"));
+    }
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=200).contains(&limit) {
+        return Err(ApiError::invalid_request("limit must be between 1 and 200"));
+    }
+    let now = Instant::now();
+    let (id, offset, snapshot) = if let Some(cursor) = query.cursor {
+        let (id, offset) = cursor.split_once(':').ok_or_else(inventory_restart)?;
+        let offset = offset.parse::<usize>().map_err(|_| inventory_restart())?;
+        let snapshot = {
+            let mut snapshots = state
+                .hosts
+                .owner_inventory_snapshots
+                .lock()
+                .map_err(|_| ApiError::backend_error("inventory snapshot lock failed"))?;
+            snapshots.retain(|_, snapshot| snapshot.expires_at > now);
+            snapshots.get(id).cloned().ok_or_else(inventory_restart)?
+        };
+        if snapshot.host_id != owner.host_id
+            || snapshot.archived != archived
+            || snapshot.page_size != limit
+            || offset == 0
+            || offset >= snapshot.inventory.sessions.len()
+            || offset % limit != 0
+        {
+            return Err(inventory_restart());
+        }
+        (id.to_owned(), offset, snapshot)
+    } else {
+        let inventory = owner_inventory(&state, &owner, archived).await?;
+        let snapshot = OwnerInventorySnapshot {
+            host_id: owner.host_id.clone(),
+            archived: archived.to_owned(),
+            page_size: limit,
+            expires_at: Instant::now() + Duration::from_secs(60),
+            as_of: rfc3339_now(),
+            inventory,
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        if snapshot.inventory.sessions.len() > limit {
+            let mut snapshots = state
+                .hosts
+                .owner_inventory_snapshots
+                .lock()
+                .map_err(|_| ApiError::backend_error("inventory snapshot lock failed"))?;
+            snapshots.retain(|_, snapshot| snapshot.expires_at > now);
+            if snapshots.len() >= 4 {
+                return Err(ApiError::Web {
+                    status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    code: "inventorySnapshotCapacity",
+                    message: "Too many inventory snapshots".into(),
+                    field: None,
+                });
+            }
+            snapshots.insert(id.clone(), snapshot.clone());
+        }
+        (id, 0, snapshot)
+    };
+    let end = (offset + limit).min(snapshot.inventory.sessions.len());
+    let next_cursor = (end < snapshot.inventory.sessions.len()).then(|| format!("{id}:{end}"));
+    let inventory = snapshot.inventory;
+    let source_complete = !inventory.inventory_stale
+        && inventory.stale_providers.is_empty()
+        && inventory
+            .observation
+            .as_ref()
+            .is_some_and(|o| o.status == "available");
+    Ok(OwnerMachineSessionsPage {
+        machine_id: owner.host_id,
+        snapshot_id: id,
+        as_of: snapshot.as_of,
+        next_cursor,
+        source_complete,
+        observation: inventory.observation,
+        inventory_stale: inventory.inventory_stale,
+        stale_providers: inventory.stale_providers,
+        sessions: inventory.sessions[offset..end].to_vec(),
+    })
 }
 
 /// `GET /api/v1/machines/{hostId}/usage` — per-machine platform usage snapshot (P11).
@@ -762,7 +965,8 @@ pub(crate) async fn read_machine_usage(
     let (descriptor, live_sessions) = resolve_machine_descriptor(&state, host_id).await?;
     let host_id = descriptor.host_id.clone();
     let (machine_sessions, tokens_by_agent) =
-        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions).await?;
+        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions, false)
+            .await?;
 
     let agents = if descriptor.reachable {
         let hosts = Arc::clone(&state.hosts);
@@ -1284,6 +1488,47 @@ fn probe_local_agents_with(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn owner_inventory_expired_cursor_requires_restart() {
+        let hosts = Arc::new(HostRegistry::with_local_host());
+        let owner = hosts.get_host(LOCAL_HOST_ID).unwrap();
+        let fake = Arc::new(crate::services::FakeSessionService::new(
+            crate::services::EventBus::new(4),
+        ));
+        hosts.owner_inventory_snapshots.lock().unwrap().insert(
+            "old".into(),
+            OwnerInventorySnapshot {
+                host_id: owner.host_id.clone(),
+                archived: "include".into(),
+                page_size: 1,
+                expires_at: Instant::now() - Duration::from_secs(1),
+                as_of: rfc3339_now(),
+                inventory: MachineSessionsResponse {
+                    machine_id: owner.host_id.clone(),
+                    observation: None,
+                    inventory_stale: false,
+                    stale_providers: vec![],
+                    sessions: vec![],
+                },
+            },
+        );
+        let error = read_owner_inventory_page(
+            MachineReadState {
+                hosts,
+                sessions: fake,
+            },
+            owner,
+            OwnerInventoryQuery {
+                archived: Some("include".into()),
+                limit: Some(1),
+                cursor: Some("old:1".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status(), axum::http::StatusCode::CONFLICT);
+    }
 
     #[test]
     fn parse_git_worktrees_marks_main_and_linked() {

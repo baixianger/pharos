@@ -114,7 +114,7 @@ pub fn parse_provider_hook_event(event: &str) -> Result<SessionActivityStatus, P
         "working" | "turn_start" | "turn_started" | "started" | "running" | "userpromptsubmit"
         | "user_prompt_submit" | "pretooluse" | "posttooluse" => Ok(SessionActivityStatus::Working),
         "needs_human" | "needshuman" | "needs_input" | "permission" | "permission_request"
-        | "approval" | "waiting_input" | "blocked" | "permissionrequest" => {
+        | "approval" | "waiting_input" | "blocked" | "permissionrequest" | "waiting_human" => {
             Ok(SessionActivityStatus::NeedsHuman)
         }
         "idle" | "turn_complete" | "turn_completed" | "ready" | "waiting" | "stop"
@@ -131,82 +131,10 @@ pub fn parse_provider_hook_event(event: &str) -> Result<SessionActivityStatus, P
     }
 }
 
-/// One card on a Channel's durable Human Kanban Board (G7).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelKanbanCardView {
-    pub card_id: String,
-    pub channel_id: String,
-    pub title: String,
-    pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assignee_member_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocker_reason: Option<String>,
-    pub position: i64,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
-}
-
-impl ChannelKanbanCardView {
-    pub fn from_record(record: pharos_session::ChannelKanbanCardRecord) -> Self {
-        Self {
-            card_id: record.card_id,
-            channel_id: record.channel_id,
-            title: record.title,
-            status: record.status,
-            assignee_member_id: record.assignee_member_id,
-            session_id: record.session_id,
-            blocker_reason: record.blocker_reason,
-            position: record.position,
-            created_at_ms: record.created_at_ms,
-            updated_at_ms: record.updated_at_ms,
-        }
-    }
-}
-
-/// `GET` / `DELETE` response for a Channel's Kanban Board.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelKanbanBoardResponse {
-    pub channel_id: String,
-    pub cards: Vec<ChannelKanbanCardView>,
-}
-
-/// `POST /api/v1/channels/{id}/kanban` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateChannelKanbanCardRequest {
-    pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assignee_member_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocker_reason: Option<String>,
-}
-
-/// `PATCH /api/v1/channels/{id}/kanban/{cardId}` body.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateChannelKanbanCardRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assignee_member_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocker_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub position: Option<i64>,
-}
+pub use pharos_api::{
+    ChannelKanbanBoardResponse, ChannelKanbanCardView, CreateChannelKanbanCardRequest,
+    UpdateChannelKanbanCardRequest,
+};
 
 /// `POST /api/v1/threads/{id}/superagent/dispatch` body (G7).
 #[derive(Debug, Clone, Deserialize)]
@@ -513,6 +441,33 @@ pub trait SessionService: Send + Sync {
         ))
     }
 
+    async fn interrupt_request(
+        &self,
+        _session_id: &str,
+        _request_id: &str,
+        _operation_id: &str,
+    ) -> Result<serde_json::Value, PharosApiError> {
+        Err(unsupported_operation(
+            "interrupt",
+            "correlated turn interruption is unsupported",
+        ))
+    }
+
+    async fn interrupt_receipt(&self, _session_id: &str, _operation_id: &str) -> Result<serde_json::Value, PharosApiError> {
+        Err(unsupported_operation("interruptReceipt", "interrupt receipts are unsupported"))
+    }
+
+    async fn request_receipt(
+        &self,
+        _session_id: &str,
+        _request_id: &str,
+    ) -> Result<serde_json::Value, PharosApiError> {
+        Err(unsupported_operation(
+            "requestReceipt",
+            "request receipts are unsupported",
+        ))
+    }
+
     /// Revive a stopped session.
     ///
     /// Default: explicit unsupported operation (no adapter advertises revive).
@@ -603,6 +558,23 @@ pub trait SessionService: Send + Sync {
             .await
     }
 
+    /// Deliver only if the live native frame still matches the displayed card.
+    async fn resolve_approval_bound(
+        &self,
+        _session_id: &str,
+        _approval_id: &str,
+        _native: &pharos_api::NativeRef,
+        _kind: &pharos_api::ApprovalKind,
+        _choices: Option<&[String]>,
+        _decision: StoredDecision,
+        _answers: Option<&[QuestionnaireAnswer]>,
+    ) -> Result<pharos_hitl::NativeDelivery, PharosApiError> {
+        Err(unsupported_operation(
+            "approval",
+            "provider does not support revision-bound approval",
+        ))
+    }
+
     /// Retry a question reply using the durable `NativeRef` + stored questions.
     ///
     /// Default: delegate to the in-process path.
@@ -616,6 +588,19 @@ pub trait SessionService: Send + Sync {
     ) -> Result<(), PharosApiError> {
         self.resolve_question_answer(session_id, request_id, response)
             .await
+    }
+
+    async fn resolve_question_bound(
+        &self,
+        _session_id: &str,
+        _request_id: &str,
+        _card: &super::question::QuestionView,
+        _response: &pharos_api::QuestionResponse,
+    ) -> Result<pharos_hitl::NativeDelivery, PharosApiError> {
+        Err(unsupported_operation(
+            "question",
+            "provider does not support revision-bound question",
+        ))
     }
 
     /// Resolve an approval with the extended decision model (`cancelled`,
@@ -779,54 +764,6 @@ pub trait SessionService: Send + Sync {
         Err(unsupported_operation(
             "hooks",
             "the configured session service does not support provider hooks",
-        ))
-    }
-
-    /// List durable Kanban board cards for one Channel.
-    async fn list_channel_kanban_cards(
-        &self,
-        _channel_id: &str,
-    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
-        Err(unsupported_operation(
-            "kanban",
-            "the configured session service does not support channel kanban boards",
-        ))
-    }
-
-    /// Create a durable Kanban board card for one Channel.
-    async fn create_channel_kanban_card(
-        &self,
-        _channel_id: &str,
-        _request: CreateChannelKanbanCardRequest,
-    ) -> Result<ChannelKanbanCardView, PharosApiError> {
-        Err(unsupported_operation(
-            "kanban",
-            "the configured session service does not support channel kanban boards",
-        ))
-    }
-
-    /// Update a durable Kanban board card for one Channel.
-    async fn update_channel_kanban_card(
-        &self,
-        _channel_id: &str,
-        _card_id: &str,
-        _request: UpdateChannelKanbanCardRequest,
-    ) -> Result<ChannelKanbanCardView, PharosApiError> {
-        Err(unsupported_operation(
-            "kanban",
-            "the configured session service does not support channel kanban boards",
-        ))
-    }
-
-    /// Delete a durable Kanban board card from one Channel.
-    async fn delete_channel_kanban_card(
-        &self,
-        _channel_id: &str,
-        _card_id: &str,
-    ) -> Result<ChannelKanbanBoardResponse, PharosApiError> {
-        Err(unsupported_operation(
-            "kanban",
-            "the configured session service does not support channel kanban boards",
         ))
     }
 }

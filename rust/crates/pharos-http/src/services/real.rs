@@ -27,157 +27,9 @@ use pharos_session::{SurfaceHub, SurfaceStore};
 use crate::services::{
     AttachmentService, EventBus, FileAttachmentService, FileMemberSettingsService,
     InMemoryApprovalService, InMemoryQuestionService, LEGACY_BINDINGS_FILE, MemberSettingsService,
-    RealSessionService, SessionService, StoreError, import_legacy_bindings,
+    SessionAdapterChoice, SessionService, StoreError, import_legacy_bindings,
 };
 use crate::state::AppState;
-
-/// Which vendor adapter the real Session service should use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SessionAdapterChoice {
-    /// Do not spawn a vendor process: session reads are empty and live actions
-    /// return an explicit `operationFailed` error.
-    #[default]
-    None,
-    /// Live Codex App Server sessions (`codex` CLI on PATH).
-    Codex,
-    /// Live dsh web sessions (managed `dsh web` Host; `dsh` CLI on PATH).
-    Dsh,
-    /// Cursor **ACP** (`agent acp`): real permissions, questions, plan review.
-    CursorAcp,
-    /// Configured ACP v1 executable and argument vector.
-    Acp,
-    /// Cursor **argv** (`agent --print`): no request/reply channel; HITL false.
-    Cursor,
-    /// Claude Code CLI control protocol (`canUseTool`); missing CLI is an error.
-    Claude,
-    /// Antigravity ACP (`agy acp --stdio`): permission approvals only.
-    Agy,
-    /// OpenCode CLI using its managed HTTP server.
-    OpenCode,
-    /// Optional OpenCode interactive ACP transport.
-    OpenCodeAcp,
-    /// Probe and connect every available local provider simultaneously,
-    /// routing each session by its durable `agent_type` metadata.
-    Auto,
-}
-
-impl SessionAdapterChoice {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Codex => "codex",
-            Self::Dsh => "dsh",
-            Self::CursorAcp => "cursor-acp",
-            Self::Acp => "acp",
-            Self::Cursor => "cursor",
-            Self::Claude => "claude",
-            Self::Agy => "agy",
-            Self::OpenCode => "opencode",
-            Self::OpenCodeAcp => "opencode-acp",
-            Self::Auto => "auto",
-        }
-    }
-
-    /// Parse a CLI/env value.
-    ///
-    /// `cursor` is the argv adapter (no HITL); `cursor-acp`/`cursor_acp` is the
-    /// bidirectional ACP transport. `claude`, `agy`, and `opencode` are wired too.
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "none" => Ok(Self::None),
-            "codex" => Ok(Self::Codex),
-            "dsh" => Ok(Self::Dsh),
-            "cursor-acp" | "cursor_acp" => Ok(Self::CursorAcp),
-            "acp" => Ok(Self::Acp),
-            "cursor" | "cursor-argv" => Ok(Self::Cursor),
-            "claude" | "claude-code" => Ok(Self::Claude),
-            "agy" | "antigravity" => Ok(Self::Agy),
-            "opencode" | "opencode-http" => Ok(Self::OpenCode),
-            "opencode-acp" => Ok(Self::OpenCodeAcp),
-            "auto" | "all" => Ok(Self::Auto),
-            other => Err(format!(
-                "unsupported session adapter {other:?} \
-                 (expected none|auto|codex|dsh|cursor-acp|acp|cursor|claude|agy|opencode|opencode-acp)"
-            )),
-        }
-    }
-}
-
-fn connect_generic_acp() -> Result<pharos_adapter_cursor::CursorAcpSessionAdapter, String> {
-    let executable = std::env::var_os("PHAROS_ACP_COMMAND")
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "PHAROS_ACP_COMMAND is required for the ACP adapter".to_owned())?;
-    let args: Vec<String> = match std::env::var("PHAROS_ACP_ARGS") {
-        Ok(value) => serde_json::from_str(&value)
-            .map_err(|_| "PHAROS_ACP_ARGS must be a JSON array of strings".to_owned())?,
-        Err(std::env::VarError::NotPresent) => Vec::new(),
-        Err(_) => return Err("PHAROS_ACP_ARGS is not valid UTF-8".into()),
-    };
-    pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic(
-        &PathBuf::from(executable),
-        args,
-    )
-    .map_err(|error| error.to_string())
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AcpInstanceConfig {
-    id: String,
-    command: PathBuf,
-    #[serde(default)]
-    args: Vec<String>,
-}
-
-fn configured_acp_instances() -> Result<Vec<AcpInstanceConfig>, String> {
-    let raw = match std::env::var("PHAROS_ACP_INSTANCES") {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return Ok(Vec::new()),
-        Err(_) => return Err("PHAROS_ACP_INSTANCES is not valid UTF-8".into()),
-    };
-    let configs: Vec<AcpInstanceConfig> = serde_json::from_str(&raw).map_err(|_| {
-        "PHAROS_ACP_INSTANCES must be a JSON array of {id, command, args}".to_owned()
-    })?;
-    let mut seen = std::collections::HashSet::new();
-    for config in &configs {
-        if config.id.is_empty()
-            || config.id.len() > 64
-            || !config
-                .id
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
-            || !seen.insert(&config.id)
-            || config.command.as_os_str().is_empty()
-        {
-            return Err("ACP instance IDs must be unique lowercase letters, digits, '-' or '_' (max 64), with a nonempty command".into());
-        }
-    }
-    Ok(configs)
-}
-
-fn configured_opencode_instances() -> Result<Vec<String>, String> {
-    let raw = match std::env::var("PHAROS_OPENCODE_INSTANCES") {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return Ok(Vec::new()),
-        Err(_) => return Err("PHAROS_OPENCODE_INSTANCES is not valid UTF-8".into()),
-    };
-    let ids: Vec<String> = serde_json::from_str(&raw)
-        .map_err(|_| "PHAROS_OPENCODE_INSTANCES must be a JSON array of instance IDs".to_owned())?;
-    let mut seen = std::collections::HashSet::new();
-    for id in &ids {
-        if id.is_empty()
-            || id.len() > 64
-            || id == "default"
-            || !id
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
-            || !seen.insert(id)
-        {
-            return Err("OpenCode instance IDs must be unique lowercase letters, digits, '-' or '_' (max 64), excluding default".into());
-        }
-    }
-    Ok(ids)
-}
 
 /// Options for [`build_real_app_state`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,230 +109,24 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         .map_err(|error| {
             RealServiceError::DataDir(format!("migrate Channel Kanban identities: {error}"))
         })?;
-    let real_sessions: RealSessionService = match options.session_adapter {
-        SessionAdapterChoice::None => RealSessionService::unconfigured(goals, events.clone()),
-        SessionAdapterChoice::Codex => {
-            // Isolated HITL home: auth is seeded, the user's ~/.codex/config.toml
-            // is never copied (it may pin a high-reasoning model that cannot
-            // finish inside the live-suite window, or approval_policy=never).
-            let home = std::env::var_os("PHAROS_CODEX_HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("codex-home"));
-            let adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(&home)
-                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "codex",
-            )
+    let real_sessions = super::node_sessions::build_node_sessions(
+        &local_device_id,
+        &data_dir,
+        events.clone(),
+        lifecycle.clone(),
+        goals,
+        surfaces.clone(),
+        options.session_adapter,
+    )
+    .map_err(|error| match error {
+        super::node_sessions::NodeSessionError::InvalidOwner => {
+            RealServiceError::DataDir("invalid owner device ID".into())
         }
-        SessionAdapterChoice::Dsh => {
-            // Isolated managed `dsh web` Host. Vendor absence is a hard startup
-            // error, never a fake "connected" state.
-            let home = std::env::var_os("PHAROS_DSH_HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("dsh-home"));
-            let workspace = std::env::var_os("PHAROS_DSH_WORKSPACE")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| {
-                    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-                });
-            let adapter =
-                pharos_adapter_dsh::DshSessionAdapter::connect_isolated(&home, &workspace)
-                    .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "dsh",
-            )
+        super::node_sessions::NodeSessionError::Adapter(message) => {
+            RealServiceError::Adapter(message)
         }
-        SessionAdapterChoice::CursorAcp => {
-            // Bidirectional `agent acp`; vendor absence is a hard startup error.
-            let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect()
-                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "cursor-acp",
-            )
-        }
-        SessionAdapterChoice::Acp => {
-            let adapter = connect_generic_acp().map_err(RealServiceError::Adapter)?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "acp",
-            )
-        }
-        SessionAdapterChoice::Cursor => {
-            // argv-only `agent --print`: capabilities are all false, so the UI
-            // never shows a HITL card this transport cannot answer.
-            let adapter = pharos_adapter_cursor::CursorSessionAdapter::connect()
-                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "cursor",
-            )
-        }
-        SessionAdapterChoice::Claude => {
-            // Missing `claude` CLI is an explicit startup error, never a fake
-            // session (the mini currently has no Claude CLI installed).
-            let adapter = crate::services::ClaudeCliAdapter::connect()
-                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "claude",
-            )
-        }
-        SessionAdapterChoice::Agy => {
-            // agy mirrors the S5a trait: forward it through the local shim.
-            let adapter = pharos_adapter_agy::AgySessionAdapter::connect()
-                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "agy",
-            )
-        }
-        SessionAdapterChoice::OpenCode => {
-            let adapter = super::opencode_http_adapter::OpenCodeHttpAdapter::connect(&data_dir)
-                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "opencode",
-            )
-        }
-        SessionAdapterChoice::OpenCodeAcp => {
-            let executable = super::opencode_adapter::resolve_opencode_executable()
-                .map_err(RealServiceError::Adapter)?;
-            let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic_for(
-                &executable,
-                vec!["acp".into()],
-                pharos_protocol::AdapterKind::OpenCode,
-            )
-            .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-            RealSessionService::with_live_adapter_on_host(
-                &local_device_id,
-                Box::new(adapter),
-                goals,
-                events.clone(),
-                "opencode",
-            )
-        }
-        SessionAdapterChoice::Auto => {
-            let mut adapters: std::collections::HashMap<
-                String,
-                Box<dyn pharos_agent_session::SessionAdapter>,
-            > = std::collections::HashMap::new();
-            let codex_home = std::env::var_os("PHAROS_CODEX_HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("codex-home"));
-            if let Ok(a) =
-                pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(&codex_home)
-            {
-                adapters.insert("codex".into(), Box::new(a));
-            }
-            if let Ok(a) = pharos_adapter_agy::AgySessionAdapter::connect() {
-                adapters.insert("agy".into(), Box::new(a));
-            }
-            let dsh_home = std::env::var_os("PHAROS_DSH_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("dsh-home"));
-            let dsh_workspace = std::env::var_os("PHAROS_DSH_WORKSPACE")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            if let Ok(a) =
-                pharos_adapter_dsh::DshSessionAdapter::connect_isolated(&dsh_home, &dsh_workspace)
-            {
-                adapters.insert("dsh".into(), Box::new(a));
-            }
-            if let Ok(a) = pharos_adapter_cursor::CursorAcpSessionAdapter::connect() {
-                adapters.insert("cursor-acp".into(), Box::new(a));
-            }
-            if std::env::var_os("PHAROS_ACP_COMMAND").is_some() {
-                let adapter = connect_generic_acp().map_err(RealServiceError::Adapter)?;
-                adapters.insert("acp".into(), Box::new(adapter));
-            }
-            for config in configured_acp_instances().map_err(RealServiceError::Adapter)? {
-                let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic(
-                    &config.command,
-                    config.args,
-                )
-                .map_err(|error| {
-                    RealServiceError::Adapter(format!("ACP instance {}: {error}", config.id))
-                })?;
-                adapters.insert(format!("acp:{}", config.id), Box::new(adapter));
-            }
-            if let Ok(a) = crate::services::ClaudeCliAdapter::connect() {
-                adapters.insert("claude".into(), Box::new(a));
-            }
-            if let Ok(a) = super::opencode_http_adapter::OpenCodeHttpAdapter::connect(&data_dir) {
-                adapters.insert("opencode".into(), Box::new(a));
-            }
-            for id in configured_opencode_instances().map_err(RealServiceError::Adapter)? {
-                let adapter = super::opencode_http_adapter::OpenCodeHttpAdapter::connect_instance(
-                    &data_dir, &id,
-                )
-                .map_err(|error| RealServiceError::Adapter(error.to_string()))?;
-                adapters.insert(format!("opencode:{id}"), Box::new(adapter));
-            }
-            if adapters.is_empty() {
-                RealSessionService::unconfigured(goals, events.clone())
-            } else {
-                let default_provider = adapters
-                    .keys()
-                    .filter(|key| !key.starts_with("acp:"))
-                    .min()
-                    .cloned()
-                    .or_else(|| adapters.keys().min().cloned())
-                    .unwrap_or_else(|| "codex".into());
-                let router = crate::services::multi_provider::MultiProviderAdapter::new(
-                    adapters,
-                    default_provider.clone(),
-                )
-                .with_lifecycle_store(lifecycle.clone());
-                let supported = router.registered_providers();
-                RealSessionService::with_live_adapter_on_host(
-                    &local_device_id,
-                    Box::new(router),
-                    goals,
-                    events.clone(),
-                    "auto",
-                )
-                .with_supported_agents(supported)
-            }
-        }
-    };
-    let real_sessions = Arc::new(
-        real_sessions
-            .with_lifecycle_store(lifecycle.clone())
-            .attach_surface_hub(surfaces.clone()),
-    );
-    // Background poller: provider questions/permission prompts become
-    // `ApprovalRequired` events (persisted by the approval tap) and answers are
-    // routed back to the live adapter's real channel; it also drains surface
-    // ingest frames into the hub.
-    let _question_poller = real_sessions.spawn_native_question_poller();
-    let sessions: Arc<dyn SessionService> = real_sessions;
+    })?;
+    let sessions: Arc<dyn SessionService> = real_sessions.clone();
 
     // File-backed web-endpoint stores under the same Host data dir. Opening a
     // corrupt store is a hard error (never a silent reset).
@@ -489,8 +135,9 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     let attachments: Arc<dyn AttachmentService> =
         Arc::new(FileAttachmentService::open_in(&data_dir)?);
 
+    let kanban = Arc::new(super::LifecycleChannelKanbanService::new(lifecycle.clone()));
     let hosts = Arc::new(hosts.with_lifecycle_store(lifecycle));
-    Ok(AppState::with_surfaces(
+    let mut state = AppState::with_surfaces(
         threads,
         sessions,
         events,
@@ -503,8 +150,11 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         surfaces,
     )
     .with_hosts(hosts)
+    .with_channel_kanban(kanban)
     .with_chat_store(store)
-    .with_data_dir(data_dir))
+    .with_data_dir(data_dir);
+    state.native_sessions = Some(real_sessions);
+    Ok(state)
 }
 
 #[cfg(test)]

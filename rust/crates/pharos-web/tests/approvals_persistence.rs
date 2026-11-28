@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest, ClientEvent};
+use pharos_api::{ApprovalKind, ApprovalRequest, ClientEvent};
 use pharos_web::{persistent_app_state, resolve_webui_dir, serve_ephemeral};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -93,13 +93,27 @@ async fn pending_approval_survives_restart_and_is_decided_once() {
         "pending approval must survive a process restart"
     );
     assert_eq!(listed[0]["approvalId"], APPROVAL_ID);
+    let revision = listed[0]["revision"]
+        .as_u64()
+        .expect("native approval revision");
+    let fingerprint = listed[0]["fingerprint"]
+        .as_str()
+        .expect("native approval fingerprint")
+        .to_string();
 
-    // --- Decide exactly once ---
+    // --- Decide exactly once (revision-bound native fence) ---
     let client = reqwest::Client::new();
     let resolve_url = format!("{base}/api/v1/sessions/{SESSION_ID}/approval");
+    let decide_body = json!({
+        "approvalId": APPROVAL_ID,
+        "operationId": "persist-op-1",
+        "revision": revision,
+        "fingerprint": fingerprint,
+        "decision": "allowedOnce"
+    });
     let decided: Value = client
         .post(&resolve_url)
-        .json(&json!({ "approvalId": APPROVAL_ID, "decision": "allowedOnce" }))
+        .json(&decide_body)
         .send()
         .await
         .expect("resolve request")
@@ -111,19 +125,26 @@ async fn pending_approval_survives_restart_and_is_decided_once() {
     assert_eq!(decided["ok"], true);
     assert_eq!(decided["alreadyResolved"], false);
     assert_eq!(decided["decision"], "allowedOnce");
+    // Fake/provider delivery is sentUnconfirmed: the native pending list may
+    // still surface the card until acknowledgement. The resolved snapshot is
+    // authoritative for the durable decision.
+    let resolved: Value = reqwest::get(format!(
+        "{base}/api/v1/approvals?state=resolved&sessionId={SESSION_ID}"
+    ))
+    .await
+    .expect("resolved snapshot")
+    .error_for_status()
+    .expect("resolved status")
+    .json()
+    .await
+    .expect("resolved json");
+    assert_eq!(resolved["approvals"][0]["approvalId"], APPROVAL_ID);
+    assert_eq!(resolved["approvals"][0]["decision"], "allowedOnce");
 
-    assert!(
-        snapshot(&base).await["approvals"]
-            .as_array()
-            .expect("array")
-            .is_empty(),
-        "resolved approval must leave the pending snapshot"
-    );
-
-    // A second decision (different value) is an explicit idempotent replay.
+    // A second decision against the same operation fence is an idempotent replay.
     let replay: Value = client
         .post(&resolve_url)
-        .json(&json!({ "approvalId": APPROVAL_ID, "decision": "rejected" }))
+        .json(&decide_body)
         .send()
         .await
         .expect("replay request")
@@ -148,13 +169,10 @@ async fn pending_approval_survives_restart_and_is_decided_once() {
         .expect("get approval")
         .expect("approval must still be on disk");
     assert_eq!(record.state, "resolved");
-    let replay = durable
-        .approvals
-        .resolve(APPROVAL_ID, ApprovalDecision::Rejected)
-        .await
-        .expect("durable replay");
-    assert!(replay.already_resolved);
-    assert_eq!(replay.decision, ApprovalDecision::AllowedOnce);
+    assert_eq!(record.decision.as_deref(), Some("allowedOnce"));
+    assert_eq!(record.operation_id.as_deref(), Some("persist-op-1"));
+    // Native ledger rejects the legacy unfenced resolve API; replay must use
+    // the same operation fence (already covered above over HTTP).
     assert!(
         dir.path()
             .join(pharos_web::PENDING_APPROVALS_FILE)

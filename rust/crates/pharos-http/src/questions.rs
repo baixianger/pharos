@@ -15,7 +15,7 @@ use crate::services::{
     QuestionListResponse, ResolveQuestionRequest, ResolveQuestionResponse,
     SessionInteractionsResponse,
 };
-use crate::state::AppState;
+use crate::state::{AppState, NodeState};
 
 /// Pending question snapshot route.
 pub const QUESTIONS_ROUTE: &str = "/api/v1/questions";
@@ -40,7 +40,7 @@ fn capabilities(
 /// marked `answerable: false` and the read model reflects it; nothing is
 /// re-emitted to the provider.
 async fn mark_dead_questions(
-    state: &AppState,
+    state: &NodeState,
     mut questions: Vec<crate::services::QuestionView>,
 ) -> Vec<crate::services::QuestionView> {
     for question in &mut questions {
@@ -81,7 +81,7 @@ async fn mark_dead_questions(
 
 /// Serve the durable question snapshot.
 pub async fn list_questions(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Query(query): Query<QuestionsQuery>,
 ) -> ApiResult<Json<QuestionListResponse>> {
     let want_resolved = match query.state.as_deref() {
@@ -112,7 +112,7 @@ pub async fn list_questions(
 
 /// Hydration for reload/reconnect: both families, ordered by creation time.
 pub async fn session_interactions(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<SessionInteractionsResponse>> {
     // Unknown sessions are an honest 404 rather than an invented empty page.
@@ -131,7 +131,7 @@ pub async fn session_interactions(
 /// A dead provider request cannot be answered. Only an explicit dismissal can
 /// remove it and unblock follow-ups; this never sends a response to an Agent.
 pub async fn dismiss_stale_question(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((id, request_id)): Path<(String, String)>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let question =
@@ -173,7 +173,7 @@ pub async fn dismiss_stale_question(
         });
     let queue_state = state.clone();
     tokio::spawn(async move {
-        crate::services::session_queue_worker::drain_if_ready(&queue_state, &id).await;
+        crate::services::session_queue_worker::drain_node_if_ready(&queue_state, &id).await;
     });
     Ok(Json(
         serde_json::json!({"ok": true, "requestId": request_id, "state": "withdrawn"}),
@@ -188,6 +188,57 @@ pub async fn resolve_question(
     Path((id, request_id)): Path<(String, String)>,
     Json(body): Json<ResolveQuestionRequest>,
 ) -> ApiResult<Json<ResolveQuestionResponse>> {
+    let (response, session_scope) = resolve_question_core(
+        &state.node_state(),
+        id.clone(),
+        request_id.clone(),
+        body,
+        None,
+    )
+    .await?;
+    if session_scope
+        && !response.0.already_resolved
+        && response.0.delivery_state == Some(pharos_hitl::NativeDelivery::Acknowledged)
+    {
+        crate::services::thread_delivery::replay_pending_wakes_for_session(
+            &state,
+            &id,
+            Some(&request_id),
+        )
+        .await;
+        let node = state.node_state();
+        tokio::spawn(async move {
+            crate::services::session_queue_worker::drain_node_if_ready(&node, &id).await;
+        });
+    }
+    Ok(response)
+}
+
+pub async fn node_resolve_question(
+    State(state): State<NodeState>,
+    Path((id, request_id)): Path<(String, String)>,
+    Json(body): Json<ResolveQuestionRequest>,
+) -> ApiResult<Json<ResolveQuestionResponse>> {
+    let (response, session_scope) =
+        resolve_question_core(&state, id.clone(), request_id, body, None).await?;
+    if session_scope
+        && !response.0.already_resolved
+        && response.0.delivery_state == Some(pharos_hitl::NativeDelivery::Acknowledged)
+    {
+        tokio::spawn(async move {
+            crate::services::session_queue_worker::drain_node_if_ready(&state, &id).await;
+        });
+    }
+    Ok(response)
+}
+
+pub(crate) async fn resolve_question_core(
+    state: &NodeState,
+    id: String,
+    request_id: String,
+    body: ResolveQuestionRequest,
+    effect_guard: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) -> ApiResult<(Json<ResolveQuestionResponse>, bool)> {
     let Some(question) = state.questions.get(&request_id).await? else {
         return Err(PharosApiError::InvalidRequest {
             message: format!("question {request_id} not found"),
@@ -203,7 +254,7 @@ pub async fn resolve_question(
         }
         .into());
     }
-    if question.state == "expired" {
+    if question.state == "expired" && question.revision.is_none() {
         return Err(ApiError::Web {
             status: axum::http::StatusCode::GONE,
             code: "expired",
@@ -211,7 +262,7 @@ pub async fn resolve_question(
             field: None,
         });
     }
-    if !question.answerable {
+    if !question.answerable && question.revision.is_none() {
         return Err(PharosApiError::Conflict {
             message: format!(
                 "question {request_id} has no live provider request (answerable=false)"
@@ -219,70 +270,123 @@ pub async fn resolve_question(
         }
         .into());
     }
+    let revision = body
+        .revision
+        .ok_or_else(|| PharosApiError::InvalidRequest {
+            message: "question revision is required".into(),
+        })?;
+    let fingerprint =
+        body.fingerprint
+            .as_deref()
+            .ok_or_else(|| PharosApiError::InvalidRequest {
+                message: "question fingerprint is required".into(),
+            })?;
+    let operation = body
+        .operation_id
+        .as_deref()
+        .ok_or_else(|| PharosApiError::InvalidRequest {
+            message: "question operationId is required".into(),
+        })?;
     let answers = (!body.answers.is_empty()).then(|| body.answers.clone());
-    let response = state
+    let dispatch = state
         .questions
-        .resolve(&request_id, body.outcome, answers, body.notes.clone())
+        .begin_native(
+            &id,
+            &request_id,
+            revision,
+            fingerprint,
+            operation,
+            body.outcome,
+            answers,
+            body.notes.clone(),
+        )
         .await?;
-    if response.already_resolved {
-        // First answer wins; a replay is an explicit 409 with the effective
-        // outcome so two browser tabs cannot race a second reply.
-        return Err(ApiError::Web {
-            status: axum::http::StatusCode::CONFLICT,
-            code: "alreadyResolved",
-            message: format!(
-                "question {request_id} was already resolved as {:?}",
-                response.outcome
-            ),
-            field: None,
-        });
-    }
-    {
-        // Keep the provider dispatch; if it fails undo the durable answer so a
-        // retry can still deliver (no silently-consumed interaction).
+    if dispatch {
+        let mut cancel_guard = crate::router::NativeDispatchCancelGuard::new(state, &request_id, operation, true);
+        if effect_guard.is_some_and(|guard| !guard()) {
+            state
+                .questions
+                .reject_pre_send_native(&id, &request_id, operation)
+                .await?;
+            return Err(ApiError::Web {
+                status: axum::http::StatusCode::FORBIDDEN,
+                code: "forbidden",
+                message: "HITL authorization changed.".into(),
+                field: None,
+            });
+        }
+        // Dispatch only the card selected by the successful durable CAS.
+        let bound = state.questions.get(&request_id).await?.ok_or_else(|| {
+            PharosApiError::InvalidRequest {
+                message: "question no longer exists".into(),
+            }
+        })?;
+        if bound.withdrawn || !bound.answerable {
+            state
+                .questions
+                .reject_pre_send_native(&id, &request_id, operation)
+                .await?;
+            return Err(PharosApiError::Conflict {
+                message: "question withdrawn before dispatch".into(),
+            }
+            .into());
+        }
+        if effect_guard.is_some_and(|guard| !guard()) {
+            state
+                .questions
+                .reject_pre_send_native(&id, &request_id, operation)
+                .await?;
+            return Err(ApiError::Web {
+                status: axum::http::StatusCode::FORBIDDEN,
+                code: "forbidden",
+                message: "HITL authorization changed.".into(),
+                field: None,
+            });
+        }
         let native = QuestionResponse {
             request_id: request_id.clone(),
             outcome: body.outcome,
             answers: body.answers.clone(),
             notes: body.notes.clone(),
         };
-        if let Err(error) = state
+        let result = state
             .sessions
-            .resolve_question_with_native(
-                &id,
-                &request_id,
-                &question.native,
-                &question.questions,
-                &native,
-            )
-            .await
-        {
-            if let Err(revert_error) = state.questions.revert(&request_id).await {
-                tracing::error!(
-                    request_id = %request_id,
-                    ?revert_error,
-                    "failed to revert question answer after session dispatch error"
-                );
-            }
-            return Err(ApiError::from_capability_error(error));
+            .resolve_question_bound(&id, &request_id, &bound, &native)
+            .await;
+        let delivery = result
+            .as_ref()
+            .cloned()
+            .unwrap_or(pharos_hitl::NativeDelivery::Uncertain);
+        state
+            .questions
+            .finish_native(&request_id, operation, delivery)
+            .await?;
+        cancel_guard.disarm();
+        if let Err(error) = result {
+            return Err(crate::router::safe_native_dispatch_error(error));
         }
     }
-    if question.scope.is_some() {
-        return Ok(Json(response));
-    }
-    crate::services::thread_delivery::replay_pending_wakes_for_session(
-        &state,
-        &id,
-        Some(&request_id),
-    )
-    .await;
-    let queue_state = state.clone();
-    let queue_session_id = id.clone();
-    tokio::spawn(async move {
-        crate::services::session_queue_worker::drain_if_ready(&queue_state, &queue_session_id)
-            .await;
-    });
-    Ok(Json(response))
+    let current =
+        state
+            .questions
+            .get(&request_id)
+            .await?
+            .ok_or_else(|| PharosApiError::InvalidRequest {
+                message: "question no longer exists".into(),
+            })?;
+    Ok((
+        Json(ResolveQuestionResponse {
+            ok: true,
+            request_id,
+            state: current.state,
+            outcome: body.outcome,
+            answers: None,
+            already_resolved: !dispatch,
+            answerable: current.answerable,
+            delivery_state: current.delivery_state,
+        }),
+        question.scope.is_none(),
+    ))
 }
 
 async fn server_question(
@@ -380,6 +484,101 @@ pub fn resolved_event(response: &ResolveQuestionResponse) -> Option<ClientEvent>
     })
 }
 
+/// Exact owner-scoped receipt. 404 is unknown, never proof of rejection.
+pub async fn node_hitl_operation_receipt(
+    State(state): State<NodeState>,
+    Path((session, kind, interaction, operation)): Path<(String, String, String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    hitl_operation_receipt(&state, session, kind, interaction, operation).await
+}
+pub async fn app_hitl_operation_receipt(
+    State(state): State<AppState>,
+    Path((session, kind, interaction, operation)): Path<(String, String, String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    hitl_operation_receipt(&state.node_state(), session, kind, interaction, operation).await
+}
+async fn hitl_operation_receipt(
+    state: &NodeState,
+    session: String,
+    kind: String,
+    interaction: String,
+    operation: String,
+) -> ApiResult<Json<serde_json::Value>> {
+    if operation.is_empty() || operation.len() > 128 {
+        return Err(PharosApiError::InvalidRequest {
+            message: "invalid operation".into(),
+        }
+        .into());
+    }
+    let (same_scope, rejected, matched, delivery) = match kind.as_str() {
+        "approval" => {
+            let card = state.approvals.get(&interaction).await?;
+            match card {
+                Some(card) if card.session_id == session => {
+                    let rejected = state
+                        .approvals
+                        .rejected_native(&session, &interaction, &operation)
+                        .await?;
+                    (
+                        true,
+                        rejected,
+                        card.operation_id.as_deref() == Some(&operation),
+                        card.delivery_state,
+                    )
+                }
+                _ => (false, false, false, None),
+            }
+        }
+        "question" => {
+            let card = state.questions.get(&interaction).await?;
+            match card {
+                Some(card) if card.session_id == session => {
+                    let rejected = state
+                        .questions
+                        .rejected_native(&session, &interaction, &operation)
+                        .await?;
+                    (
+                        true,
+                        rejected,
+                        card.operation_id.as_deref() == Some(&operation),
+                        card.delivery_state,
+                    )
+                }
+                _ => (false, false, false, None),
+            }
+        }
+        _ => {
+            return Err(PharosApiError::InvalidRequest {
+                message: "invalid interaction kind".into(),
+            }
+            .into());
+        }
+    };
+    if !same_scope || (!rejected && !matched) {
+        return Err(ApiError::Web {
+            status: axum::http::StatusCode::NOT_FOUND,
+            code: "unknownOperation",
+            message: "Operation outcome is unknown.".into(),
+            field: None,
+        });
+    }
+    let status = if rejected {
+        "rejected"
+    } else {
+        match delivery {
+            Some(pharos_hitl::NativeDelivery::Dispatching) => "applying",
+            Some(pharos_hitl::NativeDelivery::SentUnconfirmed) => "sentUnconfirmed",
+            Some(pharos_hitl::NativeDelivery::Acknowledged) => "acknowledged",
+            Some(pharos_hitl::NativeDelivery::Withdrawn) => "withdrawn",
+            Some(pharos_hitl::NativeDelivery::Pending) => "pending",
+            _ => "uncertain",
+        }
+    };
+    Ok(Json(
+        serde_json::json!({"sessionId":session,"kind":kind,"interactionId":interaction,"operationId":operation,"status":status}),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,6 +594,7 @@ mod tests {
             answers: None,
             already_resolved: false,
             answerable: true,
+            delivery_state: None,
         };
         assert!(resolved_event(&response).is_some());
         let replay = ResolveQuestionResponse {

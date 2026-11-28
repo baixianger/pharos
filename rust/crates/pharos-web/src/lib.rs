@@ -11,7 +11,7 @@
 //!
 //! Pending HITL approvals are **always** durable: both the real and the fake
 //! backend modes persist them in `<data-dir>/pending-approvals.json` via
-//! [`pharos_http::FileApprovalService`], and [`serve`] / [`serve_with_token`]
+//! [`pharos_http::NativeApprovalService`], and [`serve`] / [`serve_with_token`]
 //! start [`AppState::spawn_approval_tap`] so approval lifecycle events reach
 //! that store and survive a reload/restart.
 //!
@@ -24,14 +24,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::{Router, response::Redirect, routing::get};
+pub use pharos_http::{migrate_approval_v1, migrate_question_v1};
 use pharos_http::services::{
-    AttachmentService, FileAttachmentService, FileMemberSettingsService, FileQuestionService,
-    LEGACY_BINDINGS_FILE, MemberSettingsService, RealOptions, SessionAdapterChoice,
-    build_real_app_state, import_legacy_bindings,
+    AttachmentService, FileAttachmentService, FileMemberSettingsService, LEGACY_BINDINGS_FILE,
+    MemberSettingsService, RealOptions, SessionAdapterChoice, build_real_app_state,
+    import_legacy_bindings,
 };
 use pharos_http::{
-    AppState, ApprovalService, EventBus, FakeSessionService, FileApprovalService,
-    InMemoryApprovalService, SqliteChatStore,
+    AppState, ApprovalService, EventBus, FakeSessionService, InMemoryApprovalService,
+    NativeApprovalService, NativeQuestionService, SqliteChatStore,
 };
 use pharos_store_schema::paths::WEBUI_DIR;
 use tower_http::services::{ServeDir, ServeFile};
@@ -44,6 +45,7 @@ pub const PENDING_QUESTIONS_FILE: &str = "pending-questions.json";
 
 pub mod auth;
 pub mod daemon;
+pub mod node_daemon;
 
 pub use auth::{AuthToken, require_bearer, with_bearer_auth};
 
@@ -167,11 +169,11 @@ fn require_home(home: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
 /// A corrupt or unreadable store is surfaced as an error instead of silently
 /// falling back to memory — a faked "persisted" success is worse than a
 /// failure. Never rewrites/truncates existing bytes on open.
-fn open_approval_store(data_dir: &Path) -> Result<FileApprovalService, String> {
+fn open_approval_store(data_dir: &Path) -> Result<NativeApprovalService, String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|err| format!("create data dir {}: {err}", data_dir.display()))?;
     let store_path = data_dir.join(PENDING_APPROVALS_FILE);
-    let approvals = FileApprovalService::open(&store_path).map_err(|err| {
+    let approvals = NativeApprovalService::open(&store_path).map_err(|err| {
         format!(
             "open pending approval store {}: {err}",
             store_path.display()
@@ -184,13 +186,12 @@ fn open_approval_store(data_dir: &Path) -> Result<FileApprovalService, String> {
     Ok(approvals)
 }
 
-/// Open the durable pending-question store inside `data_dir` and migrate any
-/// pre-split v1 questionnaire approvals into it (REPORT §4.10 #3).
-fn open_question_store(data_dir: &Path) -> Result<FileQuestionService, String> {
+/// Open the versioned pending-question store; older files require explicit offline migration.
+fn open_question_store(data_dir: &Path) -> Result<NativeQuestionService, String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|err| format!("create data dir {}: {err}", data_dir.display()))?;
     let store_path = data_dir.join(PENDING_QUESTIONS_FILE);
-    let questions = FileQuestionService::open(&store_path).map_err(|err| {
+    let questions = NativeQuestionService::open(&store_path).map_err(|err| {
         format!(
             "open pending question store {}: {err}",
             store_path.display()
@@ -203,35 +204,15 @@ fn open_question_store(data_dir: &Path) -> Result<FileQuestionService, String> {
     Ok(questions)
 }
 
-/// Move pre-split `StructuredQuestionnaire` approval records into the question
-/// store. Must run **before** the approval service is opened, otherwise its
-/// in-memory registry would still hold (and re-persist) the legacy records.
-fn migrate_v1_questionnaires(data_dir: &Path) -> Result<(), String> {
-    match pharos_http::migrate_legacy_questionnaire_files(
-        data_dir.join(PENDING_APPROVALS_FILE),
-        data_dir.join(PENDING_QUESTIONS_FILE),
-    ) {
-        Ok(migrated) if migrated > 0 => info!(
-            migrated,
-            "migrated v1 StructuredQuestionnaire approvals into the question store"
-        ),
-        Ok(_) => {}
-        Err(err) => {
-            return Err(format!(
-                "open/migrate pending approval store under {}: {err}",
-                data_dir.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Construct `AppState` with an explicit approval service + fake S1/S2 services.
 pub fn app_state_with_approvals(approvals: Arc<dyn ApprovalService>) -> AppState {
     let events = EventBus::new(64);
     let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
     let sessions = Arc::new(FakeSessionService::new(events.clone()));
-    AppState::with_approvals(threads, sessions, events, approvals)
+    AppState::with_approvals(threads, sessions, events, approvals).with_channel_kanban(Arc::new(
+        pharos_http::services::LifecycleChannelKanbanService::in_memory()
+            .expect("in-memory kanban"),
+    ))
 }
 
 /// Construct AppState wired to **fake** S1/S2 services and an in-memory
@@ -273,7 +254,6 @@ fn open_web_stores(
 /// Sessions are simulated; canonical collaboration uses the real SQLite store. All web-endpoint
 /// routes persist is durable across restarts, exactly like the real mode.
 pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
-    migrate_v1_questionnaires(data_dir)?;
     let approvals = open_approval_store(data_dir)?;
     let questions = open_question_store(data_dir)?;
     let (members, attachments) = open_web_stores(data_dir)?;
@@ -294,6 +274,10 @@ pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
         members,
         attachments,
     )
+    .with_channel_kanban(Arc::new(
+        pharos_http::services::LifecycleChannelKanbanService::in_memory()
+            .map_err(|e| e.to_string())?,
+    ))
     .with_data_dir(data_dir))
 }
 
@@ -303,40 +287,18 @@ pub fn persistent_app_state(data_dir: &Path) -> Result<AppState, String> {
 /// This is the default `pharos-web` mode (the binary's `--fake` flag opts out
 /// of the real S1/S2 services, not out of approval persistence).
 pub fn real_app_state(data_dir: &Path, adapter: SessionAdapterChoice) -> Result<AppState, String> {
-    migrate_v1_questionnaires(data_dir)?;
     let approvals = open_approval_store(data_dir)?;
     let questions = open_question_store(data_dir)?;
-    let state = build_real_app_state(RealOptions::new(data_dir).with_session_adapter(adapter))
+    let mut state = build_real_app_state(RealOptions::new(data_dir).with_session_adapter(adapter))
         .map_err(|error| {
             format!(
                 "failed to open real backend under {}: {error}",
                 data_dir.display()
             )
         })?;
-    // Rebuild with the durable approval service while keeping the real
-    // S1/S2 services, the file-backed web-endpoint stores, hosts, thread store,
-    // and the shared event bus.
-    let mut rebuilt = AppState::with_surfaces(
-        state.chat_store.clone().expect("chat store"),
-        state.sessions,
-        state.events,
-        Arc::new(approvals),
-        Arc::new(questions),
-        state.members,
-        state.attachments,
-        // Preserve the surface hub opened by `build_real_app_state` (durable
-        // `SurfaceStore` under the same Host data dir); rebuilding the state must
-        // never silently swap it for an empty in-memory hub.
-        state.surfaces,
-    )
-    .with_hosts(state.hosts);
-    if let Some(store) = state.chat_store {
-        rebuilt = rebuilt.with_chat_store(store);
-    }
-    if let Some(dir) = state.data_dir {
-        rebuilt = rebuilt.with_data_dir(dir);
-    }
-    Ok(rebuilt)
+    state.approvals = Arc::new(approvals);
+    state.questions = Arc::new(questions);
+    Ok(state)
 }
 
 /// Build the full app router: API + static files from `webui_dir`, no auth.
@@ -376,7 +338,12 @@ pub fn app_router_with_token(
 }
 
 /// Headless API/WS composition, without static files or a UI redirect.
-pub fn api_router_with_token(state: AppState, token: Option<AuthToken>) -> Router {
+pub fn api_router_with_token(mut state: AppState, token: Option<AuthToken>) -> Router {
+    state.openapi_auth_profile = if token.is_some() {
+        pharos_api::OpenApiAuthProfile::Protected
+    } else {
+        pharos_api::OpenApiAuthProfile::Bare
+    };
     let api = pharos_http::api_router_without_webhook(state.clone());
     let api = match token {
         Some(token) => auth::with_bearer_auth_and_store(api, token, state.chat_store.clone()),
@@ -442,35 +409,121 @@ pub(crate) async fn serve_selected(
         let _ = std::fs::create_dir_all(dir);
         let _ = std::fs::write(dir.join("public-base-url"), format!("{base_url}\n"));
     }
-    let _approval_tap = state.spawn_approval_tap();
+    let runtime = pharos_http::runtime::AppRuntime::start(&state)?;
     let app = match webui_dir {
         Some(directory) => app_router_with_token(state, &directory, token),
         None => api_router_with_token(state, token),
     };
     info!(%addr, "Pharos daemon listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            #[cfg(unix)]
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async {
+        let _ = shutdown_rx.await;
+    });
+    let signal = async {
+        #[cfg(unix)]
+        {
+            if let Ok(mut term) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             {
-                if let Ok(mut term) =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                {
-                    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
-                } else {
-                    let _ = tokio::signal::ctrl_c().await;
-                }
-            }
-            #[cfg(not(unix))]
-            {
+                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+            } else {
                 let _ = tokio::signal::ctrl_c().await;
             }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    };
+    run_until_shutdown(
+        std::future::IntoFuture::into_future(server),
+        signal,
+        runtime,
+        shutdown_tx,
+        || async {
             let _ = tokio::task::spawn_blocking(
                 pharos_agent_session::http_worker::shutdown_owned_servers,
             )
             .await;
-        })
-        .await?;
+        },
+        std::time::Duration::from_secs(5),
+    )
+    .await?;
     Ok(())
+}
+
+enum DaemonRuntime {
+    Combined(pharos_http::runtime::AppRuntime),
+    Node(node_daemon::NodeDaemonOwned),
+}
+impl From<pharos_http::runtime::AppRuntime> for DaemonRuntime {
+    fn from(runtime: pharos_http::runtime::AppRuntime) -> Self {
+        Self::Combined(runtime)
+    }
+}
+impl DaemonRuntime {
+    async fn stop_producers(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Combined(runtime) => {
+                runtime.stop_producers().await;
+                Ok(())
+            }
+            Self::Node(owned) => owned.stop_producers().await,
+        }
+    }
+    async fn finish(self) {
+        match self {
+            Self::Combined(runtime) => runtime.finish().await,
+            Self::Node(owned) => owned.finish().await,
+        }
+    }
+}
+
+// Stop owned workers and providers as soon as the signal arrives, then give
+// active HTTP requests a bounded grace period before returning.
+async fn run_until_shutdown<S, F, C, CF>(
+    server: S,
+    signal: F,
+    runtime: impl Into<DaemonRuntime>,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    cleanup: C,
+    grace: std::time::Duration,
+) -> std::io::Result<()>
+where
+    S: std::future::Future<Output = std::io::Result<()>>,
+    F: std::future::Future<Output = ()>,
+    C: FnOnce() -> CF,
+    CF: std::future::Future<Output = ()>,
+{
+    let mut runtime = runtime.into();
+    tokio::pin!(server);
+    tokio::pin!(signal);
+    let completed = tokio::select! {
+        result = &mut server => Some(result),
+        _ = &mut signal => None,
+    };
+    let _ = shutdown.send(());
+    let stop = async {
+        let result = runtime.stop_producers().await;
+        cleanup().await;
+        result
+    };
+    let drain_http = async {
+        if let Some(result) = completed {
+            return result;
+        }
+        match tokio::time::timeout(grace, &mut server).await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!("HTTP shutdown grace period expired");
+                Ok(())
+            }
+        }
+    };
+    let (stop_result, result) = tokio::join!(stop, drain_http);
+    runtime.finish().await;
+    stop_result?;
+    result
 }
 
 /// Spawn a server on an ephemeral loopback port; returns the bound address.
@@ -487,11 +540,12 @@ pub async fn serve_ephemeral_with_token(
     state: AppState,
     token: Option<AuthToken>,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), Box<dyn std::error::Error + Send + Sync>> {
-    let _approval_tap = state.spawn_approval_tap();
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
     let addr = listener.local_addr()?;
+    let runtime = pharos_http::runtime::AppRuntime::start(&state)?;
     let app = app_router_with_token(state, &webui_dir, token);
     let handle = tokio::spawn(async move {
+        let _runtime = runtime;
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(?err, "pharos-web serve error");
         }
@@ -519,6 +573,67 @@ mod tests {
     use axum::body::to_bytes;
     use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn signal_cleans_up_despite_pending_http() {
+        use tokio::io::AsyncWriteExt;
+        let events = pharos_http::EventBus::new(32);
+        let state = AppState::new(
+            Arc::new(pharos_http::SqliteChatStore::open_in_memory().unwrap()),
+            Arc::new(pharos_http::FakeSessionService::new(events.clone())),
+            events,
+        );
+        let runtime = pharos_http::runtime::AppRuntime::start(&state).unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let app = Router::new().route(
+            "/pending",
+            axum::routing::get({
+                let entered = entered.clone();
+                move || {
+                    let entered = entered.clone();
+                    async move {
+                        entered.notify_one();
+                        std::future::pending::<()>().await;
+                        "never"
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = axum::serve(listener, app).with_graceful_shutdown(async {
+            let _ = shutdown_rx.await;
+        });
+        let (signal_tx, signal_rx) = tokio::sync::oneshot::channel::<()>();
+        let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cleaned_copy = cleaned.clone();
+        let task = tokio::spawn(run_until_shutdown(
+            std::future::IntoFuture::into_future(server),
+            async {
+                let _ = signal_rx.await;
+            },
+            runtime,
+            shutdown_tx,
+            move || async move {
+                cleaned_copy.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+            std::time::Duration::from_millis(100),
+        ));
+        let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+        connection
+            .write_all(b"GET /pending HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        entered.notified().await;
+        signal_tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
         let map: HashMap<String, OsString> = pairs
@@ -990,3 +1105,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 }
+
+pub use pharos_store_schema::node_local::migrate_lifecycle_v1 as migrate_node_lifecycle_v1;
+pub use pharos_store_schema::node_local::migrate_lifecycle_v2 as migrate_node_lifecycle_v2;

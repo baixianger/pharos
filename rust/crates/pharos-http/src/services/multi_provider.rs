@@ -317,6 +317,22 @@ impl SessionAdapter for MultiProviderAdapter {
         Ok(result)
     }
 
+    fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        // A live session owner was established by start/resume. Do not infer an
+        // interrupt target from a display name or ambiguous historical metadata.
+        let owner = self.session_owners.get(session_id)?;
+        let native = self.native_for(session_id);
+        self.adapters.get(owner)?.active_turn_id(&native)
+    }
+    fn supports_correlated_interrupt(&self, session_id: &str) -> bool {
+        let Some(owner) = self.session_owners.get(session_id) else {
+            return false;
+        };
+        self.adapters.get(owner).is_some_and(|adapter| {
+            adapter.supports_correlated_interrupt(&self.native_for(session_id))
+        })
+    }
+
     fn wait_turn(
         &mut self,
         session_id: &str,
@@ -385,6 +401,18 @@ impl SessionAdapter for MultiProviderAdapter {
         routed.session_id = native;
         self.adapter_for_session_mut(&request.session_id)?
             .respond_native_question(&routed, reply)
+    }
+
+    fn respond_native_question_delivery(
+        &mut self,
+        request: &NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<pharos_agent_session::NativeReplyDelivery, AdapterError> {
+        let native = self.native_for(&request.session_id);
+        let mut routed = request.clone();
+        routed.session_id = native;
+        self.adapter_for_session_mut(&request.session_id)?
+            .respond_native_question_delivery(&routed, reply)
     }
 
     fn take_progress_updates(&mut self) -> Vec<(String, SessionProgress)> {
@@ -581,6 +609,12 @@ mod tests {
                 turn_status: Some(TurnStatus::Interrupted),
             })
         }
+        fn active_turn_id(&self, session_id: &str) -> Option<String> {
+            (self.label == "dsh" && session_id == "native-dsh").then(|| "dsh-turn".into())
+        }
+        fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
+            self.label == "dsh"
+        }
         fn wait_turn(
             &mut self,
             _session_id: &str,
@@ -613,6 +647,37 @@ mod tests {
             })
         }
         fn close(&mut self) {}
+    }
+
+    #[test]
+    fn interrupt_capability_uses_live_owner_and_exact_instance_mapping() {
+        let adapters: HashMap<String, Box<dyn SessionAdapter>> = HashMap::from([
+            (
+                "dsh".into(),
+                Box::new(StubAdapter {
+                    kind: AdapterKind::Dsh,
+                    label: "dsh",
+                }) as Box<dyn SessionAdapter>,
+            ),
+            (
+                "other".into(),
+                Box::new(StubAdapter {
+                    kind: AdapterKind::Codex,
+                    label: "other",
+                }) as Box<dyn SessionAdapter>,
+            ),
+        ]);
+        let mut router = MultiProviderAdapter::new(adapters, "other");
+        router.session_owners.insert("public".into(), "dsh".into());
+        router
+            .instance_sessions
+            .insert("public".into(), ("dsh".into(), "native-dsh".into()));
+        router.session_owners.insert("wrong".into(), "other".into());
+        assert_eq!(router.active_turn_id("public").as_deref(), Some("dsh-turn"));
+        assert!(router.supports_correlated_interrupt("public"));
+        assert!(!router.supports_correlated_interrupt("wrong"));
+        assert_eq!(router.active_turn_id("wrong"), None);
+        assert_eq!(router.active_turn_id("native-dsh"), None);
     }
 
     fn historical_record(

@@ -21,6 +21,16 @@ pub fn open_goals_db(data_dir: &Path) -> Result<GoalsStore, GoalsError> {
 }
 
 impl GoalsStore {
+    /// Open a new or validated Node-local database; legacy databases are rejected.
+    pub fn open_node_path(path: &Path) -> Result<Self, GoalsError> {
+        let conn = pharos_store_schema::node_local::open(
+            path,
+            pharos_store_schema::node_local::NodeLocalKind::Goals,
+        )
+        .map_err(GoalsError::new)?;
+        Ok(Self { conn })
+    }
+
     pub fn open_path(path: &Path) -> Result<Self, GoalsError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -164,6 +174,60 @@ fn parse_todo_status(raw: &str) -> TodoStatus {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn node_goals_schema_persists_and_rejects_legacy() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("node-goals.sqlite3");
+        let store = GoalsStore::open_node_path(&path).unwrap();
+        store.set_goal("s", "Ship", "active").unwrap();
+        store
+            .replace_todos(
+                "s",
+                &[SessionTodo {
+                    text: "review".into(),
+                    status: TodoStatus::Pending,
+                    priority: None,
+                }],
+            )
+            .unwrap();
+        drop(store);
+        let store = GoalsStore::open_node_path(&path).unwrap();
+        let progress = store.progress("s").unwrap();
+        assert_eq!(progress.goal.unwrap().objective, "Ship");
+        assert_eq!(progress.todos[0].text, "review");
+        drop(store);
+        let db = Connection::open(&path).unwrap();
+        let mut stmt = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
+        let tables: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tables, ["session_goals", "session_todos"]);
+        println!("node goals tables: {tables:?}");
+        if let Some(dir) = std::env::var_os("PHAROS_NODE_STORE_EVIDENCE_DIR") {
+            std::fs::copy(&path, Path::new(&dir).join("node-goals.sqlite3")).unwrap();
+        }
+        drop(stmt);
+        drop(db);
+        let legacy = dir.path().join("legacy.sqlite3");
+        drop(GoalsStore::open_path(&legacy).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let before = std::fs::read(&legacy).unwrap();
+        let error = GoalsStore::open_node_path(&legacy)
+            .err()
+            .expect("legacy must be refused");
+        assert!(
+            error.to_string().contains("identity/version mismatch"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&legacy).unwrap(), before);
+    }
 
     #[test]
     fn goal_and_todo_roundtrip() {

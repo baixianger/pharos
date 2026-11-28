@@ -6,6 +6,9 @@ members = [
     "crates/agent-runtime",
     "crates/pharos-protocol",
     "crates/pharos-store-schema",
+    "crates/pharos-server",
+    "crates/pharos-server-http",
+    "crates/pharos-server-host",
     "crates/pharos-api",
     "crates/pharos-surface-probe",
     # S3 mesh-iroh
@@ -41,6 +44,7 @@ pharos-agent-core = { path = "crates/agent-core" }
 pharos-agent-session = { path = "crates/pharos-agent-session" }
 pharos-protocol = { path = "crates/pharos-protocol" }
 pharos-store-schema = { path = "crates/pharos-store-schema" }
+pharos-server-http = { path = "crates/pharos-server-http" }
 pharos-api = { path = "crates/pharos-api" }
 pharos-surface-probe = { path = "crates/pharos-surface-probe" }
 pharos-chat = { path = "crates/pharos-chat" }
@@ -60,7 +64,7 @@ uuid = { version = "1.0", features = ["v4", "serde"] }
 # S3 mesh-iroh
 iroh = "1.4"
 thiserror = "2"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
 rand = "0.8"
 # S4 web-api (+ shared async)
 async-trait = "0.1"
@@ -78,3 +82,19 @@ tower = "0.5"
 tower-http = { version = "0.6", features = ["fs", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false
+
+[patch."https://github.com/better-auth-rs/better-auth-rs"]
+better-auth = { path = "third_party/better-auth" }
+better-auth-api = { path = "third_party/better-auth/crates/api" }
+better-auth-core = { path = "third_party/better-auth/crates/core" }
+better-auth-macros = { path = "third_party/better-auth/crates/derive" }
+better-auth-seaorm = { path = "third_party/better-auth/crates/seaorm" }
+better-auth-seaorm-macros = { path = "third_party/better-auth/crates/seaorm-macros" }
+better-auth-schema-registry = { path = "third_party/better-auth/crates/schema-registry" }

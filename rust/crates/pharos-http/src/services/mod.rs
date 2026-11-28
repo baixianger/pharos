@@ -15,8 +15,10 @@ mod claude_adapter;
 mod event_bus;
 pub mod fake;
 pub mod github;
+mod kanban;
 mod member_settings;
 pub mod multi_provider;
+pub mod node_sessions;
 pub mod opencode_adapter;
 pub mod opencode_http_adapter;
 mod persist;
@@ -31,8 +33,8 @@ pub mod thread_delivery;
 
 pub use approval::{
     AnsweredQuestionView, ApprovalService, ExtendedResolveApprovalResponse, FileApprovalService,
-    InMemoryApprovalService, PendingApprovalListResponse, PendingApprovalView,
-    ResolveApprovalDecisionRequest, ResolveApprovalResponse,
+    InMemoryApprovalService, NativeApprovalService, PendingApprovalListResponse,
+    PendingApprovalView, ResolveApprovalDecisionRequest, ResolveApprovalResponse,
 };
 pub use attachments::{
     ALLOWED_CONTENT_TYPES, ATTACHMENTS_DIR, ATTACHMENTS_INDEX_FILE, AttachmentMetadata,
@@ -43,18 +45,20 @@ pub use claude_adapter::ClaudeCliAdapter;
 pub(crate) use claude_adapter::resolve_claude_executable;
 pub use event_bus::{EventBus, EventSubscriber};
 pub use fake::{FakeEventBus, FakeSessionService};
+pub use kanban::{ChannelKanbanService, LifecycleChannelKanbanService};
 pub use member_settings::{
     AVATARS_DIR, FileMemberSettingsService, InMemoryMemberSettingsService, MAX_AVATAR_BYTES,
     MEMBER_SETTINGS_FILE, MemberAvatarView, MemberSettingsPatch, MemberSettingsService,
     MemberSettingsView, StoredAvatar,
 };
+pub use node_sessions::{NodeSessionError, SessionAdapterChoice, build_node_sessions};
 pub use opencode_adapter::OpenCodeCliAdapter;
 pub use persist::{StoreError, decode_base64, encode_base64};
 pub use question::{
-    FileQuestionService, InMemoryQuestionService, QuestionListResponse, QuestionService,
+    FileQuestionService, InMemoryQuestionService, NativeQuestionService, QuestionListResponse, QuestionService,
     QuestionView, ResolveQuestionRequest, ResolveQuestionResponse, SessionInteractionsResponse,
 };
-pub use real::{RealOptions, RealServiceError, SessionAdapterChoice, build_real_app_state};
+pub use real::{RealOptions, RealServiceError, build_real_app_state};
 pub use real_session::RealSessionService;
 pub use remote_session::RemoteSessionMergedService;
 pub use session::{
@@ -71,3 +75,38 @@ pub use session::{
 };
 
 pub use pharos_chat::SqliteChatStore;
+
+pub(crate) fn map_session_error(error: pharos_session::SessionError) -> pharos_api::PharosApiError {
+    match error {
+        pharos_session::SessionError::Message(message) => {
+            match message.strip_prefix("session not found: ") {
+                Some(id) => pharos_api::PharosApiError::SessionNotFound {
+                    id: id.trim().to_string(),
+                },
+                None => pharos_api::PharosApiError::OperationFailed { message },
+            }
+        }
+        pharos_session::SessionError::UnsupportedOperation { operation, message } => {
+            unsupported_operation(&operation, message)
+        }
+        pharos_session::SessionError::SessionActive {
+            session_id,
+            message,
+            activity,
+        } => session_active_error(&session_id, message, activity),
+        pharos_session::SessionError::IdempotencyConflict(message) => {
+            idempotency_conflict_error(message)
+        }
+        pharos_session::SessionError::InvalidRequest(message) => {
+            pharos_api::PharosApiError::InvalidRequest { message }
+        }
+        pharos_session::SessionError::Adapter(message) => {
+            pharos_api::PharosApiError::OperationFailed {
+                message: format!("session adapter: {message}"),
+            }
+        }
+        other => pharos_api::PharosApiError::OperationFailed {
+            message: other.to_string(),
+        },
+    }
+}

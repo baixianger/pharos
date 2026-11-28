@@ -6,17 +6,17 @@ use axum::response::IntoResponse;
 use futures_util::{SinkExt, StreamExt};
 use tracing::{debug, warn};
 
-use crate::state::AppState;
+use crate::state::NodeState;
 
 /// Upgrade handler mounted at `pharos_api::routes::EVENTS_WS`.
 pub async fn events_ws_handler(
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
 ) -> impl IntoResponse {
     ws.on_upgrade(move |socket| events_ws_loop(socket, state))
 }
 
-async fn events_ws_loop(socket: WebSocket, state: AppState) {
+async fn events_ws_loop(socket: WebSocket, state: NodeState) {
     let (mut sink, mut stream) = socket.split();
     let mut subscriber = state.events.subscribe();
 

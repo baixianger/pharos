@@ -135,6 +135,15 @@ pub trait SessionService: Send + Sync {
         ))
     }
 
+    fn respond_native_question_delivery(
+        &self,
+        request: &NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<pharos_agent_session::NativeReplyDelivery, SessionError> {
+        self.respond_native_question(request, reply)?;
+        Ok(pharos_agent_session::NativeReplyDelivery::SentUnconfirmed)
+    }
+
     /// Provider todo/goal activity observed since the last poll. Default: none.
     fn take_progress_updates(&self) -> Result<Vec<(String, SessionProgress)>, SessionError> {
         Ok(Vec::new())
@@ -201,12 +210,28 @@ struct SessionRecord {
     turns: Vec<CanonicalTurn>,
 }
 
+struct ActiveRequestGuard<'a> {
+    requests: &'a Mutex<HashMap<String, (String, Option<String>)>>,
+    session_id: String,
+    request_id: String,
+}
+impl Drop for ActiveRequestGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut requests) = self.requests.lock() {
+            if requests.get(&self.session_id).is_some_and(|(request, _)| request == &self.request_id) {
+                requests.remove(&self.session_id);
+            }
+        }
+    }
+}
+
 /// A fair adapter lock keeps concurrent turn waits from starving questions,
 /// replies and interrupts; goals, lifecycle and events remain separate.
 pub struct AdapterSessionService {
     adapter: FairMutex<Box<dyn SessionAdapter>>,
     sessions: Mutex<HashMap<String, SessionRecord>>,
     send_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    active_requests: Mutex<HashMap<String, (String, Option<String>)>>,
     goals: Mutex<GoalsStore>,
     lifecycle: Arc<LifecycleStore>,
     events: std::sync::Arc<dyn EventSink>,
@@ -229,12 +254,100 @@ impl AdapterSessionService {
             adapter: FairMutex::new(adapter),
             sessions: Mutex::new(HashMap::new()),
             send_gates: Mutex::new(HashMap::new()),
+            active_requests: Mutex::new(HashMap::new()),
             goals: Mutex::new(goals),
             lifecycle,
             events,
             machine_id: machine_id.into(),
             agent_type: agent_type.into(),
         }
+    }
+
+    /// Interrupt only the active turn created by this exact local request.
+    /// `None` means no correlated running turn is visible yet; the caller must
+    /// not infer a terminal outcome. DSH history retains the terminal for send.
+    /// Retired request-only path: it cannot durably deduplicate dispatch.
+    pub fn interrupt_request(&self, _session_id: &str, _request_id: &str) -> Result<Option<pharos_agent_session::InterruptOutcome>, SessionError> {
+        Err(SessionError::UnsupportedOperation { operation: "interrupt".into(), message: "durable interrupt operation ID required".into() })
+    }
+
+    /// Owner-authenticated callers supply an independent operation ID. The
+    /// active and adapter locks fence the provider target; the lifecycle SQL
+    /// claim commits before the call and releases its DB mutex before dispatch.
+    pub fn durable_interrupt(&self, session_id: &str, request_id: &str, operation_id: &str) -> Result<crate::lifecycle_store::InterruptReceipt, SessionError> {
+        use crate::lifecycle_store::InterruptState;
+        if request_id == operation_id || [session_id,request_id,operation_id].iter().any(|v| v.is_empty() || v.len()>128 || v.chars().any(char::is_control)) { return Err(SessionError::InvalidRequest("invalid interrupt identifier".into())); }
+        let admitted = self.lifecycle.admit_interrupt(operation_id, session_id, request_id)?;
+        if admitted.state != InterruptState::Pending { return self.durable_interrupt_receipt(session_id,operation_id)?.ok_or_else(|| SessionError::new("interrupt receipt missing")); }
+        if self.lifecycle.interrupt_claim_conflicted(operation_id)? {return Err(SessionError::IdempotencyConflict("interrupt already claimed".into()));}
+        if let Some((state, Some(turn))) = self.lifecycle.session_request(session_id, request_id)? {
+            if state == "terminal" && matches!(turn.status, TurnStatus::Cancelled | TurnStatus::Completed | TurnStatus::Failed) {
+                self.lifecycle.reconcile_interrupt_terminal(operation_id)?;
+                return self.lifecycle.interrupt_receipt(operation_id)?.ok_or_else(|| SessionError::new("interrupt receipt missing"));
+            }
+        }
+        let active = self.active_requests.lock().map_err(|_| SessionError::new("active requests lock"))?;
+        // Another same-key caller may have completed while this one waited.
+        let current_receipt = self.lifecycle.interrupt_receipt(operation_id)?.ok_or_else(|| SessionError::new("interrupt receipt missing"))?;
+        if current_receipt.state != InterruptState::Pending { drop(active); return self.durable_interrupt_receipt(session_id,operation_id)?.ok_or_else(|| SessionError::new("interrupt receipt missing")); }
+        if self.lifecycle.interrupt_claim_conflicted(operation_id)? {return Err(SessionError::IdempotencyConflict("interrupt already claimed".into()));}
+        let Some((current, Some(turn_id))) = active.get(session_id) else { return Ok(current_receipt); };
+        if current != request_id { return Err(SessionError::IdempotencyConflict("request does not own active turn".into())); }
+        let adapter_sid = {
+            let sessions=self.sessions.lock().map_err(|_| SessionError::new("sessions lock"))?;
+            sessions.get(session_id).map(|record| record.adapter_session_id.clone()).ok_or_else(|| SessionError::new("active session missing"))?
+        };
+        let mut adapter = self.adapter.lock();
+        if !adapter.supports_correlated_interrupt(&adapter_sid) {
+            return Err(SessionError::UnsupportedOperation { operation:"interrupt".into(), message:"provider has no correlated interrupt capability".into() });
+        }
+        if adapter.active_turn_id(&adapter_sid).as_deref() != Some(turn_id.as_str()) {
+            return Err(SessionError::IdempotencyConflict("provider active turn mismatch or unavailable".into()));
+        }
+        let permit = self.lifecycle.claim_interrupt(operation_id, session_id, request_id, turn_id)?;
+        match adapter.interrupt(&adapter_sid) {
+            Ok(outcome) if outcome.turn_id.as_deref() == Some(turn_id.as_str()) => permit.dispatched()?,
+            _ => permit.unknown()?,
+        }
+        self.lifecycle.interrupt_receipt(operation_id)?.ok_or_else(|| SessionError::new("interrupt receipt missing"))
+    }
+
+    /// A stored operation is not authorization; the caller must authenticate.
+    pub fn durable_interrupt_receipt(&self, session: &str, operation: &str) -> Result<Option<crate::lifecycle_store::InterruptReceipt>, SessionError> {
+        let Some(receipt) = self.lifecycle.interrupt_receipt(operation)? else { return Ok(None); };
+        if receipt.session_id != session { return Err(SessionError::IdempotencyConflict("interrupt session mismatch".into())); }
+        if receipt.state == crate::lifecycle_store::InterruptState::Pending && self.lifecycle.interrupt_claim_conflicted(operation)? {return Err(SessionError::IdempotencyConflict("interrupt already claimed".into()));}
+        if let Some((state, Some(turn))) = self.lifecycle.session_request(session, &receipt.request_id)? {
+            if state == "terminal" && matches!(turn.status, TurnStatus::Cancelled | TurnStatus::Completed | TurnStatus::Failed) {
+                self.lifecycle.reconcile_interrupt_terminal(operation)?;
+                return self.lifecycle.interrupt_receipt(operation);
+            }
+        }
+        Ok(Some(receipt))
+    }
+
+    pub fn request_receipt(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Result<Option<(String, Option<CanonicalTurn>)>, SessionError> {
+        let Some((mut state, turn)) = self.lifecycle.session_request(session_id, request_id)?
+        else {
+            return Ok(None);
+        };
+        if state == "accepted" || state == "running" {
+            let active = self
+                .active_requests
+                .lock()
+                .map_err(|_| SessionError::new("active requests lock"))?;
+            if !active
+                .get(session_id)
+                .is_some_and(|(id, _)| id == request_id)
+            {
+                state = "uncertain".into();
+            }
+        }
+        Ok(Some((state, turn)))
     }
 
     fn send_gate(&self, session_id: &str) -> Arc<Mutex<()>> {
@@ -281,6 +394,21 @@ impl AdapterSessionService {
 
     /// Re-attach to a stopped or persisted/discovered session on the configured adapter.
     pub fn revive_existing_session(
+        &self,
+        session_id: &str,
+        mode_override: Option<&str>,
+    ) -> Result<SessionSummary, SessionError> {
+        let gate = self.send_gate(session_id);
+        let _guard = gate.try_lock().map_err(|_| SessionError::SessionActive {
+            session_id: session_id.to_owned(),
+            message: "an active turn must finish before revival".into(),
+            activity: Vec::new(),
+        })?;
+        self.revive_existing_session_under_gate(session_id, mode_override)
+    }
+
+    // Called only while the per-session send gate is held.
+    fn revive_existing_session_under_gate(
         &self,
         session_id: &str,
         mode_override: Option<&str>,
@@ -1150,10 +1278,43 @@ impl SessionService for AdapterSessionService {
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, SessionError> {
+        if let Some(request_id) = request.request_id.as_ref() {
+            if request_id.is_empty() || request_id.len() > 128 {
+                return Err(SessionError::InvalidRequest("invalid request id".into()));
+            }
+            if !self.lifecycle.admit_session_request(
+                session_id,
+                request_id,
+                &pharos_agent_session::request_fingerprint(&request.text),
+            )? {
+                return Err(SessionError::IdempotencyConflict(
+                    "request already admitted; inspect its receipt".into(),
+                ));
+            }
+        }
         let send_gate = self.send_gate(session_id);
         let _send_guard = send_gate
             .lock()
             .map_err(|_| SessionError::new("session send gate poisoned"))?;
+        if self.lifecycle.is_deleted(session_id)? {
+            return Err(SessionError::new(format!("session not found: {session_id}")));
+        }
+        let _active_request = if let Some(request_id) = request.request_id.as_ref() {
+            if request_id.is_empty() {
+                return Err(SessionError::new("empty request id"));
+            }
+            self.active_requests
+                .lock()
+                .map_err(|_| SessionError::new("active requests lock"))?
+                .insert(session_id.to_owned(), (request_id.clone(), None));
+            Some(ActiveRequestGuard {
+                requests: &self.active_requests,
+                session_id: session_id.to_owned(),
+                request_id: request_id.clone(),
+            })
+        } else {
+            None
+        };
         let needs_wake = {
             let guard = self
                 .sessions
@@ -1168,7 +1329,7 @@ impl SessionService for AdapterSessionService {
             }
         };
         if needs_wake && self.supports_resume() {
-            let _ = self.revive_existing_session(session_id, None)?;
+            let _ = self.revive_existing_session_under_gate(session_id, None)?;
         }
 
         // Expose the active state before dispatch: some providers wait for the
@@ -1204,7 +1365,7 @@ impl SessionService for AdapterSessionService {
                         rec.summary.status = SessionActivityStatus::Stopped;
                     }
                 }
-                let _ = self.revive_existing_session(session_id, None)?;
+                let _ = self.revive_existing_session_under_gate(session_id, None)?;
                 adapter_sid = self.resolve_adapter_session_id(session_id);
                 if let Ok(mut sessions) = self.sessions.lock()
                     && let Some(rec) = sessions.get_mut(session_id)
@@ -1243,6 +1404,14 @@ impl SessionService for AdapterSessionService {
                 return Err(SessionError::Adapter(err.to_string()));
             }
         };
+        if let Some((_, turn)) = self
+            .active_requests
+            .lock()
+            .map_err(|_| SessionError::new("active requests lock"))?
+            .get_mut(session_id)
+        {
+            *turn = Some(started.turn_id.clone());
+        }
         let now = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
@@ -1282,6 +1451,14 @@ impl SessionService for AdapterSessionService {
                 return Err(error);
             }
         };
+        if let Some(request_id) = request.request_id.as_ref() {
+            self.lifecycle.update_session_request(
+                session_id,
+                request_id,
+                "running",
+                Some(&turn),
+            )?;
+        }
         emit_turn_started(self.events.as_ref(), turn.clone());
 
         let outcome = match self.wait_turn_yielding(
@@ -1295,6 +1472,14 @@ impl SessionService for AdapterSessionService {
                 turn.status = TurnStatus::Unknown;
                 self.lifecycle
                     .update_session_turn(history_sequence, &turn)?;
+                if let Some(request_id) = request.request_id.as_ref() {
+                    self.lifecycle.update_session_request(
+                        session_id,
+                        request_id,
+                        "uncertain",
+                        Some(&turn),
+                    )?;
+                }
                 let disconnected = self.adapter.lock().is_disconnected(&adapter_sid);
                 if let Ok(mut sessions) = self.sessions.lock()
                     && let Some(rec) = sessions.get_mut(session_id)
@@ -1322,7 +1507,7 @@ impl SessionService for AdapterSessionService {
                 "protocol violation: non-success turn mapped to Completed",
             ));
         }
-        turn.completed_at = if turn.status == TurnStatus::Unknown {
+        turn.completed_at = if receipt_terminal_state(turn.status) != "terminal" {
             None
         } else {
             Some(
@@ -1346,6 +1531,11 @@ impl SessionService for AdapterSessionService {
                 emit_session_updated(self.events.as_ref(), rec.summary.clone());
             }
             return Err(error);
+        }
+        if let Some(request_id) = request.request_id.as_ref() {
+            let state = receipt_terminal_state(turn.status);
+            self.lifecycle
+                .update_session_request(session_id, request_id, state, Some(&turn))?;
         }
         let observed_native = self.adapter.lock().native_session_id(&adapter_sid);
         {
@@ -1377,7 +1567,7 @@ impl SessionService for AdapterSessionService {
                 emit_session_updated(self.events.as_ref(), rec.summary.clone());
             }
         }
-        if turn.status == TurnStatus::Unknown {
+        if receipt_terminal_state(turn.status) != "terminal" {
             self.events
                 .emit(ClientEvent::TurnUpdated { turn: turn.clone() });
         } else {
@@ -1447,6 +1637,19 @@ impl SessionService for AdapterSessionService {
             .map_err(|error| SessionError::Adapter(error.to_string()))
     }
 
+    fn respond_native_question_delivery(
+        &self,
+        request: &NativeQuestionRequest,
+        reply: serde_json::Value,
+    ) -> Result<pharos_agent_session::NativeReplyDelivery, SessionError> {
+        let mut routed = request.clone();
+        routed.session_id = self.resolve_adapter_session_id(&request.session_id);
+        let mut adapter = self.adapter.lock();
+        adapter
+            .respond_native_question_delivery(&routed, reply)
+            .map_err(|error| SessionError::Adapter(error.to_string()))
+    }
+
     fn take_progress_updates(&self) -> Result<Vec<(String, SessionProgress)>, SessionError> {
         let mut adapter = self.adapter.lock();
         Ok(adapter.take_progress_updates())
@@ -1510,6 +1713,12 @@ impl SessionService for AdapterSessionService {
             IdempotencyMatch::NotFound => {}
         }
 
+        let lifecycle_gate = self.send_gate(session_id);
+        let _lifecycle_guard = lifecycle_gate.try_lock().map_err(|_| SessionError::SessionActive {
+            session_id: session_id.to_owned(),
+            message: "an active turn must finish before this lifecycle operation".into(),
+            activity: Vec::new(),
+        })?;
         let existing = self.lifecycle.get(session_id)?;
         if existing.as_ref().is_some_and(|r| r.deleted) {
             return Err(SessionError::new(format!(
@@ -1568,21 +1777,20 @@ impl SessionService for AdapterSessionService {
 
         if is_working && !request.stop_activity {
             return Err(SessionError::SessionActive {
-                session_id: session_id.to_owned(),
-                message: "session has an active turn; pass stopActivity=true to stop and archive"
-                    .into(),
-                activity: vec![SessionActivityItem {
-                    kind: "turn".into(),
-                    id: None,
-                    label: "Active turn in progress".into(),
-                }],
+                session_id: session_id.to_owned(), message: "active turn must finish first".into(), activity: Vec::new(),
+            });
+        }
+        if is_working {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "archive".into(),
+                message: "active archive requires a durable correlated stop and terminal receipt".into(),
             });
         }
 
         {
             let mut adapter = self.adapter.lock();
             adapter
-                .set_archived(&vendor_thread_id, true, request.stop_activity)
+                .set_archived(&vendor_thread_id, true, false)
                 .map_err(|err| Self::map_adapter_lifecycle_error("archive", session_id, err))?;
         }
 
@@ -1770,6 +1978,12 @@ impl SessionService for AdapterSessionService {
     ) -> Result<SessionLifecycleResponse, SessionError> {
         let fingerprint =
             Self::validate_lifecycle_request(session_id, SessionLifecycleAction::Delete, &request)?;
+        let lifecycle_gate = self.send_gate(session_id);
+        let _lifecycle_guard = lifecycle_gate.try_lock().map_err(|_| SessionError::SessionActive {
+            session_id: session_id.to_owned(),
+            message: "an active turn must finish before this lifecycle operation".into(),
+            activity: Vec::new(),
+        })?;
         let caps = self.lifecycle_capabilities();
         if !caps.delete.supported {
             return Err(SessionError::UnsupportedOperation {
@@ -1831,22 +2045,18 @@ impl SessionService for AdapterSessionService {
 
         if is_working && !request.stop_activity {
             return Err(SessionError::SessionActive {
-                session_id: session_id.to_owned(),
-                message: "session has an active turn; pass stopActivity=true to stop and delete"
-                    .into(),
-                activity: vec![SessionActivityItem {
-                    kind: "turn".into(),
-                    id: None,
-                    label: "Active turn in progress".into(),
-                }],
+                session_id: session_id.to_owned(), message: "active turn must finish first".into(), activity: Vec::new(),
+            });
+        }
+        if is_working {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "delete".into(),
+                message: "active delete requires a durable correlated stop and terminal receipt".into(),
             });
         }
 
         {
             let mut adapter = self.adapter.lock();
-            if is_working && request.stop_activity {
-                let _ = adapter.interrupt(&vendor_thread_id);
-            }
             let _ = adapter
                 .delete_session(&vendor_thread_id, &vendor_thread_id)
                 .map_err(|err| Self::map_adapter_lifecycle_error("delete", session_id, err))?;
@@ -1891,6 +2101,17 @@ fn map_turn_status(status: AdapterTurnStatus) -> TurnStatus {
         AdapterTurnStatus::Failed => TurnStatus::Failed,
         AdapterTurnStatus::Interrupted => TurnStatus::Cancelled,
         AdapterTurnStatus::Unknown => TurnStatus::Unknown,
+    }
+}
+
+fn receipt_terminal_state(status: TurnStatus) -> &'static str {
+    if matches!(
+        status,
+        TurnStatus::Completed | TurnStatus::Failed | TurnStatus::Cancelled
+    ) {
+        "terminal"
+    } else {
+        "uncertain"
     }
 }
 
@@ -1966,6 +2187,12 @@ pub mod testutil {
                 turn_status: Some(AdapterTurnStatus::Interrupted),
             })
         }
+        fn active_turn_id(&self, _session_id: &str) -> Option<String> {
+            Some("turn-fake-1".into())
+        }
+        fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
+            true
+        }
         fn wait_turn(
             &mut self,
             _session_id: &str,
@@ -2011,6 +2238,23 @@ pub mod testutil {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn request_receipt_nonterminal_provider_result_stays_uncertain() {
+        for status in [
+            TurnStatus::InProgress,
+            TurnStatus::NeedsHuman,
+            TurnStatus::Unknown,
+        ] {
+            assert_eq!(receipt_terminal_state(status), "uncertain");
+        }
+        for status in [
+            TurnStatus::Completed,
+            TurnStatus::Failed,
+            TurnStatus::Cancelled,
+        ] {
+            assert_eq!(receipt_terminal_state(status), "terminal");
+        }
+    }
+    #[test]
     fn broken_provider_observation_is_not_a_retryable_turn_slice() {
         let error = AdapterError::new("Codex app-server read timed out")
             .with_code("providerObservationFailed");
@@ -2033,6 +2277,280 @@ mod tests {
     use std::sync::Arc;
     use tempfile::tempdir;
     use testutil::FakeAdapter;
+
+    #[test]
+    fn correlated_interrupt_cannot_target_another_request_or_turn() {
+        let dir = tempdir().unwrap();
+        let goals = GoalsStore::open_path(&dir.path().join("goals.db")).unwrap();
+        let service = AdapterSessionService::new(
+            Box::new(FakeAdapter::new("s")),
+            goals,
+            Arc::new(RecordingEventSink::default()),
+            "host",
+            "dsh",
+        );
+        use crate::lifecycle_store::InterruptState;
+        service.start_session("/tmp",None).unwrap();
+        service.lifecycle.admit_session_request("s","request-1","f").unwrap();
+        service.lifecycle.admit_session_request("s","request-2","g").unwrap();
+        service.active_requests.lock().unwrap().insert("s".into(),("request-1".into(),None));
+        assert_eq!(service.durable_interrupt("s","request-1","op").unwrap().state, InterruptState::Pending);
+        service.active_requests.lock().unwrap().insert("s".into(),("request-1".into(),Some("turn-fake-1".into())));
+        assert!(service.durable_interrupt("s","request-2","wrong").is_err());
+        let receipt=service.durable_interrupt("s","request-1","op").unwrap();
+        assert_eq!(receipt.state,InterruptState::Dispatched);
+        assert_eq!(receipt.turn_id.as_deref(),Some("turn-fake-1"));
+        assert_eq!(service.durable_interrupt("s","request-1","op").unwrap(),receipt);
+        assert!(service.durable_interrupt("s","request-1","different").is_err());
+
+    }
+
+    #[test]
+    fn durable_interrupt_concurrent_same_key_calls_provider_once() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Barrier};
+        use pharos_agent_session::{InterruptOutcome, StartedSession, StartedTurn, TurnOutcome};
+        use pharos_api::AdapterManifest;
+        use pharos_protocol::AdapterKind;
+        struct Counted { calls: Arc<AtomicUsize>, mismatch: bool, gate: Option<(std::sync::mpsc::Sender<()>,std::sync::mpsc::Receiver<()>)> }
+        impl SessionAdapter for Counted {
+            fn kind(&self)->AdapterKind { AdapterKind::Codex }
+            fn manifest(&self)->AdapterManifest { FakeAdapter::new("s").manifest() }
+            fn start_session(&mut self,r:StartSessionRequest)->Result<StartedSession,AdapterError> { FakeAdapter::new("s").start_session(r) }
+            fn send_prompt(&mut self,s:&str,p:&str,m:PromptMode)->Result<StartedTurn,AdapterError> { FakeAdapter::new("s").send_prompt(s,p,m) }
+            fn supports_correlated_interrupt(&self,_:&str)->bool {true}
+            fn active_turn_id(&self,_:&str)->Option<String> {Some("t".into())}
+            fn interrupt(&mut self,s:&str)->Result<InterruptOutcome,AdapterError> {self.calls.fetch_add(1,Ordering::SeqCst);if let Some((sent,release))=self.gate.take() {let _=sent.send(());release.recv_timeout(Duration::from_secs(3)).map_err(|_|AdapterError::new("fixture timeout"))?;} Ok(InterruptOutcome {session_id:s.into(),turn_id:Some(if self.mismatch {"wrong"} else {"t"}.into()),turn_status:None})}
+            fn wait_turn(&mut self,s:&str,t:&str,d:Duration)->Result<TurnOutcome,AdapterError> {FakeAdapter::new("s").wait_turn(s,t,d)}
+            fn read_turns(&mut self,_:&str)->Result<Vec<TurnOutcome>,AdapterError> {Ok(Vec::new())}
+            fn close(&mut self) {}
+        }
+        let dir=tempdir().unwrap();let calls=Arc::new(AtomicUsize::new(0));
+        let service=Arc::new(AdapterSessionService::new(Box::new(Counted {calls:calls.clone(),mismatch:false,gate:None}),GoalsStore::open_path(&dir.path().join("goals.db")).unwrap(),Arc::new(RecordingEventSink::default()),"host","test"));
+        service.start_session("/tmp",None).unwrap();
+        service.lifecycle.admit_session_request("s","r","f").unwrap();
+        service.active_requests.lock().unwrap().insert("s".into(),("r".into(),Some("t".into())));
+        let gate=Arc::new(Barrier::new(3));
+        let jobs:Vec<_>=(0..2).map(|_| {let service=service.clone();let gate=gate.clone();std::thread::spawn(move || {gate.wait();service.durable_interrupt("s","r","op")})}).collect();
+        gate.wait();let results:Vec<_>=jobs.into_iter().map(|j|j.join().unwrap().unwrap()).collect();
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        assert!(results.iter().all(|r| matches!(r.state,crate::lifecycle_store::InterruptState::Dispatched | crate::lifecycle_store::InterruptState::Unknown)));
+        assert!(results.iter().any(|r| r.state==crate::lifecycle_store::InterruptState::Dispatched));
+        assert_eq!(service.durable_interrupt_receipt("s","op").unwrap().unwrap().state,crate::lifecycle_store::InterruptState::Dispatched);
+        assert!(service.durable_interrupt("s","r","different").is_err());
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        let turn=CanonicalTurn {turn_id:"t".into(),session_id:"s".into(),turn_number:1,status:TurnStatus::Completed,created_at:"2026-01-01T00:00:00Z".into(),completed_at:None,assistant_text:vec![],parts:vec![]};
+        service.lifecycle.update_session_request("s","r","terminal",Some(&turn)).unwrap();
+        assert_eq!(service.durable_interrupt("s","r","op").unwrap().state,crate::lifecycle_store::InterruptState::Terminal(crate::lifecycle_store::InterruptTerminal::Completed));
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        assert!(matches!(service.durable_interrupt("s","r","bad\nid"),Err(SessionError::InvalidRequest(_))));
+        let db_path=dir.path().join("receipt.sqlite");
+        let ledger=Arc::new(LifecycleStore::open_path(&db_path).unwrap());
+        let mismatched=Arc::new(AdapterSessionService::new(Box::new(Counted {calls:calls.clone(),mismatch:true,gate:None}),GoalsStore::open_path(&dir.path().join("goals2.db")).unwrap(),Arc::new(RecordingEventSink::default()),"host","test").with_lifecycle_store(ledger));
+        mismatched.start_session("/tmp",None).unwrap();
+        mismatched.lifecycle.admit_session_request("s","r","f").unwrap();
+        mismatched.active_requests.lock().unwrap().insert("s".into(),("r".into(),Some("t".into())));
+        let before=calls.load(Ordering::SeqCst);
+        assert_eq!(mismatched.durable_interrupt("s","r","op").unwrap().state,crate::lifecycle_store::InterruptState::Unknown);
+        assert_eq!(mismatched.durable_interrupt("s","r","op").unwrap().state,crate::lifecycle_store::InterruptState::Unknown);
+        assert_eq!(calls.load(Ordering::SeqCst),before+1);
+        mismatched.lifecycle.admit_session_request("s","next","g").unwrap();
+        mismatched.active_requests.lock().unwrap().insert("s".into(),("next".into(),Some("t".into())));
+        assert!(mismatched.durable_interrupt("s","r","old-new-key").is_err());
+        assert_eq!(calls.load(Ordering::SeqCst),before+1);
+        drop(mismatched);
+        let reopened_ledger=Arc::new(LifecycleStore::open_path(&db_path).unwrap());
+        let reopened=AdapterSessionService::new(Box::new(Counted {calls:calls.clone(),mismatch:false,gate:None}),GoalsStore::open_path(&dir.path().join("goals3.db")).unwrap(),Arc::new(RecordingEventSink::default()),"host","test").with_lifecycle_store(reopened_ledger);
+        assert_eq!(reopened.durable_interrupt("s","r","op").unwrap().state,crate::lifecycle_store::InterruptState::Unknown);
+        assert_eq!(calls.load(Ordering::SeqCst),before+1);
+        let (started_tx,started_rx)=std::sync::mpsc::channel(); let (release_tx,release_rx)=std::sync::mpsc::channel();
+        let blocked=Arc::new(AdapterSessionService::new(Box::new(Counted {calls:calls.clone(),mismatch:false,gate:Some((started_tx,release_rx))}),GoalsStore::open_path(&dir.path().join("goals4.db")).unwrap(),Arc::new(RecordingEventSink::default()),"host","test"));
+        blocked.start_session("/tmp",None).unwrap();
+        blocked.lifecycle.admit_session_request("s","r","f").unwrap(); blocked.active_requests.lock().unwrap().insert("s".into(),("r".into(),Some("t".into())));
+        let worker=blocked.clone();let thread=std::thread::spawn(move || worker.durable_interrupt("s","r","barrier"));
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(blocked.durable_interrupt("s","r","barrier").unwrap().state,crate::lifecycle_store::InterruptState::Unknown);
+        release_tx.send(()).unwrap();
+        assert_eq!(thread.join().unwrap().unwrap().state,crate::lifecycle_store::InterruptState::Dispatched);
+    }
+
+    #[test]
+    fn losing_stop_key_is_conflict_after_winner_unknown_dispatched_and_terminal() {
+        let dir=tempdir().unwrap();
+        let service=AdapterSessionService::new(Box::new(FakeAdapter::new("s")),GoalsStore::open_path(&dir.path().join("goals.db")).unwrap(),Arc::new(RecordingEventSink::default()),"host","test");
+        service.lifecycle.admit_session_request("s","r","f").unwrap();
+        service.lifecycle.admit_interrupt("winner","s","r").unwrap();
+        service.lifecycle.admit_interrupt("loser","s","r").unwrap();
+        let permit=service.lifecycle.claim_interrupt("winner","s","r","t").unwrap();
+        assert!(matches!(service.durable_interrupt_receipt("s","loser"),Err(SessionError::IdempotencyConflict(_))));
+        assert!(matches!(service.durable_interrupt("s","r","loser"),Err(SessionError::IdempotencyConflict(_))));
+        permit.dispatched().unwrap();
+        assert!(matches!(service.durable_interrupt_receipt("s","loser"),Err(SessionError::IdempotencyConflict(_))));
+        let turn=CanonicalTurn {turn_id:"t".into(),session_id:"s".into(),turn_number:1,status:TurnStatus::Completed,created_at:"2026-01-01T00:00:00Z".into(),completed_at:None,assistant_text:vec![],parts:vec![]};
+        service.lifecycle.update_session_request("s","r","terminal",Some(&turn)).unwrap();
+        service.lifecycle.reconcile_interrupt_terminal("winner").unwrap();
+        assert!(matches!(service.durable_interrupt_receipt("s","loser"),Err(SessionError::IdempotencyConflict(_))));
+        assert!(matches!(service.durable_interrupt("s","r","loser"),Err(SessionError::IdempotencyConflict(_))));
+    }
+
+    #[test]
+    fn uncorrelated_provider_is_rejected_before_cancel_dispatch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use pharos_agent_session::{InterruptOutcome, StartedSession, StartedTurn, TurnOutcome};
+        use pharos_api::AdapterManifest;
+        use pharos_protocol::AdapterKind;
+        struct SessionScopedCancel { calls: Arc<AtomicUsize> }
+        impl SessionAdapter for SessionScopedCancel {
+            fn kind(&self) -> AdapterKind { AdapterKind::Codex }
+            fn manifest(&self) -> AdapterManifest { FakeAdapter::new("s").manifest() }
+            fn start_session(&mut self, r: StartSessionRequest) -> Result<StartedSession, AdapterError> { FakeAdapter::new("s").start_session(r) }
+            fn send_prompt(&mut self, s: &str, p: &str, m: PromptMode) -> Result<StartedTurn, AdapterError> { FakeAdapter::new("s").send_prompt(s,p,m) }
+            fn active_turn_id(&self, _: &str) -> Option<String> { Some("old-turn".into()) }
+            fn interrupt(&mut self, s: &str) -> Result<InterruptOutcome, AdapterError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(InterruptOutcome { session_id:s.into(), turn_id:Some("new-turn".into()), turn_status:None })
+            }
+            fn wait_turn(&mut self, s: &str, t: &str, d: Duration) -> Result<TurnOutcome, AdapterError> { FakeAdapter::new("s").wait_turn(s,t,d) }
+            fn read_turns(&mut self, _: &str) -> Result<Vec<TurnOutcome>, AdapterError> { Ok(Vec::new()) }
+            fn close(&mut self) {}
+        }
+        let dir = tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = AdapterSessionService::new(Box::new(SessionScopedCancel { calls:calls.clone() }), GoalsStore::open_path(&dir.path().join("goals.db")).unwrap(), Arc::new(RecordingEventSink::default()), "host", "dsh");
+        service.start_session("/tmp",None).unwrap();
+        service.lifecycle.admit_session_request("s","r","f").unwrap();
+        service.active_requests.lock().unwrap().insert("s".into(), ("r".into(),Some("old-turn".into())));
+        assert!(matches!(service.durable_interrupt("s","r","op"), Err(SessionError::UnsupportedOperation { .. })));
+        assert_eq!(calls.load(Ordering::SeqCst),0);
+    }
+
+    #[test]
+    fn reopened_request_without_live_owner_is_uncertain_and_never_readmitted() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lifecycle.sqlite");
+        let store = LifecycleStore::open_node_path(&path).unwrap();
+        let fingerprint = pharos_agent_session::request_fingerprint("prompt");
+        assert!(store.admit_session_request("s", "r", &fingerprint).unwrap());
+        store
+            .update_session_request("s", "r", "running", None)
+            .unwrap();
+        drop(store);
+        let reopened = Arc::new(LifecycleStore::open_node_path(&path).unwrap());
+        let goals = GoalsStore::open_path(&dir.path().join("goals.db")).unwrap();
+        let service = AdapterSessionService::new(
+            Box::new(FakeAdapter::new("s")),
+            goals,
+            Arc::new(RecordingEventSink::default()),
+            "host",
+            "dsh",
+        )
+        .with_lifecycle_store(reopened.clone());
+        assert_eq!(
+            service.request_receipt("s", "r").unwrap().unwrap().0,
+            "uncertain"
+        );
+        assert!(
+            !reopened
+                .admit_session_request("s", "r", &fingerprint)
+                .unwrap()
+        );
+        assert!(
+            reopened
+                .admit_session_request(
+                    "s",
+                    "r",
+                    &pharos_agent_session::request_fingerprint("different")
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn request_receipt_does_not_unlock_or_resend_when_adapter_returns_in_progress() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct NonterminalAdapter {
+            inner: FakeAdapter,
+            sends: Arc<AtomicUsize>,
+        }
+        impl SessionAdapter for NonterminalAdapter {
+            fn kind(&self) -> pharos_protocol::AdapterKind {
+                self.inner.kind()
+            }
+            fn manifest(&self) -> pharos_api::AdapterManifest {
+                self.inner.manifest()
+            }
+            fn start_session(
+                &mut self,
+                req: StartSessionRequest,
+            ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+                self.inner.start_session(req)
+            }
+            fn send_prompt(
+                &mut self,
+                sid: &str,
+                text: &str,
+                mode: PromptMode,
+            ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+                self.sends.fetch_add(1, Ordering::SeqCst);
+                self.inner.send_prompt(sid, text, mode)
+            }
+            fn interrupt(
+                &mut self,
+                sid: &str,
+            ) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> {
+                self.inner.interrupt(sid)
+            }
+            fn wait_turn(
+                &mut self,
+                sid: &str,
+                turn: &str,
+                timeout: Duration,
+            ) -> Result<pharos_agent_session::TurnOutcome, AdapterError> {
+                let mut result = self.inner.wait_turn(sid, turn, timeout)?;
+                result.status = AdapterTurnStatus::InProgress;
+                result.raw_status = "in_progress".into();
+                Ok(result)
+            }
+            fn read_turns(
+                &mut self,
+                sid: &str,
+            ) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> {
+                self.inner.read_turns(sid)
+            }
+            fn close(&mut self) {}
+        }
+        let dir = tempdir().unwrap();
+        let goals = GoalsStore::open_path(&dir.path().join("goals.db")).unwrap();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let events = Arc::new(RecordingEventSink::default());
+        let service = AdapterSessionService::new(
+            Box::new(NonterminalAdapter {
+                inner: FakeAdapter::new("s"),
+                sends: sends.clone(),
+            }),
+            goals,
+            events.clone(),
+            "host",
+            "dsh",
+        );
+        let request = SendSessionMessageRequest {
+            text: "hello".into(),
+            request_id: Some("r".into()),
+        };
+        let result = service.send_message("s", request.clone()).unwrap();
+        assert_eq!(result.status, TurnStatus::InProgress);
+        assert_eq!(result.completed_at, None);
+        let (state, turn) = service.request_receipt("s", "r").unwrap().unwrap();
+        assert_eq!(state, "uncertain");
+        assert_eq!(turn.unwrap().status, TurnStatus::InProgress);
+        assert!(
+            !events
+                .events()
+                .iter()
+                .any(|event| matches!(event, ClientEvent::TurnCompleted { .. }))
+        );
+        assert!(service.send_message("s", request).is_err());
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn concurrent_waiting_turns_do_not_starve_human_question_polling() {
@@ -2556,7 +3074,41 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, SessionError::SessionActive { .. }));
 
-        // Stop + archive succeeds and hides from default list.
+        let delete_request = SessionLifecycleRequest {
+            payload_version: LIFECYCLE_VERSION,
+            session_id: started.session_id.clone(),
+            action: SessionLifecycleAction::Delete,
+            idempotency_key: "delete-active".into(),
+            stop_activity: true,
+            confirm_session_id: Some(started.session_id.clone()),
+        };
+        assert!(matches!(service.delete_session(&started.session_id, delete_request.clone()),
+            Err(SessionError::UnsupportedOperation { .. })));
+        let gate = service.send_gate(&started.session_id);
+        let held = gate.lock().unwrap();
+        assert!(matches!(service.delete_session(&started.session_id, delete_request),
+            Err(SessionError::SessionActive { .. })));
+        assert!(matches!(service.revive_existing_session(&started.session_id, None),
+            Err(SessionError::SessionActive { .. })));
+        drop(held);
+        // Active stop-and-archive is rejected until a correlated terminal receipt exists.
+        let rejected = service.archive_session(
+            &started.session_id,
+            SessionLifecycleRequest {
+                payload_version: LIFECYCLE_VERSION,
+                session_id: started.session_id.clone(),
+                action: SessionLifecycleAction::Archive,
+                idempotency_key: "arch-stop".into(),
+                stop_activity: true,
+                confirm_session_id: None,
+            },
+        ).unwrap_err();
+        assert!(matches!(rejected, SessionError::UnsupportedOperation { .. }));
+        {
+            let mut guard = service.sessions.lock().unwrap();
+            guard.get_mut(&started.session_id).unwrap().summary.status = SessionActivityStatus::Stopped;
+        }
+        // Ordinary inactive archive still succeeds.
         let archived = service
             .archive_session(
                 &started.session_id,

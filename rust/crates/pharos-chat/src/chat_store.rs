@@ -273,10 +273,11 @@ impl SqliteChatStore {
         conn: &Connection,
         kind: &str,
         channel: &str,
+        actor: &str,
         key: &str,
         fingerprint: &str,
     ) -> Result<Option<T>, ChatError> {
-        let found:Option<(String,String)>=conn.query_row("SELECT request_hash,response_json FROM chat_creation_idempotency WHERE kind=?1 AND channel_id=?2 AND sender_id='human' AND idempotency_key=?3",params![kind,channel,key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let found:Option<(String,String)>=conn.query_row("SELECT request_hash,response_json FROM chat_creation_idempotency WHERE kind=?1 AND channel_id=?2 AND sender_id=?3 AND idempotency_key=?4",params![kind,channel,actor,key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         match found {
             Some((old, _)) if old != fingerprint => Err(ChatError::Conflict(
                 "idempotency key reused with different creation parameters".into(),
@@ -289,16 +290,18 @@ impl SqliteChatStore {
         conn: &Connection,
         kind: &str,
         channel: &str,
+        actor: &str,
         key: &str,
         fingerprint: &str,
         id: &str,
         response: &impl serde::Serialize,
     ) -> Result<(), ChatError> {
         conn.execute(
-            "INSERT INTO chat_creation_idempotency VALUES (?1,?2,'human',?3,?4,?5,?6)",
+            "INSERT INTO chat_creation_idempotency VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 kind,
                 channel,
+                actor,
                 key,
                 fingerprint,
                 id,
@@ -382,6 +385,8 @@ impl SqliteChatStore {
             Self::ensure_human_in_room(conn, scope.channel_id())?;
         }
         Self::member_nick(conn, scope.channel_id(), &sender.member_id)?;
+        // Author identity comes from verified admission (member id), never a
+        // mutable channel_memberships.kind profile label.
         let is_human = sender.member_id == crate::DEFAULT_HUMAN_MEMBER_ID;
         let origin = if !is_human {
             if let Some(parent) = request.reply_to_message_id.as_deref() {
@@ -410,21 +415,67 @@ impl SqliteChatStore {
     }
 }
 
-impl ChatService for SqliteChatStore {
-    fn create_channel(
+fn hosted_event(
+    conn: &Connection,
+    channel: &str,
+    kind: &str,
+    entity: &str,
+    origin: Option<&str>,
+) -> Result<(), ChatError> {
+    let hosted:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='hosted_tenant_metadata')",[],|r|r.get(0))?;
+    if hosted {
+        conn.execute("INSERT OR IGNORE INTO hosted_outbox(channel_id,event_kind,entity_id,origin_actor,created_at) VALUES(?1,?2,?3,?4,?5)",params![channel,kind,entity,origin,now()])?;
+    }
+    Ok(())
+}
+
+fn record_actor(conn: &Connection, actor: &crate::ChatActor) -> Result<(), ChatError> {
+    let kind = match actor.kind {
+        crate::ChatActorKind::User => "user",
+        crate::ChatActorKind::Agent => "agent",
+    };
+    if actor.actor_id.is_empty()
+        || actor.owner_principal_id.is_empty()
+        || actor.membership_instance.is_empty()
+    {
+        return Err(ChatError::InvalidRequest(
+            "invalid authenticated actor".into(),
+        ));
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO hosted_actors VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            actor.member_key(),
+            kind,
+            actor.actor_id,
+            actor.owner_principal_id,
+            actor.membership_instance,
+            actor.session_ref
+        ],
+    )?;
+    Ok(())
+}
+
+impl SqliteChatStore {
+    fn create_channel_as(
         &self,
+        actor: &str,
+        hosted_actor: Option<&crate::ChatActor>,
         title: &str,
         project_ids: &[String],
         members: &[String],
         key: &str,
     ) -> Result<ChannelSummary, ChatError> {
+        let actor = nonempty(actor, "actor")?;
         let title = nonempty(title, "channel title")?;
         let key = nonempty(key, "idempotency key")?;
         let fingerprint =
             hash(&serde_json::json!({"title":title,"projectIds":project_ids,"memberIds":members}));
         let mut conn = self.lock()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(previous) = Self::creation_replay(&tx, "channel", "", &key, &fingerprint)? {
+        if let Some(previous) =
+            Self::creation_replay(&tx, "channel", "", &actor, &key, &fingerprint)?
+        {
             tx.commit()?;
             return Ok(previous);
         }
@@ -434,8 +485,8 @@ impl ChatService for SqliteChatStore {
             params![id, title, now()],
         )?;
         tx.execute(
-            "INSERT INTO channel_memberships VALUES (?1,?2,'human','Human','human',0)",
-            params![Uuid::new_v4().to_string(), id],
+            "INSERT INTO channel_memberships VALUES (?1,?2,?3,?3,'human',0)",
+            params![Uuid::new_v4().to_string(), id, actor],
         )?;
         for member in members {
             nonempty(member, "member ID")?;
@@ -446,9 +497,461 @@ impl ChatService for SqliteChatStore {
         }
         replace_projects(&tx, &ConversationRef::channel(&id), project_ids)?;
         let result = Self::channel_in_conn(&tx, &id)?;
-        Self::record_creation(&tx, "channel", "", &key, &fingerprint, &id, &result)?;
+        Self::record_creation(&tx, "channel", "", &actor, &key, &fingerprint, &id, &result)?;
+        let hosted: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='hosted_channel_owners')",
+            [],
+            |r| r.get(0),
+        )?;
+        if hosted {
+            let a = hosted_actor
+                .ok_or_else(|| ChatError::InvalidRequest("authenticated actor required".into()))?;
+            record_actor(&tx, a)?;
+            tx.execute(
+                "INSERT INTO hosted_channel_owners VALUES (?1,?2)",
+                params![id, actor],
+            )?;
+            tx.execute(
+                "INSERT INTO hosted_roles VALUES (?1,?2,'owner')",
+                params![id, actor],
+            )?;
+        }
+        hosted_event(&tx, &id, "channel_created", &id, Some(&actor))?;
         tx.commit()?;
         Ok(result)
+    }
+    pub fn create_thread_as(
+        &self,
+        actor: &str,
+        channel: &str,
+        title: &str,
+        root: Option<&str>,
+        project_ids: &[String],
+        key: &str,
+    ) -> Result<ThreadSummary, ChatError> {
+        let title = nonempty(title, "thread title")?;
+        let key = nonempty(key, "idempotency key")?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::validate_conversation(&tx, &ConversationRef::channel(channel), false)?;
+        Self::member_nick(&tx, channel, actor)?;
+        let fingerprint =
+            hash(&serde_json::json!({"title":title,"rootMessageId":root,"projectIds":project_ids}));
+        if let Some(previous) =
+            Self::creation_replay(&tx, "thread", channel, actor, &key, &fingerprint)?
+        {
+            tx.commit()?;
+            return Ok(previous);
+        }
+        if let Some(root) = root {
+            Self::chat_message_in_conn(&tx, &ConversationRef::channel(channel), root)?;
+            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM chat_threads WHERE channel_id=?1 AND root_message_id=?2)",params![channel,root],|r|r.get(0))?;
+            if exists {
+                return Err(ChatError::Conflict(
+                    "root message already has a thread".into(),
+                ));
+            }
+        }
+        let id = Uuid::new_v4().to_string();
+        let scope = ConversationRef::thread(channel, &id);
+        let ts = now();
+        tx.execute("INSERT INTO chat_threads (id,channel_id,title,root_message_id,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?5)",params![id,channel,title,root,ts])?;
+        replace_projects(&tx, &scope, project_ids)?;
+        let result = Self::child_in_conn(&tx, &scope)?;
+        Self::record_creation(
+            &tx,
+            "thread",
+            channel,
+            actor,
+            &key,
+            &fingerprint,
+            &id,
+            &result,
+        )?;
+        hosted_event(&tx, channel, "thread_created", &id, Some(actor))?;
+        tx.commit()?;
+        Ok(result)
+    }
+    /// The actor is produced only by a verified live identity adapter.
+    pub fn hosted_create_channel(
+        &self,
+        actor: &crate::ChatActor,
+        title: &str,
+        key: &str,
+    ) -> Result<ChannelSummary, ChatError> {
+        self.create_channel_as(&actor.member_key(), Some(actor), title, &[], &[], key)
+    }
+    pub fn hosted_create_thread(
+        &self,
+        actor: &crate::ChatActor,
+        channel: &str,
+        title: &str,
+        key: &str,
+    ) -> Result<ThreadSummary, ChatError> {
+        self.create_thread_as(&actor.member_key(), channel, title, None, &[], key)
+    }
+    /// Caller resolves the member ID from current authenticated tenant membership.
+    pub fn hosted_set_member(
+        &self,
+        actor: &crate::ChatActor,
+        channel: &str,
+        target: &crate::ChatActor,
+        role: &str,
+        enabled: bool,
+    ) -> Result<(), ChatError> {
+        if !matches!(role, "member" | "reviewer") {
+            return Err(ChatError::InvalidRequest("unsupported role".into()));
+        }
+        let actor = actor.member_key();
+        let target_key = target.member_key();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT member_id FROM hosted_channel_owners WHERE channel_id=?1",
+                [channel],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if owner.as_deref() != Some(actor.as_str()) {
+            return Err(ChatError::NotFound("channel".into()));
+        }
+        if actor == target_key && !enabled {
+            return Err(ChatError::Conflict("owner cannot leave".into()));
+        }
+        if enabled {
+            record_actor(&tx, target)?;
+            let kind = match target.kind {
+                crate::ChatActorKind::User => "human",
+                crate::ChatActorKind::Agent => "agent",
+            };
+            tx.execute("INSERT INTO channel_memberships VALUES (?1,?2,?3,?3,?4,0) ON CONFLICT(channel_id,member_id) DO UPDATE SET deleted=0",params![Uuid::new_v4().to_string(),channel,target_key,kind])?;
+            tx.execute("INSERT INTO hosted_roles VALUES (?1,?2,?3) ON CONFLICT(channel_id,member_key) DO UPDATE SET role=excluded.role",params![channel,target_key,role])?;
+        } else {
+            tx.execute(
+                "UPDATE channel_memberships SET deleted=1 WHERE channel_id=?1 AND member_id=?2",
+                params![channel, target_key],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn hosted_channels(
+        &self,
+        actor: &crate::ChatActor,
+    ) -> Result<Vec<ChannelSummary>, ChatError> {
+        let actor = actor.member_key();
+        let conn = self.lock()?;
+        let ids = strings(
+            &conn,
+            "SELECT c.id FROM channels c JOIN channel_memberships m ON m.channel_id=c.id WHERE m.member_id=?1 AND m.deleted=0 AND c.deleted=0 ORDER BY c.created_at,c.id",
+            [&actor],
+        )?;
+        ids.iter()
+            .map(|id| Self::channel_in_conn(&conn, id))
+            .collect()
+    }
+    pub fn hosted_threads(
+        &self,
+        actor: &crate::ChatActor,
+        channel: &str,
+    ) -> Result<Vec<ThreadSummary>, ChatError> {
+        let actor = actor.member_key();
+        let conn = self.lock()?;
+        Self::member_nick(&conn, channel, &actor)?;
+        let ids = strings(
+            &conn,
+            "SELECT id FROM chat_threads WHERE channel_id=?1 ORDER BY created_at,id",
+            [channel],
+        )?;
+        ids.iter()
+            .map(|id| Self::child_in_conn(&conn, &ConversationRef::thread(channel, id)))
+            .collect()
+    }
+    pub fn hosted_messages(
+        &self,
+        actor: &crate::ChatActor,
+        scope: &ConversationRef,
+    ) -> Result<Vec<crate::HostedMessage>, ChatError> {
+        let member = actor.member_key();
+        let conn = self.lock()?;
+        Self::member_nick(&conn, scope.channel_id(), &member)?;
+        Self::validate_conversation(&conn, scope, false)?;
+        let ids = strings(
+            &conn,
+            "SELECT id FROM chat_messages WHERE channel_id=?1 AND thread_id IS ?2 ORDER BY rowid",
+            params![scope.channel_id(), scope.thread_id()],
+        )?;
+        ids.iter()
+            .map(|id| Self::hosted_message_in_conn(&conn, scope, id))
+            .collect()
+    }
+    /// Page the Channel's main stream by its stable message id. Cursor ownership
+    /// is checked within the same Channel scope before the bounded query.
+    pub fn hosted_channel_page(
+        &self,
+        actor: &crate::ChatActor,
+        channel: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<crate::HostedMessage>, ChatError> {
+        if !(1..=100).contains(&limit) || (before.is_some() && after.is_some()) {
+            return Err(ChatError::InvalidRequest("invalid channel page".into()));
+        }
+        let scope = ConversationRef::channel(channel);
+        let conn = self.lock()?;
+        Self::member_nick(&conn, channel, &actor.member_key())?;
+        Self::validate_conversation(&conn, &scope, false)?;
+        let row = |id: &str| -> Result<i64, ChatError> {
+            conn.query_row("SELECT rowid FROM chat_messages WHERE id=?1 AND channel_id=?2 AND thread_id IS NULL", params![id,channel], |r|r.get(0)).optional()?.ok_or_else(||ChatError::NotFound("message".into()))
+        };
+        let cursor = before.or(after).map(row).transpose()?;
+        let reverse = after.is_none();
+        let sql = if reverse {
+            "SELECT id FROM chat_messages WHERE channel_id=?1 AND thread_id IS NULL AND (?2 IS NULL OR rowid<?2) ORDER BY rowid DESC LIMIT ?3"
+        } else {
+            "SELECT id FROM chat_messages WHERE channel_id=?1 AND thread_id IS NULL AND rowid>?2 ORDER BY rowid ASC LIMIT ?3"
+        };
+        let mut q = conn.prepare(sql)?;
+        let mut ids = q
+            .query_map(params![channel, cursor, limit], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if reverse {
+            ids.reverse();
+        }
+        ids.iter()
+            .map(|id| Self::hosted_message_in_conn(&conn, &scope, id))
+            .collect()
+    }
+    fn hosted_message_in_conn(
+        conn: &Connection,
+        scope: &ConversationRef,
+        id: &str,
+    ) -> Result<crate::HostedMessage, ChatError> {
+        let local: Option<(String,String,String,Option<String>)> = conn.query_row("SELECT a.kind,a.actor_id,a.owner_principal_id,m.session_ref FROM hosted_message_authors m JOIN hosted_actors a ON a.member_key=m.member_key WHERE m.message_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+        let guest: Option<(String,String,String)> = conn.query_row("SELECT home_tenant_id,agent_id,owner_principal_id FROM guest_message_authors WHERE message_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let human: Option<(String,String)> = conn.query_row("SELECT home_tenant_id,principal_id FROM guest_human_message_authors WHERE message_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let author = match (local, guest, human) {
+            (Some((kind, actor_id, owner, session)), None, None) => crate::HostedMessageAuthor {
+                origin: crate::HostedAuthorOrigin::Local,
+                kind: match kind.as_str() {
+                    "user" => crate::ChatActorKind::User,
+                    "agent" => crate::ChatActorKind::Agent,
+                    _ => return Err(ChatError::Store("invalid actor kind".into())),
+                },
+                actor_id,
+                owner_principal_id: owner,
+                session_ref: session,
+            },
+            (None, Some((home, actor_id, owner)), None) => crate::HostedMessageAuthor {
+                origin: crate::HostedAuthorOrigin::Guest {
+                    home_tenant_id: home,
+                },
+                kind: crate::ChatActorKind::Agent,
+                actor_id,
+                owner_principal_id: owner,
+                session_ref: None,
+            },
+            (None, None, Some((home, principal))) => crate::HostedMessageAuthor {
+                origin: crate::HostedAuthorOrigin::Guest {
+                    home_tenant_id: home,
+                },
+                kind: crate::ChatActorKind::User,
+                actor_id: principal.clone(),
+                owner_principal_id: principal,
+                session_ref: None,
+            },
+            _ => {
+                return Err(ChatError::Store(
+                    "missing or ambiguous message author".into(),
+                ));
+            }
+        };
+        Ok(crate::HostedMessage {
+            message: Self::chat_message_in_conn(conn, scope, id)?,
+            author,
+        })
+    }
+    /// Exact Channel main message lookup with active Channel membership.
+    pub fn hosted_channel_message(
+        &self,
+        actor: &crate::ChatActor,
+        channel: &str,
+        id: &str,
+    ) -> Result<crate::HostedMessage, ChatError> {
+        let scope = ConversationRef::channel(channel);
+        let conn = self.lock()?;
+        Self::member_nick(&conn, channel, &actor.member_key())?;
+        Self::validate_conversation(&conn, &scope, false)?;
+        // Validate scope before looking up author metadata to avoid cross-scope reads.
+        Self::chat_message_in_conn(&conn, &scope, id)?;
+        Self::hosted_message_in_conn(&conn, &scope, id)
+    }
+    /// Only the current actor membership can recover its own send receipt.
+    pub fn hosted_channel_request(
+        &self,
+        actor: &crate::ChatActor,
+        channel: &str,
+        key: &str,
+    ) -> Result<crate::HostedMessage, ChatError> {
+        let scope = ConversationRef::channel(channel);
+        let conn = self.lock()?;
+        let sender = actor.member_key();
+        Self::member_nick(&conn, channel, &sender)?;
+        Self::validate_conversation(&conn, &scope, false)?;
+        let id:Option<String>=conn.query_row("SELECT message_id FROM chat_send_idempotency WHERE conversation_kind=?1 AND channel_id=?2 AND conversation_id=?3 AND sender_id=?4 AND idempotency_key=?5",params![scope.kind(),channel,scope.id(),sender,key],|r|r.get(0)).optional()?;
+        Self::hosted_message_in_conn(
+            &conn,
+            &scope,
+            &id.ok_or_else(|| ChatError::NotFound("request".into()))?,
+        )
+    }
+    pub fn hosted_members(
+        &self,
+        actor: &crate::ChatActor,
+        channel: &str,
+    ) -> Result<Vec<crate::HostedMember>, ChatError> {
+        let c = self.lock()?;
+        Self::member_nick(&c, channel, &actor.member_key())?;
+        let mut q=c.prepare("SELECT a.kind,a.actor_id,a.owner_principal_id,a.membership_instance,a.session_ref,r.role FROM hosted_roles r JOIN hosted_actors a ON a.member_key=r.member_key JOIN channel_memberships m ON m.channel_id=r.channel_id AND m.member_id=r.member_key WHERE r.channel_id=?1 AND m.deleted=0 ORDER BY a.kind,a.actor_id")?;
+        let rows = q.query_map([channel], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        rows.map(|r| {
+            let (kind, actor_id, owner_principal_id, membership_instance, session_ref, role) = r?;
+            let kind = match kind.as_str() {
+                "user" => crate::ChatActorKind::User,
+                "agent" => crate::ChatActorKind::Agent,
+                _ => return Err(ChatError::Store("invalid actor kind".into())),
+            };
+            Ok(crate::HostedMember {
+                kind,
+                actor_id,
+                owner_principal_id,
+                membership_instance,
+                session_ref,
+                role,
+            })
+        })
+        .collect()
+    }
+    pub fn hosted_send(
+        &self,
+        actor: &crate::ChatActor,
+        channel: &str,
+        thread: &str,
+        text: &str,
+        key: &str,
+    ) -> Result<ChatMessage, ChatError> {
+        self.hosted_send_scope(actor, &ConversationRef::thread(channel, thread), text, key)
+    }
+
+    /// Send to a canonical Channel main stream or child Thread in the same
+    /// transaction as attribution, idempotency and outbox insertion.
+    pub fn hosted_send_scope(
+        &self,
+        actor: &crate::ChatActor,
+        scope: &ConversationRef,
+        text: &str,
+        key: &str,
+    ) -> Result<ChatMessage, ChatError> {
+        self.hosted_send_scope_reply(actor, scope, text, key, None)
+    }
+
+    /// A reply is bound to an existing message in the same exact scope.
+    pub fn hosted_send_scope_reply(
+        &self,
+        actor: &crate::ChatActor,
+        scope: &ConversationRef,
+        text: &str,
+        key: &str,
+        reply_to: Option<&str>,
+    ) -> Result<ChatMessage, ChatError> {
+        let channel = scope.channel_id();
+        let sender = SenderIdentity {
+            member_id: actor.member_key(),
+            nick: String::new(),
+        };
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::member_nick(&tx, channel, &sender.member_id)?;
+        // A replay must not republish even if an old outbox row was pruned.
+        // This check and message admission share the same IMMEDIATE transaction.
+        let already_sent: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_send_idempotency WHERE conversation_kind=?1 AND channel_id=?2 AND conversation_id=?3 AND idempotency_key=?4 AND (sender_id=?5 OR sender_id=''))",
+            params![scope.kind(),channel,scope.id(),key,sender.member_id], |r|r.get(0),
+        )?;
+        let message = Self::send_chat_in_conn(
+            &tx,
+            scope,
+            &sender,
+            SendChatMessageRequest {
+                text: text.into(),
+                target_member_ids: vec![],
+                reply_to_message_id: reply_to.map(str::to_owned),
+                idempotency_key: Some(key.into()),
+            },
+        )?;
+        let old: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT member_key,session_ref FROM hosted_message_authors WHERE message_id=?1",
+                [&message.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match old {
+            Some((member, session))
+                if member == sender.member_id && session == actor.session_ref =>
+            {
+                ()
+            }
+            Some(_) => return Err(ChatError::Conflict("message actor changed".into())),
+            None => {
+                record_actor(&tx, actor)?;
+                tx.execute(
+                    "INSERT INTO hosted_message_authors VALUES (?1,?2,?3)",
+                    params![message.id, sender.member_id, actor.session_ref],
+                )?;
+            }
+        }
+        let (kind, entity) = match scope {
+            ConversationRef::Channel { .. } => ("channel_message_posted", message.id.clone()),
+            ConversationRef::Thread { thread_id, .. } => {
+                ("message_posted", format!("{thread_id}:{}", message.id))
+            }
+        };
+        if !already_sent {
+            hosted_event(&tx, channel, kind, &entity, Some(&sender.member_id))?;
+        }
+        tx.commit()?;
+        Ok(message)
+    }
+}
+
+impl ChatService for SqliteChatStore {
+    fn create_channel(
+        &self,
+        title: &str,
+        project_ids: &[String],
+        members: &[String],
+        key: &str,
+    ) -> Result<ChannelSummary, ChatError> {
+        self.create_channel_as(
+            crate::DEFAULT_HUMAN_MEMBER_ID,
+            None,
+            title,
+            project_ids,
+            members,
+            key,
+        )
     }
     fn get_channel(&self, id: &str) -> Result<ChannelSummary, ChatError> {
         Self::channel_in_conn(&*self.lock()?, id)
@@ -494,35 +997,14 @@ impl ChatService for SqliteChatStore {
         project_ids: &[String],
         key: &str,
     ) -> Result<ThreadSummary, ChatError> {
-        let title = nonempty(title, "thread title")?;
-        let key = nonempty(key, "idempotency key")?;
-        let mut conn = self.lock()?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        Self::validate_conversation(&tx, &ConversationRef::channel(channel), false)?;
-        let fingerprint =
-            hash(&serde_json::json!({"title":title,"rootMessageId":root,"projectIds":project_ids}));
-        if let Some(previous) = Self::creation_replay(&tx, "thread", channel, &key, &fingerprint)? {
-            tx.commit()?;
-            return Ok(previous);
-        }
-        if let Some(root) = root {
-            Self::chat_message_in_conn(&tx, &ConversationRef::channel(channel), root)?;
-            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM chat_threads WHERE channel_id=?1 AND root_message_id=?2)",params![channel,root],|r|r.get(0))?;
-            if exists {
-                return Err(ChatError::Conflict(
-                    "root message already has a thread".into(),
-                ));
-            }
-        }
-        let id = Uuid::new_v4().to_string();
-        let scope = ConversationRef::thread(channel, &id);
-        let ts = now();
-        tx.execute("INSERT INTO chat_threads (id,channel_id,title,root_message_id,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?5)",params![id,channel,title,root,ts])?;
-        replace_projects(&tx, &scope, project_ids)?;
-        let result = Self::child_in_conn(&tx, &scope)?;
-        Self::record_creation(&tx, "thread", channel, &key, &fingerprint, &id, &result)?;
-        tx.commit()?;
-        Ok(result)
+        self.create_thread_as(
+            crate::DEFAULT_HUMAN_MEMBER_ID,
+            channel,
+            title,
+            root,
+            project_ids,
+            key,
+        )
     }
     fn get_thread(&self, scope: &ConversationRef) -> Result<ThreadSummary, ChatError> {
         Self::child_in_conn(&*self.lock()?, scope)
@@ -592,6 +1074,13 @@ impl ChatService for SqliteChatStore {
         let mut conn = self.lock()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let result = Self::send_chat_in_conn(&tx, scope, sender, request)?;
+        hosted_event(
+            &tx,
+            scope.channel_id(),
+            "message_posted",
+            &format!("{}:{}", scope.thread_id().unwrap_or(""), result.id),
+            Some(&sender.member_id),
+        )?;
         tx.commit()?;
         Ok(result)
     }

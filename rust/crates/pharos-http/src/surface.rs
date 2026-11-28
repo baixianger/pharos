@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -33,10 +33,42 @@ use tokio::sync::broadcast;
 
 use crate::error::{ApiError, ApiResult};
 use crate::services::encode_base64;
-use crate::state::AppState;
+use crate::state::NodeState;
 
 /// Maximum retained-terminal bytes carried by one `terminal.output` frame.
 const TERMINAL_OUTPUT_CHUNK_BYTES: usize = 16 * 1024;
+
+/// Optional host-provided authentication for a browser WebSocket upgrade.
+/// The callback consumes the first-frame credential and must reject replay.
+#[derive(Clone)]
+pub struct StreamFirstFrameAuth(pub std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+pub(crate) async fn authenticate_stream(
+    socket: &mut WebSocket,
+    auth: Option<StreamFirstFrameAuth>,
+) -> bool {
+    let Some(auth) = auth else { return true };
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), socket.recv()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = frame else {
+        return false;
+    };
+    if text.len() > 512 {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    if object.len() != 2 || object.get("type").and_then(|v| v.as_str()) != Some("authenticate") {
+        return false;
+    }
+    object
+        .get("ticket")
+        .and_then(|v| v.as_str())
+        .is_some_and(|ticket| (auth.0)(ticket))
+}
 
 // ---------------------------------------------------------------------------
 // Query strings
@@ -99,7 +131,7 @@ pub struct SurfaceStreamQuery {
 /// value or bare revision) answers `304` with an empty body regardless of the
 /// section filter.
 pub async fn get_surface(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     Query(query): Query<SurfaceSnapshotQuery>,
     headers: HeaderMap,
@@ -136,7 +168,7 @@ pub async fn get_surface(
 
 /// `GET /api/v1/sessions/{id}/surface/{section}` — one section payload.
 pub async fn get_surface_section(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, section_name)): Path<(String, String)>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let kind = section_kind_by_name(&section_name)
@@ -150,7 +182,7 @@ pub async fn get_surface_section(
 
 /// `GET /api/v1/sessions/{id}/surface/tree?path=&depth=` — lazy tree page.
 pub async fn get_surface_tree(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     Query(query): Query<SurfaceTreeQuery>,
 ) -> ApiResult<Json<FileTreePage>> {
@@ -169,7 +201,7 @@ pub async fn get_surface_tree(
 
 /// `GET …/surface/content/{artifactId}?as=content|diff` — raw bytes / diff.
 pub async fn get_surface_content(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, artifact_id)): Path<(String, String)>,
     Query(query): Query<SurfaceContentQuery>,
 ) -> ApiResult<Response> {
@@ -195,7 +227,7 @@ pub async fn get_surface_content(
 
 /// `GET …/surface/images/{imageId}` — raw image bytes with the captured MIME.
 pub async fn get_surface_image(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, image_id)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     let image = state
@@ -207,7 +239,7 @@ pub async fn get_surface_image(
 
 /// `GET …/surface/commands/{commandId}/output?offset=&limit=` — paged output.
 pub async fn get_surface_command_output(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, command_id)): Path<(String, String)>,
     Query(query): Query<SurfaceCommandOutputQuery>,
 ) -> ApiResult<Json<CommandOutputPage>> {
@@ -225,7 +257,7 @@ pub async fn get_surface_command_output(
 /// The body is optional (`PreviewOpenRequest::default()`); providers without a
 /// preview channel answer `404 previewUnsupported`.
 pub async fn open_surface_preview(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<PreviewSection>> {
@@ -249,17 +281,34 @@ pub async fn open_surface_preview(
 /// `WS …/surface/stream?sinceRevision=` — ready + snapshot replay + deltas.
 pub async fn surface_stream_ws(
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     Query(query): Query<SurfaceStreamQuery>,
+    auth: Option<Extension<StreamFirstFrameAuth>>,
 ) -> ApiResult<Response> {
     let since_revision = parse_u64_param(query.since_revision.as_deref(), "sinceRevision")?;
-    Ok(ws.on_upgrade(move |socket| surface_stream_loop(socket, state, session_id, since_revision)))
+    let ws = if auth.is_some() {
+        ws.max_message_size(512)
+    } else {
+        ws
+    };
+    Ok(ws.on_upgrade(move |mut socket| async move {
+        if authenticate_stream(&mut socket, auth.map(|Extension(auth)| auth)).await {
+            surface_stream_loop(socket, state, session_id, since_revision).await;
+        } else {
+            let _ = socket
+                .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                    code: 1008,
+                    reason: "authentication failed".into(),
+                })))
+                .await;
+        }
+    }))
 }
 
 async fn surface_stream_loop(
     socket: WebSocket,
-    state: AppState,
+    state: NodeState,
     session_id: String,
     since_revision: Option<u64>,
 ) {
@@ -359,13 +408,30 @@ async fn surface_stream_loop(
 /// connection stays open); no bytes are ever echoed back as if accepted.
 pub async fn terminal_ws(
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, stream_id)): Path<(String, String)>,
+    auth: Option<Extension<StreamFirstFrameAuth>>,
 ) -> Response {
-    ws.on_upgrade(move |socket| terminal_loop(socket, state, session_id, stream_id))
+    let ws = if auth.is_some() {
+        ws.max_message_size(512)
+    } else {
+        ws
+    };
+    ws.on_upgrade(move |mut socket| async move {
+        if authenticate_stream(&mut socket, auth.map(|Extension(auth)| auth)).await {
+            terminal_loop(socket, state, session_id, stream_id).await;
+        } else {
+            let _ = socket
+                .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                    code: 1008,
+                    reason: "authentication failed".into(),
+                })))
+                .await;
+        }
+    })
 }
 
-async fn terminal_loop(socket: WebSocket, state: AppState, session_id: String, stream_id: String) {
+async fn terminal_loop(socket: WebSocket, state: NodeState, session_id: String, stream_id: String) {
     let (mut sink, mut stream) = socket.split();
     let snapshot = match state.surfaces.snapshot(&session_id) {
         Ok(Some(snapshot)) => snapshot,

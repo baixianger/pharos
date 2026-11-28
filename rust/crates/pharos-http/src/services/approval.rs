@@ -12,9 +12,9 @@ use std::sync::{Mutex, MutexGuard};
 use async_trait::async_trait;
 use pharos_api::{ApprovalDecision, ApprovalKind, ApprovalRequest, ClientEvent, PharosApiError};
 use pharos_hitl::{
-    ApprovalRegistry, ApprovalStoreError, HITL_TIMEOUT_SECS, PendingApprovalStore,
+    redact_questionnaire_answers, ApprovalRegistry, ApprovalStoreError, PendingApprovalStore,
     QuestionnaireAnswer, RecordOutcome, ResolveOutcome, StoredApproval, StoredDecision,
-    SystemWallClock, WallClock, redact_questionnaire_answers,
+    SystemWallClock, WallClock, HITL_TIMEOUT_SECS,
 };
 use serde::{Deserialize, Serialize};
 use time::Duration;
@@ -56,6 +56,16 @@ pub struct PendingApprovalView {
     pub created_at: String,
     /// RFC3339 timestamp after which the approval expires (45m HITL window).
     pub expires_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_state: Option<pharos_hitl::NativeDelivery>,
+    #[serde(default)]
+    pub withdrawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     /// Effective decision for a resolved approval (`allowedOnce`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
@@ -84,6 +94,11 @@ impl From<StoredApproval> for PendingApprovalView {
             state,
             created_at: record.created_at,
             expires_at: record.expires_at,
+            revision: None,
+            fingerprint: None,
+            delivery_state: None,
+            withdrawn: false,
+            operation_id: None,
             decision,
             answers,
         }
@@ -158,6 +173,12 @@ pub struct ResolveApprovalResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ResolveApprovalDecisionRequest {
     pub approval_id: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
     pub decision: StoredDecision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub questionnaire_answers: Option<Vec<QuestionnaireAnswer>>,
@@ -179,11 +200,75 @@ pub struct ExtendedResolveApprovalResponse {
     pub questionnaire_answers: Option<Vec<QuestionnaireAnswer>>,
     /// True when an earlier decision already took effect (idempotent replay).
     pub already_resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_state: Option<pharos_hitl::NativeDelivery>,
 }
 
 /// Durable approval surface mounted by the HTTP layer.
 #[async_trait]
 pub trait ApprovalService: Send + Sync {
+    async fn reject_without_dispatch(
+        &self,
+        _session: &str,
+        _id: &str,
+        _operation: &str,
+        _revision: u64,
+        _fingerprint: &str,
+    ) -> Result<(), PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "native operation receipt unavailable".into(),
+        })
+    }
+    async fn list_all_for_owner(
+        &self,
+        session: String,
+    ) -> Result<Vec<PendingApprovalView>, PharosApiError> {
+        let mut cards = self.list_pending(Some(session.clone())).await?;
+        cards.extend(self.list_resolved(Some(session)).await?);
+        Ok(cards)
+    }
+    async fn reject_pre_send_native(
+        &self,
+        _session: &str,
+        _id: &str,
+        _operation: &str,
+    ) -> Result<(), PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "native operation receipt unavailable".into(),
+        })
+    }
+    async fn rejected_native(
+        &self,
+        _session: &str,
+        _id: &str,
+        _operation: &str,
+    ) -> Result<bool, PharosApiError> {
+        Ok(false)
+    }
+    async fn begin_native(
+        &self,
+        _session: &str,
+        _id: &str,
+        _revision: u64,
+        _fingerprint: &str,
+        _operation: &str,
+        _decision: StoredDecision,
+        _answers: Option<Vec<QuestionnaireAnswer>>,
+    ) -> Result<bool, PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "revision-bound native approval is unavailable".into(),
+        })
+    }
+    async fn finish_native(
+        &self,
+        _id: &str,
+        _operation: &str,
+        _delivery: pharos_hitl::NativeDelivery,
+    ) -> Result<(), PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "revision-bound native approval is unavailable".into(),
+        })
+    }
     /// Upsert an approval announced by a session/adapter (`ApprovalRequired` /
     /// `ApprovalUpdated`). Resolved approvals are never resurrected.
     async fn record(&self, approval: ApprovalRequest) -> Result<(), PharosApiError>;
@@ -253,6 +338,7 @@ pub trait ApprovalService: Send + Sync {
             decision,
             questionnaire_answers: None,
             already_resolved: legacy.already_resolved,
+            delivery_state: None,
         })
     }
 
@@ -307,6 +393,7 @@ fn extended_response(
         decision: record.decision.unwrap_or(StoredDecision::Rejected),
         questionnaire_answers: record.questionnaire_answers.clone(),
         already_resolved,
+        delivery_state: None,
     }
 }
 
@@ -654,8 +741,8 @@ mod tests {
     async fn expired_resolve_is_a_conflict() {
         use std::sync::Arc;
 
-        use time::OffsetDateTime;
         use time::format_description::well_known::Rfc3339;
+        use time::OffsetDateTime;
 
         #[derive(Debug, Clone)]
         struct TestClock(Arc<Mutex<OffsetDateTime>>);
@@ -677,5 +764,198 @@ mod tests {
             .await
             .expect_err("expired resolve must fail");
         assert!(matches!(error, PharosApiError::Conflict { .. }));
+    }
+}
+
+/// Node-only revision-bound approval service. The legacy JSON envelope is
+/// rejected until an operator explicitly migrates it offline.
+pub struct NativeApprovalService {
+    store: pharos_hitl::ApprovalV2,
+}
+impl NativeApprovalService {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        Ok(Self {
+            store: pharos_hitl::ApprovalV2::open(path)?,
+        })
+    }
+    fn view(entry: pharos_hitl::NativeApprovalEntry) -> PendingApprovalView {
+        let mut view = PendingApprovalView::from(entry.card);
+        view.revision = Some(entry.fence.revision);
+        view.fingerprint = Some(entry.fence.fingerprint);
+        view.delivery_state = Some(entry.fence.delivery);
+        view.withdrawn = entry.withdrawn;
+        view.operation_id = entry.fence.operation_id;
+        view
+    }
+}
+fn native_error(message: String) -> PharosApiError {
+    PharosApiError::Conflict { message }
+}
+#[async_trait]
+impl ApprovalService for NativeApprovalService {
+    async fn reject_without_dispatch(
+        &self,
+        session: &str,
+        id: &str,
+        operation: &str,
+        revision: u64,
+        fingerprint: &str,
+    ) -> Result<(), PharosApiError> {
+        self.store
+            .reject_without_dispatch(session, id, operation, revision, fingerprint)
+            .map_err(native_error)
+    }
+    async fn list_all_for_owner(
+        &self,
+        session: String,
+    ) -> Result<Vec<PendingApprovalView>, PharosApiError> {
+        Ok(self
+            .store
+            .list()
+            .map_err(native_error)?
+            .into_iter()
+            .filter(|entry| entry.card.session_id == session)
+            .map(Self::view)
+            .collect())
+    }
+    async fn reject_pre_send_native(
+        &self,
+        session: &str,
+        id: &str,
+        operation: &str,
+    ) -> Result<(), PharosApiError> {
+        self.store
+            .reject_pre_send(session, id, operation)
+            .map_err(native_error)
+    }
+    async fn rejected_native(
+        &self,
+        session: &str,
+        id: &str,
+        operation: &str,
+    ) -> Result<bool, PharosApiError> {
+        self.store
+            .rejected_operation(session, id, operation)
+            .map_err(native_error)
+    }
+    async fn record(&self, request: ApprovalRequest) -> Result<(), PharosApiError> {
+        let now = time::OffsetDateTime::now_utc();
+        let existing = self.store.get(&request.approval_id).map_err(native_error)?;
+        let (created_at, expires_at) = match existing {
+            Some(entry) => (entry.card.created_at, entry.card.expires_at),
+            None => (
+                now.format(&time::format_description::well_known::Rfc3339)
+                    .map_err(|e| native_error(e.to_string()))?,
+                (now + time::Duration::seconds(HITL_TIMEOUT_SECS as i64))
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .map_err(|e| native_error(e.to_string()))?,
+            ),
+        };
+        self.store
+            .record(StoredApproval {
+                approval_id: request.approval_id,
+                session_id: request.session_id,
+                native: request.native,
+                kind: request.kind,
+                available_choices: request.available_choices,
+                state: pharos_hitl::StoredApprovalState::Pending,
+                created_at,
+                expires_at,
+                decision: None,
+                questionnaire_answers: None,
+                resolved_at: None,
+            })
+            .map_err(native_error)
+    }
+    async fn list_pending(
+        &self,
+        session_id: Option<String>,
+    ) -> Result<Vec<PendingApprovalView>, PharosApiError> {
+        Ok(self
+            .store
+            .list()
+            .map_err(native_error)?
+            .into_iter()
+            .filter(|entry| {
+                (entry.card.state == pharos_hitl::StoredApprovalState::Pending
+                    || matches!(
+                        entry.fence.delivery,
+                        pharos_hitl::NativeDelivery::Dispatching
+                            | pharos_hitl::NativeDelivery::SentUnconfirmed
+                            | pharos_hitl::NativeDelivery::Uncertain
+                    ))
+                    && session_id
+                        .as_ref()
+                        .is_none_or(|id| &entry.card.session_id == id)
+            })
+            .map(Self::view)
+            .collect())
+    }
+    async fn list_resolved(
+        &self,
+        session_id: Option<String>,
+    ) -> Result<Vec<PendingApprovalView>, PharosApiError> {
+        Ok(self
+            .store
+            .list()
+            .map_err(native_error)?
+            .into_iter()
+            .filter(|entry| {
+                entry.card.state == pharos_hitl::StoredApprovalState::Resolved
+                    && session_id
+                        .as_ref()
+                        .is_none_or(|id| &entry.card.session_id == id)
+            })
+            .map(Self::view)
+            .collect())
+    }
+    async fn get(&self, id: &str) -> Result<Option<PendingApprovalView>, PharosApiError> {
+        Ok(self.store.get(id).map_err(native_error)?.map(Self::view))
+    }
+    async fn resolve(
+        &self,
+        _id: &str,
+        _decision: ApprovalDecision,
+    ) -> Result<ResolveApprovalResponse, PharosApiError> {
+        Err(native_error("revision-bound decision required".into()))
+    }
+    async fn revert_decision(&self, _id: &str) -> Result<(), PharosApiError> {
+        Err(native_error("operation-bound rollback required".into()))
+    }
+    async fn withdraw(&self, id: &str) -> Result<(), PharosApiError> {
+        self.store.withdraw(id).map_err(native_error)
+    }
+    async fn begin_native(
+        &self,
+        session: &str,
+        id: &str,
+        revision: u64,
+        fingerprint: &str,
+        operation: &str,
+        decision: StoredDecision,
+        answers: Option<Vec<QuestionnaireAnswer>>,
+    ) -> Result<bool, PharosApiError> {
+        self.store
+            .begin(
+                id,
+                session,
+                revision,
+                fingerprint,
+                operation,
+                decision,
+                answers,
+                time::OffsetDateTime::now_utc(),
+            )
+            .map_err(native_error)
+    }
+    async fn finish_native(
+        &self,
+        id: &str,
+        operation: &str,
+        delivery: pharos_hitl::NativeDelivery,
+    ) -> Result<(), PharosApiError> {
+        self.store
+            .finish(id, operation, delivery)
+            .map_err(native_error)
     }
 }

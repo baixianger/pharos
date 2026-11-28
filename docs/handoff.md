@@ -77,6 +77,18 @@ Constraints: did not touch production Owner `:18790`, tmux `aisdkagents`/`pharos
 2. **Live expiry:** stopped hook source; waited **130s**; Owner+Server `displayState=unknown` (raw `state` still `working`).
 3. **Web UI label:** same-origin hosted `getHostedAgentStatus` returned `displayState` (not just `/` 200). SPA hub label still missing (see remaining #6).
 
+### 2026-11-28 — Phase 1: approvals/chat WIP green
+
+Owner intent kept: native revision-bound HITL fence + hosted chat; forged `channel_memberships.kind` is not human-chain authority.
+
+Fixes:
+- `chat_store`: human origin only from verified `member_id == human` (not mutable profile kind).
+- `resolve_approval_core`: dual path — full fence tuple → native begin/finish; no fence fields → legacy `resolve_with` + `resolve_approval_with_native`; partial tuple rejected.
+- Restored durable `resolve_*_with_native` on RealSessionService (pending-map loss retry).
+- Tests aligned to fence semantics (fresh operationId after stale burn; web persistence uses revision/fingerprint/operationId).
+
+Verified green: `pharos-chat --test chat_authorization` (3); `pharos-http --test approvals_api` (9); `pharos-http --lib` (227); `pharos-web --test approvals_persistence` (2).
+
 ### 2026-11-28 — Phase 5 follow-up: tests + Cursor template
 
 - Cursor template: `examples/hooks/cursor.status.hooks.json`; CLI maps camelCase + `conversation_id`; verify script covers Cursor.

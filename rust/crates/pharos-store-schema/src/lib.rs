@@ -7,10 +7,18 @@
 use serde::{Deserialize, Serialize};
 
 mod chat_migration;
+pub mod node_local;
 pub use chat_migration::{
     CHAT_CONTRACTS_VERSION, CHAT_SCHEMA_VERSION, CHAT_V3_DDL, LEGACY_CAPABILITY_REVOCATION,
     migrate_chat_v3,
 };
+
+/// Shared Node pairing receipt and redo tables.
+pub const PAIRING_RECEIPTS_DDL: &str = include_str!("pairing_receipts.sql");
+
+/// Additive Channel files, grants, memories, and orphan blob GC tables.
+/// Initialized idempotently without bumping `SCHEMA_VERSION` or SQLite `user_version`.
+pub const FILES_MEMORY_DDL: &str = include_str!("files_memory.sql");
 
 /// Persistence contract freeze. RPC/API patches may advance independently;
 /// typed Session controls add no tables or migration to this schema.
@@ -396,6 +404,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn linked_sqlite_contains_wal_reset_fix() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let (version, source_id): (String, String) = conn
+            .query_row("SELECT sqlite_version(), sqlite_source_id()", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        println!("linked SQLite {version}; source id {source_id}");
+        assert!(
+            rusqlite::version_number() >= 3_051_003,
+            "linked SQLite {version} predates the WAL-reset fix ({source_id})"
+        );
+    }
+
+    #[test]
     fn phase0_meta() {
         let meta = SchemaMeta::phase0();
         assert_eq!(meta.contracts_version, "0.2.0");
@@ -433,5 +456,29 @@ mod tests {
         assert!(PHASE0_DDL.contains("CREATE TABLE IF NOT EXISTS session_goals"));
         assert!(SESSION_LIFECYCLE_DDL.contains("CREATE TABLE IF NOT EXISTS session_lifecycle"));
         assert!(SESSION_LIFECYCLE_DDL.contains("CREATE TABLE IF NOT EXISTS thread_kanban_cards"));
+    }
+
+    #[test]
+    fn files_memory_ddl_is_additive_and_idempotent() {
+        assert_eq!(SCHEMA_VERSION, 3);
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(FILES_MEMORY_DDL).unwrap();
+        conn.execute_batch(FILES_MEMORY_DDL).unwrap();
+        for table in [
+            "channel_files",
+            "message_file_refs",
+            "message_file_grants",
+            "channel_memories",
+            "deleted_blob_gc",
+        ] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(exists, "missing table {table}");
+        }
     }
 }

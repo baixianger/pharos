@@ -642,6 +642,7 @@ async fn native_human_interaction_is_projected_only_to_its_originating_thread() 
     use pharos_chat::{DEFAULT_MAX_AUTO_HOPS, SenderIdentity, WakeDeliveryState};
     let dir = tempfile::tempdir().unwrap();
     let (state, app) = fixture(dir.path());
+    let runtime = pharos_http::runtime::AppRuntime::start(&state).unwrap();
     let sid = session(&app).await;
     for name in ["origin", "other"] {
         thread(&app, name).await;
@@ -784,6 +785,7 @@ async fn native_human_interaction_is_projected_only_to_its_originating_thread() 
     })
     .await
     .unwrap();
+    runtime.shutdown().await;
 }
 
 #[tokio::test]

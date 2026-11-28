@@ -618,7 +618,8 @@ async fn one_replay_drains_reconciled_cross_group_fifo_without_a_future_event() 
 #[tokio::test]
 async fn startup_replays_pending_fifo_and_retains_unknown_and_its_later_work() {
     let (_dir, state, service) = restarted_fixture();
-    let listener = spawn_event_driven_wake_replay(state.clone());
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let listener = spawn_event_driven_wake_replay(state.clone(), rx);
     let result = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let store = state.chat_store.as_ref().unwrap();
@@ -635,7 +636,7 @@ async fn startup_replays_pending_fifo_and_retains_unknown_and_its_later_work() {
         }
     })
     .await;
-    listener.abort();
+    let _ = stop.send(true);
     let _ = listener.await;
     assert!(
         result.is_ok(),

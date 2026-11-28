@@ -832,7 +832,7 @@ async fn board(
     let channel = channel_only(&state, &path, &headers)?;
     Ok(Json(json!(
         state
-            .sessions
+            .channel_kanban()?
             .list_channel_kanban_cards(&channel)
             .await
             .map_err(ApiError::from_capability_error)?
@@ -847,7 +847,7 @@ async fn create_card(
     let channel = channel_only(&state, &path, &headers)?;
     Ok(Json(json!(
         state
-            .sessions
+            .channel_kanban()?
             .create_channel_kanban_card(&channel, body)
             .await
             .map_err(ApiError::from_capability_error)?
@@ -862,7 +862,7 @@ async fn update_card(
     let channel = channel_only(&state, &path, &headers)?;
     Ok(Json(json!(
         state
-            .sessions
+            .channel_kanban()?
             .update_channel_kanban_card(&channel, id(&path, "cardId")?, body)
             .await
             .map_err(ApiError::from_capability_error)?
@@ -876,7 +876,7 @@ async fn delete_card(
     let channel = channel_only(&state, &path, &headers)?;
     Ok(Json(json!(
         state
-            .sessions
+            .channel_kanban()?
             .delete_channel_kanban_card(&channel, id(&path, "cardId")?)
             .await
             .map_err(ApiError::from_capability_error)?

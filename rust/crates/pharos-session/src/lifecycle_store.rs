@@ -1,5 +1,5 @@
 //! Durable SQLite bookkeeping for session lifecycle (archive / restore / delete
-//! tombstones & idempotency, schema v2, P13).
+//! tombstones & idempotency. Legacy general stores and Node-local v3 use separate schemas.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,6 +13,201 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::error::SessionError;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterruptState {
+    Pending,
+    Unknown,
+    Dispatched,
+    Terminal(InterruptTerminal),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterruptTerminal {
+    Cancelled,
+    Completed,
+    Failed,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterruptReceipt {
+    pub operation_id: String,
+    pub session_id: String,
+    pub request_id: String,
+    pub turn_id: Option<String>,
+    pub state: InterruptState,
+}
+/// Proof of a successful live claim on this exact store instance. It cannot be
+/// cloned, deserialized, or reconstructed by reading the database.
+pub struct DispatchPermit<'a> {
+    store: &'a LifecycleStore,
+    operation: String,
+    session: String,
+    request: String,
+    turn: String,
+}
+impl DispatchPermit<'_> {
+    fn finish(self, state: &'static str) -> Result<(), SessionError> {
+        let db = self.store.conn.lock().map_err(|_| interrupt_storage())?;
+        let n = db.execute("UPDATE session_interrupt_operations SET state=?5 WHERE operation_id=?1 AND session_id=?2 AND request_id=?3 AND turn_id=?4 AND state='dispatching'", params![self.operation,self.session,self.request,self.turn,state]).map_err(|_| interrupt_storage())?;
+        if n != 1 { return Err(interrupt_conflict()); }
+        Ok(())
+    }
+    /// Only a matching provider ACK permits this transition.
+    pub fn dispatched(self) -> Result<(), SessionError> { self.finish("dispatched") }
+    /// Preserve an uncertain provider outcome without issuing another attempt.
+    pub fn unknown(self) -> Result<(), SessionError> { self.finish("unknown") }
+}
+fn interrupt_id_valid(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+}
+fn interrupt_body_fingerprint(session: &str, request: &str) -> String {
+    let body = format!(
+        "interrupt-v1:{}:{}:{}:{}",
+        session.len(),
+        session,
+        request.len(),
+        request
+    );
+    pharos_agent_session::request_fingerprint(&body)
+}
+fn interrupt_storage() -> SessionError {
+    SessionError::Storage("interrupt storage unavailable".into())
+}
+fn interrupt_conflict() -> SessionError {
+    SessionError::IdempotencyConflict("interrupt operation conflict".into())
+}
+fn interrupt_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InterruptReceipt> {
+    let state: String = r.get(4)?;
+    let terminal: Option<String> = r.get(5)?;
+    let state = match (state.as_str(), terminal.as_deref()) {
+        ("pending", None) => InterruptState::Pending,
+        ("dispatching" | "unknown", None) => InterruptState::Unknown,
+        ("dispatched", None) => InterruptState::Dispatched,
+        ("terminal", Some("cancelled")) => InterruptState::Terminal(InterruptTerminal::Cancelled),
+        ("terminal", Some("completed")) => InterruptState::Terminal(InterruptTerminal::Completed),
+        ("terminal", Some("failed")) => InterruptState::Terminal(InterruptTerminal::Failed),
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(InterruptReceipt {
+        operation_id: r.get(0)?,
+        session_id: r.get(1)?,
+        request_id: r.get(2)?,
+        turn_id: r.get(3)?,
+        state,
+    })
+}
+const INTERRUPT_FIELDS: &str = "operation_id,session_id,request_id,turn_id,state,terminal_status";
+impl LifecycleStore {
+    /// Storage admission only; callers must authenticate and revalidate provider fencing.
+    pub fn admit_interrupt(
+        &self,
+        operation: &str,
+        session: &str,
+        request: &str,
+    ) -> Result<InterruptReceipt, SessionError> {
+        if operation == request || ![operation, session, request]
+            .iter()
+            .all(|v| interrupt_id_valid(v))
+        {
+            return Err(interrupt_conflict());
+        }
+        let mut db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| interrupt_storage())?;
+        let original: Option<String> = tx.query_row("SELECT fingerprint FROM session_request_receipts WHERE session_id=?1 AND request_id=?2",params![session,request],|r|r.get(0)).optional().map_err(|_|interrupt_storage())?;
+        let original = original.ok_or_else(interrupt_conflict)?;
+        let body = interrupt_body_fingerprint(session, request);
+        tx.execute("INSERT OR IGNORE INTO session_interrupt_operations(operation_id,session_id,request_id,request_fingerprint,body_fingerprint,state) VALUES(?1,?2,?3,?4,?5,'pending')",params![operation,session,request,original,body]).map_err(|_|interrupt_storage())?;
+        let equal: bool = tx.query_row("SELECT session_id=?2 AND request_id=?3 AND request_fingerprint=?4 AND body_fingerprint=?5 FROM session_interrupt_operations WHERE operation_id=?1",params![operation,session,request,original,body],|r|r.get(0)).map_err(|_|interrupt_storage())?;
+        if !equal {
+            return Err(interrupt_conflict());
+        }
+        let receipt=tx.query_row(&format!("SELECT {INTERRUPT_FIELDS} FROM session_interrupt_operations WHERE operation_id=?1"),[operation],interrupt_row).map_err(|_|interrupt_storage())?;
+        tx.commit().map_err(|_| interrupt_storage())?;
+        Ok(receipt)
+    }
+    /// Claim exactly once after the service holds its active-turn/provider fence.
+    pub fn claim_interrupt(
+        &self,
+        operation: &str,
+        session: &str,
+        request: &str,
+        turn: &str,
+    ) -> Result<DispatchPermit<'_>, SessionError> {
+        if ![operation, session, request, turn]
+            .iter()
+            .all(|v| interrupt_id_valid(v))
+        {
+            return Err(interrupt_conflict());
+        }
+        let mut db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| interrupt_storage())?;
+        let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM session_interrupt_operations WHERE session_id=?1 AND request_id=?2 AND turn_id=?3)",params![session,request,turn],|r|r.get(0)).map_err(|_|interrupt_storage())?;
+        if exists {
+            return Err(interrupt_conflict());
+        }
+        let n=tx.execute("UPDATE session_interrupt_operations SET state='dispatching',turn_id=?4 WHERE operation_id=?1 AND session_id=?2 AND request_id=?3 AND state='pending' AND EXISTS(SELECT 1 FROM session_request_receipts r WHERE r.session_id=?2 AND r.request_id=?3 AND r.fingerprint=session_interrupt_operations.request_fingerprint AND r.state IN ('accepted','running'))",params![operation,session,request,turn]).map_err(|_|interrupt_storage())?;
+        if n != 1 {
+            return Err(interrupt_conflict());
+        }
+        tx.commit().map_err(|_| interrupt_storage())?;
+        Ok(DispatchPermit { store: self, operation: operation.to_owned(), session: session.to_owned(), request: request.to_owned(), turn: turn.to_owned() })
+    }
+    /// Terminal is derived exclusively from the exact stored original receipt.
+    pub fn reconcile_interrupt_terminal(&self, operation: &str) -> Result<(), SessionError> {
+        let mut db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| interrupt_storage())?;
+        let value: Option<(String,Option<String>,String,String,String,Option<String>)> = tx.query_row("SELECT i.session_id,i.turn_id,r.state,r.turn_json,i.state,i.terminal_status FROM session_interrupt_operations i JOIN session_request_receipts r ON r.session_id=i.session_id AND r.request_id=i.request_id AND r.fingerprint=i.request_fingerprint WHERE i.operation_id=?1",[operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|interrupt_storage())?;
+        let (session, turn, state, json, prior, prior_status) = value.ok_or_else(interrupt_conflict)?;
+        let canonical: CanonicalTurn = serde_json::from_str(&json).map_err(|_| interrupt_storage())?;
+        let status = match canonical.status {
+            pharos_api::TurnStatus::Cancelled => "cancelled",
+            pharos_api::TurnStatus::Completed => "completed",
+            pharos_api::TurnStatus::Failed => "failed",
+            _ => return Err(interrupt_conflict()),
+        };
+        if state != "terminal" || canonical.session_id != session || !interrupt_id_valid(&canonical.turn_id) || turn.as_deref().is_some_and(|v| v != canonical.turn_id) { return Err(interrupt_conflict()); }
+        if prior == "terminal" {
+            if prior_status.as_deref() != Some(status) { return Err(interrupt_conflict()); }
+        } else {
+            let existing: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM session_interrupt_operations WHERE operation_id<>?1 AND session_id=?2 AND request_id=(SELECT request_id FROM session_interrupt_operations WHERE operation_id=?1) AND turn_id=?3)",params![operation,session,canonical.turn_id],|r|r.get(0)).map_err(|_|interrupt_storage())?;
+            if existing { return Err(interrupt_conflict()); }
+            let n=tx.execute("UPDATE session_interrupt_operations SET state='terminal',turn_id=?2,terminal_status=?3 WHERE operation_id=?1 AND state IN ('pending','dispatching','unknown','dispatched')",params![operation,canonical.turn_id,status]).map_err(|_|interrupt_storage())?;
+            if n!=1 {return Err(interrupt_conflict());}
+        }
+        tx.commit().map_err(|_| interrupt_storage())?;
+        Ok(())
+    }
+    /// True only when another key has claimed this exact original request.
+    pub fn interrupt_claim_conflicted(&self, operation: &str) -> Result<bool, SessionError> {
+        if !interrupt_id_valid(operation) {return Err(interrupt_conflict());}
+        let db=self.conn.lock().map_err(|_|interrupt_storage())?;
+        let row:Option<(Option<bool>,bool)>=db.query_row("SELECT (SELECT r.fingerprint FROM session_request_receipts r WHERE r.session_id=own.session_id AND r.request_id=own.request_id)=own.request_fingerprint, EXISTS(SELECT 1 FROM session_interrupt_operations winner WHERE winner.session_id=own.session_id AND winner.request_id=own.request_id AND winner.request_fingerprint=own.request_fingerprint AND winner.operation_id<>own.operation_id AND winner.turn_id IS NOT NULL) FROM session_interrupt_operations own WHERE own.operation_id=?1 AND own.state='pending'",[operation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|interrupt_storage())?;
+        match row {Some((Some(true),claimed))=>Ok(claimed),_=>Err(interrupt_conflict())}
+    }
+    pub fn interrupt_receipt(
+        &self,
+        operation: &str,
+    ) -> Result<Option<InterruptReceipt>, SessionError> {
+        if !interrupt_id_valid(operation) {
+            return Err(interrupt_conflict());
+        }
+        let db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        db.query_row(
+            &format!(
+                "SELECT {INTERRUPT_FIELDS} FROM session_interrupt_operations WHERE operation_id=?1"
+            ),
+            [operation],
+            interrupt_row,
+        )
+        .optional()
+        .map_err(|_| interrupt_storage())
+    }
+}
 
 static NEXT_QUEUE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -109,6 +304,8 @@ pub enum IdempotencyMatch {
 /// and idempotency records across restarts.
 pub struct LifecycleStore {
     conn: Mutex<Connection>,
+    node_local: bool,
+    _node_lease: Option<std::fs::File>,
 }
 
 impl LifecycleStore {
@@ -118,6 +315,7 @@ impl LifecycleStore {
         &self,
         mapping: &[(String, String)],
     ) -> Result<usize, SessionError> {
+        self.require_kanban()?;
         let apply = || -> rusqlite::Result<usize> {
             let conn = self
                 .conn
@@ -188,6 +386,35 @@ impl LifecycleStore {
         Self::init(conn)
     }
 
+    /// Open a new or validated Node-local database without collaboration tables.
+    pub fn open_node_path(path: &Path) -> Result<Self, SessionError> {
+        let lease = pharos_store_schema::node_local::lifecycle_lease(path, false)
+            .map_err(|error| SessionError::Storage(format!("node lifecycle lease: {error}")))?;
+        let conn = pharos_store_schema::node_local::open(
+            path,
+            pharos_store_schema::node_local::NodeLocalKind::Lifecycle,
+        )
+        .map_err(|error| SessionError::Storage(format!("node lifecycle store: {error}")))?;
+        conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|_| interrupt_storage())?;
+        // Without writer fencing another handle may still own an in-flight item.
+        // Leave it blocking until a future exclusive recovery protocol resolves it.
+        Ok(Self {
+            conn: Mutex::new(conn),
+            node_local: true,
+            _node_lease: Some(lease),
+        })
+    }
+
+    fn require_kanban(&self) -> Result<(), SessionError> {
+        if self.node_local {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "channel_kanban".into(),
+                message: "Node-local lifecycle storage has no Channel Kanban".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn open_in_memory() -> Result<Self, SessionError> {
         let conn = Connection::open_in_memory()
             .map_err(|error| SessionError::new(format!("open in-memory lifecycle db: {error}")))?;
@@ -195,12 +422,16 @@ impl LifecycleStore {
     }
 
     fn init(conn: Connection) -> Result<Self, SessionError> {
+        conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|_| interrupt_storage())?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(|error| SessionError::new(format!("lifecycle pragma: {error}")))?;
         conn.execute_batch(PHASE0_DDL)
             .map_err(|error| SessionError::new(format!("lifecycle phase0 ddl: {error}")))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS session_turn_history (sequence INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, turn_json TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_session_turn_history_session ON session_turn_history(session_id, sequence);")
             .map_err(|error| SessionError::new(format!("session history ddl: {error}")))?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS session_request_receipts (session_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL, turn_json TEXT, PRIMARY KEY(session_id, request_id));")
+            .map_err(|error| SessionError::new(format!("session request receipt ddl: {error}")))?;
+        conn.execute_batch(pharos_store_schema::node_local::INTERRUPT_GENERAL_DDL).map_err(|_| interrupt_storage())?;
         for migration in MIGRATIONS {
             let already: Option<i64> = conn
                 .query_row(
@@ -361,6 +592,8 @@ impl LifecycleStore {
         .map_err(|error| SessionError::new(format!("session_queue recover: {error}")))?;
         Ok(Self {
             conn: Mutex::new(conn),
+            node_local: false,
+            _node_lease: None,
         })
     }
 
@@ -820,6 +1053,29 @@ impl LifecycleStore {
         )
         .map_err(|error| SessionError::Storage(format!("append session turn: {error}")))?;
         Ok(conn.last_insert_rowid())
+    }
+
+    pub fn admit_session_request(&self, session: &str, request: &str, fingerprint: &str) -> Result<bool, SessionError> {
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let inserted = conn.execute("INSERT OR IGNORE INTO session_request_receipts VALUES (?1,?2,?3,'accepted',NULL)", params![session,request,fingerprint]).map_err(|e| SessionError::Storage(e.to_string()))?;
+        if inserted == 1 { return Ok(true); }
+        let old: String = conn.query_row("SELECT fingerprint FROM session_request_receipts WHERE session_id=?1 AND request_id=?2", params![session,request], |r| r.get(0)).map_err(|e| SessionError::Storage(e.to_string()))?;
+        if old != fingerprint { return Err(SessionError::IdempotencyConflict("request id reused with different input".into())); }
+        Ok(false)
+    }
+
+    pub fn update_session_request(&self, session: &str, request: &str, state: &str, turn: Option<&CanonicalTurn>) -> Result<(), SessionError> {
+        let json = turn.map(serde_json::to_string).transpose().map_err(|e| SessionError::Storage(e.to_string()))?;
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let n = conn.execute("UPDATE session_request_receipts SET state=?3,turn_json=?4 WHERE session_id=?1 AND request_id=?2", params![session,request,state,json]).map_err(|e| SessionError::Storage(e.to_string()))?;
+        if n != 1 { return Err(SessionError::Storage("request receipt missing".into())); }
+        Ok(())
+    }
+
+    pub fn session_request(&self, session: &str, request: &str) -> Result<Option<(String, Option<CanonicalTurn>)>, SessionError> {
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let row: Option<(String, Option<String>)> = conn.query_row("SELECT state,turn_json FROM session_request_receipts WHERE session_id=?1 AND request_id=?2", params![session,request], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e| SessionError::Storage(e.to_string()))?;
+        row.map(|(state,json)| Ok((state,json.map(|s| serde_json::from_str(&s)).transpose().map_err(|e| SessionError::Storage(e.to_string()))?))).transpose()
     }
 
     pub fn update_session_turn(
@@ -1296,6 +1552,7 @@ impl LifecycleStore {
         &self,
         channel_id: &str,
     ) -> Result<Vec<ChannelKanbanCardRecord>, SessionError> {
+        self.require_kanban()?;
         let conn = self
             .conn
             .lock()
@@ -1312,6 +1569,7 @@ impl LifecycleStore {
         session_id: Option<&str>,
         blocker_reason: Option<&str>,
     ) -> Result<ChannelKanbanCardRecord, SessionError> {
+        self.require_kanban()?;
         let trimmed_title = title.trim();
         if trimmed_title.is_empty() {
             return Err(SessionError::InvalidRequest(
@@ -1380,6 +1638,7 @@ impl LifecycleStore {
         card_id: &str,
         patch: ChannelKanbanCardPatch,
     ) -> Result<Option<ChannelKanbanCardRecord>, SessionError> {
+        self.require_kanban()?;
         let conn = self
             .conn
             .lock()
@@ -1461,6 +1720,7 @@ impl LifecycleStore {
         channel_id: &str,
         card_id: &str,
     ) -> Result<bool, SessionError> {
+        self.require_kanban()?;
         let conn = self
             .conn
             .lock()
@@ -1835,6 +2095,22 @@ pub fn read_agy_conversation_summaries(
 mod tests {
     use super::*;
 
+    #[test]
+    fn node_request_receipt_survives_reopen_and_rejects_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.sqlite");
+        let store = LifecycleStore::open_node_path(&path).unwrap();
+        assert!(store.admit_session_request("s", "r", "digest-one").unwrap());
+        assert!(!store.admit_session_request("s", "r", "digest-one").unwrap());
+        assert!(store.admit_session_request("s", "r", "digest-two").is_err());
+        store.update_session_request("s", "r", "running", None).unwrap();
+        drop(store);
+        let reopened = LifecycleStore::open_node_path(&path).unwrap();
+        assert_eq!(reopened.session_request("s", "r").unwrap().unwrap().0, "running");
+        assert!(reopened.session_request("other", "r").unwrap().is_none());
+        assert!(!reopened.admit_session_request("s", "r", "digest-one").unwrap());
+    }
+
     fn history_identity(agent: &str, machine: &str, native: &str) -> DiscoveredSessionRecord {
         DiscoveredSessionRecord {
             agent: agent.into(),
@@ -1977,6 +2253,150 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn node_local_reopens_data_and_rejects_kanban() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle.sqlite3");
+        let store = LifecycleStore::open_node_path(&path).unwrap();
+        let meta = SessionMetadataRecord {
+            session_id: "s".into(),
+            host_id: "owner".into(),
+            agent_type: "codex".into(),
+            workspace_path: "/work".into(),
+            native_id: None,
+            mode: None,
+            model: None,
+            title: "title".into(),
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        };
+        store.upsert_session_metadata(&meta).unwrap();
+        store.enqueue_session_prompt("s", "persist").unwrap();
+        let turn = CanonicalTurn {
+            turn_id: "t".into(),
+            session_id: "s".into(),
+            turn_number: 1,
+            status: pharos_api::TurnStatus::Completed,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            completed_at: None,
+            assistant_text: vec!["answer".into()],
+            parts: vec![],
+        };
+        store.append_session_turn(&turn).unwrap();
+        store
+            .upsert_archived("s", "owner", "codex", true, None, None, None, None)
+            .unwrap();
+        assert!(matches!(
+            store.migrate_channel_kanban_ids(&[]),
+            Err(SessionError::UnsupportedOperation { .. })
+        ));
+        assert!(matches!(
+            store.list_channel_kanban_cards("c"),
+            Err(SessionError::UnsupportedOperation { .. })
+        ));
+        assert!(matches!(
+            store.create_channel_kanban_card("c", "t", None, None, None, None),
+            Err(SessionError::UnsupportedOperation { .. })
+        ));
+        assert!(matches!(
+            store.update_channel_kanban_card("c", "x", ChannelKanbanCardPatch::default()),
+            Err(SessionError::UnsupportedOperation { .. })
+        ));
+        assert!(matches!(
+            store.delete_channel_kanban_card("c", "x"),
+            Err(SessionError::UnsupportedOperation { .. })
+        ));
+        drop(store);
+        let reopened = LifecycleStore::open_node_path(&path).unwrap();
+        assert_eq!(reopened.get_session_metadata("s").unwrap(), Some(meta));
+        assert_eq!(reopened.list_session_queue("s").unwrap()[0].text, "persist");
+        assert_eq!(reopened.list_session_turns("s").unwrap(), vec![turn]);
+        assert!(reopened.get("s").unwrap().unwrap().archived);
+        drop(reopened);
+        let db = Connection::open(&path).unwrap();
+        let mut stmt = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
+        let tables: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            tables,
+            [
+                "discovered_sessions",
+                "session_interrupt_operations",
+                "session_lifecycle",
+                "session_metadata",
+                "session_queue",
+                "session_request_receipts",
+                "session_turn_history"
+            ]
+        );
+        println!("node lifecycle tables: {tables:?}");
+        if let Some(dir) = std::env::var_os("PHAROS_NODE_STORE_EVIDENCE_DIR") {
+            std::fs::copy(&path, Path::new(&dir).join("node-lifecycle.sqlite3")).unwrap();
+        }
+    }
+
+    #[test]
+    fn node_local_second_handle_does_not_recover_active_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.sqlite3");
+        let first = LifecycleStore::open_node_path(&path).unwrap();
+        first.enqueue_session_prompt("s", "one").unwrap();
+        let claimed = first.claim_next_session_queue_item("s").unwrap().unwrap();
+        let second = LifecycleStore::open_node_path(&path).unwrap();
+        assert_eq!(
+            second.list_session_queue("s").unwrap()[0].state,
+            "in_flight"
+        );
+        assert!(second.claim_next_session_queue_item("s").unwrap().is_none());
+        assert!(
+            first
+                .release_session_queue_item("s", &claimed.item_id, false)
+                .unwrap()
+        );
+        assert_eq!(second.list_session_queue("s").unwrap()[0].state, "pending");
+    }
+
+    #[test]
+    fn node_local_rejects_legacy_unknown_and_newer_databases_without_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("legacy.sqlite3");
+        let store = LifecycleStore::open_path(&legacy).unwrap();
+        drop(store);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let before = std::fs::read(&legacy).unwrap();
+        let error = LifecycleStore::open_node_path(&legacy)
+            .err()
+            .expect("legacy must be refused");
+        assert!(
+            error.to_string().contains("identity/version mismatch"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&legacy).unwrap(), before);
+        let path = dir.path().join("node.sqlite3");
+        drop(LifecycleStore::open_node_path(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 99).unwrap();
+        drop(conn);
+        let before = std::fs::read(&path).unwrap();
+        assert!(LifecycleStore::open_node_path(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch("CREATE TABLE unexpected (x TEXT)")
+            .unwrap();
+        drop(conn);
+        let before = std::fs::read(&path).unwrap();
+        assert!(LifecycleStore::open_node_path(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
@@ -2395,4 +2815,162 @@ mod tests {
         );
         assert!(store.list_session_queue("s").unwrap().is_empty());
     }
+}
+
+#[cfg(test)]
+mod durable_interrupt_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn distinct_keys_race_once_and_reopen_preserves_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interrupt.sqlite");
+        let first = Arc::new(LifecycleStore::open_path(&path).unwrap());
+        first
+            .admit_session_request("s", "r", "request-hash")
+            .unwrap();
+        assert!(matches!(first.admit_interrupt("r", "s", "r"), Err(SessionError::IdempotencyConflict(_))));
+        first.admit_interrupt("op-a", "s", "r").unwrap();
+        first.admit_interrupt("op-b", "s", "r").unwrap();
+        assert!(first.admit_interrupt("op-a", "s", "missing").is_err());
+        first
+            .admit_session_request("s", "other", "other-hash")
+            .unwrap();
+        assert!(first.admit_interrupt("op-a", "s", "other").is_err());
+        let second = Arc::new(LifecycleStore::open_path(&path).unwrap());
+        let gate = Arc::new(Barrier::new(3));
+        let threads: Vec<_> = [(first.clone(), "op-a"), (second, "op-b")]
+            .into_iter()
+            .map(|(store, id)| {
+                let gate = gate.clone();
+                std::thread::spawn(move || {
+                    gate.wait();
+                    (id, match store.claim_interrupt(id, "s", "r", "turn") { Ok(permit) => { drop(permit); Ok(()) }, Err(error) => Err(error) })
+                })
+            })
+            .collect();
+        gate.wait();
+        let results: Vec<_> = threads.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|(_, r)| r.is_ok()).count(), 1);
+        assert!(results.iter().filter_map(|(_,r)|r.as_ref().err()).all(|e| matches!(e, SessionError::IdempotencyConflict(_))));
+        let winner = results.iter().find(|(_, r)| r.is_ok()).unwrap().0;
+        drop(first);
+        let reopened = LifecycleStore::open_path(&path).unwrap();
+        assert_eq!(
+            reopened.interrupt_receipt(winner).unwrap().unwrap().state,
+            InterruptState::Unknown
+        );
+        assert!(reopened.claim_interrupt(winner, "s", "r", "turn").is_err());
+        drop(reopened);
+
+    }
+
+    #[test]
+    fn terminal_reconciliation_checks_original_turn_and_status() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        store.admit_session_request("s", "r", "f").unwrap();
+        store.admit_interrupt("op", "s", "r").unwrap();
+        store.claim_interrupt("op", "s", "r", "turn").unwrap().dispatched().unwrap();
+        let mut turn = CanonicalTurn { turn_id: "wrong".into(), session_id: "s".into(), turn_number: 1, status: pharos_api::TurnStatus::Completed, created_at: "2026-01-01T00:00:00Z".into(), completed_at: None, assistant_text: vec![], parts: vec![] };
+        store
+            .update_session_request("s", "r", "terminal", Some(&turn))
+            .unwrap();
+        assert!(store.reconcile_interrupt_terminal("op").is_err());
+        turn.turn_id = "turn".into();
+        store
+            .update_session_request("s", "r", "terminal", Some(&turn))
+            .unwrap();
+        store.reconcile_interrupt_terminal("op").unwrap();
+        assert_eq!(
+            store.interrupt_receipt("op").unwrap().unwrap().state,
+            InterruptState::Terminal(InterruptTerminal::Completed)
+        );
+
+    }
+    fn completed(session:&str, id:&str)->CanonicalTurn { CanonicalTurn { turn_id:id.into(), session_id:session.into(), turn_number:1, status:pharos_api::TurnStatus::Completed, created_at:"2026-01-01T00:00:00Z".into(), completed_at:None, assistant_text:vec![], parts:vec![] } }
+    #[test]
+    fn exact_receipt_resolves_lost_ack_and_pending_completion() {
+        let dir=tempfile::tempdir().unwrap(); let path=dir.path().join("ledger.sqlite");
+        let a=LifecycleStore::open_path(&path).unwrap(); let b=LifecycleStore::open_path(&path).unwrap();
+        a.admit_session_request("s","r","fingerprint").unwrap();
+        let first=a.admit_interrupt("op","s","r").unwrap();
+        assert_eq!(first,b.admit_interrupt("op","s","r").unwrap());
+        a.claim_interrupt("op","s","r","t").unwrap(); drop(a); drop(b);
+        let db=LifecycleStore::open_path(&path).unwrap();
+        assert_eq!(db.interrupt_receipt("op").unwrap().unwrap().state,InterruptState::Unknown);
+        db.update_session_request("s","r","terminal",Some(&completed("wrong","t"))).unwrap();
+        assert!(db.reconcile_interrupt_terminal("op").is_err());
+        db.update_session_request("s","r","terminal",Some(&completed("s","wrong"))).unwrap();
+        assert!(db.reconcile_interrupt_terminal("op").is_err());
+        db.update_session_request("s","r","terminal",Some(&completed("s","t"))).unwrap();
+        db.reconcile_interrupt_terminal("op").unwrap(); db.reconcile_interrupt_terminal("op").unwrap();
+        assert_eq!(db.interrupt_receipt("op").unwrap().unwrap().state,InterruptState::Terminal(InterruptTerminal::Completed));
+
+        db.admit_session_request("s","r2","f2").unwrap(); db.admit_interrupt("pending","s","r2").unwrap();
+        db.update_session_request("s","r2","terminal",Some(&completed("s","t2"))).unwrap();
+        db.reconcile_interrupt_terminal("pending").unwrap();
+        assert!(db.claim_interrupt("pending","s","r2","t2").is_err());
+        db.admit_session_request("s","r3","f3").unwrap(); db.admit_interrupt("unknown","s","r3").unwrap();
+        db.claim_interrupt("unknown","s","r3","t3").unwrap().unknown().unwrap();
+        assert!(db.claim_interrupt("unknown","s","r3","t3").is_err());
+        {let raw=db.conn.lock().unwrap();raw.execute("UPDATE session_request_receipts SET fingerprint='tampered',state='terminal',turn_json=?1 WHERE session_id='s' AND request_id='r3'",[serde_json::to_string(&completed("s","t3")).unwrap()]).unwrap();}
+        assert!(db.reconcile_interrupt_terminal("unknown").is_err());
+    }
+
+    #[test]
+    fn same_key_concurrent_admission_returns_identical_receipt() {
+        let dir=tempfile::tempdir().unwrap(); let path=dir.path().join("same.sqlite");
+        let a=Arc::new(LifecycleStore::open_path(&path).unwrap());
+        a.admit_session_request("s","r","f").unwrap();
+        let b=Arc::new(LifecycleStore::open_path(&path).unwrap());
+        let gate=Arc::new(Barrier::new(3));
+        let handles:Vec<_>=[a,b].into_iter().map(|store| {let gate=gate.clone();std::thread::spawn(move || {gate.wait();store.admit_interrupt("op","s","r")})}).collect();
+        gate.wait();let result:Vec<_>=handles.into_iter().map(|h|h.join().unwrap().unwrap()).collect();
+        assert_eq!(result[0],result[1]);assert_eq!(result[0].state,InterruptState::Pending);
+    }
+
+    #[test]
+    fn permit_is_bound_to_claim_and_cannot_override_terminal() {
+        let store=LifecycleStore::open_in_memory().unwrap();
+        store.admit_session_request("s","r","f").unwrap();
+        store.admit_interrupt("first","s","r").unwrap();
+        store.admit_interrupt("second","s","r").unwrap();
+        let permit=store.claim_interrupt("first","s","r","turn").unwrap();
+        assert!(store.claim_interrupt("second","s","r","turn").is_err());
+        store.update_session_request("s","r","terminal",Some(&completed("s","turn"))).unwrap();
+        store.reconcile_interrupt_terminal("first").unwrap();
+        assert!(permit.dispatched().is_err());
+        assert_eq!(store.interrupt_receipt("first").unwrap().unwrap().state,InterruptState::Terminal(InterruptTerminal::Completed));
+        assert_eq!(store.interrupt_receipt("second").unwrap().unwrap().state,InterruptState::Pending);
+    }
+
+    #[test]
+    fn all_canonical_terminals_reconcile_and_reject_changed_status() {
+        for (status, expected) in [(pharos_api::TurnStatus::Cancelled,InterruptTerminal::Cancelled),(pharos_api::TurnStatus::Completed,InterruptTerminal::Completed),(pharos_api::TurnStatus::Failed,InterruptTerminal::Failed)] {
+            let db=LifecycleStore::open_in_memory().unwrap();
+            db.admit_session_request("s","r","f").unwrap(); db.admit_interrupt("op","s","r").unwrap();
+            let permit=db.claim_interrupt("op","s","r","t").unwrap();
+            let mut turn=completed("s","t");turn.status=status;
+            db.update_session_request("s","r","terminal",Some(&turn)).unwrap();
+            db.reconcile_interrupt_terminal("op").unwrap(); db.reconcile_interrupt_terminal("op").unwrap();
+            assert_eq!(db.interrupt_receipt("op").unwrap().unwrap().state,InterruptState::Terminal(expected.clone()));
+            assert!(permit.dispatched().is_err());
+            turn.status=if expected==InterruptTerminal::Failed { pharos_api::TurnStatus::Completed } else { pharos_api::TurnStatus::Failed };
+            db.update_session_request("s","r","terminal",Some(&turn)).unwrap();
+            assert!(db.reconcile_interrupt_terminal("op").is_err());
+            assert_eq!(db.interrupt_receipt("op").unwrap().unwrap().state,InterruptState::Terminal(expected));
+        }
+    }
+    #[test]
+    fn interrupt_identifiers_are_bounded() {
+        let db=LifecycleStore::open_in_memory().unwrap();
+        db.admit_session_request("s","r","f").unwrap();
+        for id in ["".to_owned(),"x".repeat(129),"bad\nvalue".to_owned()] {
+            assert!(db.admit_interrupt(&id,"s","r").is_err());
+            assert!(db.interrupt_receipt(&id).is_err());
+        }
+        assert!(db.admit_interrupt(&"x".repeat(128),"s","r").is_ok());
+    }
+
 }

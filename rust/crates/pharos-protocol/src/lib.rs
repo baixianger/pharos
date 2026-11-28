@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod chat;
 pub mod peer_chat;
+pub mod node_enrollment;
+pub mod node_stream;
 
 /// Cross-Host Session query/action wire bodies (`host.session.query.v1` /
 /// `host.session.action.v1`). Additive: payloads carry their own version.

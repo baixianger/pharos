@@ -37,6 +37,10 @@ impl EventBus {
 }
 
 impl EventSubscriber {
+    pub(crate) fn try_recv(&mut self) -> Result<ClientEvent, broadcast::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+
     pub async fn recv(&mut self) -> Result<ClientEvent, broadcast::error::RecvError> {
         self.rx.recv().await
     }

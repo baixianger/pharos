@@ -56,6 +56,16 @@ pub struct QuestionView {
     pub created_at: String,
     pub expires_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_state: Option<pharos_hitl::NativeDelivery>,
+    #[serde(default)]
+    pub withdrawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<QuestionAnswerDisposition>,
     /// Redacted answers only (secrets never leave the provider reply).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +123,11 @@ impl From<StoredQuestion> for QuestionView {
             state,
             created_at: record.created_at,
             expires_at: record.expires_at,
+            revision: None,
+            fingerprint: None,
+            delivery_state: None,
+            withdrawn: false,
+            operation_id: None,
             outcome: record.outcome,
             answers,
             notes: record.notes,
@@ -145,6 +160,12 @@ pub struct SessionInteractionsResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolveQuestionRequest {
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
     /// `answered` (alias `accepted`) / `skipped` / `cancelled` / `timedOut`.
     pub outcome: QuestionAnswerDisposition,
     #[serde(default)]
@@ -170,6 +191,8 @@ pub struct ResolveQuestionResponse {
     pub already_resolved: bool,
     #[serde(default)]
     pub answerable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_state: Option<pharos_hitl::NativeDelivery>,
 }
 
 fn resolve_response(record: StoredQuestion, already_resolved: bool) -> ResolveQuestionResponse {
@@ -182,6 +205,7 @@ fn resolve_response(record: StoredQuestion, already_resolved: bool) -> ResolveQu
         answers: record.answers,
         already_resolved,
         answerable: record.answerable,
+        delivery_state: None,
     }
 }
 
@@ -211,6 +235,69 @@ fn default_timeout() -> Duration {
 /// Durable question surface mounted by the HTTP layer.
 #[async_trait]
 pub trait QuestionService: Send + Sync {
+    async fn reject_without_dispatch(
+        &self,
+        _session: &str,
+        _id: &str,
+        _operation: &str,
+        _revision: u64,
+        _fingerprint: &str,
+    ) -> Result<(), PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "native operation receipt unavailable".into(),
+        })
+    }
+    async fn list_all_for_owner(
+        &self,
+        session: String,
+    ) -> Result<Vec<QuestionView>, PharosApiError> {
+        let mut cards = self.list_pending(Some(session.clone())).await?;
+        cards.extend(self.list_resolved(Some(session)).await?);
+        Ok(cards)
+    }
+    async fn reject_pre_send_native(
+        &self,
+        _session: &str,
+        _id: &str,
+        _operation: &str,
+    ) -> Result<(), PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "native operation receipt unavailable".into(),
+        })
+    }
+    async fn rejected_native(
+        &self,
+        _session: &str,
+        _id: &str,
+        _operation: &str,
+    ) -> Result<bool, PharosApiError> {
+        Ok(false)
+    }
+    async fn begin_native(
+        &self,
+        _session: &str,
+        _id: &str,
+        _revision: u64,
+        _fingerprint: &str,
+        _operation: &str,
+        _outcome: QuestionAnswerDisposition,
+        _answers: Option<Vec<QuestionnaireAnswer>>,
+        _notes: Option<String>,
+    ) -> Result<bool, PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "revision-bound native question is unavailable".into(),
+        })
+    }
+    async fn finish_native(
+        &self,
+        _id: &str,
+        _operation: &str,
+        _delivery: pharos_hitl::NativeDelivery,
+    ) -> Result<(), PharosApiError> {
+        Err(PharosApiError::OperationFailed {
+            message: "revision-bound native question is unavailable".into(),
+        })
+    }
     async fn record(&self, request: QuestionRequest) -> Result<(), PharosApiError>;
 
     async fn list_pending(
@@ -575,5 +662,230 @@ mod tests {
             .await
             .expect("resolved");
         assert!(service.list_pending(None).await.expect("list").is_empty());
+    }
+}
+
+/// Revision-bound durable native question service for owner-local routes.
+pub struct NativeQuestionService {
+    store: pharos_hitl::QuestionV2,
+}
+impl NativeQuestionService {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        Ok(Self {
+            store: pharos_hitl::QuestionV2::open(path)?,
+        })
+    }
+    fn view(entry: pharos_hitl::NativeQuestionEntry) -> QuestionView {
+        let mut v = QuestionView::from(entry.card);
+        v.revision = Some(entry.fence.revision);
+        v.fingerprint = Some(entry.fence.fingerprint);
+        v.delivery_state = Some(entry.fence.delivery);
+        v.withdrawn = entry.withdrawn;
+        v.operation_id = entry.fence.operation_id;
+        v
+    }
+}
+fn native_question_error(message: String) -> PharosApiError {
+    PharosApiError::Conflict { message }
+}
+#[async_trait]
+impl QuestionService for NativeQuestionService {
+    async fn reject_without_dispatch(
+        &self,
+        session: &str,
+        id: &str,
+        operation: &str,
+        revision: u64,
+        fingerprint: &str,
+    ) -> Result<(), PharosApiError> {
+        self.store
+            .reject_without_dispatch(session, id, operation, revision, fingerprint)
+            .map_err(native_question_error)
+    }
+    async fn list_all_for_owner(
+        &self,
+        session: String,
+    ) -> Result<Vec<QuestionView>, PharosApiError> {
+        Ok(self
+            .store
+            .list()
+            .map_err(native_question_error)?
+            .into_iter()
+            .filter(|entry| entry.card.session_id == session)
+            .map(Self::view)
+            .collect())
+    }
+    async fn reject_pre_send_native(
+        &self,
+        session: &str,
+        id: &str,
+        operation: &str,
+    ) -> Result<(), PharosApiError> {
+        self.store
+            .reject_pre_send(session, id, operation)
+            .map_err(native_question_error)
+    }
+    async fn rejected_native(
+        &self,
+        session: &str,
+        id: &str,
+        operation: &str,
+    ) -> Result<bool, PharosApiError> {
+        self.store
+            .rejected_operation(session, id, operation)
+            .map_err(native_question_error)
+    }
+    async fn record(&self, request: QuestionRequest) -> Result<(), PharosApiError> {
+        let now = time::OffsetDateTime::now_utc();
+        let answerable = request.is_answerable();
+        let existing = self
+            .store
+            .get(&request.request_id)
+            .map_err(native_question_error)?;
+        let (created_at, expires_at) = match existing {
+            Some(entry) => (entry.card.created_at, entry.card.expires_at),
+            None => {
+                let deadline = request
+                    .timeout_ms
+                    .filter(|n| *n > 0)
+                    .and_then(|n| i64::try_from(n).ok())
+                    .map(|n| now + time::Duration::milliseconds(n))
+                    .unwrap_or(
+                        now + time::Duration::seconds(pharos_hitl::HITL_TIMEOUT_SECS as i64),
+                    );
+                (
+                    now.format(&time::format_description::well_known::Rfc3339)
+                        .map_err(|e| native_question_error(e.to_string()))?,
+                    deadline
+                        .format(&time::format_description::well_known::Rfc3339)
+                        .map_err(|e| native_question_error(e.to_string()))?,
+                )
+            }
+        };
+        self.store
+            .record(StoredQuestion {
+                request_id: request.request_id,
+                session_id: request.session_id,
+                scope: request.scope,
+                native: request.native,
+                intent: request.intent,
+                title: request.title,
+                questions: request.questions,
+                is_blocking: request.is_blocking,
+                timeout_ms: request.timeout_ms,
+                state: pharos_hitl::StoredQuestionState::Pending,
+                created_at,
+                expires_at,
+                outcome: None,
+                answers: None,
+                notes: None,
+                resolved_at: None,
+                answerable,
+            })
+            .map_err(native_question_error)
+    }
+    async fn list_pending(
+        &self,
+        session: Option<String>,
+    ) -> Result<Vec<QuestionView>, PharosApiError> {
+        Ok(self
+            .store
+            .list()
+            .map_err(native_question_error)?
+            .into_iter()
+            .filter(|e| {
+                (e.card.state == pharos_hitl::StoredQuestionState::Pending
+                    || matches!(
+                        e.fence.delivery,
+                        pharos_hitl::NativeDelivery::Dispatching
+                            | pharos_hitl::NativeDelivery::SentUnconfirmed
+                            | pharos_hitl::NativeDelivery::Uncertain
+                    ))
+                    && session.as_ref().is_none_or(|id| &e.card.session_id == id)
+            })
+            .map(Self::view)
+            .collect())
+    }
+    async fn list_resolved(
+        &self,
+        session: Option<String>,
+    ) -> Result<Vec<QuestionView>, PharosApiError> {
+        Ok(self
+            .store
+            .list()
+            .map_err(native_question_error)?
+            .into_iter()
+            .filter(|e| {
+                e.card.state == pharos_hitl::StoredQuestionState::Resolved
+                    && session.as_ref().is_none_or(|id| &e.card.session_id == id)
+            })
+            .map(Self::view)
+            .collect())
+    }
+    async fn get(&self, id: &str) -> Result<Option<QuestionView>, PharosApiError> {
+        Ok(self
+            .store
+            .get(id)
+            .map_err(native_question_error)?
+            .map(Self::view))
+    }
+    async fn resolve(
+        &self,
+        _id: &str,
+        _outcome: QuestionAnswerDisposition,
+        _answers: Option<Vec<QuestionnaireAnswer>>,
+        _notes: Option<String>,
+    ) -> Result<ResolveQuestionResponse, PharosApiError> {
+        Err(native_question_error(
+            "revision-bound decision required".into(),
+        ))
+    }
+    async fn revert(&self, _id: &str) -> Result<(), PharosApiError> {
+        Err(native_question_error(
+            "operation-bound rollback required".into(),
+        ))
+    }
+    async fn withdraw(&self, id: &str) -> Result<(), PharosApiError> {
+        self.store.withdraw(id).map_err(native_question_error)
+    }
+    async fn mark_unanswerable(&self, id: &str) -> Result<(), PharosApiError> {
+        self.store
+            .mark_unanswerable(id)
+            .map_err(native_question_error)
+    }
+    async fn begin_native(
+        &self,
+        session: &str,
+        id: &str,
+        revision: u64,
+        fingerprint: &str,
+        operation: &str,
+        outcome: QuestionAnswerDisposition,
+        answers: Option<Vec<QuestionnaireAnswer>>,
+        notes: Option<String>,
+    ) -> Result<bool, PharosApiError> {
+        self.store
+            .begin(
+                id,
+                session,
+                revision,
+                fingerprint,
+                operation,
+                outcome,
+                answers,
+                notes,
+                time::OffsetDateTime::now_utc(),
+            )
+            .map_err(native_question_error)
+    }
+    async fn finish_native(
+        &self,
+        id: &str,
+        operation: &str,
+        delivery: pharos_hitl::NativeDelivery,
+    ) -> Result<(), PharosApiError> {
+        self.store
+            .finish(id, operation, delivery)
+            .map_err(native_question_error)
     }
 }

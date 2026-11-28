@@ -3,7 +3,7 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
-use pharos_api::{HealthResponse, PharosApiError, SteerSessionRequest, openapi_stub_json, routes};
+use pharos_api::{HealthResponse, PharosApiError, SteerSessionRequest, routes};
 
 use crate::approvals::{APPROVALS_ROUTE, list_approvals};
 use crate::error::{ApiError, ApiResult};
@@ -16,25 +16,162 @@ use crate::services::{
     CreateSessionRequest, ExtendedResolveApprovalResponse, ProviderHookRequest,
     ResolveApprovalDecisionRequest,
 };
-use crate::state::AppState;
+use crate::state::{AppState, NodeState};
 use crate::surface;
 use crate::web_routes;
 use crate::ws::events_ws_handler;
+
+/// Node-local HTTP routes. The embedding host must add authentication and
+/// authorization before exposing this router on any network.
+pub fn node_router(state: NodeState) -> Router {
+    Router::new()
+        .merge(crate::node_routes::routes())
+        .merge(crate::agent_status::routes())
+        .route(routes::EVENTS_WS, get(events_ws_handler))
+        .route(APPROVALS_ROUTE, get(list_approvals))
+        .route(QUESTIONS_ROUTE, get(list_questions))
+        .route("/api/v1/sessions", get(list_sessions).post(create_session))
+        .route("/api/v1/agent-instances", get(list_agent_instances))
+        .route("/api/v1/inventory/sessions", get(inventory))
+        .route(
+            "/api/v1/sessions/{id}",
+            get(get_session).delete(web_routes::delete_session_route),
+        )
+        .route("/api/v1/sessions/{id}/history", get(session_history))
+        .route(
+            "/api/v1/sessions/{id}/messages",
+            post(web_routes::send_session_message),
+        )
+        .route("/api/v1/sessions/{id}/steer", post(steer_session))
+        .route(
+            "/api/v1/sessions/{id}/approval",
+            post(node_resolve_approval),
+        )
+        .route(
+            "/api/v1/sessions/{id}/hitl/{kind}/{interaction}/operations/{operation}",
+            get(crate::questions::node_hitl_operation_receipt),
+        )
+        .route("/api/v1/sessions/{id}/progress", get(session_progress))
+        .route(
+            "/api/v1/sessions/{id}/questions/{requestId}/resolve",
+            post(crate::questions::node_resolve_question),
+        )
+        .route(
+            "/api/v1/sessions/{id}/questions/{requestId}/dismiss",
+            post(dismiss_stale_question),
+        )
+        .route(
+            "/api/v1/sessions/{id}/questions/{requestId}/external/{fieldId}",
+            get(question_external_url),
+        )
+        .route(
+            "/api/v1/sessions/{id}/interactions",
+            get(session_interactions),
+        )
+        .route(
+            "/api/v1/sessions/{id}/config",
+            get(web_routes::get_session_config).patch(web_routes::patch_session_config),
+        )
+        .route("/api/v1/sessions/{id}/stop", post(web_routes::stop_session))
+        .route(
+            "/api/v1/sessions/{id}/interrupt-request",
+            post(web_routes::interrupt_request).layer(axum::middleware::from_fn(web_routes::interrupt_no_store)),
+        )
+        .route("/api/v1/sessions/{session_id}/interrupt-operations/{operation_id}", get(web_routes::interrupt_receipt).layer(axum::middleware::from_fn(web_routes::interrupt_no_store)))
+        .route(
+            "/api/v1/sessions/{id}/requests/{request_id}",
+            get(web_routes::request_receipt),
+        )
+        .route(
+            "/api/v1/sessions/{id}/events",
+            get(crate::session_events::session_events_ws),
+        )
+        .route(
+            "/api/v1/sessions/{id}/revive",
+            post(web_routes::revive_session),
+        )
+        .route(
+            "/api/v1/sessions/{id}/archive",
+            post(web_routes::archive_session),
+        )
+        .route(
+            "/api/v1/sessions/{id}/restore",
+            post(web_routes::restore_session),
+        )
+        .route(
+            "/api/v1/sessions/{id}/queue",
+            get(web_routes::list_session_queue).post(web_routes::enqueue_session_prompt),
+        )
+        .route(
+            "/api/v1/sessions/{id}/queue/drain",
+            post(web_routes::drain_session_queue),
+        )
+        .route(
+            "/api/v1/sessions/{id}/queue/{itemId}",
+            patch(web_routes::update_session_queue_item)
+                .delete(web_routes::delete_session_queue_item),
+        )
+        .route(
+            "/api/v1/sessions/{id}/queue/{itemId}/reconcile",
+            post(web_routes::reconcile_session_queue_item),
+        )
+        .route(
+            "/api/v1/sessions/{id}/attachments",
+            get(web_routes::list_session_attachments).post(web_routes::upload_session_attachment),
+        )
+        .route("/api/v1/attachments/{id}", get(web_routes::get_attachment))
+        .route(
+            "/api/v1/attachments/{id}/content",
+            get(web_routes::get_attachment_content),
+        )
+        .route("/api/v1/sessions/{id}/surface", get(surface::get_surface))
+        .route(
+            "/api/v1/sessions/{id}/surface/{section}",
+            get(surface::get_surface_section),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/tree",
+            get(surface::get_surface_tree),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/content/{artifactId}",
+            get(surface::get_surface_content),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/images/{imageId}",
+            get(surface::get_surface_image),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/commands/{commandId}/output",
+            get(surface::get_surface_command_output),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/stream",
+            get(surface::surface_stream_ws),
+        )
+        .route(
+            "/api/v1/sessions/{id}/surface/preview/open",
+            post(surface::open_surface_preview),
+        )
+        .route(
+            "/api/v1/sessions/{id}/terminal/{streamId}",
+            get(surface::terminal_ws),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(
+            web_routes::MAX_ENCODED_BODY_BYTES,
+        ))
+        .with_state(state)
+}
 
 /// Build the HTTP/WS API router without the unauthenticated GitHub webhook route
 /// so `pharos-web` can mount Bearer auth only on this router while keeping
 /// `/api/v1/github/webhooks` gated by mandatory HMAC-SHA256 verification.
 pub fn api_router_without_webhook(state: AppState) -> Router {
-    if tokio::runtime::Handle::try_current().is_ok() {
-        crate::services::session_queue_worker::spawn(state.clone());
-    }
-    if state.chat_store.is_some() && tokio::runtime::Handle::try_current().is_ok() {
-        crate::services::thread_delivery::spawn_event_driven_wake_replay(state.clone());
-    }
     Router::new()
         .merge(crate::channel_routes::routes())
         .merge(crate::peer_chat::routes())
         .merge(crate::machine_mesh::pairing_routes())
+        .merge(crate::agent_status::app_routes())
         .route(routes::HEALTH, get(health))
         .route(routes::OPENAPI, get(openapi))
         .route(routes::EVENTS_WS, get(events_ws_handler))
@@ -81,6 +218,10 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
         )
         .route("/api/v1/sessions/{id}/steer", post(steer_session))
         .route("/api/v1/sessions/{id}/approval", post(resolve_approval))
+        .route(
+            "/api/v1/sessions/{id}/hitl/{kind}/{interaction}/operations/{operation}",
+            get(crate::questions::app_hitl_operation_receipt),
+        )
         .route("/api/v1/sessions/{id}/progress", get(session_progress))
         .route("/api/v1/projects", get(list_projects))
         .route("/api/v1/inventory/sessions", get(inventory))
@@ -98,6 +239,19 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
             get(web_routes::get_session_config).patch(web_routes::patch_session_config),
         )
         .route("/api/v1/sessions/{id}/stop", post(web_routes::stop_session))
+        .route(
+            "/api/v1/sessions/{id}/interrupt-request",
+            post(web_routes::interrupt_request).layer(axum::middleware::from_fn(web_routes::interrupt_no_store)),
+        )
+        .route("/api/v1/sessions/{session_id}/interrupt-operations/{operation_id}", get(web_routes::interrupt_receipt).layer(axum::middleware::from_fn(web_routes::interrupt_no_store)))
+        .route(
+            "/api/v1/sessions/{id}/requests/{request_id}",
+            get(web_routes::request_receipt),
+        )
+        .route(
+            "/api/v1/sessions/{id}/events",
+            get(crate::session_events::session_events_ws),
+        )
         .route(
             "/api/v1/sessions/{id}/revive",
             post(web_routes::revive_session),
@@ -233,7 +387,7 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
 }
 
 async fn question_external_url(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, request_id, field_id)): Path<(String, String, String)>,
 ) -> ApiResult<impl axum::response::IntoResponse> {
     let url = state
@@ -272,404 +426,10 @@ async fn health() -> Json<HealthResponse> {
     Json(HealthResponse::ok_meshd())
 }
 
-async fn openapi() -> Json<serde_json::Value> {
-    let mut doc = openapi_stub_json();
-    // Additive: the frozen Phase-0 stub lacks the S2 approval snapshot route.
-    if let Some(paths) = doc.get_mut("paths").and_then(|value| value.as_object_mut()) {
-        paths.insert(
-            APPROVALS_ROUTE.to_string(),
-            serde_json::json!({
-                "get": {
-                    "operationId": "listPendingApprovals",
-                    "description": "Durable current pending HITL approvals (page load / WS reconnect snapshot)",
-                    "parameters": [
-                        {
-                            "name": "state",
-                            "in": "query",
-                            "required": false,
-                            "schema": { "type": "string", "enum": ["pending"] }
-                        },
-                        {
-                            "name": "sessionId",
-                            "in": "query",
-                            "required": false,
-                            "schema": { "type": "string" }
-                        }
-                    ],
-                    "responses": { "200": { "description": "PendingApprovalListResponse" } }
-                }
-            }),
-        );
-    }
-    // Additive: web-endpoints routes (thread bindings, session config,
-    // lifecycle, attachments, member settings). The frozen stub above is not
-    // modified.
-    if let Some(paths) = doc.get_mut("paths").and_then(|value| value.as_object_mut()) {
-        for (path, spec) in web_endpoint_openapi_paths() {
-            paths.insert(path, spec);
-        }
-    }
-    // Additive: routes the router has always served but the frozen Phase-0
-    // stub omits. Operations are merged into existing path objects so the
-    // methods the base stub documents stay intact. The canonical collaboration
-    // installer below supplies Channel/child routes and legacy 410 responses.
-    for (path, method, spec) in router_served_openapi_operations() {
-        merge_openapi_operation(&mut doc, path, method, spec);
-    }
-    crate::chat_openapi::install(&mut doc);
-    Json(doc)
-}
-
-/// OpenAPI operations served by [`api_router`] but absent from the frozen stub.
-fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_json::Value)> {
-    vec![
-        (
-            "/api/v1/sessions",
-            "post",
-            serde_json::json!({
-                "operationId": "createSession",
-                "responses": {
-                    "200": {"description": "SessionSummary"},
-                    "400": {"description": "invalidRequest"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/sessions/{sessionId}",
-            "get",
-            serde_json::json!({
-                "operationId": "getSession",
-                "responses": {
-                    "200": {"description": "SessionSummary"},
-                    "404": {"description": "sessionNotFound"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/sessions/{sessionId}",
-            "delete",
-            serde_json::json!({
-                "operationId": "deleteSession",
-                "responses": {
-                    "200": {"description": "SessionLifecycleResponse"},
-                    "400": {"description": "invalidRequest"},
-                    "404": {"description": "sessionNotFound"},
-                    "409": {"description": "sessionActive | idempotencyConflict"},
-                    "502": {"description": "unsupportedOperation"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/sessions/{sessionId}/history",
-            "get",
-            serde_json::json!({
-                "operationId": "sessionHistory",
-                "responses": {
-                    "200": {"description": "CanonicalTurn[] (Pharos-managed turns only)"},
-                    "400": {"description": "invalidRequest (including ambiguous native identity)"},
-                    "404": {"description": "sessionNotFound"},
-                    "502": {"description": "unsupportedOperation (native transcript reading unsupported) or backendUnreachable"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/sessions/{sessionId}/steer",
-            "post",
-            serde_json::json!({
-                "operationId": "steerSession",
-                "responses": {
-                    "200": {"description": "ok"},
-                    "404": {"description": "sessionNotFound"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/inventory/sessions",
-            "get",
-            serde_json::json!({
-                "operationId": "sessionInventory",
-                "responses": {
-                    "200": {"description": "Session inventory snapshot"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/questions",
-            "get",
-            serde_json::json!({
-                "operationId": "listPendingQuestions",
-                "description": "Durable pending questions (separate family from approvals)",
-                "parameters": [
-                    {"name": "state", "in": "query", "required": false, "schema": {"type": "string", "enum": ["pending", "resolved"]}},
-                    {"name": "sessionId", "in": "query", "required": false, "schema": {"type": "string"}}
-                ],
-                "responses": {"200": {"description": "QuestionListResponse"}}
-            }),
-        ),
-        (
-            "/api/v1/server-questions/{requestId}/resolve",
-            "post",
-            serde_json::json!({"operationId":"resolveServerQuestion", "responses":{"200":{"description":"Server-scoped question answered"},"409":{"description":"Already answered or no live request"}}}),
-        ),
-        (
-            "/api/v1/server-questions/{requestId}/dismiss",
-            "post",
-            serde_json::json!({"operationId":"dismissServerQuestion", "responses":{"200":{"description":"Stale server question dismissed"},"409":{"description":"Question is still active"}}}),
-        ),
-        (
-            "/api/v1/server-questions/{requestId}/external/{fieldId}",
-            "get",
-            serde_json::json!({"operationId":"serverQuestionExternalUrl", "responses":{"200":{"description":"Ephemeral external link; no-store"},"409":{"description":"Question is no longer active"}}}),
-        ),
-        (
-            "/api/v1/agent-instances",
-            "get",
-            serde_json::json!({"operationId":"listAgentInstances", "responses":{"200":{"description":"Configured local ACP instances"}}}),
-        ),
-        (
-            "/api/v1/sessions/{sessionId}/questions/{requestId}/dismiss",
-            "post",
-            serde_json::json!({"operationId":"dismissStaleQuestion", "responses":{"200":{"description":"Stale question dismissed without sending an answer"},"409":{"description":"Question is still active"}}}),
-        ),
-        (
-            "/api/v1/sessions/{sessionId}/questions/{requestId}/resolve",
-            "post",
-            serde_json::json!({
-                "operationId": "resolveQuestion",
-                "responses": {
-                    "200": {"description": "ResolveQuestionResponse"},
-                    "400": {"description": "invalidRequest"},
-                    "409": {"description": "conflict (already resolved / expired / not answerable)"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/sessions/{sessionId}/interactions",
-            "get",
-            serde_json::json!({
-                "operationId": "sessionInteractions",
-                "description": "Hydration for page load / reconnect: {approvals, questions}",
-                "responses": {
-                    "200": {"description": "SessionInteractionsResponse"},
-                    "404": {"description": "sessionNotFound"}
-                }
-            }),
-        ),
-        (
-            "/api/v1/sessions/{id}/queue/drain",
-            "post",
-            serde_json::json!({
-                "operationId": "drainSessionQueue",
-                "responses": {"200": {"description": "SessionQueueListResponse"}}
-            }),
-        ),
-        (
-            "/api/v1/github/webhooks",
-            "post",
-            serde_json::json!({
-                "operationId": "receiveGitHubWebhook",
-                "responses": {"200": {"description": "WebhookAck"}}
-            }),
-        ),
-        (
-            "/api/v1/github/webhooks/recover",
-            "post",
-            serde_json::json!({
-                "operationId": "recoverGitHubWebhooks",
-                "responses": {"200": {"description": "WebhookRecovery"}}
-            }),
-        ),
-    ]
-}
-
-/// Merge one operation into a path object, creating the path when absent.
-fn merge_openapi_operation(
-    doc: &mut serde_json::Value,
-    path: &str,
-    method: &str,
-    spec: serde_json::Value,
-) {
-    let Some(paths) = doc.get_mut("paths").and_then(|value| value.as_object_mut()) else {
-        return;
-    };
-    let entry = paths
-        .entry(path.to_string())
-        .or_insert_with(|| serde_json::json!({}));
-    if let Some(entry) = entry.as_object_mut() {
-        entry.insert(method.to_string(), spec);
-    }
-}
-
-/// OpenAPI path specs for the routes added by the web-endpoints stream.
-fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
-    let mut paths = serde_json::Map::new();
-    let mut insert = |path: &str, value: serde_json::Value| {
-        paths.insert(path.to_string(), value);
-    };
-    insert(
-        "/api/v1/sessions/{sessionId}/config",
-        serde_json::json!({
-            "get": {"operationId": "getSessionConfig", "responses": {"200": {"description": "SessionConfigView"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
-            "patch": {"operationId": "patchSessionConfig", "responses": {"200": {"description": "SessionConfigView"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedField"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/stop",
-        serde_json::json!({
-            "post": {"operationId": "stopSession", "responses": {"200": {"description": "SessionLifecycleResponse"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/revive",
-        serde_json::json!({
-            "post": {"operationId": "reviveSession", "responses": {"200": {"description": "SessionLifecycleResponse"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/archive",
-        serde_json::json!({
-            "post": {"operationId": "archiveSession", "responses": {"200": {"description": "SessionLifecycleResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "409": {"description": "sessionActive | idempotencyConflict"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/restore",
-        serde_json::json!({
-            "post": {"operationId": "restoreSession", "responses": {"200": {"description": "SessionLifecycleResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "409": {"description": "idempotencyConflict"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/queue",
-        serde_json::json!({
-            "get": {"operationId": "listSessionQueue", "responses": {"200": {"description": "SessionQueueListResponse"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
-            "post": {"operationId": "enqueueSessionPrompt", "responses": {"200": {"description": "SessionQueueListResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/queue/{itemId}",
-        serde_json::json!({
-            "patch": {"operationId": "updateSessionQueueItem", "responses": {"200": {"description": "SessionQueueListResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
-            "delete": {"operationId": "deleteSessionQueueItem", "responses": {"200": {"description": "SessionQueueListResponse"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/hooks",
-        serde_json::json!({
-            "post": {"operationId": "recordSessionProviderHook", "responses": {"200": {"description": "ProviderHookResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/git",
-        serde_json::json!({
-            "get": {"operationId": "getSessionGitStatus", "responses": {"200": {"description": "SessionGitStatusResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/git/commit",
-        serde_json::json!({
-            "post": {"operationId": "commitSessionGit", "responses": {"200": {"description": "SessionGitCommitResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/git/push",
-        serde_json::json!({
-            "post": {"operationId": "pushSessionGit", "responses": {"200": {"description": "SessionGitPushResponse"}, "400": {"description": "invalidRequest | noRemote"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/git/pr",
-        serde_json::json!({
-            "post": {"operationId": "createSessionPr", "responses": {"200": {"description": "SessionGitPrResponse"}, "400": {"description": "invalidRequest | noRemote"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/worktree",
-        serde_json::json!({
-            "delete": {"operationId": "deleteSessionWorktree", "responses": {"200": {"description": "SessionWorktreeDeleteResponse"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "409": {"description": "worktreeDirty"}, "502": {"description": "unsupportedOperation"}}}
-        }),
-    );
-    insert(
-        "/api/v1/hosts",
-        serde_json::json!({
-            "get": {"operationId": "listHosts", "responses": {"200": {"description": "HostDescriptor[]"}}}
-        }),
-    );
-    insert(
-        "/api/v1/hosts/{hostId}",
-        serde_json::json!({
-            "get": {"operationId": "getHost", "responses": {"200": {"description": "HostDescriptor"}, "404": {"description": "hostNotFound"}}}
-        }),
-    );
-    insert(
-        "/api/v1/hosts/{hostId}/agents",
-        serde_json::json!({
-            "get": {"operationId": "listHostAgents", "responses": {"200": {"description": "AgentPresence[]"}, "404": {"description": "hostNotFound"}, "502": {"description": "hostUnreachable"}}}
-        }),
-    );
-    insert(
-        "/api/v1/hosts/{hostId}/fs",
-        serde_json::json!({
-            "get": {"operationId": "listHostFs", "responses": {"200": {"description": "DirectoryListing"}, "400": {"description": "invalidRequest | directoryUnreadable"}, "404": {"description": "hostNotFound"}, "502": {"description": "hostUnreachable"}}}
-        }),
-    );
-    insert(
-        "/api/v1/hosts/{hostId}/fs/mkdir",
-        serde_json::json!({
-            "post": {"operationId": "mkdirHostFs", "responses": {"200": {"description": "DirectoryEntry"}, "400": {"description": "invalidRequest | directoryUnreadable"}, "404": {"description": "hostNotFound"}, "409": {"description": "directoryExists"}, "502": {"description": "hostUnreachable"}}}
-        }),
-    );
-    insert(
-        "/api/v1/hosts/{hostId}/worktrees",
-        serde_json::json!({
-            "get": {"operationId": "listHostWorktrees", "responses": {"200": {"description": "GitWorktree[]"}, "400": {"description": "invalidRequest | directoryUnreadable"}, "404": {"description": "hostNotFound"}, "502": {"description": "hostUnreachable"}}}
-        }),
-    );
-    insert(
-        "/api/v1/machines/{hostId}/usage",
-        serde_json::json!({
-            "get": {"operationId": "getMachineUsage", "description":"Owning-machine observations with independent sample times. Unconnected remote owners return unavailable data; partial session tokens are not account quota.", "parameters":[{"name":"refresh","in":"query","schema":{"type":"string","enum":["1","true","yes"]},"description":"Explicit on-demand local resampling; passive reads retain cached sample times."}], "responses": {"200": {"description": "MachineUsageSnapshot with optional section observation metadata"}, "404": {"description": "hostNotFound"},"502":{"description":"backend source unavailable"}}}
-        }),
-    );
-    insert(
-        "/api/v1/machines/{hostId}/sessions",
-        serde_json::json!({
-            "get": {"operationId": "listMachineSessions", "description":"Read-only bounded owning-host discovery. Unreadable providers retain stale known inventory; an unconnected owner is not a fresh empty inventory.", "responses": {"200": {"description": "MachineSessionsResponse with optional observation metadata"}, "404": {"description": "hostNotFound"},"502":{"description":"backend source unavailable"}}}
-        }),
-    );
-    insert(
-        "/api/v1/sessions/{sessionId}/attachments",
-        serde_json::json!({
-            "get": {"operationId": "listSessionAttachments", "responses": {"200": {"description": "{attachments: AttachmentMetadata[]}"}, "404": {"description": "sessionNotFound"}}},
-            "post": {"operationId": "uploadSessionAttachment", "responses": {"200": {"description": "AttachmentMetadata"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}}}
-        }),
-    );
-    insert(
-        "/api/v1/attachments/{attachmentId}",
-        serde_json::json!({
-            "get": {"operationId": "getAttachment", "responses": {"200": {"description": "AttachmentMetadata"}, "404": {"description": "attachmentNotFound"}}}
-        }),
-    );
-    insert(
-        "/api/v1/attachments/{attachmentId}/content",
-        serde_json::json!({
-            "get": {"operationId": "getAttachmentContent", "responses": {"200": {"description": "raw bytes"}, "404": {"description": "attachmentNotFound"}}}
-        }),
-    );
-    insert(
-        "/api/v1/members/{memberId}",
-        serde_json::json!({
-            "get": {"operationId": "getMemberSettings", "responses": {"200": {"description": "MemberSettingsView"}, "400": {"description": "invalidRequest"}}},
-            "patch": {"operationId": "patchMemberSettings", "responses": {"200": {"description": "MemberSettingsView"}, "400": {"description": "invalidRequest"}}}
-        }),
-    );
-    insert(
-        "/api/v1/members/{memberId}/avatar",
-        serde_json::json!({
-            "get": {"operationId": "getMemberAvatar", "responses": {"200": {"description": "raw image bytes"}, "404": {"description": "attachmentNotFound"}}},
-            "put": {"operationId": "putMemberAvatar", "responses": {"200": {"description": "MemberSettingsView"}, "400": {"description": "invalidRequest"}}},
-            "delete": {"operationId": "deleteMemberAvatar", "responses": {"200": {"description": "{ok, memberId}"}, "404": {"description": "attachmentNotFound"}}}
-        }),
-    );
-    paths
+async fn openapi(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(pharos_api::openapi_json_for_profile(
+        state.openapi_auth_profile,
+    ))
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -679,7 +439,7 @@ struct SessionsListQuery {
 }
 
 async fn list_sessions(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Query(query): Query<SessionsListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let filter = match query.archived.as_deref().map(str::trim) {
@@ -693,18 +453,24 @@ async fn list_sessions(
         }
     };
     let sessions = state.sessions.list_sessions_filtered(filter).await?;
+    let sessions: Vec<_> = sessions
+        .into_iter()
+        .map(|session| crate::agent_status::overlay_node_session(&state, session))
+        .collect();
     Ok(Json(serde_json::to_value(sessions).expect("serialize")))
 }
 
 async fn create_session(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Json(body): Json<CreateSessionRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let session = state.sessions.create_session(body).await?;
     Ok(Json(serde_json::to_value(session).expect("serialize")))
 }
 
-async fn list_agent_instances(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+async fn list_agent_instances(
+    State(state): State<NodeState>,
+) -> ApiResult<Json<serde_json::Value>> {
     let inventory = state.sessions.inventory().await?;
     let instances: Vec<_> = inventory
         .status
@@ -718,15 +484,16 @@ async fn list_agent_instances(State(state): State<AppState>) -> ApiResult<Json<s
 }
 
 async fn get_session(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let session = state.sessions.get_session(&id).await?;
+    let session = crate::agent_status::overlay_node_session(&state, session);
     Ok(Json(serde_json::to_value(session).expect("serialize")))
 }
 
 async fn session_history(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let history = state
@@ -738,7 +505,7 @@ async fn session_history(
 }
 
 async fn steer_session(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(id): Path<String>,
     Json(body): Json<SteerSessionRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
@@ -746,10 +513,102 @@ async fn steer_session(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+fn approval_resolve_should_continue(response: &ExtendedResolveApprovalResponse) -> bool {
+    if response.already_resolved || response.state == "withdrawn" {
+        return false;
+    }
+    match response.delivery_state {
+        // Native fence: only continue after a confirmed provider ack.
+        Some(pharos_hitl::NativeDelivery::Acknowledged) => true,
+        // Legacy durable path leaves delivery_state unset.
+        None => true,
+        Some(_) => false,
+    }
+}
+
 async fn resolve_approval(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ResolveApprovalDecisionRequest>,
+) -> ApiResult<Json<ExtendedResolveApprovalResponse>> {
+    let response = resolve_approval_core(&state.node_state(), id.clone(), body, None).await?;
+    if approval_resolve_should_continue(&response.0) {
+        crate::services::thread_delivery::replay_pending_wakes_for_session(
+            &state,
+            &id,
+            Some(&response.0.approval_id),
+        )
+        .await;
+        let node = state.node_state();
+        tokio::spawn(async move {
+            crate::services::session_queue_worker::drain_node_if_ready(&node, &id).await;
+        });
+    }
+    Ok(response)
+}
+
+async fn node_resolve_approval(
+    State(state): State<NodeState>,
+    Path(id): Path<String>,
+    Json(body): Json<ResolveApprovalDecisionRequest>,
+) -> ApiResult<Json<ExtendedResolveApprovalResponse>> {
+    let response = resolve_approval_core(&state, id.clone(), body, None).await?;
+    if approval_resolve_should_continue(&response.0) {
+        tokio::spawn(async move {
+            crate::services::session_queue_worker::drain_node_if_ready(&state, &id).await;
+        });
+    }
+    Ok(response)
+}
+
+// Once a native operation is durably marked dispatching, cancellation of the
+// HTTP future triggers best-effort reconciliation while the runtime is alive.
+// The cooperative timeout is not a hard deadline; reopen recovery handles a
+// stopped runtime or failed write. A competing acknowledgement can lose to the
+// conservative uncertain state. The guard carries only correlation metadata,
+// and finish_native is fenced to the same operation.
+pub(crate) struct NativeDispatchCancelGuard {
+    state: NodeState,
+    interaction_id: String,
+    operation_id: String,
+    question: bool,
+    armed: bool,
+}
+impl NativeDispatchCancelGuard {
+    pub(crate) fn new(state: &NodeState, interaction_id: &str, operation_id: &str, question: bool) -> Self {
+        Self { state: state.clone(), interaction_id: interaction_id.to_owned(), operation_id: operation_id.to_owned(), question, armed: true }
+    }
+    pub(crate) fn disarm(&mut self) { self.armed = false; }
+}
+impl Drop for NativeDispatchCancelGuard {
+    fn drop(&mut self) {
+        if !self.armed { return; }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return; };
+        let state = self.state.clone();
+        let id = self.interaction_id.clone();
+        let operation = self.operation_id.clone();
+        let question = self.question;
+        runtime.spawn(async move {
+            let work = async {
+                if question { state.questions.finish_native(&id, &operation, pharos_hitl::NativeDelivery::Uncertain).await }
+                else { state.approvals.finish_native(&id, &operation, pharos_hitl::NativeDelivery::Uncertain).await }
+            };
+            // Failure is fail-closed: operation CAS prevents overwriting an
+            // existing result, and store reopen recovers dispatching to uncertain.
+            match tokio::time::timeout(std::time::Duration::from_secs(5), work).await {
+                Ok(Ok(())) => (),
+                Ok(Err(_)) => tracing::warn!("native cancellation reconciliation unavailable or superseded"),
+                Err(_) => tracing::warn!("native cancellation reconciliation timed out"),
+            }
+        });
+    }
+}
+
+pub(crate) async fn resolve_approval_core(
+    state: &NodeState,
+    id: String,
+    body: ResolveApprovalDecisionRequest,
+    effect_guard: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> ApiResult<Json<ExtendedResolveApprovalResponse>> {
     // The durable snapshot is authoritative: an unknown approval id is not
     // silently "resolved", it is reported as not found.
@@ -768,102 +627,247 @@ async fn resolve_approval(
         }
         .into());
     }
-    if approval.state == "expired" {
-        return Err(PharosApiError::Conflict {
-            message: format!("approval {} expired", body.approval_id),
-        }
-        .into());
-    }
     let approval_id = body.approval_id.clone();
-    // An ACP request belongs to the connection that emitted it. After a
-    // process restart that request cannot receive a decision. An explicit
-    // rejection/cancellation can dismiss the stale card, but an approval must
-    // never be fabricated or sent to a new connection with a recycled ID.
-    if approval.state == "pending"
-        && approval.native.transport == pharos_api::Transport::AcpStdio
-        && matches!(
-            body.decision,
-            pharos_hitl::StoredDecision::Rejected | pharos_hitl::StoredDecision::Cancelled
-        )
-        && !state.sessions.has_live_interaction(&approval_id).await
-        && state
-            .sessions
-            .get_session(&id)
-            .await
-            .is_ok_and(|session| session.status == pharos_api::SessionActivityStatus::Stopped)
-    {
-        state.approvals.withdraw(&approval_id).await?;
-        state
-            .events
-            .publish(pharos_api::ClientEvent::ApprovalWithdrawn {
-                approval_id: approval_id.clone(),
-            });
-        let queue_state = state.clone();
-        let queue_session_id = id.clone();
-        tokio::spawn(async move {
-            crate::services::session_queue_worker::drain_if_ready(&queue_state, &queue_session_id)
-                .await;
-        });
-        return Ok(Json(ExtendedResolveApprovalResponse {
-            ok: true,
-            approval_id,
-            state: "withdrawn".into(),
-            decision: body.decision,
-            questionnaire_answers: None,
-            already_resolved: false,
-        }));
-    }
-    let response = state
-        .approvals
-        .resolve_with(
-            &approval_id,
-            body.decision,
-            body.questionnaire_answers.clone(),
-        )
-        .await?;
-    if !response.already_resolved {
-        // Keep the existing session/adapter decision path; the durable store
-        // already recorded the decision so replays are exact no-ops. If the
-        // dispatch fails, undo the durable decision: a failed dispatch must not
-        // consume the approval silently (retry must be possible).
-        if let Err(error) = state
-            .sessions
-            .resolve_approval_with_native(
-                &id,
-                &approval_id,
-                &approval.native,
-                body.decision,
-                body.questionnaire_answers.as_deref(),
-            )
-            .await
-        {
-            if let Err(revert_error) = state.approvals.revert_decision(&approval_id).await {
-                tracing::error!(
-                    approval_id = %approval_id,
-                    ?revert_error,
-                    "failed to revert approval decision after session dispatch error"
-                );
+    let native_fields = (
+        body.revision.is_some(),
+        body.fingerprint.is_some(),
+        body.operation_id.is_some(),
+    );
+    // Revision-bound native fence when the client supplies the fence tuple.
+    // Legacy durable JSON approvals keep the pre-fence resolve path when the
+    // tuple is absent. Partial tuples are rejected as invalid.
+    match native_fields {
+        (true, true, true) => {
+            if approval.state == "expired" && approval.revision.is_none() {
+                return Err(PharosApiError::Conflict {
+                    message: format!("approval {} expired", body.approval_id),
+                }
+                .into());
             }
-            return Err(ApiError::from_capability_error(error));
+            let revision = body.revision.expect("checked");
+            let fingerprint = body.fingerprint.as_deref().expect("checked");
+            let operation = body.operation_id.as_deref().expect("checked");
+            let dispatch = state
+                .approvals
+                .begin_native(
+                    &id,
+                    &approval_id,
+                    revision,
+                    fingerprint,
+                    operation,
+                    body.decision,
+                    body.questionnaire_answers.clone(),
+                )
+                .await?;
+            if dispatch {
+                let mut cancel_guard =
+                    NativeDispatchCancelGuard::new(state, &approval_id, operation, false);
+                if effect_guard.is_some_and(|guard| !guard()) {
+                    state
+                        .approvals
+                        .reject_pre_send_native(&id, &approval_id, operation)
+                        .await?;
+                    return Err(ApiError::Web {
+                        status: axum::http::StatusCode::FORBIDDEN,
+                        code: "forbidden",
+                        message: "HITL authorization changed.".into(),
+                        field: None,
+                    });
+                }
+                // Read the card selected by the successful CAS, not the pre-CAS view:
+                // the latter may have been refreshed while this request was in flight.
+                let bound = state.approvals.get(&approval_id).await?.ok_or_else(|| {
+                    PharosApiError::ApprovalNotFound {
+                        id: approval_id.clone(),
+                    }
+                })?;
+                if bound.withdrawn {
+                    state
+                        .approvals
+                        .reject_pre_send_native(&id, &approval_id, operation)
+                        .await?;
+                    return Err(PharosApiError::Conflict {
+                        message: "approval withdrawn before dispatch".into(),
+                    }
+                    .into());
+                }
+                if effect_guard.is_some_and(|guard| !guard()) {
+                    state
+                        .approvals
+                        .reject_pre_send_native(&id, &approval_id, operation)
+                        .await?;
+                    return Err(ApiError::Web {
+                        status: axum::http::StatusCode::FORBIDDEN,
+                        code: "forbidden",
+                        message: "HITL authorization changed.".into(),
+                        field: None,
+                    });
+                }
+                let result = state
+                    .sessions
+                    .resolve_approval_bound(
+                        &id,
+                        &approval_id,
+                        &bound.native,
+                        &bound.kind,
+                        bound.available_choices.as_deref(),
+                        body.decision,
+                        body.questionnaire_answers.as_deref(),
+                    )
+                    .await;
+                // The current adapter contract cannot distinguish a partial write from a
+                // lost RPC acknowledgement; neither failure permits a blind retry. A
+                // successful generic write is not proof that the provider applied it.
+                let delivery = result
+                    .as_ref()
+                    .cloned()
+                    .unwrap_or(pharos_hitl::NativeDelivery::Uncertain);
+                state
+                    .approvals
+                    .finish_native(&approval_id, operation, delivery)
+                    .await?;
+                cancel_guard.disarm();
+                if let Err(error) = result {
+                    return Err(safe_native_dispatch_error(error));
+                }
+            }
+            let current = state.approvals.get(&approval_id).await?.ok_or_else(|| {
+                PharosApiError::ApprovalNotFound {
+                    id: approval_id.clone(),
+                }
+            })?;
+            Ok(Json(ExtendedResolveApprovalResponse {
+                ok: true,
+                approval_id,
+                state: current.state,
+                decision: body.decision,
+                questionnaire_answers: None,
+                already_resolved: !dispatch,
+                delivery_state: current.delivery_state,
+            }))
         }
-        crate::services::thread_delivery::replay_pending_wakes_for_session(
-            &state,
-            &id,
-            Some(&approval_id),
-        )
-        .await;
-        let queue_state = state.clone();
-        let queue_session_id = id.clone();
-        tokio::spawn(async move {
-            crate::services::session_queue_worker::drain_if_ready(&queue_state, &queue_session_id)
-                .await;
-        });
+        (false, false, false) => {
+            if approval.state == "expired" {
+                return Err(PharosApiError::Conflict {
+                    message: format!("approval {} expired", body.approval_id),
+                }
+                .into());
+            }
+            // An ACP request belongs to the connection that emitted it. After a
+            // process restart that request cannot receive a decision. An explicit
+            // rejection/cancellation can dismiss the stale card, but an approval must
+            // never be fabricated or sent to a new connection with a recycled ID.
+            if approval.state == "pending"
+                && approval.native.transport == pharos_api::Transport::AcpStdio
+                && matches!(
+                    body.decision,
+                    pharos_hitl::StoredDecision::Rejected | pharos_hitl::StoredDecision::Cancelled
+                )
+                && !state.sessions.has_live_interaction(&approval_id).await
+                && state
+                    .sessions
+                    .get_session(&id)
+                    .await
+                    .is_ok_and(|session| session.status == pharos_api::SessionActivityStatus::Stopped)
+            {
+                state.approvals.withdraw(&approval_id).await?;
+                state
+                    .events
+                    .publish(pharos_api::ClientEvent::ApprovalWithdrawn {
+                        approval_id: approval_id.clone(),
+                    });
+                let queue_state = state.clone();
+                let queue_session_id = id.clone();
+                tokio::spawn(async move {
+                    crate::services::session_queue_worker::drain_node_if_ready(
+                        &queue_state,
+                        &queue_session_id,
+                    )
+                    .await;
+                });
+                return Ok(Json(ExtendedResolveApprovalResponse {
+                    ok: true,
+                    approval_id,
+                    state: "withdrawn".into(),
+                    decision: body.decision,
+                    questionnaire_answers: None,
+                    already_resolved: false,
+                    delivery_state: None,
+                }));
+            }
+            let response = state
+                .approvals
+                .resolve_with(
+                    &approval_id,
+                    body.decision,
+                    body.questionnaire_answers.clone(),
+                )
+                .await?;
+            if !response.already_resolved {
+                // Keep the existing session/adapter decision path; the durable store
+                // already recorded the decision so replays are exact no-ops. If the
+                // dispatch fails, undo the durable decision: a failed dispatch must not
+                // consume the approval silently (retry must be possible).
+                if let Err(error) = state
+                    .sessions
+                    .resolve_approval_with_native(
+                        &id,
+                        &approval_id,
+                        &approval.native,
+                        body.decision,
+                        body.questionnaire_answers.as_deref(),
+                    )
+                    .await
+                {
+                    if let Err(revert_error) = state.approvals.revert_decision(&approval_id).await {
+                        tracing::error!(
+                            approval_id = %approval_id,
+                            ?revert_error,
+                            "failed to revert approval decision after session dispatch error"
+                        );
+                    }
+                    return Err(ApiError::from_capability_error(error));
+                }
+                // Wake replay + queue drain run in the HTTP handlers after
+                // resolve_approval_core returns (legacy delivery_state is None).
+            }
+            Ok(Json(response))
+        }
+        _ => Err(PharosApiError::InvalidRequest {
+            message: "approval revision, fingerprint, and operationId are required together"
+                .into(),
+        }
+        .into()),
     }
-    Ok(Json(response))
+}
+
+pub(crate) fn safe_native_dispatch_error(error: PharosApiError) -> ApiError {
+    match error {
+        PharosApiError::Conflict { .. } => PharosApiError::Conflict {
+            message: "The native interaction is no longer available.".into(),
+        }
+        .into(),
+        PharosApiError::OperationFailed { message }
+            if message.starts_with(crate::services::UNSUPPORTED_OPERATION_PREFIX) =>
+        {
+            ApiError::Web {
+                status: axum::http::StatusCode::BAD_GATEWAY,
+                code: "unsupportedOperation",
+                message: "The provider does not support this native interaction.".into(),
+                field: None,
+            }
+        }
+        _ => ApiError::Web {
+            status: axum::http::StatusCode::BAD_GATEWAY,
+            code: "operationFailed",
+            message: "The provider response is uncertain.".into(),
+            field: None,
+        },
+    }
 }
 
 async fn session_progress(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let progress = state.sessions.progress(&id).await?;
@@ -1026,7 +1030,7 @@ async fn list_projects(State(state): State<AppState>) -> ApiResult<Json<serde_js
     Ok(Json(serde_json::to_value(projects).expect("projects")))
 }
 
-async fn inventory(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+async fn inventory(State(state): State<NodeState>) -> ApiResult<Json<serde_json::Value>> {
     let snap = state.sessions.inventory().await?;
     Ok(Json(serde_json::to_value(snap).expect("serialize")))
 }
@@ -1064,6 +1068,42 @@ mod tests {
         let threads = Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
         let sessions = Arc::new(FakeSessionService::new(events.clone()));
         api_router(AppState::new(threads, sessions, events))
+    }
+
+    #[tokio::test]
+    async fn unconfigured_kanban_is_explicit_and_authorization_is_checked_first() {
+        let app = test_app();
+        let (status, channel) = post(
+            &app,
+            "/api/v1/channels",
+            json!({"title":"No board", "idempotencyKey":"no-board", "memberIds":["human"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let uri = format!(
+            "/api/v1/channels/{}/kanban",
+            channel["channelId"].as_str().unwrap()
+        );
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&uri)
+                    .header("x-pharos-member-token", "unauthorized")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            body_json(response).await["error"]["code"],
+            "forbiddenAdminAction"
+        );
+        let (status, body) = get(&app, &uri).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["error"]["code"], "unsupportedOperation");
+        assert_eq!(body["error"]["field"], "kanban");
     }
 
     fn approval(approval_id: &str, session_id: &str) -> ApprovalRequest {
@@ -1156,6 +1196,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let json = body_json(response).await;
+        assert_eq!(json, pharos_api::openapi_json());
         assert_eq!(json["openapi"], "3.1.0");
         assert_eq!(json["info"]["version"], pharos_api::CONTRACTS_VERSION);
         assert!(json["paths"].get("/health").is_some());
@@ -1735,71 +1776,57 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_persists_idempotently_and_removes_from_snapshot() {
-        let dir = TempDir::new().expect("tempdir");
-        let store_path = dir.path().join("pending-approvals.json");
-        let state = fake_state(file_service(&dir));
-        state
-            .approvals
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("pending-approvals.json");
+        let approvals: Arc<dyn crate::services::ApprovalService> =
+            Arc::new(crate::services::NativeApprovalService::open(&path).unwrap());
+        let state = fake_state(approvals.clone());
+        approvals
             .record(approval("a1", "fake-session-1"))
             .await
-            .expect("record");
-        state
-            .approvals
+            .unwrap();
+        approvals
             .record(approval("a2", "fake-session-1"))
             .await
-            .expect("record");
+            .unwrap();
+        let a = approvals.get("a1").await.unwrap().unwrap();
         let app = api_router(state);
-
-        let (status, json) = post(
+        let body = json!({"approvalId":"a1","operationId":"one","revision":a.revision,"fingerprint":a.fingerprint,"decision":"allowedOnce"});
+        let (status, first) = post(
             &app,
             "/api/v1/sessions/fake-session-1/approval",
-            json!({ "approvalId": "a1", "decision": "allowedOnce" }),
+            body.clone(),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(json["ok"], true);
-        assert_eq!(json["alreadyResolved"], false);
-        assert_eq!(json["state"], "resolved");
-        assert_eq!(json["decision"], "allowedOnce");
-
-        // Second decision (different value) is an explicit no-op.
-        let (status, json) = post(
-            &app,
-            "/api/v1/sessions/fake-session-1/approval",
-            json!({ "approvalId": "a1", "decision": "rejected" }),
-        )
-        .await;
+        assert_eq!(first["deliveryState"], "sentUnconfirmed");
+        let (status, replay) = post(&app, "/api/v1/sessions/fake-session-1/approval", body).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(json["alreadyResolved"], true);
-        assert_eq!(json["decision"], "allowedOnce");
-
-        // a1 gone from the snapshot, a2 still pending.
-        let (_, json) = get(&app, "/api/v1/approvals?state=pending").await;
-        let list = json["approvals"].as_array().expect("array");
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0]["approvalId"], "a2");
-
-        // "Restart": a fresh AppState on the same file still knows a1 was resolved.
-        let restarted = fake_state(Arc::new(
-            FileApprovalService::open(&store_path).expect("reopen"),
+        assert_eq!(replay["alreadyResolved"], true);
+        let (_, pending) = get(&app, "/api/v1/approvals?state=pending").await;
+        let pending = pending["approvals"].as_array().unwrap();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().any(|entry| entry["approvalId"] == "a2"));
+        assert!(pending.iter().any(
+            |entry| entry["approvalId"] == "a1" && entry["deliveryState"] == "sentUnconfirmed"
         ));
-        assert_eq!(
-            restarted
-                .approvals
-                .get("a1")
-                .await
-                .expect("get")
-                .map(|a| a.state),
-            Some("resolved".to_string())
-        );
-        assert!(
-            restarted
-                .approvals
-                .resolve("a1", ApprovalDecision::Rejected)
-                .await
-                .expect("replay")
-                .already_resolved
-        );
+        drop(app);
+        drop(approvals);
+        let mut reopened = None;
+        for _ in 0..50 {
+            if let Ok(service) = crate::services::NativeApprovalService::open(&path) {
+                reopened = Some(service);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let reopened = reopened.expect("background dispatch releases the owner lease");
+        let saved = crate::services::ApprovalService::get(&reopened, "a1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, "resolved");
+        assert_eq!(saved.operation_id.as_deref(), Some("one"));
     }
 
     #[tokio::test]
@@ -1881,54 +1908,40 @@ mod tests {
         assert_eq!(json["error"]["code"], "conflict");
     }
     #[tokio::test]
-    async fn failed_session_dispatch_leaves_approval_retryable() {
-        let dir = TempDir::new().expect("tempdir");
-        let store_path = dir.path().join("pending-approvals.json");
-        let state = fake_state(file_service(&dir));
-        // The durable store knows the session (an adapter announced it), but the
-        // fake session dispatcher does not: the resolve must fail downstream.
-        state
-            .approvals
+    async fn failed_session_dispatch_is_uncertain_and_not_retryable() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("pending-approvals.json");
+        let approvals: Arc<dyn crate::services::ApprovalService> =
+            Arc::new(crate::services::NativeApprovalService::open(&path).unwrap());
+        let state = fake_state(approvals.clone());
+        approvals
             .record(approval("orphan-1", "ghost-session"))
             .await
-            .expect("record");
+            .unwrap();
+        let card = approvals.get("orphan-1").await.unwrap().unwrap();
         let app = api_router(state);
-
-        let (status, json) = post(
+        let body = json!({"approvalId":"orphan-1","operationId":"op","revision":card.revision,"fingerprint":card.fingerprint,"decision":"allowedOnce"});
+        let (status, _) = post(
             &app,
             "/api/v1/sessions/ghost-session/approval",
-            json!({ "approvalId": "orphan-1", "decision": "allowedOnce" }),
+            body.clone(),
         )
         .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(json["error"]["code"], "sessionNotFound");
-
-        // The failed dispatch must not consume the decision: still pending ...
-        let (_, json) = get(&app, "/api/v1/approvals?state=pending").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        let (status, replay) = post(&app, "/api/v1/sessions/ghost-session/approval", body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay["deliveryState"], "uncertain");
+        assert_eq!(replay["alreadyResolved"], true);
+        drop(app);
+        drop(approvals);
+        let reopened = crate::services::NativeApprovalService::open(&path).unwrap();
+        let card = crate::services::ApprovalService::get(&reopened, "orphan-1")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            json["approvals"].as_array().expect("array").len(),
-            1,
-            "failed dispatch must leave the approval retryable"
-        );
-        // ... and durable across a restart, so a retry can still take effect.
-        let restarted = fake_state(Arc::new(
-            FileApprovalService::open(&store_path).expect("reopen"),
-        ));
-        let pending = restarted
-            .approvals
-            .list_pending(None)
-            .await
-            .expect("list pending");
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].state, "pending");
-        let retry = restarted
-            .approvals
-            .resolve("orphan-1", ApprovalDecision::AllowedOnce)
-            .await
-            .expect("retry resolve");
-        assert!(
-            !retry.already_resolved,
-            "a decision consumed by a failed dispatch would make the retry a no-op"
+            card.delivery_state,
+            Some(pharos_hitl::NativeDelivery::Uncertain)
         );
     }
 
@@ -2215,95 +2228,82 @@ mod tests {
 
     #[tokio::test]
     async fn both_families_can_be_pending_and_question_resolve_is_separate() {
-        let dir = TempDir::new().expect("tempdir");
-        let state = fake_state(file_service(&dir));
+        let dir = TempDir::new().unwrap();
+        let mut state = fake_state(file_service(&dir));
+        state.questions = Arc::new(
+            crate::services::NativeQuestionService::open(&dir.path().join("q.json")).unwrap(),
+        );
         state
             .approvals
             .record(approval("a1", "fake-session-1"))
             .await
-            .expect("record approval");
+            .unwrap();
         state
             .questions
             .record(question_request("q1", "fake-session-1"))
             .await
-            .expect("record question");
+            .unwrap();
         let app = api_router(state.clone());
-
-        let (status, json) = get(&app, "/api/v1/sessions/fake-session-1/interactions").await;
+        let (status, interactions) =
+            get(&app, "/api/v1/sessions/fake-session-1/interactions").await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(json["approvals"].as_array().expect("approvals").len(), 1);
-        assert_eq!(json["questions"].as_array().expect("questions").len(), 1);
-        assert_eq!(json["questions"][0]["requestId"], "q1");
-        assert_eq!(json["questions"][0]["answerable"], true);
-        // Durable native correlation is exposed to the UI, not kept in-process.
-        assert_eq!(json["questions"][0]["native"]["provider"], "dsh");
-        assert_eq!(
-            json["questions"][0]["native"]["transport"],
-            "event-waterfall"
-        );
-        assert_eq!(json["approvals"][0]["native"]["method"], "approval/request");
-        assert_eq!(json["approvals"][0]["native"]["provider"], "dsh");
-
-        // A question answer never goes through the approval decision enum. The
-        // fake session service has no provider channel, so the dispatch fails
-        // and the answer is reverted; the approval family stays untouched.
-        let (status, json) = post(
+        assert_eq!(interactions["approvals"].as_array().unwrap().len(), 1);
+        assert_eq!(interactions["questions"].as_array().unwrap().len(), 1);
+        let card = state.questions.get("q1").await.unwrap().unwrap();
+        let body = json!({"operationId":"op","revision":card.revision,"fingerprint":card.fingerprint,"outcome":"answered","answers":[{"questionId":"env","selected":["prod"]}]});
+        let (status, _) = post(
             &app,
             "/api/v1/sessions/fake-session-1/questions/q1/resolve",
-            json!({
-                "outcome": "accepted",
-                "answers": [{"questionId": "env", "selected": ["prod"]}],
-                "clientRequestId": "00000000-0000-4000-8000-000000000001"
-            }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "got {json}");
-        let (_, json) = get(&app, "/api/v1/approvals?state=pending").await;
-        assert_eq!(json["approvals"].as_array().expect("approvals").len(), 1);
-
-        // First-wins: an already-recorded answer is an explicit 409 replay.
-        state
-            .questions
-            .resolve("q1", QuestionAnswerDisposition::Skipped, None, None)
-            .await
-            .expect("resolve directly");
-        let (status, json) = post(
-            &app,
-            "/api/v1/sessions/fake-session-1/questions/q1/resolve",
-            json!({"outcome": "cancelled"}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(json["error"]["code"], "alreadyResolved");
-    }
-
-    #[tokio::test]
-    async fn question_dispatch_failure_reverts_and_stays_answerable() {
-        let dir = TempDir::new().expect("tempdir");
-        let state = fake_state(file_service(&dir));
-        state
-            .questions
-            .record(question_request("q1", "fake-session-1"))
-            .await
-            .expect("record question");
-        let app = api_router(state);
-        // The fake session service has no provider question channel: the
-        // dispatch is an explicit unsupported error.
-        let (status, json) = post(
-            &app,
-            "/api/v1/sessions/fake-session-1/questions/q1/resolve",
-            json!({"outcome": "accepted", "answers": [{"questionId": "env", "selected": ["prod"]}]}),
+            body.clone(),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert_eq!(json["error"]["code"], "unsupportedOperation");
+        let (_, approvals) = get(&app, "/api/v1/approvals?state=pending").await;
+        assert_eq!(approvals["approvals"].as_array().unwrap().len(), 1);
+        let (status, replay) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/questions/q1/resolve",
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay["alreadyResolved"], true);
+        assert_eq!(replay["deliveryState"], "uncertain");
+    }
 
-        // Failed dispatch must not consume the question; a retry can still run.
-        let (_, json) = get(&app, "/api/v1/questions?state=pending").await;
-        let questions = json["questions"].as_array().expect("questions");
-        assert_eq!(questions.len(), 1);
-        assert_eq!(questions[0]["state"], "pending");
-        assert_eq!(questions[0]["answerable"], true);
+    #[tokio::test]
+    async fn question_dispatch_failure_remains_uncertain_after_restart() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("q.json");
+        let mut state = fake_state(file_service(&dir));
+        state.questions = Arc::new(crate::services::NativeQuestionService::open(&path).unwrap());
+        state
+            .questions
+            .record(question_request("q1", "fake-session-1"))
+            .await
+            .unwrap();
+        let card = state.questions.get("q1").await.unwrap().unwrap();
+        let app = api_router(state.clone());
+        let body = json!({"operationId":"op","revision":card.revision,"fingerprint":card.fingerprint,"outcome":"answered","answers":[{"questionId":"env","selected":["prod"]}]});
+        let (status, _) = post(
+            &app,
+            "/api/v1/sessions/fake-session-1/questions/q1/resolve",
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        drop(app);
+        drop(state);
+        let reopened = crate::services::NativeQuestionService::open(&path).unwrap();
+        let saved = crate::services::QuestionService::get(&reopened, "q1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.delivery_state,
+            Some(pharos_hitl::NativeDelivery::Uncertain)
+        );
+        assert_eq!(saved.operation_id.as_deref(), Some("op"));
     }
 
     #[tokio::test]
@@ -2672,7 +2672,11 @@ mod tests {
             .await
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let state = AppState::new(threads, Arc::clone(&sessions), events).with_data_dir(dir.path());
+        let state = AppState::new(threads, Arc::clone(&sessions), events)
+            .with_channel_kanban(Arc::new(
+                crate::services::LifecycleChannelKanbanService::in_memory().unwrap(),
+            ))
+            .with_data_dir(dir.path());
         let approvals = Arc::clone(&state.approvals);
         let app = api_router(state);
 
@@ -3056,7 +3060,10 @@ mod tests {
         assert_eq!(created.native_id.as_deref(), Some("vendor-native-1"));
 
         let mut state1 =
-            AppState::new(Arc::clone(&threads), Arc::clone(&sessions1), events.clone());
+            AppState::new(Arc::clone(&threads), Arc::clone(&sessions1), events.clone())
+                .with_channel_kanban(Arc::new(
+                    crate::services::LifecycleChannelKanbanService::new(lifecycle.clone()),
+                ));
         state1 = state1
             .with_chat_store(chat_store.clone())
             .with_data_dir(dir.path());
@@ -3112,7 +3119,10 @@ mod tests {
             )
             .with_lifecycle_store(Arc::clone(&lifecycle)),
         );
-        let mut state2 = AppState::new(Arc::clone(&threads), Arc::clone(&sessions2), events);
+        let mut state2 = AppState::new(Arc::clone(&threads), Arc::clone(&sessions2), events)
+            .with_channel_kanban(Arc::new(
+                crate::services::LifecycleChannelKanbanService::new(lifecycle.clone()),
+            ));
         state2 = state2
             .with_chat_store(chat_store.clone())
             .with_data_dir(dir.path());
@@ -3208,13 +3218,20 @@ mod tests {
         )
         .await
         .unwrap();
-        let state = AppState::new(
+        let mut state = AppState::new(
             threads,
             Arc::clone(&sessions) as Arc<dyn crate::services::SessionService>,
             events,
         )
         .with_chat_store(Arc::clone(&store))
+        .with_channel_kanban(Arc::new(
+            crate::services::LifecycleChannelKanbanService::in_memory().unwrap(),
+        ))
         .with_data_dir(dir.path());
+        state.approvals = Arc::new(
+            crate::services::NativeApprovalService::open(&dir.path().join("phase-approvals.json"))
+                .unwrap(),
+        );
         let approvals = Arc::clone(&state.approvals);
         let app = api_router(state);
 
@@ -3364,10 +3381,11 @@ mod tests {
         }));
 
         // 3. Resolving approval triggers event-driven replay with origin-tagged direct body (no token leak!).
+        let card = approvals.get("appr-ab-1").await.unwrap().unwrap();
         let (res_st, _) = post(
             &app,
             &format!("/api/v1/sessions/{}/approval", s1.session_id),
-            json!({"approvalId": "appr-ab-1", "decision": "allowedOnce"}),
+            json!({"approvalId": "appr-ab-1", "operationId":"op", "revision":card.revision, "fingerprint":card.fingerprint, "decision": "allowedOnce"}),
         )
         .await;
         assert_eq!(res_st, StatusCode::OK);
@@ -3640,5 +3658,215 @@ mod tests {
             .list_session_metadata_by_native_id("dup-native-1")
             .unwrap();
         assert_eq!(dup_matches.len(), 2);
+    }
+    #[tokio::test]
+    async fn native_approval_http_rejects_stale_card_and_never_replays_dispatch() {
+        let dir = TempDir::new().unwrap();
+        let approvals: Arc<dyn crate::services::ApprovalService> = Arc::new(
+            crate::services::NativeApprovalService::open(&dir.path().join("native.json")).unwrap(),
+        );
+        let state = fake_state(approvals.clone());
+        approvals
+            .record(approval("fenced", "fake-session-1"))
+            .await
+            .unwrap();
+        let old = approvals.get("fenced").await.unwrap().unwrap();
+        let mut updated = approval("fenced", "fake-session-1");
+        updated.available_choices = Some(vec!["rejected".into()]);
+        approvals.record(updated).await.unwrap();
+        let current = approvals.get("fenced").await.unwrap().unwrap();
+        let app = api_router(state);
+        let uri = "/api/v1/sessions/fake-session-1/approval";
+        // A stale fence burns that operation id; the next attempt must use a
+        // fresh operationId against the current revision/fingerprint.
+        let (status, _) = post(&app, uri, json!({"approvalId":"fenced","operationId":"op-stale","revision":old.revision,"fingerprint":old.fingerprint,"decision":"rejected"})).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let body = json!({"approvalId":"fenced","operationId":"op","revision":current.revision,"fingerprint":current.fingerprint,"decision":"rejected"});
+        let (status, first) = post(&app, uri, body.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(first["deliveryState"], "sentUnconfirmed");
+        let (status, replay) = post(&app, uri, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay["alreadyResolved"], true);
+        assert_eq!(replay["deliveryState"], "sentUnconfirmed");
+        let (status, receipt) = get(
+            &app,
+            "/api/v1/approvals?state=resolved&sessionId=fake-session-1",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(receipt["approvals"][0]["operationId"], "op");
+        assert_eq!(receipt["approvals"][0]["deliveryState"], "sentUnconfirmed");
+    }
+    #[tokio::test]
+    async fn native_question_http_preserves_uncertain_dispatch_and_replay() {
+        let dir = TempDir::new().unwrap();
+        let mut state = fake_state(file_service(&dir));
+        state.questions = Arc::new(
+            crate::services::NativeQuestionService::open(&dir.path().join("questions-v2.json"))
+                .unwrap(),
+        );
+        state
+            .questions
+            .record(question_request("q1", "fake-session-1"))
+            .await
+            .unwrap();
+        let current = state.questions.get("q1").await.unwrap().unwrap();
+        let app = api_router(state.clone());
+        let uri = "/api/v1/sessions/fake-session-1/questions/q1/resolve";
+        let body = json!({"operationId":"op","revision":current.revision,"fingerprint":current.fingerprint,"outcome":"answered","answers":[{"questionId":"env","selected":["prod"]}]});
+        let (status, _) = post(&app, uri, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        let saved = state.questions.get("q1").await.unwrap().unwrap();
+        assert_eq!(
+            saved.delivery_state,
+            Some(pharos_hitl::NativeDelivery::Uncertain)
+        );
+        assert!(
+            state
+                .questions
+                .list_pending(Some("fake-session-1".into()))
+                .await
+                .unwrap()
+                .iter()
+                .any(|entry| entry.request_id == "q1")
+        );
+        let (status, replay) = post(&app, uri, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay["alreadyResolved"], true);
+        assert_eq!(replay["deliveryState"], "uncertain");
+        let (status, receipt) = get(
+            &app,
+            "/api/v1/questions?state=resolved&sessionId=fake-session-1",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(receipt["questions"][0]["operationId"], "op");
+        assert_eq!(receipt["questions"][0]["deliveryState"], "uncertain");
+    }
+    #[tokio::test]
+    async fn native_provider_errors_never_echo_sensitive_text() {
+        let dir = TempDir::new().unwrap();
+        let mut state = fake_state(Arc::new(
+            crate::services::NativeApprovalService::open(&dir.path().join("a.json")).unwrap(),
+        ));
+        state.questions = Arc::new(
+            crate::services::NativeQuestionService::open(&dir.path().join("q.json")).unwrap(),
+        );
+        let id = "synthetic-provider-error";
+        state
+            .approvals
+            .record(approval(id, "fake-session-1"))
+            .await
+            .unwrap();
+        state
+            .questions
+            .record(question_request(id, "fake-session-1"))
+            .await
+            .unwrap();
+        let a = state.approvals.get(id).await.unwrap().unwrap();
+        let q = state.questions.get(id).await.unwrap().unwrap();
+        let app = api_router(state);
+        let (status,body)=post(&app,"/api/v1/sessions/fake-session-1/approval",json!({"approvalId":id,"operationId":"a-op","revision":a.revision,"fingerprint":a.fingerprint,"decision":"allowedOnce"})).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(!body.to_string().contains("synthetic-provider-secret"));
+        let (status,body)=post(&app,&format!("/api/v1/sessions/fake-session-1/questions/{id}/resolve"),json!({"operationId":"q-op","revision":q.revision,"fingerprint":q.fingerprint,"outcome":"answered","answers":[{"questionId":"env","selected":["prod"]}]})).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(!body.to_string().contains("synthetic-provider-secret"));
+        for name in ["a.json", "q.json"] {
+            assert!(
+                !std::fs::read_to_string(dir.path().join(name))
+                    .unwrap()
+                    .contains("synthetic-provider-secret")
+            );
+        }
+    }
+    #[tokio::test]
+    async fn stale_lost_409_has_owner_scoped_rejected_receipt_after_restart() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("approval.json");
+        let approvals: Arc<dyn crate::services::ApprovalService> =
+            Arc::new(crate::services::NativeApprovalService::open(&path).unwrap());
+        let state = fake_state(approvals.clone());
+        approvals
+            .record(approval("stale", "fake-session-1"))
+            .await
+            .unwrap();
+        let old = approvals.get("stale").await.unwrap().unwrap();
+        let mut updated = approval("stale", "fake-session-1");
+        updated.available_choices = Some(vec!["rejected".into()]);
+        approvals.record(updated).await.unwrap();
+        let app = api_router(state);
+        let (status,_lost)=post(&app,"/api/v1/sessions/fake-session-1/approval",json!({"approvalId":"stale","operationId":"lost-op","revision":old.revision,"fingerprint":old.fingerprint,"decision":"allowedOnce"})).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        drop(app);
+        drop(approvals);
+        let reopened: Arc<dyn crate::services::ApprovalService> =
+            Arc::new(crate::services::NativeApprovalService::open(&path).unwrap());
+        let app = api_router(fake_state(reopened));
+        let (status, receipt) = get(
+            &app,
+            "/api/v1/sessions/fake-session-1/hitl/approval/stale/operations/lost-op",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(receipt["status"], "rejected");
+        assert_eq!(receipt["operationId"], "lost-op");
+        let (status, _) = get(
+            &app,
+            "/api/v1/sessions/fake-session-1/hitl/approval/stale/operations/unknown",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = get(
+            &app,
+            "/api/v1/sessions/other/hitl/approval/stale/operations/lost-op",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    #[tokio::test]
+    async fn stale_question_lost_409_has_scoped_rejected_receipt_after_restart() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("question.json");
+        let mut state = fake_state(file_service(&dir));
+        state.questions = Arc::new(crate::services::NativeQuestionService::open(&path).unwrap());
+        state
+            .questions
+            .record(question_request("q-stale", "fake-session-1"))
+            .await
+            .unwrap();
+        let old = state.questions.get("q-stale").await.unwrap().unwrap();
+        let mut updated = question_request("q-stale", "fake-session-1");
+        updated.title = Some("new card".into());
+        state.questions.record(updated).await.unwrap();
+        let app = api_router(state.clone());
+        let (status,_lost)=post(&app,"/api/v1/sessions/fake-session-1/questions/q-stale/resolve",json!({"operationId":"lost-q-op","revision":old.revision,"fingerprint":old.fingerprint,"outcome":"answered","answers":[{"questionId":"env","selected":["prod"]}]})).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        drop(app);
+        drop(state);
+        let mut state = fake_state(file_service(&dir));
+        state.questions = Arc::new(crate::services::NativeQuestionService::open(&path).unwrap());
+        let app = api_router(state);
+        let (status, receipt) = get(
+            &app,
+            "/api/v1/sessions/fake-session-1/hitl/question/q-stale/operations/lost-q-op",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(receipt["status"], "rejected");
+        assert_eq!(receipt["operationId"], "lost-q-op");
+        let (status, _) = get(
+            &app,
+            "/api/v1/sessions/fake-session-1/hitl/question/q-stale/operations/unknown",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = get(
+            &app,
+            "/api/v1/sessions/other/hitl/question/q-stale/operations/lost-q-op",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

@@ -279,9 +279,10 @@ pub async fn dispatch_github_event(
             let _ = thread_delivery::deliver_single_wake(state, del, is_sa).await;
         }
 
-        if let Some(reason) = is_high_importance_github_event(event_name, payload) {
-            let _ = state
-                .sessions
+        if let Some(reason) = is_high_importance_github_event(event_name, payload)
+            && let Some(kanban) = state.channel_kanban.as_ref()
+        {
+            let _ = kanban
                 .create_channel_kanban_card(
                     &channel_id,
                     CreateChannelKanbanCardRequest {

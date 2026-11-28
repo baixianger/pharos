@@ -658,44 +658,6 @@ impl SessionService for RemoteSessionMergedService {
             None => self.local.record_provider_hook(session_id, request).await,
         }
     }
-
-    async fn list_channel_kanban_cards(
-        &self,
-        channel_id: &str,
-    ) -> Result<super::session::ChannelKanbanBoardResponse, PharosApiError> {
-        self.local.list_channel_kanban_cards(channel_id).await
-    }
-
-    async fn create_channel_kanban_card(
-        &self,
-        channel_id: &str,
-        request: super::session::CreateChannelKanbanCardRequest,
-    ) -> Result<super::session::ChannelKanbanCardView, PharosApiError> {
-        self.local
-            .create_channel_kanban_card(channel_id, request)
-            .await
-    }
-
-    async fn update_channel_kanban_card(
-        &self,
-        channel_id: &str,
-        card_id: &str,
-        request: super::session::UpdateChannelKanbanCardRequest,
-    ) -> Result<super::session::ChannelKanbanCardView, PharosApiError> {
-        self.local
-            .update_channel_kanban_card(channel_id, card_id, request)
-            .await
-    }
-
-    async fn delete_channel_kanban_card(
-        &self,
-        channel_id: &str,
-        card_id: &str,
-    ) -> Result<super::session::ChannelKanbanBoardResponse, PharosApiError> {
-        self.local
-            .delete_channel_kanban_card(channel_id, card_id)
-            .await
-    }
 }
 
 #[cfg(test)]

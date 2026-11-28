@@ -358,8 +358,11 @@ pub async fn ensure_kanban_for_interaction(
     if store.get_channel(channel_id).is_err() {
         return;
     }
+    let Some(kanban) = state.channel_kanban.as_ref() else {
+        return;
+    };
     let tag = format!("[{kind}:{interaction_id}]");
-    let existing = state.sessions.list_channel_kanban_cards(channel_id).await;
+    let existing = kanban.list_channel_kanban_cards(channel_id).await;
     if let Ok(board) = existing
         && board.cards.iter().any(|card| {
             card.session_id.as_deref() == Some(session_id)
@@ -371,8 +374,7 @@ pub async fn ensure_kanban_for_interaction(
     {
         return;
     }
-    let _ = state
-        .sessions
+    let _ = kanban
         .create_channel_kanban_card(
             channel_id,
             CreateChannelKanbanCardRequest {
@@ -441,9 +443,12 @@ async fn settle_interaction_cards(state: &AppState, id: &str, resolved: bool) {
     let Ok(channels) = store.list_channels() else {
         return;
     };
+    let Some(kanban) = state.channel_kanban.as_ref() else {
+        return;
+    };
     let threads = channels.into_iter().map(|channel| channel.channel_id);
     for thread in threads {
-        let Ok(board) = state.sessions.list_channel_kanban_cards(&thread).await else {
+        let Ok(board) = kanban.list_channel_kanban_cards(&thread).await else {
             continue;
         };
         for card in board.cards.into_iter().filter(|c| {
@@ -451,8 +456,7 @@ async fn settle_interaction_cards(state: &AppState, id: &str, resolved: bool) {
                 .as_deref()
                 .is_some_and(|r| r.contains(&format!(":{id}]")))
         }) {
-            let _ = state
-                .sessions
+            let _ = kanban
                 .update_channel_kanban_card(
                     &thread,
                     &card.card_id,
@@ -1004,10 +1008,8 @@ pub async fn replay_pending_wakes_for_session(
         for del in &pending {
             let kanban_thread_id = del.conversation.channel_id().to_owned();
             if seen_threads.insert(kanban_thread_id.clone())
-                && let Ok(board) = state
-                    .sessions
-                    .list_channel_kanban_cards(&kanban_thread_id)
-                    .await
+                && let Some(kanban) = state.channel_kanban.as_ref()
+                && let Ok(board) = kanban.list_channel_kanban_cards(&kanban_thread_id).await
             {
                 for card in board.cards {
                     let matches_interaction = card
@@ -1015,8 +1017,7 @@ pub async fn replay_pending_wakes_for_session(
                         .as_deref()
                         .is_some_and(|r| r.contains(&format!(":{iid}]")));
                     if matches_interaction && card.status != "done" {
-                        let _ = state
-                            .sessions
+                        let _ = kanban
                             .update_channel_kanban_card(
                                 &kanban_thread_id,
                                 &card.card_id,
@@ -1044,11 +1045,14 @@ pub async fn replay_pending_wakes_for_session(
 /// replays deferred `pending` wakes whenever a session finishes a turn,
 /// transitions to `Idle`, or restores its connection. Also performs a one-shot
 /// startup reconciliation of `pending` wakes (never replaying `uncertain`).
-pub fn spawn_event_driven_wake_replay(state: AppState) -> tokio::task::JoinHandle<()> {
+pub fn spawn_event_driven_wake_replay(
+    state: AppState,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     let mut rx = state.events.subscribe();
-    let startup_state = state.clone();
     tokio::spawn(async move {
-        if let Some(store) = startup_state.chat_store.as_ref()
+        let mut tasks = tokio::task::JoinSet::new();
+        if let Some(store) = state.chat_store.as_ref()
             && let Ok(pending) = store.list_all_pending_deliveries()
         {
             let sessions: std::collections::HashSet<_> = pending
@@ -1056,16 +1060,20 @@ pub fn spawn_event_driven_wake_replay(state: AppState) -> tokio::task::JoinHandl
                 .map(|delivery| delivery.session_id)
                 .collect();
             for session_id in sessions {
-                let st = startup_state.clone();
-                tokio::spawn(async move {
+                let st = state.clone();
+                tasks.spawn(async move {
                     replay_pending_wakes_for_session(&st, &session_id, None).await;
                 });
             }
         }
-    });
-    tokio::spawn(async move {
         loop {
-            match rx.recv().await {
+            while tasks.try_join_next().is_some() {}
+            let event = tokio::select! {
+                biased;
+                _ = stop.changed() => break,
+                event = rx.recv() => event,
+            };
+            match event {
                 Ok(pharos_api::ClientEvent::ApprovalRequired { approval })
                 | Ok(pharos_api::ClientEvent::ApprovalUpdated { approval }) => {
                     project_active_interaction(
@@ -1108,13 +1116,13 @@ pub fn spawn_event_driven_wake_replay(state: AppState) -> tokio::task::JoinHandl
                 }
                 Ok(pharos_api::ClientEvent::TurnCompleted { turn }) => {
                     let state = state.clone();
-                    tokio::spawn(async move {
+                    tasks.spawn(async move {
                         replay_pending_wakes_for_session(&state, &turn.session_id, None).await;
                     });
                 }
                 Ok(pharos_api::ClientEvent::SessionConnectionRestored { session_id }) => {
                     let state = state.clone();
-                    tokio::spawn(async move {
+                    tasks.spawn(async move {
                         replay_pending_wakes_for_session(&state, &session_id, None).await;
                     });
                 }
@@ -1125,7 +1133,7 @@ pub fn spawn_event_driven_wake_replay(state: AppState) -> tokio::task::JoinHandl
                     ) =>
                 {
                     let state = state.clone();
-                    tokio::spawn(async move {
+                    tasks.spawn(async move {
                         replay_pending_wakes_for_session(&state, &session.session_id, None).await;
                     });
                 }
@@ -1138,7 +1146,7 @@ pub fn spawn_event_driven_wake_replay(state: AppState) -> tokio::task::JoinHandl
                             pending.into_iter().map(|d| d.session_id).collect();
                         for session_id in sessions {
                             let state = state.clone();
-                            tokio::spawn(async move {
+                            tasks.spawn(async move {
                                 replay_pending_wakes_for_session(&state, &session_id, None).await;
                             });
                         }
@@ -1147,6 +1155,7 @@ pub fn spawn_event_driven_wake_replay(state: AppState) -> tokio::task::JoinHandl
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
+        tasks.shutdown().await;
     })
 }
 
@@ -1213,14 +1222,18 @@ mod capability_file_tests {
             .await
         );
         let board = state
-            .sessions
+            .channel_kanban
+            .as_ref()
+            .unwrap()
             .list_channel_kanban_cards(&a.channel_id)
             .await
             .unwrap();
         assert_eq!(board.cards.len(), 1);
         assert!(
             state
-                .sessions
+                .channel_kanban
+                .as_ref()
+                .unwrap()
                 .list_channel_kanban_cards(&b.channel_id)
                 .await
                 .unwrap()
@@ -1230,7 +1243,9 @@ mod capability_file_tests {
         settle_interaction_cards(&state, "approval-child", true).await;
         assert_eq!(
             state
-                .sessions
+                .channel_kanban
+                .as_ref()
+                .unwrap()
                 .list_channel_kanban_cards(&a.channel_id)
                 .await
                 .unwrap()

@@ -460,7 +460,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
         .issue_chat_member_token(&chat_fixture::channel_scope(&store, "t-gate-e"), "agent-a")
         .unwrap();
 
-    // Also test remote host delivery explicitly fails with remote_host_token_channel_unsupported.
+    // An unpaired remote owner is rejected before any remote token delivery.
     store
         .bind_chat_member(
             &chat_fixture::channel_scope(&store, "t-gate-e"),
@@ -499,7 +499,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     assert_eq!(remote_outcome.state, pharos_chat::WakeDeliveryState::Failed);
     assert_eq!(
         remote_outcome.error.as_deref(),
-        Some("remote_host_token_channel_unsupported")
+        Some("remote_owner_not_paired")
     );
 
     let admin_token = AuthToken::new("gate-e-admin-bearer").expect("token");

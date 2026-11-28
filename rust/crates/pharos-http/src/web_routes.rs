@@ -12,7 +12,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::{
     EnqueueSessionPromptRequest, MemberSettingsPatch, PatchSessionQueueItemRequest, StoreError,
 };
-use crate::state::AppState;
+use crate::state::{AppState, NodeState};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
@@ -150,7 +150,7 @@ pub(crate) fn validate_member_name(member: &str) -> Result<(), ApiError> {
 // --- session configuration --------------------------------------------------
 
 pub async fn get_session_config(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let view = state
@@ -171,7 +171,7 @@ pub struct PatchSessionConfigRequest {
 }
 
 pub async fn patch_session_config(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     Json(body): Json<PatchSessionConfigRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -192,8 +192,30 @@ pub async fn patch_session_config(
 
 // --- stop / revive ----------------------------------------------------------
 
+
+pub(crate) async fn interrupt_no_store(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let mut response = next.run(req).await;
+    response.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    response
+}
+pub async fn interrupt_request(State(state): State<NodeState>, Path(session_id): Path<String>, Json(body): Json<pharos_api::NodeInterruptRequest>) -> ApiResult<Json<Value>> {
+    if session_id.is_empty() || session_id.len() > 128 || session_id.chars().any(char::is_control) || !body.validate() {
+        return Err(PharosApiError::InvalidRequest { message: "invalid request id".into() }.into());
+    }
+    let result = state.sessions.interrupt_request(&session_id, &body.request_id, &body.interrupt_operation_id).await.map_err(ApiError::from_capability_error)?;
+    Ok(Json(result))
+}
+pub async fn interrupt_receipt(State(state): State<NodeState>, Path((session_id, operation_id)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    if [&session_id, &operation_id].iter().any(|v| v.is_empty() || v.len() > 128 || v.chars().any(char::is_control)) { return Err(PharosApiError::InvalidRequest { message: "invalid operation id".into() }.into()); }
+    Ok(Json(state.sessions.interrupt_receipt(&session_id,&operation_id).await.map_err(ApiError::from_capability_error)?))
+}
+pub async fn request_receipt(State(state): State<NodeState>, Path((session_id, request_id)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    if request_id.is_empty() || request_id.len() > 128 { return Err(PharosApiError::InvalidRequest { message: "invalid request id".into() }.into()); }
+    Ok(Json(state.sessions.request_receipt(&session_id, &request_id).await.map_err(ApiError::from_capability_error)?))
+}
+
 pub async fn stop_session(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let response = state
@@ -205,7 +227,7 @@ pub async fn stop_session(
 }
 
 pub async fn revive_session(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let response = state
@@ -250,7 +272,7 @@ fn resolve_lifecycle_idempotency_key(body: Option<&LifecycleHttpBody>) -> ApiRes
 }
 
 pub async fn archive_session(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     body: Option<Json<LifecycleHttpBody>>,
 ) -> ApiResult<Json<Value>> {
@@ -273,7 +295,7 @@ pub async fn archive_session(
 }
 
 pub async fn restore_session(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     body: Option<Json<LifecycleHttpBody>>,
 ) -> ApiResult<Json<Value>> {
@@ -296,7 +318,7 @@ pub async fn restore_session(
 }
 
 pub async fn delete_session_route(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     body: Option<Json<LifecycleHttpBody>>,
 ) -> ApiResult<Json<Value>> {
@@ -336,7 +358,7 @@ pub async fn delete_session_route(
 // --- attachments ------------------------------------------------------------
 
 pub async fn list_session_attachments(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     state.sessions.get_session(&session_id).await?;
@@ -349,7 +371,7 @@ pub async fn list_session_attachments(
 }
 
 pub async fn upload_session_attachment(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     Json(body): Json<UploadAttachmentRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -381,7 +403,7 @@ pub async fn upload_session_attachment(
 }
 
 pub async fn get_attachment(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(attachment_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     match state
@@ -396,7 +418,7 @@ pub async fn get_attachment(
 }
 
 pub async fn get_attachment_content(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(attachment_id): Path<String>,
 ) -> ApiResult<Response> {
     let Some(metadata) = state
@@ -522,7 +544,7 @@ pub async fn delete_member_avatar(
 // --- session message send with attachment references ------------------------
 
 pub async fn send_session_message(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     Json(body): Json<SendSessionMessageHttpRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -565,7 +587,7 @@ pub async fn send_session_message(
 // --- durable session follow-up queue (G6) -----------------------------------
 
 pub async fn list_session_queue(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let response = state
@@ -577,7 +599,7 @@ pub async fn list_session_queue(
 }
 
 pub async fn enqueue_session_prompt(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
     Json(body): Json<EnqueueSessionPromptRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -588,13 +610,13 @@ pub async fn enqueue_session_prompt(
         .map_err(ApiError::from_capability_error)?;
     let queue_state = state.clone();
     tokio::spawn(async move {
-        crate::services::session_queue_worker::drain_if_ready(&queue_state, &session_id).await;
+        crate::services::session_queue_worker::drain_node_if_ready(&queue_state, &session_id).await;
     });
     Ok(Json(json!(response)))
 }
 
 pub async fn update_session_queue_item(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, item_id)): Path<(String, String)>,
     Json(body): Json<PatchSessionQueueItemRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -607,7 +629,7 @@ pub async fn update_session_queue_item(
 }
 
 pub async fn delete_session_queue_item(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, item_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let response = state
@@ -619,7 +641,7 @@ pub async fn delete_session_queue_item(
 }
 
 pub async fn drain_session_queue(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path(session_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let lock = state.session_dispatch_lock(&session_id);
@@ -633,7 +655,7 @@ pub async fn drain_session_queue(
 }
 
 pub async fn reconcile_session_queue_item(
-    State(state): State<AppState>,
+    State(state): State<NodeState>,
     Path((session_id, item_id)): Path<(String, String)>,
     Json(body): Json<serde_json::Value>,
 ) -> ApiResult<Json<Value>> {
@@ -655,13 +677,14 @@ pub async fn reconcile_session_queue_item(
     let queue_state = state.clone();
     tokio::spawn(async move {
         if retry {
-            crate::services::session_queue_worker::drain_after_explicit_retry(
+            crate::services::session_queue_worker::drain_node_after_explicit_retry(
                 &queue_state,
                 &session_id,
             )
             .await;
         } else {
-            crate::services::session_queue_worker::drain_if_ready(&queue_state, &session_id).await;
+            crate::services::session_queue_worker::drain_node_if_ready(&queue_state, &session_id)
+                .await;
         }
     });
     Ok(Json(json!(response)))

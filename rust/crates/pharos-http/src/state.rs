@@ -5,6 +5,7 @@ use std::sync::Arc;
 use pharos_chat::SqliteChatStore;
 use pharos_session::SurfaceHub;
 
+use crate::agent_status::AgentStatusGate;
 use crate::hosts::HostRegistry;
 use crate::services::{
     ApprovalService, AttachmentService, EventBus, InMemoryApprovalService,
@@ -30,14 +31,42 @@ impl SessionDispatchLocks {
     }
 }
 
+/// Services owned by a Node, independent of the collaboration database.
+#[derive(Clone)]
+pub struct NodeState {
+    pub(crate) runtime_active: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) native_sessions: Option<Arc<crate::services::RealSessionService>>,
+    pub sessions: Arc<dyn SessionService>,
+    pub events: EventBus,
+    pub approvals: Arc<dyn ApprovalService>,
+    pub questions: Arc<dyn QuestionService>,
+    pub attachments: Arc<dyn AttachmentService>,
+    pub surfaces: Arc<SurfaceHub>,
+    pub hosts: Arc<HostRegistry>,
+    pub session_dispatch_locks: SessionDispatchLocks,
+    /// ADR-0016 display-status observations (coalesce / stale overlay).
+    pub agent_status: AgentStatusGate,
+}
+
+impl NodeState {
+    pub fn session_dispatch_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.session_dispatch_locks.lock_for(session_id)
+    }
+}
+
 /// Application state mounted on every API route.
 #[derive(Clone)]
 pub struct AppState {
+    /// Describes the hosting router's configured authentication; does not grant access.
+    pub openapi_auth_profile: pharos_api::OpenApiAuthProfile,
+    pub(crate) runtime_active: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) native_sessions: Option<Arc<crate::services::RealSessionService>>,
     pub(crate) peer_chat: Arc<crate::peer_chat::PeerChatHub>,
     pub(crate) machine_mesh: Option<Arc<crate::machine_mesh::MachineMeshController>>,
     /// Stable routing object shared by already-created HTTP/worker state clones.
     pub(crate) remote_session_routes: Option<Arc<crate::services::RemoteSessionMergedService>>,
     pub sessions: Arc<dyn SessionService>,
+    pub channel_kanban: Option<Arc<dyn crate::services::ChannelKanbanService>>,
     pub events: EventBus,
     /// Durable pending approvals snapshot (in-memory unless wired to a file).
     pub approvals: Arc<dyn ApprovalService>,
@@ -70,9 +99,33 @@ pub struct AppState {
     /// Canonical (conversation, member) identity guards. Hook callbacks acquire these
     /// without waiting for dispatch; binding mutations acquire dispatch first.
     pub chat_member_locks: SessionDispatchLocks,
+    /// ADR-0016 display-status intake (vendorSessionId → local Session).
+    pub agent_status: AgentStatusGate,
+}
+
+impl axum::extract::FromRef<AppState> for NodeState {
+    fn from_ref(state: &AppState) -> Self {
+        state.node_state()
+    }
 }
 
 impl AppState {
+    /// Borrow the same Node services and locks used by this combined state.
+    pub fn node_state(&self) -> NodeState {
+        NodeState {
+            runtime_active: self.runtime_active.clone(),
+            native_sessions: self.native_sessions.clone(),
+            sessions: self.sessions.clone(),
+            events: self.events.clone(),
+            approvals: self.approvals.clone(),
+            questions: self.questions.clone(),
+            attachments: self.attachments.clone(),
+            surfaces: self.surfaces.clone(),
+            hosts: self.hosts.clone(),
+            session_dispatch_locks: self.session_dispatch_locks.clone(),
+            agent_status: self.agent_status.clone(),
+        }
+    }
     /// Build state with the in-memory approval/store services (tests / fake server).
     pub fn new(
         chat_store: Arc<SqliteChatStore>,
@@ -144,9 +197,13 @@ impl AppState {
         surfaces: Arc<SurfaceHub>,
     ) -> Self {
         Self {
+            openapi_auth_profile: pharos_api::OpenApiAuthProfile::Bare,
+            runtime_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            native_sessions: None,
             peer_chat: Arc::new(crate::peer_chat::PeerChatHub::default()),
             machine_mesh: None,
             remote_session_routes: None,
+            channel_kanban: None,
             sessions,
             events,
             approvals,
@@ -160,6 +217,7 @@ impl AppState {
             session_dispatch_locks: SessionDispatchLocks::default(),
             session_hook_locks: SessionDispatchLocks::default(),
             chat_member_locks: SessionDispatchLocks::default(),
+            agent_status: AgentStatusGate::new(),
         }
     }
 
@@ -234,6 +292,25 @@ impl AppState {
         }
     }
 
+    pub fn with_channel_kanban(
+        mut self,
+        service: Arc<dyn crate::services::ChannelKanbanService>,
+    ) -> Self {
+        self.channel_kanban = Some(service);
+        self
+    }
+
+    pub fn channel_kanban(
+        &self,
+    ) -> Result<&Arc<dyn crate::services::ChannelKanbanService>, crate::error::ApiError> {
+        self.channel_kanban.as_ref().ok_or_else(|| {
+            crate::error::ApiError::from_capability_error(crate::services::unsupported_operation(
+                "kanban",
+                "channel kanban is not configured",
+            ))
+        })
+    }
+
     /// Replace the host registry (tests / mesh peer wiring).
     pub fn with_hosts(mut self, hosts: Arc<HostRegistry>) -> Self {
         self.hosts = hosts;
@@ -261,12 +338,49 @@ impl AppState {
     /// tap a page reload would lose the approval because the event stream only
     /// carries *future* events. Call once per process/state after construction.
     pub fn spawn_approval_tap(&self) -> tokio::task::JoinHandle<()> {
+        let (_stop, rx) = tokio::sync::watch::channel(false);
+        self.spawn_approval_tap_until(rx)
+    }
+
+    pub(crate) fn spawn_approval_tap_until(
+        &self,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
+        self.node_state().spawn_approval_tap_until(stop)
+    }
+}
+
+impl NodeState {
+    pub(crate) fn spawn_approval_tap_until(
+        &self,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
         let mut subscriber = self.events.subscribe();
         let approvals = Arc::clone(&self.approvals);
         let questions = Arc::clone(&self.questions);
         tokio::spawn(async move {
+            let mut draining = false;
             loop {
-                match subscriber.recv().await {
+                let event = if draining {
+                    match subscriber.try_recv() {
+                        Ok(event) => Ok(event),
+                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => {
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(n))
+                        }
+                        Err(_) => break,
+                    }
+                } else {
+                    tokio::select! {
+                        result = stop.changed() => {
+                            if result.is_err() { subscriber.recv().await } else {
+                                draining = true;
+                                continue;
+                            }
+                        },
+                        event = subscriber.recv() => event,
+                    }
+                };
+                match event {
                     Ok(event) => {
                         if let Err(error) = approvals.apply_event(&event).await {
                             tracing::warn!(

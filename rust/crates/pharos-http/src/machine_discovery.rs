@@ -368,7 +368,31 @@ fn discovered_resume_command(record: &DiscoveredSessionRecord) -> Option<String>
 pub fn merge_machine_sessions(
     machine_id: &str,
     live_sessions: Vec<SessionSummary>,
+    discovery: DiscoveryScanResult,
+) -> MachineSessionsResponse {
+    merge_machine_sessions_with_limit(
+        machine_id,
+        live_sessions,
+        discovery,
+        Some(pharos_protocol::host_session::MAX_LISTED_SESSIONS),
+    )
+}
+
+/// Build an owner-local inventory before applying a page boundary. The
+/// provider's own discovery limits and observation still apply.
+pub(crate) fn merge_owner_machine_sessions(
+    machine_id: &str,
+    live_sessions: Vec<SessionSummary>,
+    discovery: DiscoveryScanResult,
+) -> MachineSessionsResponse {
+    merge_machine_sessions_with_limit(machine_id, live_sessions, discovery, None)
+}
+
+fn merge_machine_sessions_with_limit(
+    machine_id: &str,
+    live_sessions: Vec<SessionSummary>,
     mut discovery: DiscoveryScanResult,
+    limit: Option<usize>,
 ) -> MachineSessionsResponse {
     discovery.records = coalesce_discovered_records(discovery.records);
     let mut by_native_key: HashMap<(String, String), DiscoveredSessionRecord> = HashMap::new();
@@ -467,8 +491,12 @@ pub fn merge_machine_sessions(
     // The upstream limit alone does not bound the union with retained cache
     // and live Sessions. Produce a valid, explicitly partial machine payload
     // at the shared wire limit instead of making the entire peer read fail.
-    let limited = merged.len() > pharos_protocol::host_session::MAX_LISTED_SESSIONS;
-    merged.truncate(pharos_protocol::host_session::MAX_LISTED_SESSIONS);
+    let mut seen = HashSet::new();
+    merged.retain(|session| seen.insert(session.session_id.clone()));
+    let limited = limit.is_some_and(|limit| merged.len() > limit);
+    if let Some(limit) = limit {
+        merged.truncate(limit);
+    }
     let mut observation = discovery.observation.unwrap_or_else(|| MachineObservation {
         status: if any_stale { "partial" } else { "available" }.into(),
         source: "local_bounded_session_scan".into(),
