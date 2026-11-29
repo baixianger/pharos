@@ -343,7 +343,7 @@ it('keeps channel chat mounted while a thread split opens and closes without a p
   expect(await screen.findByRole('heading', { name: /Agent · bot/ })).toBeTruthy()
   expect(screen.getByRole('meter', { name: 'Context window usage' })).toBeTruthy()
   expect(screen.queryByRole('complementary', { name: 'Session details' })).toBeNull()
-  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Back' }))
   expect(screen.queryByRole('complementary', { name: 'Channel details' })).toBeNull()
 })
 it('keeps channel draft and retries an uncertain send with the same key while Thread opens', async () => {

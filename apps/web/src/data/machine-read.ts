@@ -16,6 +16,9 @@ export type ProviderUsage = { id: string; name: string; observation?: MachineObs
 export type MachineUsage = { nodeId: string; displayName: string; reachable: boolean; updatedAt: string; observation?: MachineObservation; providers: ProviderUsage[]; systemMetrics?: SystemMetrics }
 export type LocalSession = { sessionId: string; nodeId: string; title: string; workspacePath?: string; agentType: string; status: string; updatedAt: string; inventoryStale?: boolean; archived?: boolean }
 export type MachineInventory = { nodeId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean }
+/** Project location discovered on a Node from session workspaces (ADR-0003). Display metadata only. */
+export type DiscoveredProject = { path: string; name: string; remoteKey?: string; remoteUrl?: string; branch?: string; kind: 'git' | 'worktree' | 'folder'; sessionCount: number; lastActiveAt?: string; agentTypes: string[] }
+export type MachineProjects = { nodeId: string; observation?: MachineObservation; projects: DiscoveredProject[] }
 export type MachineReadErrorKind = 'unauthorized' | 'forbidden' | 'unsupported' | 'offline' | 'invalid-response' | 'snapshot-expired' | 'http'
 export class MachineReadError extends Error {
   readonly kind: MachineReadErrorKind
@@ -132,8 +135,25 @@ export function parseMachineInventory(value: unknown, expectedNodeId: string): M
   if (nextCursor && sessions.length === 0) return invalid()
   return { nodeId, inventoryStale: boolean(x.inventoryStale), staleProviders: (x.staleProviders ?? []).map(nonblank), observation: observation(x.observation), sessions, snapshotId, asOf, nextCursor, sourceComplete }
 }
+export function parseMachineProjects(value: unknown, expectedNodeId: string): MachineProjects {
+  const x = object(value); const nodeId = wireNodeId(x)
+  if (nodeId !== expectedNodeId || !Array.isArray(x.projects)) return invalid()
+  const projects = x.projects.map(raw => {
+    const p = object(raw)
+    const path = nonblank(p.path), kind = string(p.kind)
+    if (!path.startsWith('/') || !['git', 'worktree', 'folder'].includes(kind)) return invalid()
+    const remoteUrl = optionalString(p.remoteUrl)
+    if (remoteUrl !== undefined && remoteUrl.includes('@')) return invalid()
+    const sessionCount = optionalNumber(p.sessionCount) ?? invalid()
+    if (!Number.isSafeInteger(sessionCount)) return invalid()
+    if (p.agentTypes !== undefined && !Array.isArray(p.agentTypes)) return invalid()
+    return { path, name: nonblank(p.name), remoteKey: optionalString(p.remoteKey), remoteUrl, branch: optionalString(p.branch), kind: kind as DiscoveredProject['kind'], sessionCount, lastActiveAt: p.lastActiveAt == null ? undefined : timestamp(p.lastActiveAt), agentTypes: ((p.agentTypes ?? []) as unknown[]).map(nonblank) }
+  })
+  if (new Set(projects.map(p => p.path)).size !== projects.length) return invalid()
+  return { nodeId, observation: observation(x.observation), projects }
+}
 export type InventoryQuery = { archived: 'hide' | 'include' | 'only'; limit: number; cursor?: string }
-export type MachineReader = { scopeKey: string; nodeId: string; usage: (refresh?: boolean, signal?: AbortSignal) => Promise<MachineUsage>; sessions: (signal?: AbortSignal, query?: InventoryQuery) => Promise<MachineInventory> }
+export type MachineReader = { scopeKey: string; nodeId: string; usage: (refresh?: boolean, signal?: AbortSignal) => Promise<MachineUsage>; sessions: (signal?: AbortSignal, query?: InventoryQuery) => Promise<MachineInventory>; projects?: (signal?: AbortSignal) => Promise<MachineProjects> }
 export function createOwnerMachineReader(connection: OwnerConnection, fetcher: typeof fetch = fetch): MachineReader {
   let url: URL
   try { url = new URL(connection.endpoint) } catch { return invalid() }
@@ -152,7 +172,7 @@ export function createOwnerMachineReader(connection: OwnerConnection, fetcher: t
     try { return await response.json() } catch { return invalid() }
   }
   const path = `/api/v1/machines/${encodeURIComponent(connection.nodeId)}`
-  return { scopeKey, nodeId: connection.nodeId, usage: async (refresh = false, signal) => parseMachineUsage(await get(`${path}/usage${refresh ? '?refresh=1' : ''}`, signal), connection.nodeId), sessions: async (signal, query) => { const params = query ? new URLSearchParams({ archived: query.archived, limit: String(query.limit), ...(query.cursor ? { cursor: query.cursor } : {}) }) : undefined; return parseMachineInventory(await get(`${path}/sessions${params ? `?${params}` : ''}`, signal), connection.nodeId) } }
+  return { scopeKey, nodeId: connection.nodeId, usage: async (refresh = false, signal) => parseMachineUsage(await get(`${path}/usage${refresh ? '?refresh=1' : ''}`, signal), connection.nodeId), sessions: async (signal, query) => { const params = query ? new URLSearchParams({ archived: query.archived, limit: String(query.limit), ...(query.cursor ? { cursor: query.cursor } : {}) }) : undefined; return parseMachineInventory(await get(`${path}/sessions${params ? `?${params}` : ''}`, signal), connection.nodeId) }, projects: async signal => parseMachineProjects(await get(`${path}/projects`, signal), connection.nodeId) }
 }
 
 /** Server-mirrored machine reads (Node → WSS → Server). Same-origin session cookie. */
@@ -175,6 +195,7 @@ export function createHostedMachineReader(tenantId: string, nodeId: string, fetc
     nodeId,
     usage: async (_refresh = false, signal) => parseMachineUsage(await get(`${base}/usage`, signal), nodeId),
     sessions: async (signal) => parseMachineInventory(await get(`${base}/inventory`, signal), nodeId),
+    projects: async (signal) => parseMachineProjects(await get(`${base}/discovered-projects`, signal), nodeId),
   }
 }
 

@@ -8,7 +8,6 @@ vi.mock('@/data/host-worktrees', () => ({ HostWorktreeError: class HostWorktreeE
 vi.mock('@/data/invitations', async importOriginal => { const actual = await importOriginal<typeof import('@/data/invitations')>(); return { ...actual, createInvitationClient: () => actual.createInvitationClient((...args) => globalThis.fetch(...args)) } })
 vi.mock('@/data/hosted-collaboration', async importOriginal => { const actual = await importOriginal<typeof import('@/data/hosted-collaboration')>(); return { ...actual, createHostedClient: () => actual.createHostedClient((...args) => globalThis.fetch(...args)) } })
 vi.mock('@/features/session-workspace', () => ({ SessionWorkspace: ({ selection }: { selection: { nodeId: string; sessionId: string } }) => <div>Session {selection.nodeId} {selection.sessionId}</div> }))
-vi.mock('@/features/workspace', () => ({ WorkspaceView: () => <main>DEMO WORKSPACE</main> }))
 import App, { router } from './App'
 import { IdentityError } from '@/data/identity'
 const identity = { principal: { id: 'u1' }, tenants: [{ tenantId: 't1', orgId: 'o1' }, { tenantId: 't2', orgId: 'o2' }] }

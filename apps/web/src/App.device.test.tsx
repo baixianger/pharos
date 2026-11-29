@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 const mocks = vi.hoisted(() => ({ refresh: vi.fn(), signIn: vi.fn(), signUp: vi.fn(), signOut: vi.fn(), getTenant: vi.fn(), listProjects: vi.fn() }))
 vi.mock('@/data/identity', () => ({ IdentityError: class IdentityError extends Error { kind: string; constructor(kind: string, message: string) { super(message); this.kind = kind } }, createIdentityClient: () => mocks }))
 vi.mock('@/data/project-registry', () => ({ ProjectRegistryError: class ProjectRegistryError extends Error {}, createProjectRegistryClient: () => mocks }))
-vi.mock('@/features/workspace', () => ({ WorkspaceView: () => <main>DEMO WORKSPACE</main> }))
 import App, { router } from './App'
 import { IdentityError } from '@/data/identity'
 const identity = { principal: { id: 'user-a' }, tenants: [] }

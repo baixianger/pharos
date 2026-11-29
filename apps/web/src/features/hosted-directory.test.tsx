@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi, type ReactNode } from 'vitest'
+import type { ReactNode } from 'react'
+import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -23,15 +24,55 @@ it('groups local sessions only by a unique exact authorized machine and workspac
   vi.spyOn(globalThis, 'fetch').mockImplementation(async input => { const p = String(input); if (p.includes('/api/v1/machines/')) return new Response(JSON.stringify({ machineId: 'm', inventoryStale: false, staleProviders: [], snapshotId: 'snap', asOf: '2026-01-01T00:00:00Z', nextCursor: null, sourceComplete: false, sessions: [{ sessionId: '1', machineId: 'm', title: 'Exact', workspacePath: '/work/a', agentType: 'codex', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' }, { sessionId: '2', machineId: 'm', title: 'Ambiguous', workspacePath: '/work/b', agentType: 'codex', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' }, { sessionId: '3', machineId: 'm', title: 'Unknown', workspacePath: '/work/a/sub', agentType: 'codex', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' }] })); return new Response(JSON.stringify(p.endsWith('/nodes') ? { nodes: [] } : { sessions: [] })) })
   const projects = [{ projectId: 'a', name: 'Project A', locations: [{ nodeId: 'm', path: '/work/a' }] }, { projectId: 'b', name: 'Project B', locations: [{ nodeId: 'm', path: '/work/b' }] }, { projectId: 'c', name: 'Project C', locations: [{ nodeId: 'm', path: '/work/b' }] }]; mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={projects} mode="sessions" owner={owner} ownerScope="scope" />); await screen.findByRole('button', { name: 'Exact' }); expect(screen.getByText('Project A')).toBeTruthy(); expect(screen.getByText('Unknown project')).toBeTruthy(); expect(screen.getByText('Partial inventory')).toBeTruthy(); expect(screen.queryByText('Project B')).toBeNull(); fireEvent.click(screen.getByRole('radio', { name: 'Project' })); expect(screen.getByText('Project A')).toBeTruthy(); expect(screen.getByRole('button', { name: 'Ambiguous' })).toBeTruthy(); expect(document.body.textContent).not.toContain('/work/a')
 })
-it('separates machine open from folder collapse in both group modes', async () => {
+it('collapses machine folders without a separate open-machine control', async () => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify(String(input).endsWith('/nodes') ? { nodes: [{ nodeId: 'n', displayName: 'Desk', ownerPrincipalId: 'u', presence: 'recent', lastSeenAt: 1 }] } : { sessions: [{ sessionRef: 'opaque', nodeId: 'n', name: 'Shared work', providerType: 'codex', projectRef: 'p', ownerPrincipalId: 'u', channelIds: [], presence: 'recent', lastSeenAt: 1 }] })))
-  const select = vi.fn(), user = userEvent.setup(); mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={[{ projectId: 'p', name: 'Project' }]} mode="sessions" onSelectNode={select} />); await screen.findByRole('button', { name: 'Shared work' }); expect(screen.getByRole('button', { name: 'Shared work' }).querySelector('img')?.getAttribute('data-icon')).toBe('inline-start'); const folder = screen.getByRole('button', { name: 'Desk' }); expect(folder.getAttribute('aria-expanded')).toBe('true'); await user.click(screen.getByRole('button', { name: 'Open machine Desk' })); expect(select).toHaveBeenCalledTimes(1); expect(folder.getAttribute('aria-expanded')).toBe('true'); folder.focus(); await user.keyboard('{Enter}'); expect(screen.queryByRole('button', { name: 'Shared work' })).toBeNull(); expect(select).toHaveBeenCalledTimes(1); await user.keyboard(' '); expect(screen.getByRole('button', { name: 'Shared work' })).toBeTruthy(); await user.click(screen.getByRole('radio', { name: 'Project' })); const second = screen.getByRole('button', { name: 'Desk' }); second.focus(); await user.keyboard(' '); expect(screen.queryByRole('button', { name: 'Shared work' })).toBeNull(); await user.keyboard('{Enter}'); expect(screen.getByRole('button', { name: 'Shared work' })).toBeTruthy(); expect(select).toHaveBeenCalledTimes(1)
+  const select = vi.fn(), user = userEvent.setup()
+  mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={[{ projectId: 'p', name: 'Project' }]} mode="sessions" onSelectNode={select} />)
+  await screen.findByRole('button', { name: 'Shared work' })
+  expect(screen.queryByRole('button', { name: 'Open machine Desk' })).toBeNull()
+  const folder = screen.getByRole('button', { name: 'Desk' })
+  expect(folder.getAttribute('aria-expanded')).toBe('true')
+  folder.focus()
+  await user.keyboard('{Enter}')
+  expect(screen.queryByRole('button', { name: 'Shared work' })).toBeNull()
+  expect(select).not.toHaveBeenCalled()
+  await user.keyboard(' ')
+  expect(screen.getByRole('button', { name: 'Shared work' })).toBeTruthy()
 })
 
 it('shows the empty component only after an empty successful directory response', async () => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify(String(input).endsWith('/nodes') ? { nodes: [] } : { sessions: [] })))
   mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={[]} mode="sessions" />)
   const title = await screen.findByText('No sessions.'); expect(title.closest('[data-slot="empty"]')).toBeTruthy()
+})
+
+it('lists hosted inventory sessions and groups unregistered workspaces by folder name', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const path = String(input)
+    if (path.endsWith('/nodes')) {
+      return new Response(JSON.stringify({ nodes: [{ nodeId: 'n', displayName: 'Desk', ownerPrincipalId: 'u', presence: 'recent', lastSeenAt: 1 }] }))
+    }
+    if (path.includes('/nodes/n/inventory')) {
+      return new Response(JSON.stringify({
+        machineId: 'n',
+        inventoryStale: false,
+        staleProviders: [],
+        sessions: [
+          { sessionId: 's1', machineId: 'n', title: 'Cursor work', workspacePath: '/Users/me/personal/pharos', agentType: 'cursor', status: 'idle', updatedAt: '2026-01-02T00:00:00Z' },
+          { sessionId: 's2', machineId: 'n', title: 'Other', workspacePath: '/Users/me/other', agentType: 'codex', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' },
+        ],
+      }))
+    }
+    return new Response(JSON.stringify({ sessions: [] }))
+  })
+  const select = vi.fn()
+  mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={[]} mode="sessions" onSelectSession={select} />)
+  expect(await screen.findByRole('button', { name: 'Cursor work' })).toBeTruthy()
+  expect(screen.getByText('pharos')).toBeTruthy()
+  expect(screen.getByText('other')).toBeTruthy()
+  expect(screen.getByText('Desk')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Cursor work' }))
+  expect(select).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'n', sessionRef: 's1', name: 'Cursor work' }))
 })
 
 it('labels an empty machine directory correctly', async () => {
@@ -44,7 +85,7 @@ it('lists machines flat with presence and opens the node', async () => {
   const select = vi.fn()
   mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={[]} mode="machines" onSelectNode={select} />)
   expect(await screen.findByRole('button', { name: 'Desk' })).toBeTruthy()
-  expect(screen.getByText('recent')).toBeTruthy()
+  expect(screen.getByText('Recent')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Shared work' })).toBeNull()
   expect(screen.queryByRole('radiogroup', { name: 'Group shared directory' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Desk' }))

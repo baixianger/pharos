@@ -143,10 +143,8 @@ export function ChannelChatEntry({
           <ChannelMessageBody body={message.body} />
           <div className="absolute end-0 top-0 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100">
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button type="button" size="icon-xs" variant="outline" aria-label="Message actions">
-                  <MoreHorizontalIcon />
-                </Button>
+              <DropdownMenuTrigger render={<Button type="button" size="icon-xs" variant="outline" aria-label="Message actions" />}>
+                <MoreHorizontalIcon />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem

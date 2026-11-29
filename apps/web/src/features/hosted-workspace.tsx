@@ -216,11 +216,9 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
   if ([channels.error, members.error, channelTasks.error, channelMessages.error, threads.error, messages.error, task.error, targets.error].some(value => value instanceof HostedError && (value.status === 401 || value.status === 403))) return <div className="flex min-w-0 flex-1 flex-col gap-2 overflow-auto p-3 text-sm"><h1 className="text-sm font-medium">Channels</h1><Alert variant="destructive"><AlertTitle>Access unavailable</AlertTitle><AlertDescription>Refresh your access to continue.</AlertDescription></Alert><Button size="sm" variant="outline" className="self-start" onClick={() => { void query.invalidateQueries({ queryKey: base }) }}>Refresh workspace</Button></div>
   const membersMenu = channel ? (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" className="h-8 gap-1 px-2 text-sm font-medium" aria-label={`Channel members for ${channelName}`}>
-          {channelName}
-          <ChevronsUpDownIcon className="opacity-60" />
-        </Button>
+      <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="sm" className="h-8 gap-1 px-2 text-sm font-medium" aria-label={`Channel members for ${channelName}`} />}>
+        {channelName}
+        <ChevronsUpDownIcon className="opacity-60" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-56">
         <DropdownMenuGroup>
@@ -233,6 +231,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
             <DropdownMenuItem
               key={JSON.stringify([member.kind, member.actorId, member.sessionRef])}
               className="gap-2 text-xs"
+              onClick={() => openMember(member)}
               onSelect={() => openMember(member)}
             >
               {member.kind === 'agent' && <MemberAgentStatusDot tenant={tenant} member={member} targets={!targets.error ? targets.data : undefined} />}

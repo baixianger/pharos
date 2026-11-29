@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import type { ReactNode } from 'react'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MachinePane } from './machine-pane'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -13,8 +15,12 @@ const node = {
   lastSeenAt: 1,
 }
 
+function mount(ui: ReactNode) {
+  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>)
+}
+
 it('shows None when no machine is selected', () => {
-  render(<MachinePane node={null} principalId="u1" />)
+  mount(<MachinePane node={null} principalId="u1" />)
   expect(screen.getByText('None')).toBeTruthy()
 })
 
@@ -53,14 +59,33 @@ it('loads mirrored usage for an owned machine', async () => {
         }],
       })
     }
+    if (path.endsWith('/discovered-projects') || path.endsWith('/nodes')) {
+      return Response.json(path.endsWith('/nodes')
+        ? { nodes: [node] }
+        : {
+          machineId: 'n1',
+          observation: { status: 'available', source: 'session_workspaces', sampledAt: '2026-11-29T00:00:00Z' },
+          projects: [{
+            path: '/work/pharos',
+            name: 'pharos',
+            remoteKey: 'github.com/pai/pharos',
+            kind: 'git',
+            sessionCount: 1,
+            agentTypes: ['codex'],
+          }],
+        })
+    }
     return new Response('{}', { status: 404 })
   })
-  render(<MachinePane node={node} principalId="u1" tenantId="t1" />)
+  mount(<MachinePane node={node} principalId="u1" tenantId="t1" projects={[]} />)
   expect(screen.queryByText('n1')).toBeNull()
   expect(await screen.findByText('Host')).toBeTruthy()
   expect(await screen.findByRole('tab', { name: 'Usage' })).toBeTruthy()
   fireEventClickSessions()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Work' })).toBeTruthy())
+  screen.getByRole('tab', { name: 'Projects' }).click()
+  expect(await screen.findByText('pharos')).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Add' })).toBeTruthy()
 })
 
 function fireEventClickSessions() {
@@ -68,7 +93,7 @@ function fireEventClickSessions() {
 }
 
 it('marks foreign machines Unavailable without mounting details', () => {
-  render(<MachinePane node={node} principalId="other" tenantId="t1" />)
+  mount(<MachinePane node={node} principalId="other" tenantId="t1" />)
   expect(screen.getByText(/Unavailable/)).toBeTruthy()
   expect(screen.queryByRole('tab', { name: 'Usage' })).toBeNull()
   expect(screen.queryByText('n1')).toBeNull()

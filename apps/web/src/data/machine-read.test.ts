@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createOwnerMachineReader, MachineReadError, parseMachineInventory, parseMachineUsage } from './machine-read'
+import {
+  createHostedMachineReader,
+  createOwnerMachineReader,
+  MachineReadError,
+  parseMachineInventory,
+  parseMachineProjects,
+  parseMachineUsage,
+} from './machine-read'
 const at = '2026-11-23T12:00:00Z'
 const usage = { nodeId: 'm1', displayName: 'Mac', reachable: true, updatedAt: at, providers: [], systemMetrics: { observation: { status: 'available', source: 'local', sampledAt: at }, cpuPercent: 21.5, memoryUsedBytes: 4, memoryTotalBytes: 16, diskPercent: 80, gpuPercent: 0, sampledAt: at } }
 const inventory = { nodeId: 'm1', inventoryStale: false, staleProviders: [], observation: { status: 'partial', source: 'scan', reason: 'machine_session_limit_reached', sampledAt: at }, sessions: [{ nodeId: 'm1', sessionId: 's', title: 'Work', agentType: 'codex', status: 'idle', updatedAt: at }] }
@@ -65,3 +72,45 @@ it('refuses to combine pages from different snapshots or duplicate sessions',asy
  const {readAllOwnerSessions}=await import('./machine-read');const first={machineId:'m1',inventoryStale:false,staleProviders:[],snapshotId:'one',asOf:'2026-01-01T00:00:00Z',nextCursor:'one:200',sourceComplete:true,sessions:[{sessionId:'a',machineId:'m1',title:'a',agentType:'codex',status:'idle',updatedAt:'2026-01-01T00:00:00Z'}]};for(const next of [{...first,snapshotId:'two',nextCursor:null},{...first,nextCursor:null}]){const sessions=vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(next);await expect(readAllOwnerSessions({scopeKey:'x',nodeId:'m1',usage:vi.fn(),sessions},new AbortController().signal)).rejects.toMatchObject({kind:'invalid-response'})}
 })
 it('surfaces an expired snapshot instead of mixing or silently restarting',async()=>{const {readAllOwnerSessions,MachineReadError}=await import('./machine-read');const first={machineId:'m1',inventoryStale:false,staleProviders:[],snapshotId:'one',asOf:'2026-01-01T00:00:00Z',nextCursor:'one:200',sourceComplete:true,sessions:[]};const sessions=vi.fn().mockResolvedValueOnce(first).mockRejectedValueOnce(new MachineReadError('snapshot-expired','expired'));await expect(readAllOwnerSessions({scopeKey:'x',nodeId:'m1',usage:vi.fn(),sessions},new AbortController().signal)).rejects.toMatchObject({kind:'snapshot-expired'});expect(sessions).toHaveBeenCalledTimes(2)})
+
+const projectsBody = {
+  machineId: 'm1',
+  observation: { status: 'available', source: 'session_workspaces', sampledAt: at },
+  projects: [{
+    path: '/work/pharos',
+    name: 'pharos',
+    remoteKey: 'github.com/pai/pharos',
+    remoteUrl: 'https://github.com/Pai/pharos.git',
+    branch: 'main',
+    kind: 'git',
+    sessionCount: 2,
+    lastActiveAt: at,
+    agentTypes: ['codex', 'cursor-acp'],
+  }],
+}
+
+describe('machine project reads', () => {
+  it('parses discovered projects and rejects credentialed remotes or relative paths', () => {
+    expect(parseMachineProjects(projectsBody, 'm1').projects[0]?.remoteKey).toBe('github.com/pai/pharos')
+    expect(() => parseMachineProjects({
+      ...projectsBody,
+      projects: [{ ...projectsBody.projects[0], remoteUrl: 'https://user:token@github.com/pai/pharos.git' }],
+    }, 'm1')).toThrow(MachineReadError)
+    expect(() => parseMachineProjects({
+      ...projectsBody,
+      projects: [{ ...projectsBody.projects[0], path: 'relative' }],
+    }, 'm1')).toThrow(MachineReadError)
+  })
+
+  it('reads owner /projects and hosted /discovered-projects', async () => {
+    const ownerFetch = vi.fn().mockResolvedValue(json(projectsBody))
+    const owner = createOwnerMachineReader(connection, ownerFetch)
+    expect((await owner.projects!()).projects).toHaveLength(1)
+    expect(ownerFetch.mock.calls[0][0]).toBe('http://127.0.0.1:3000/api/v1/machines/m1/projects')
+
+    const hostedFetch = vi.fn().mockResolvedValue(json(projectsBody))
+    const hosted = createHostedMachineReader('tenant-1', 'm1', hostedFetch)
+    expect((await hosted.projects!()).projects[0]?.name).toBe('pharos')
+    expect(hostedFetch.mock.calls[0][0]).toBe('/api/v1/tenants/tenant-1/nodes/m1/discovered-projects')
+  })
+})

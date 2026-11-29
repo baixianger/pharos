@@ -2,25 +2,27 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Cpu } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChartResult } from '@/components/chart-result'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Alert, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { MachineReadError, type InventoryQuery, type MachineInventory, type MachineObservation, type MachineReader, type MachineUsage, type ProviderUsage } from '@/data/machine-read'
+import { MachineReadError, type DiscoveredProject, type InventoryQuery, type MachineInventory, type MachineObservation, type MachineProjects, type MachineReader, type MachineUsage } from '@/data/machine-read'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
 import { ProviderIcon } from '@/features/provider-icon'
 
 type Result<T> = { state: 'loading' } | { state: 'error'; error: unknown } | { state: 'ready'; value: T }
-export type MachineDetailsProps = { reader: MachineReader; displayName: string; onSelectSession: (nodeId: string, sessionId: string) => void }
+export type MachineDetailsProps = { reader: MachineReader; displayName: string; onSelectSession: (nodeId: string, sessionId: string) => void; projectAction?: (project: DiscoveredProject) => ReactNode }
 
 /** The reader must be an explicit node connection; tenant directory data uses a separate view. */
 export function MachineDetails(props: MachineDetailsProps) {
   return <MachineDetailsContent key={props.reader.scopeKey} {...props} />
 }
-function MachineDetailsContent({ reader, displayName, onSelectSession }: MachineDetailsProps) {
+function MachineDetailsContent({ reader, displayName, onSelectSession, projectAction }: MachineDetailsProps) {
   const [usage, setUsage] = useState<Result<MachineUsage>>({ state: 'loading' })
+  const [projects, setProjects] = useState<Result<MachineProjects>>({ state: 'loading' })
+  const [projectsRefresh, setProjectsRefresh] = useState(0)
   const [sessions, setSessions] = useState<Result<MachineInventory>>({ state: 'loading' })
   const [archive, setArchive] = useState<InventoryQuery['archived']>('include')
   const [refresh, setRefresh] = useState(0)
@@ -33,6 +35,12 @@ function MachineDetailsContent({ reader, displayName, onSelectSession }: Machine
     reader.usage(false, controller.signal).then(value => { if (current) setUsage({ state: 'ready', value }) }, error => { if (current) setUsage({ state: 'error', error }) })
     return () => { current = false; controller.abort() }
   }, [reader])
+  useEffect(() => {
+    if (!reader.projects) return
+    const controller = new AbortController(); let current = true
+    reader.projects(controller.signal).then(value => { if (current) setProjects({ state: 'ready', value }) }, error => { if (current) setProjects({ state: 'error', error }) })
+    return () => { current = false; controller.abort() }
+  }, [reader, projectsRefresh])
   useEffect(() => {
     const controller = new AbortController(); let current = true; const epoch = generation.current
     reader.sessions(controller.signal, { archived: archive, limit: 100 }).then(value => { if (current && epoch === generation.current) setSessions({ state: 'ready', value }) }, error => { if (current && epoch === generation.current) setSessions({ state: 'error', error }) })
@@ -57,11 +65,57 @@ function MachineDetailsContent({ reader, displayName, onSelectSession }: Machine
     finally { if (!controller.signal.aborted) setLoadingMore(false) }
   }
   return <section className="flex min-w-0 flex-col gap-4" aria-label={displayName}>
-    <Tabs defaultValue="usage"><TabsList><TabsTrigger value="usage">Usage</TabsTrigger><TabsTrigger value="sessions">Sessions</TabsTrigger></TabsList>
+    <Tabs defaultValue="usage"><TabsList><TabsTrigger value="usage">Usage</TabsTrigger><TabsTrigger value="sessions">Sessions</TabsTrigger>{reader.projects ? <TabsTrigger value="projects">Projects</TabsTrigger> : null}</TabsList>
       <TabsContent value="usage"><ResultView result={usage}>{value => <Usage value={value} />}</ResultView></TabsContent>
-      <TabsContent value="sessions"><div className="flex gap-2"><ToggleGroup type="single" value={archive} variant="outline" aria-label="Session archive filter" onValueChange={value => { if (value === 'include' || value === 'hide' || value === 'only') resetInventory(value) }}><ToggleGroupItem value="include">All</ToggleGroupItem><ToggleGroupItem value="hide">Active</ToggleGroupItem><ToggleGroupItem value="only">Archived</ToggleGroupItem></ToggleGroup><Button variant="outline" onClick={() => resetInventory()}>Refresh</Button></div><ResultView result={sessions}>{value => <Sessions value={value} onSelectSession={onSelectSession} onLoadMore={loadMore} loadingMore={loadingMore} pageError={pageError} />}</ResultView></TabsContent>
+      <TabsContent value="sessions"><ResultView result={sessions}>{value => <Sessions value={value} archive={archive} onArchiveChange={resetInventory} onRefresh={() => resetInventory()} onSelectSession={onSelectSession} onLoadMore={loadMore} loadingMore={loadingMore} pageError={pageError} />}</ResultView></TabsContent>
+      {reader.projects ? <TabsContent value="projects"><ResultView result={projects}>{value => <Projects value={value} action={projectAction} onRefresh={() => { setProjects({ state: 'loading' }); setProjectsRefresh(n => n + 1) }} />}</ResultView></TabsContent> : null}
     </Tabs>
   </section>
+}
+function Projects({ value, action, onRefresh }: { value: MachineProjects; action?: (project: DiscoveredProject) => ReactNode; onRefresh: () => void }) {
+  const q = quality(value.observation)
+  const state = q === 'Unavailable' ? 'Unavailable' : q === 'Stale' ? 'Stale' : q === 'Partial' ? 'Partial' : undefined
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        {state ? <span className="text-muted-foreground text-xs">{state}</span> : null}
+        <Button className="ms-auto" variant="ghost" size="sm" onClick={onRefresh}>Refresh</Button>
+      </div>
+      {value.projects.length ? (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Project</TableHead>
+              <TableHead>Remote</TableHead>
+              <TableHead>Branch</TableHead>
+              <TableHead className="text-right">Sessions</TableHead>
+              {action ? <TableHead /> : null}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {value.projects.map(project => (
+              <TableRow key={project.path}>
+                <TableCell className="max-w-64">
+                  <div className="truncate font-medium" title={project.path}>{project.name}</div>
+                  <div className="text-muted-foreground truncate text-xs" title={project.path}>{project.path}</div>
+                </TableCell>
+                <TableCell className="text-muted-foreground max-w-56 truncate text-xs" title={project.remoteUrl}>{project.remoteKey ?? '—'}</TableCell>
+                <TableCell className="text-xs">{project.kind === 'worktree' ? `${project.branch ?? '—'} · worktree` : project.branch ?? '—'}</TableCell>
+                <TableCell className="text-right tabular-nums">{project.sessionCount}</TableCell>
+                {action ? <TableCell className="text-right">{action(project)}</TableCell> : null}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      ) : state ? null : (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>None</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      )}
+    </div>
+  )
 }
 function ResultView<T>({ result, children }: { result: Result<T>; children: (value: T) => ReactNode }) {
   if (result.state === 'loading') return <Skeleton className="h-24 w-full" aria-label="Loading" />
@@ -111,39 +165,137 @@ function Usage({ value }: { value: MachineUsage }) {
           { label: 'Disk', value: disk, display: diskCaption, chartLabel: percentDisplay(disk) },
         ]}
       />
-      {!value.providers.length ? (
+      {(() => {
+        // Account quota cards only — skip discovery stubs with empty windows.
+        const quotas = value.providers.filter(provider => provider.windows.length > 0 || Boolean(provider.balance))
+        if (!quotas.length) {
+          return (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>None</EmptyTitle>
+              </EmptyHeader>
+            </Empty>
+          )
+        }
+        return quotas.map(provider => {
+          const bits = [provider.plan, provider.balance, provider.accountLabel].filter(Boolean)
+          return (
+            <ChartResult
+              key={provider.id}
+              title={provider.name}
+              icon={<ProviderIcon provider={provider.provider ?? provider.name} />}
+              kind="bars"
+              meta={bits.join(' · ') || undefined}
+              rows={provider.windows.map(item => {
+                const label = [item.label, item.sharedPool].filter(Boolean).join(' · ')
+                return {
+                  label,
+                  value: item.unlimited ? 100 : item.usedPercent,
+                  display: item.display ?? (item.unlimited ? '∞' : percentDisplay(item.usedPercent)),
+                }
+              })}
+            />
+          )
+        })
+      })()}
+    </div>
+  )
+}
+function inventoryLabel(value: MachineInventory): string | undefined {
+  const q = quality(value.observation)
+  if (q === 'Unavailable') return 'Unavailable'
+  if (q === 'Partial' || value.sourceComplete === false) return 'Partial'
+  if (value.inventoryStale || q === 'Stale') return 'Stale'
+  return undefined
+}
+function Sessions({
+  value,
+  archive,
+  onArchiveChange,
+  onRefresh,
+  onSelectSession,
+  onLoadMore,
+  loadingMore,
+  pageError,
+}: {
+  value: MachineInventory
+  archive: InventoryQuery['archived']
+  onArchiveChange: (next: InventoryQuery['archived']) => void
+  onRefresh: () => void
+  onSelectSession: MachineDetailsProps['onSelectSession']
+  onLoadMore: () => void
+  loadingMore: boolean
+  pageError: unknown
+}) {
+  const state = inventoryLabel(value)
+  const asOf = when(value.asOf ?? value.observation?.sampledAt)
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <ToggleGroup
+          type="single"
+          size="sm"
+          value={archive}
+          variant="outline"
+          aria-label="Archive"
+          onValueChange={next => {
+            if (next === 'include' || next === 'hide' || next === 'only') onArchiveChange(next)
+          }}
+        >
+          <ToggleGroupItem value="include">All</ToggleGroupItem>
+          <ToggleGroupItem value="hide">Active</ToggleGroupItem>
+          <ToggleGroupItem value="only">Archived</ToggleGroupItem>
+        </ToggleGroup>
+        <Button size="sm" variant="ghost" onClick={onRefresh}>Refresh</Button>
+        {state ? <span className="text-muted-foreground text-xs">{state}{asOf ? ` · ${asOf}` : ''}</span> : asOf ? <span className="text-muted-foreground text-xs">{asOf}</span> : null}
+      </div>
+      {value.sessions.length ? (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Session</TableHead>
+              <TableHead>Provider</TableHead>
+              <TableHead>Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {value.sessions.map(session => (
+              <TableRow key={JSON.stringify([session.nodeId, session.sessionId])}>
+                <TableCell>
+                  <Button variant="link" onClick={() => onSelectSession(session.nodeId, session.sessionId)}>
+                    {session.title || 'Untitled session'}
+                  </Button>
+                </TableCell>
+                <TableCell>{session.agentType}</TableCell>
+                <TableCell>
+                  {formatAgentStatusLabel(toAgentDisplayState(session.status))}
+                  {session.inventoryStale ? ' · stale' : ''}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      ) : state ? null : (
         <Empty>
           <EmptyHeader>
             <EmptyTitle>None</EmptyTitle>
           </EmptyHeader>
         </Empty>
-      ) : value.providers.map(provider => {
-        const bits = [provider.plan, provider.balance, provider.accountLabel].filter(Boolean)
-        return (
-          <ChartResult
-            key={provider.id}
-            title={provider.name}
-            icon={<ProviderIcon provider={provider.provider ?? provider.name} />}
-            kind="bars"
-            meta={bits.join(' · ') || undefined}
-            rows={provider.windows.map(item => ({
-              label: item.label,
-              value: item.unlimited ? 100 : item.usedPercent,
-              display: item.display ?? (item.unlimited ? '∞' : percentDisplay(item.usedPercent)),
-            }))}
-          />
-        )
-      })}
+      )}
+      {Boolean(pageError) && (
+        <Alert variant="destructive">
+          <AlertTitle>
+            {pageError instanceof MachineReadError && pageError.kind === 'snapshot-expired'
+              ? 'Expired'
+              : 'Unavailable'}
+          </AlertTitle>
+        </Alert>
+      )}
+      {value.nextCursor && !pageError && (
+        <Button variant="outline" disabled={loadingMore} onClick={onLoadMore}>
+          {loadingMore ? 'Loading' : 'Load more'}
+        </Button>
+      )}
     </div>
   )
-}
-function Sessions({ value, onSelectSession, onLoadMore, loadingMore, pageError }: { value: MachineInventory; onSelectSession: MachineDetailsProps['onSelectSession']; onLoadMore: () => void; loadingMore: boolean; pageError: unknown }) {
-  const q = quality(value.observation); const state = q === 'Unavailable' ? 'Inventory unavailable' : q === 'Partial' || value.sourceComplete === false ? 'Partial inventory' : value.inventoryStale || q === 'Stale' ? 'Stale inventory' : value.sourceComplete === undefined || q === 'Quality unknown' ? 'Inventory completeness unknown' : undefined
-  return <div className="flex flex-col gap-3">
-    {state && <Alert><AlertTitle>{state}</AlertTitle>{(value.asOf ?? value.observation?.sampledAt) ? <AlertDescription>{when(value.asOf ?? value.observation?.sampledAt)}</AlertDescription> : null}</Alert>}
-    {!state && value.asOf && <p>{when(value.asOf)}</p>}
-    {value.sessions.length ? <Table><TableHeader><TableRow><TableHead>Session</TableHead><TableHead>Provider</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{value.sessions.map(session => <TableRow key={JSON.stringify([session.nodeId, session.sessionId])}><TableCell><Button variant="link" onClick={() => onSelectSession(session.nodeId, session.sessionId)}>{session.title || 'Untitled session'}</Button></TableCell><TableCell>{session.agentType}</TableCell><TableCell>{formatAgentStatusLabel(toAgentDisplayState(session.status))}{session.inventoryStale ? ' · stale' : ''}</TableCell></TableRow>)}</TableBody></Table> : state ? null : <Empty><EmptyHeader><EmptyTitle>No sessions reported</EmptyTitle></EmptyHeader></Empty>}
-    {Boolean(pageError) && <Alert variant="destructive"><AlertTitle>{pageError instanceof MachineReadError && pageError.kind === 'snapshot-expired' ? 'Inventory expired; refresh to continue' : 'Could not load more sessions'}</AlertTitle></Alert>}
-    {value.nextCursor && !pageError && <Button variant="outline" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? 'Loading' : 'Load more'}</Button>}
-  </div>
 }
