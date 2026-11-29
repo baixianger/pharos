@@ -26,17 +26,13 @@ public actor DemoDataRepository: PharosDataProviding {
                         id: "m1",
                         conversationId: channel.id,
                         senderName: "Pai",
-                        text: "Let's scaffold the iOS app with a generated OpenAPI client. cc @codex",
+                        text: "Let's scaffold the iOS app with a generated OpenAPI client.",
                         isFromCurrentUser: true,
                         createdAt: t0,
                         senderMemberId: "mem_pai",
                         senderRole: "human",
                         replyCount: 2,
-                        threadId: thread.id,
-                        reactionSummaries: [
-                            DemoReactionSummary(emoji: "🎉", count: 2, reactedByMe: true),
-                            DemoReactionSummary(emoji: "👍", count: 1),
-                        ]
+                        threadId: thread.id
                     ),
                     DemoChatMessage(
                         id: "m1b",
@@ -52,21 +48,11 @@ public actor DemoDataRepository: PharosDataProviding {
                         id: "m2",
                         conversationId: channel.id,
                         senderName: "Super Agent",
-                        text: "Acknowledged @Pai — I'll coordinate Sessions on the Node once schemas are typed.",
+                        text: "Acknowledged — I'll coordinate Sessions on the Node once schemas are typed.",
                         isFromCurrentUser: false,
                         createdAt: t0.addingTimeInterval(120),
                         senderMemberId: "mem_sa",
-                        senderRole: "superagent",
-                        reactionSummaries: [
-                            DemoReactionSummary(emoji: "✅", count: 2, reactedByMe: true),
-                            DemoReactionSummary(emoji: "👏", count: 1),
-                        ],
-                        attachment: DemoMessageAttachment(
-                            kind: .event,
-                            title: "iOS sync review",
-                            subtitle: "Today · 14:00–14:30",
-                            accentHex: 0x2BAC76
-                        )
+                        senderRole: "superagent"
                     ),
                     DemoChatMessage(
                         id: "m3",
@@ -76,16 +62,7 @@ public actor DemoDataRepository: PharosDataProviding {
                         isFromCurrentUser: false,
                         createdAt: t0.addingTimeInterval(300),
                         senderMemberId: "mem_codex",
-                        senderRole: "agent",
-                        reactionSummaries: [
-                            DemoReactionSummary(emoji: "❤️", count: 3),
-                        ],
-                        attachment: DemoMessageAttachment(
-                            kind: .file,
-                            title: "openapi-sync.md",
-                            subtitle: "Last edited just now",
-                            accentHex: 0x1264A3
-                        )
+                        senderRole: "agent"
                     ),
                 ],
                 thread.id: [
@@ -224,7 +201,7 @@ public actor DemoDataRepository: PharosDataProviding {
                             id: "sa1",
                             conversationId: channel.id,
                             senderName: "Pai",
-                            text: "How should Super Agent and Channel chats look on iOS?",
+                            text: "Status on the iOS client?",
                             isFromCurrentUser: true,
                             createdAt: t0.addingTimeInterval(-600)
                         ),
@@ -232,23 +209,7 @@ public actor DemoDataRepository: PharosDataProviding {
                             id: "sa2",
                             conversationId: channel.id,
                             senderName: "Super Agent",
-                            text: """
-                            Use two distinct layouts — not one shared bubble style.
-
-                            ## Super Agent
-                            - User messages: light-grey bubble on the right
-                            - Agent replies: **full-width markdown**, no bubble or avatar
-
-                            ## Channel
-                            - Slack-style rows with avatar, name, and time
-                            - Reaction chips and attachment cards under the text
-
-                            | Surface | Bubble? |
-                            | --- | --- |
-                            | Super Agent (user) | yes |
-                            | Super Agent (agent) | no |
-                            | Channel | no |
-                            """,
+                            text: "Plan committed; scaffolding PharosAPI next. Compact API not yet available.",
                             isFromCurrentUser: false,
                             createdAt: t0.addingTimeInterval(-540)
                         ),

@@ -15,7 +15,7 @@ Last updated: 2026-11-29
 - [x] HIG audit → `docs/ios/hig-audit-ios27.md`; high/medium fixes (a11y labels, 44pt targets, Dynamic Type send, UITest `performAccessibilityAudit`)
 - [x] Real simctl screenshots light + dark → `docs/ios/assets/`
 - [x] **ChatGPT-clean left drawer** — icon+text; selected row = subtle `quaternarySystemFill` only (no shadow/card); non-selected clear; bold headers; thin dividers; plain right/approvals lists
-- [x] **Three conversation styles** — Super Agent ChatGPT; Channel Slack list; Session dsh-ios transcript; **shared Liquid Glass capsule composer** (Channel tools in `+` / typing accessory — no Slack bottom bar)
+- [x] **Three conversation styles (v1 scope)** — Super Agent pure text (ChatGPT bubbles); Channel Slack text + Threads only; Session dsh-ios; shared Liquid Glass capsule = text + send (`showsPlusMenu` hook reserved; no attachments / @mention / quote-reply / indexing)
 
 ## In progress
 

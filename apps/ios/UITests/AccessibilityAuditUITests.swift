@@ -17,8 +17,8 @@ final class AccessibilityAuditUITests: XCTestCase {
         let sidebar = app.buttons["sidebar.toggle"]
         XCTAssertTrue(sidebar.waitForExistence(timeout: 8), "Workspace should show leading sidebar toggle")
 
-        // Slack reaction emoji chips + nested caption chrome trip XCTest heuristics
-        // even when parents are labeled and fonts use Dynamic Type text styles.
+        // Dense Slack-style caption chrome can trip XCTest heuristics even when
+        // parents are labeled and fonts use Dynamic Type text styles.
         // Ignore those known classes; fail on unexpected audit hits.
         try await app.performAccessibilityAudit { issue in
             let compact = issue.compactDescription
