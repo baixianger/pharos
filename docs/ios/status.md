@@ -14,7 +14,7 @@ Last updated: 2026-11-29
 - [x] **Native toolbar** — leading sidebar only; trailing actions in iOS 27 `ToolbarOverflowMenu` (see `hig-audit-ios27.md`)
 - [x] HIG audit → `docs/ios/hig-audit-ios27.md`; high/medium fixes (a11y labels, 44pt targets, Dynamic Type send, UITest `performAccessibilityAudit`)
 - [x] Real simctl screenshots light + dark → `docs/ios/assets/`
-- [x] **ChatGPT-clean left drawer** — no grey selection pills; icon+text; bold section headers; thin dividers; subtle selection; plain right/approvals lists
+- [x] **ChatGPT-clean left drawer** — icon+text; selected row = subtle `quaternarySystemFill` only (no shadow/card); non-selected clear; bold headers; thin dividers; plain right/approvals lists
 
 ## In progress
 

@@ -1,10 +1,16 @@
 import PharosDemoData
 import SwiftUI
 
-/// ChatGPT-style sidebar: icon + text rows, no filled selection pills/cards/shadows.
-/// Selection = semibold title and/or accent-tinted icon; 44pt hit targets; Dynamic Type.
+/// ChatGPT-style sidebar: icon + text rows; selected row may use a barely-visible
+/// `quaternarySystemFill` rounded fill (no shadow/border/card). Non-selected: clear.
+/// Also: semibold + accent icon, 44pt hit targets, Dynamic Type.
 struct LeftNavView: View {
     @Environment(AppModel.self) private var appModel
+
+    /// ChatGPT-level selection wash — adapts in dark mode via UIKit dynamic colors.
+    private var selectedRowFill: Color {
+        Color(uiColor: .quaternarySystemFill)
+    }
 
     var body: some View {
         @Bindable var model = appModel
@@ -124,6 +130,7 @@ struct LeftNavView: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
+            .background(selectedRowBackground(selected))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(session.title)
@@ -160,6 +167,7 @@ struct LeftNavView: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
+            .background(selectedRowBackground(selected))
             .accessibilityElement(children: .ignore)
         }
         .buttonStyle(.plain)
@@ -232,6 +240,7 @@ struct LeftNavView: View {
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
+            .background(selectedRowBackground(active))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -272,10 +281,19 @@ struct LeftNavView: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
+            .background(selectedRowBackground(selected))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(machine.displayName)
         .accessibilityValue(status)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+
+    @ViewBuilder
+    private func selectedRowBackground(_ selected: Bool) -> some View {
+        if selected {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selectedRowFill)
+        }
     }
 }
