@@ -22,7 +22,7 @@ summary: 旧版群聊唤醒计划保留历史与验收证据；当前范围和 C
 
 **技术栈：** Rust 2024 / Tokio / Axum / SQLite；SwiftPM / SwiftUI / WebKit；`webui/` 中的 JavaScript。macOS 26+；个人项目，bundle ID `me.pai.pharos`，不得引入公司身份。
 
-**依据：** 先阅读仓库 `AGENTS.md`、[现状审计](../../2026-11-15_workspace-audit.md)、[工作台目标](../../2026-11-14_pure-agent-workbench-goal.md)、[消息模型](../../MESSAGE-MODEL.md)。第三方仅参考：[ACP 会话生命周期](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/protocol/v1/session-setup.mdx)、[Pachat 接入](https://pachat.ai/install.md)、[DeepSeek SuperAgent 面板](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/005-panel.md)、[T3 Code 输入框](https://github.com/pingdotgg/t3code/blob/main/docs/user/composer.md)。不要将参考产品的所有设计当作兼容目标。
+**依据：** 先阅读仓库 `AGENTS.md`、[现状审计](../../2026-11-15_workspace-audit.md)、[消息模型](../../MESSAGE-MODEL.md)、[协作设计](../../2026-11-17_channel-thread-design.md)。（旧「纯 Agent 工作台」目标文档已删除；勿按 Node-local / WKWebView mac 壳实现。）第三方仅参考：[ACP 会话生命周期](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/protocol/v1/session-setup.mdx)、[Pachat 接入](https://pachat.ai/install.md)、[DeepSeek SuperAgent 面板](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/005-panel.md)、[T3 Code 输入框](https://github.com/pingdotgg/t3code/blob/main/docs/user/composer.md)。不要将参考产品的所有设计当作兼容目标。
 
 ## 目标产品结构与技术路线
 

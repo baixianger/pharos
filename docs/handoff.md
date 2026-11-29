@@ -290,4 +290,4 @@ Worktrees: `.tmp/baseline` @ `a0bebd5`, `.tmp/df453b5` @ `df453b5`, separate `CA
 
 - Dirty approvals require `revision` but several tests omit it → update callers or soften fence in a dedicated approvals commit.
 - Dirty chat `send_with_member_capability` still schedules deliveries when membership kind is forged — security test red until that WIP is fixed.
-- Sync `webui/` ↔ `Sources/Pharos/Resources/WebCanvas` when packaging.
+- Swift WebCanvas mirror removed with `Sources/`; do not reintroduce a sync gate.

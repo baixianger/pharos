@@ -288,7 +288,7 @@ Not certified, and not run by CI:
 - SSH forwarding to a live Broker.
 - Binding the loopback webhook listener.
 
-`swift build` of the macOS app target needs a Mac. On Linux, build and test `PharosMeshCore` and `PharosRuntime` (see the package manifest: the SwiftUI test target is macOS-only).
+Historical SwiftPM / SwiftUI mac targets were removed. Current Core builds are Rust (`cargo` under `rust/`); Apple UI is `apps/ios` only.
 
 ## Security
 

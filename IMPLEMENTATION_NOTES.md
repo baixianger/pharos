@@ -131,8 +131,8 @@ Checkout: `/workspace/pharos/2026-11-12_r4`
   superellipse support, composer untouched.
 - Light + dark from real `prefers-color-scheme` (existing `theme-light`/
   `is-dark` classes), not a dead `data-theme` attribute.
-- `webui/` and `Sources/Pharos/Resources/WebCanvas/` are byte-identical for all
-  touched files (verified with `cmp`).
+- Touched files under `webui/` (historical Session/dsh host UI; not `apps/web`).
+  The Swift WebCanvas mirror under `Sources/` was removed 2026-11-29.
 
 ### 2. Contract (`pharos-api`)
 - `QuestionOption`: `option_details` (provider option ids + descriptions, e.g.
@@ -299,7 +299,7 @@ fixes v1-migration ordering so it runs before the approval store is opened.
   `$events/result` body.
 - `adapter-codex/src/codex.rs` — `approvalPolicy` by mode.
 - `pharos-protocol/src/lib.rs` — additive `AdapterKind::Claude`.
-- `webui/` + `Sources/Pharos/Resources/WebCanvas/` (byte-identical) —
+- `webui/` (historical Session/dsh host UI; Swift WebCanvas mirror removed) —
   `transport.js` question state/events/endpoint, `dsh-stream.js` question card
   for the new shape, `workspace.js` renders both families independently.
 
@@ -307,7 +307,7 @@ fixes v1-migration ordering so it runs before the approval store is opened.
 
 - `rustfmt --edition 2024` clean on every touched Rust file (syntax-parsed).
 - `node --check` clean on all three touched JS files.
-- `diff -rq webui Sources/Pharos/Resources/WebCanvas` clean.
+- Swift WebCanvas mirror gate retired with `Sources/` removal (2026-11-29).
 - `cargo metadata --offline` validates the manifests; a type-check was attempted
   (`cargo check -p pharos-api --offline`) but the registry cache is incomplete
   (`itoa` missing), so compile/clippy/test gates must run on the Mac mini.

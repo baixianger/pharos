@@ -1,13 +1,15 @@
 # Pharos Roadmap
 
-**Pharos — your vibe coding project manager.** Mission control for running AI
-coding agents (Claude Code, Codex) across many repos: launch, organize, resume,
-and track agent work — in yolo mode, in parallel, at speed.
+> **Historical launcher / SwiftUI+WKWebView roadmap.** Do not treat the
+> milestones below as current product direction. Current architecture is
+> **Server + Node** with clients **apps/web** and **apps/ios** (desktop: Tauri —
+> `docs/desktop/`). See `docs/cleanup/legacy-removal-2026-11-29.md`,
+> `docs/2026-11-17_channel-thread-design.md`, and ADRs under `docs/adr/`.
+> `docs/RELEASE.md` / `docs/SPARKLE.md` (mac `.app` notarization) were deleted
+> with that shell; Core packaging is `docs/HEADLESS-RELEASE.md`.
 
-> **Status: 2.0.0 / distributed Mesh release candidate.** Broker mode is
-> rollback-only. The local-first implementation has 357 SwiftPM tests plus 28
-> iOS tests, and build 235 is installed on both production Macs; release
-> credentials and background iOS delivery remain follow-ups.
+**Historical product framing (abandoned):** mission control for launching AI
+coding agents across repos via a Node-local web UI wrapped in a macOS WebKit app.
 
 ## The core loop
 
@@ -36,8 +38,8 @@ and track agent work — in yolo mode, in parallel, at speed.
 - [x] Multi-tab detail view (Overview / Git / Worktrees / Sessions).
 
 ### v0.4 — Ship-ready
-- [x] Developer ID signing + notarization pipeline (`Scripts/sign-and-notarize.sh`, `docs/RELEASE.md`). *needs Apple creds*
-- [x] Sparkle auto-update (dormant until keys configured). *needs EdDSA keys + appcast host*
+- [x] Developer ID signing + notarization pipeline (historical mac `.app` scripts; docs removed). *Apple creds*
+- [x] Sparkle auto-update (historical; mac shell removed). *EdDSA keys + appcast*
 - [x] Onboarding + real error states (alerts; launch/clone preflight).
 - [x] Settings depth (terminal/editor/appearance/defaults, folder-scan, agent args, peer, MCP).
 - [x] Tests (299) + CI runs `swift test`. (Strict concurrency blocked only by Sparkle's MainActor isolation — kept Swift 5 mode, documented.)
@@ -55,12 +57,9 @@ and track agent work — in yolo mode, in parallel, at speed.
 - [x] MIT licensing decision recorded in `LICENSE` and `docs/LICENSING.md`.
 - [x] Cross-project status (open PRs + CI per repo via `gh`).
 
-## Manual follow-ups (need your input or hardware)
-- **Signing/notarization:** provide Apple Developer ID + a `notarytool` profile (see `docs/RELEASE.md`).
-- **Auto-update:** generate Sparkle EdDSA keys, set `SUPublicEDKey` in `package_app.sh`, host the appcast (`docs/SPARKLE.md`).
-- **Desktop placement & SSH peer:** verify on a multi-Space Mac / with a real `~/.ssh/config` host.
-- **Landing screenshots:** drop real PNGs into `site/shots/x1–x3.png`.
-- **Licensing:** MIT was selected; `LICENSE` and the README badge are authoritative.
+## Manual follow-ups (historical mac shell — superseded)
+- mac `.app` signing / Sparkle / `package_app.sh` follow-ups are **obsolete** (shell removed). Future desktop signing is under `docs/desktop/` (Tauri + Developer ID).
+- **Licensing:** MIT; `LICENSE` and the README badge are authoritative.
 
 ## What's genuinely next (post-v1.0 polish)
 - Cache git/status across launches + debounce refresh.

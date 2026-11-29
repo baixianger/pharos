@@ -2,7 +2,9 @@
 summary: Historical backend design RFC-004-RUST-AGENT-RUNTIME-MIGRATION.md; current Rust CLI/API/Core setup and acceptance are defined by cli-daemon.md, CLIENT-API.md and CROSS-DEVICE-COMPATIBILITY.md.
 ---
 
-> **Historical backend document.** Preserve the rationale below, but do not treat its old Broker/Swift roles, helper commands, phase status or pass counts as current setup. Use [CLI/daemon](cli-daemon.md), [API contracts](CLIENT-API.md) and [current evidence](CROSS-DEVICE-COMPATIBILITY.md). Human-interface design and unrelated retained invariants are not changed by this supersession notice.
+> **Historical backend document.** Preserve the rationale below, but do not treat its old Broker/Swift roles, helper commands, phase status or pass counts as current setup. Use [CLI/daemon](cli-daemon.md), [API contracts](CLIENT-API.md) and [current evidence](CROSS-DEVICE-COMPATIBILITY.md).
+>
+> **Client note:** “SwiftUI clients remain presentation surfaces” below meant any GUI. The Node-local / WKWebView mac shell is abandoned; current clients are apps/web and apps/ios.
 
 # RFC-004: Rust Agent Runtime Migration
 
@@ -10,8 +12,8 @@ Status: Accepted, phase 3 in progress
 
 ## Decision
 
-Pharos will converge on a Rust-owned Agent Runtime. SwiftUI clients remain
-presentation surfaces and use stable RPC contracts; they do not implement
+Pharos will converge on a Rust-owned Agent Runtime. Human clients remain
+presentation surfaces and use stable RPC/OpenAPI contracts; they do not implement
 vendor transports or own durable agent processes.
 
 The migration is incremental because the current broker, Mesh node and Runtime

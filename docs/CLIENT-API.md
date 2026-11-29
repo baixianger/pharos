@@ -2,21 +2,19 @@
 summary: ClientKit 保留 Session rich 模型；Channel 与真实子级 Thread 共享轻量 ChatMessage，0.2.0 backend 契约已实现；旧 0.1 示例为历史参考，UI 验收另行进行。
 ---
 
-# Pharos Client API Specification (`PharosClientKit`)
+# Pharos Client API Specification
 
-**2026-11-18 backend checkpoint:** The current WIP implements contract **0.2.0** with a Channel main stream and real child Threads, sharing one typed store and delivery engine. Canonical wire shapes are defined in [Rust chat DTOs](../rust/crates/pharos-api/src/chat.rs) and [ConversationRef](../rust/crates/pharos-protocol/src/chat.rs); the [design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) remain authoritative. Root `/api/v1/threads` is retired with HTTP 410. The retired Rust group services, DTOs, events and title-routing adapters have been removed; this WIP is not an authorized live-data cutover. Older group-level Thread examples are historical v0.1 material, not the new child contract. Web and Swift UI work/acceptance are deferred tonight; provider and cross-host acceptance remain separate. Current artifacts and exact limits are in the [handoff](handoff-channels-threads.md).
+> **Supersession:** Root `PharosClientKit` / SwiftPM mac client were removed. Current contracts live in OpenAPI (`contracts/openapi/`) and Rust DTOs; human clients are **apps/web** and **apps/ios**. Sections below that name `PharosClientKit` or SwiftUI Previews are historical client-kit inventory — do not rebuild a Node-local / WKWebView mac shell against them.
 
+**2026-11-18 backend checkpoint:** Contract **0.2.0** with a Channel main stream and real child Threads. Canonical wire shapes: [Rust chat DTOs](../rust/crates/pharos-api/src/chat.rs), [ConversationRef](../rust/crates/pharos-protocol/src/chat.rs); [design](2026-11-17_channel-thread-design.md). Root `/api/v1/threads` is HTTP 410. Older group-level Thread examples are historical v0.1. See [handoff](handoff-channels-threads.md).
 
-
-- Authority & Design Reference: [RFC-006: Unified Client and Backend Integration](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md)
+- Authority & Design Reference: [RFC-006](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md) (historical); prefer `contracts/openapi/` for live shapes.
 
 ## 1. Architectural Boundary & Isolation
 
-In accordance with RFC-006 and Invariant 1:
-- The macOS client app is a **pure presentation layer**. It does not perform process execution, socket dialing, mesh routing, or disk persistence directly.
-- **`PharosClientKit`** is the single versioned library target through which the client communicates with the backend daemon.
-- It depends strictly on `Foundation` and is completely decoupled from Apple GUI frameworks (`SwiftUI`, `AppKit`, `Cocoa`).
-- Verified at compile-time and continuously guarded by `ArchitectureBoundaryTests`.
+- Human clients are **pure presentation**. They do not perform process execution, socket dialing, mesh routing, or disk persistence directly.
+- Traffic goes through the versioned HTTP/OpenAPI surface (and generated clients under `apps/ios` / `apps/web`), not a revived root SwiftPM kit.
+- Backend modules stay headless and testable without a GUI.
 
 ---
 
@@ -224,6 +222,6 @@ In accordance with `GOAL.md` (Added 16:18):
 ## 6. Deterministic Testing & Previews (`MockPharosClientService`)
 
 `MockPharosClientService` provides an in-memory implementation of `PharosClientService`:
-- Populated with fixture data for SwiftUI Previews and UI component testing.
+- Historically populated with fixture data for UI component testing (SwiftUI Previews path retired with the mac kit).
 - Supports programmatic event emission via `emitEvent(_:)`.
 - Supports explicit backend failure simulation via `setBackendFailure(backend:reason:)` to test error presentation and recovery paths deterministically.

@@ -67,14 +67,14 @@ Node 使用预先授予、范围明确且有有效期的本地授权检查直接
 
 ## 目录整理原则
 
-以职责和依赖为验收标准；不以一次移动多少文件为成绩。语言工具链的原生布局有价值：Rust workspace 继续在 `rust/`，Swift package 入口继续在根目录，避免为了目录对称制造跨 workspace 构建。实体拆出后再搬对应源码，删除旧入口前必须核对打包、资源、CI、文档和客户端调用。
+以职责和依赖为验收标准；不以一次移动多少文件为成绩。Rust workspace 继续在 `rust/`。根目录 SwiftPM / `Sources/Pharos*` / WebKit mac shell 已删除；Apple 客户端仅 `apps/ios`（iOS Cursor 负责）。`webui/` 仍被 dsh-session / CI fixture 使用，是否迁入或退役见 cleanup inventory，勿当作当前人类 Web 客户端（那是 `apps/web`）。
 
 | 当前路径 | 目标归属 / 建议路径 | 搬迁条件与关联修改 |
 | --- | --- | --- |
-| `Sources/Pharos`、`Sources/PharosWidget` | 桌面客户端，未来 `apps/apple/desktop`、`apps/apple/widget` | 更新 Package.swift、资源 bundle、图标/签名/打包和桌面测试；独立机械移动提交。 |
-| `Sources/PharosClientKit` | Apple 共用客户端，未来 `apps/apple/shared/PharosClientKit` | SwiftPM target 与 iOS project.yml 同步；与 Rust server 不混存。 |
-| `ios/` | 移动端，未来 `apps/apple/mobile` | XcodeGen 资源引用、CI 模拟器与签名路径验收。 |
-| `webui-build/` + 手写 `webui/` + WebCanvas 镜像 | Web 源码单一归属，未来 `apps/web/{src,public}`；构建产物为打包输入 | 当前 webui 同时含手写源码和 Vite 产物，不能整体删掉当 dist。先制作 source/generated/vendor 清单，再迁 Vite、同步脚本、embedded assets 与浏览器测试。 |
+| ~~`Sources/Pharos*` / root Package.swift~~ | **已删除**（旧 Node-local + WKWebView mac 壳） | 勿重建；桌面走 Tauri + `apps/web`。 |
+| `apps/ios` | 移动端（现路径） | 仅 iOS Cursor 修改；见 `docs/ios/`。 |
+| `apps/web` | 人类 Web / 未来 Tauri 壳 | Vite + OpenAPI 客户端。 |
+| `webui-build/` + 手写 `webui/`（+ 已删 WebCanvas 镜像） | dsh-session / 合成 UI fixture；**不是** `apps/web` | 是否退役另开 cleanup 决策；删前核对 `pharos-web`、`Scripts/verify_dsh_vendor.mjs`、CI。 |
 | `rust/crates/pharos-cli` | CLI 应用入口，保留 Rust workspace 路径 | 纯 client 构建与 daemon feature 分开；normal dependency closure 不含 provider/chat。 |
 | `pharos-api`、`pharos-protocol` | HTTP DTO/OpenAPI 与内部 wire types | OpenAPI 生成器不依赖 provider；ACP/mesh 保持自己协议版本与映射。 |
 | `pharos-http` | HTTP/auth/WS adapters | 移出 provider construction、数据库 construction 和 agent loop；调用注入的 module。 |
@@ -92,7 +92,7 @@ Node 使用预先授予、范围明确且有有效期的本地授权检查直接
 
 Server 提供租户工作空间与管理入口，复用一个 Web 源码树的身份/网络/状态组件。租户成员界面、租户管理员界面、平台运维界面有独立授权；菜单隐藏不是权限控制。平台运维用户不默认读取全部租户业务正文。
 
-Session 界面可独立连 Node；Channel/Thread/任务/租户配置连 Server。连接配置明确 `serverEndpoint`、当前 tenant 与 `nodeEndpoints`；动作依据资源类型选择地址，不在失败时静默换目标。嵌入桌面的 WebCanvas 与浏览器 Web 使用同一契约，凭据通过受控注入和会话机制取得，不放 URL 或页面源码。
+Session 界面可独立连 Node；Channel/Thread/任务/租户配置连 Server。连接配置明确 `serverEndpoint`、当前 tenant 与 `nodeEndpoints`；动作依据资源类型选择地址，不在失败时静默换目标。`apps/web`（与未来 Tauri 壳）与浏览器共用同一契约；凭据通过受控注入和会话机制取得，不放 URL 或页面源码。
 
 人类看板是共享的 HumanRequest 投影：Channel 内显示本空间待决事项；Session 内按 sessionRef 过滤；个人汇总只显示其有权处理的条目。无 Session 的 issue 澄清、产品取舍也能出现，不能强制开 provider Session。
 

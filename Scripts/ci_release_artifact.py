@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Build and test one isolated, source-bound macOS release app; no installed user CLI."""
+"""RETIRED: SwiftPM + WebKit macOS .app release acceptance.
+
+The Node-local web UI + SwiftUI/WKWebView mac shell and root Package.swift were
+removed. Do not restore them. Current human clients are apps/web and apps/ios;
+desktop packaging is designed under docs/desktop/ (Tauri). This script remains
+only until the owner deletes it in a later cleanup pass.
+"""
 import argparse,hashlib,json,os,plistlib,shutil,signal,stat,subprocess,sys,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -199,5 +205,9 @@ def main():
  write_json(output/'result.json',{'sourceCommit':source_commit,'bundleGitCommit':'unknown','packageExit':0,'installerExit':0,'identityExit':0,'sourceCount':len(before),'helperSha256':helper_hash,'appTreeSha256':digest(output/'app-pre.json'),'sameInstalledLink':True,'sourceEqual':True,'snapshotEqual':True,'distributionSigningAccepted':False})
  return 0
 if __name__=='__main__':
- try:sys.exit(main())
- except Exception:print('release acceptance failed; inspect fixed-stage logs',file=sys.stderr);sys.exit(1)
+ print(
+  'ci_release_artifact.py is retired: SwiftPM/WebKit mac packaging was removed. '
+  'See docs/desktop/ and docs/cleanup/legacy-removal-2026-11-29.md.',
+  file=sys.stderr,
+ )
+ sys.exit(2)

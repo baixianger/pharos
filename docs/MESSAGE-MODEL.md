@@ -12,7 +12,7 @@ summary: Session 使用 rich turns；Channel 主流与 Thread 子流使用带明
 
 ## 1. Executive Summary & Design Philosophy
 
-As established in [RFC-006](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md), Pharos operates as one unified, native SwiftUI front end over heterogeneous coding agent backends (`dsh`, `Codex`, `agy`) across distributed Macs.
+As established in [RFC-006](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md) (historical client framing), Pharos presents one Core over heterogeneous coding agent backends (`dsh`, `Codex`, `agy`) across machines. Current human clients are **apps/web** and **apps/ios** — not a SwiftUI / WKWebView mac shell.
 
 ### The Two Interaction Modes (RFC-006 §1 & GOAL.md 15:02):
 1. **SESSION (1:1 Direct Chat over Mesh)**:
@@ -360,7 +360,7 @@ The visual design and interaction ergonomics of the Thread chat window are infor
    - Spring dynamics: 300ms linear spring animation for smooth height and radius transitions.
 3. **Public Repository IP Boundary**:
    - Layout and interaction ergonomics are adopted purely as architectural and UX guidance.
-   - **100% Pharos-original implementation**: Native SwiftUI views, Pharos Canvas avatar generation, system fonts (`-apple-system`), and Pharos semantic design tokens (`pharosChrome`, `pharosElevated`, `pharosSidebar`, `pharosInkPrimary`, `pharosAccent`).
+   - **100% Pharos-original implementation**: client-owned views (`apps/web` / `apps/ios`; historical SwiftUI mac notes retired), Pharos Canvas avatar generation, and Pharos semantic design tokens (`pharosChrome`, `pharosElevated`, `pharosSidebar`, `pharosInkPrimary`, `pharosAccent`).
    - Zero third-party SVGs, fonts, or copyrighted token assets.
 
 ---

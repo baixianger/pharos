@@ -2,7 +2,9 @@
 summary: Historical backend design RFC-007-rust-backend.md; current Rust CLI/API/Core setup and acceptance are defined by cli-daemon.md, CLIENT-API.md and CROSS-DEVICE-COMPATIBILITY.md.
 ---
 
-> **Historical backend document.** Preserve the rationale below, but do not treat its old Broker/Swift roles, helper commands, phase status or pass counts as current setup. Use [CLI/daemon](cli-daemon.md), [API contracts](CLIENT-API.md) and [current evidence](CROSS-DEVICE-COMPATIBILITY.md). Human-interface design and unrelated retained invariants are not changed by this supersession notice.
+> **Historical backend document.** Preserve the rationale below, but do not treat its old Broker/Swift roles, helper commands, phase status or pass counts as current setup. Use [CLI/daemon](cli-daemon.md), [API contracts](CLIENT-API.md) and [current evidence](CROSS-DEVICE-COMPATIBILITY.md).
+>
+> **Abandoned client shape (do not revive):** a Node-local web server wrapped by a macOS SwiftUI + WKWebView app is retired. Current human clients are **apps/web** and **apps/ios**; future desktop is Tauri (`docs/desktop/`). Diagrams below that show `macOS Pharos.app` / WKWebView are historical inventory of the pre-migration tree.
 
 # RFC-007: Unified Rust Backend (inventory & plan)
 
@@ -16,8 +18,9 @@ Historical metadata: status: draft-for-review; date: 2026-11-10; updated: 2026-1
 ## 0. Decision (user architecture, 2026-11-10 18:01)
 
 All backend responsibility converges into **one independent Rust backend
-process**. Swift remains **Apple clients only** (SwiftUI shell + WebKit hosting
-the built-in Web UI). Other frontends may use any stack; they talk only to this
+process** (today: Server + Node). Apple clients are native (**apps/ios**; future
+desktop via Tauri). The abandoned SwiftUI + WKWebView mac shell that hosted a
+Node-local Web UI is not part of the target. Other frontends talk only to this
 backend’s HTTP/WS API.
 
 The Rust backend owns:
@@ -44,9 +47,9 @@ mac-pro / 3080 Host `ipc.sock` / company identity; no push/force from agents.
 ┌──────────────────────────────────────────────────────────────────┐
 │  Frontends (any tech)                                            │
 │  ┌─────────────────────┐  ┌──────────────┐  ┌─────────────────┐ │
-│  │ macOS Pharos.app    │  │ iOS (later)  │  │ Web / other     │ │
-│  │ SwiftUI chrome +    │  │ WKWebView    │  │ browser / CLI   │ │
-│  │ WKWebView → API     │  │ → API        │  │ → API           │ │
+│  │ apps/ios (native)   │  │ apps/web     │  │ CLI / other     │ │
+│  │ → OpenAPI           │  │ → OpenAPI    │  │ → API           │ │
+│  │ (Tauri desktop later)│ │              │  │                 │ │
 │  └─────────┬───────────┘  └──────┬───────┘  └────────┬────────┘ │
 └────────────┼─────────────────────┼───────────────────┼──────────┘
              │ HTTP + WebSocket (canonical PharosClient API)       │

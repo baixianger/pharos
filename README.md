@@ -55,7 +55,7 @@ Release archives have per-file manifests and checksums; packaging does not insta
 
 ## Human interfaces and historical records
 
-Current human clients: [apps/web](apps/web), [apps/ios](apps/ios). Desktop (Tauri) is designed in [docs/desktop/design.md](docs/desktop/design.md). Root [DESIGN.md](DESIGN.md) retains older Liquid Glass / Swift UI notes pending cleanup.
+Current human clients: [apps/web](apps/web), [apps/ios](apps/ios). Desktop (Tauri) is designed in [docs/desktop/design.md](docs/desktop/design.md). Root [DESIGN.md](DESIGN.md) is a short historical stub only — do not revive the Node-local / WKWebView mac shell.
 
 Old implementation handoffs, wiring snippets and migration drill reports are retired records. Their entry paths point to current contracts; original text remains in Git history and local archives. ADRs retain decision rationale and explicitly mark superseded backend instructions. Current work records and evidence belong under ignored `internal/`, not the durable setup documents.
 

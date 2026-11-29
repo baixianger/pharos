@@ -20,7 +20,7 @@ summary: 工作台三模块现为 Sessions、Channels（含真实 Threads）、M
 - **2026-11-16 用户收敛要求：** 以 T3 Code 的成熟实现和已确认的 Session 协议为基线，只做 Pharos 必需的适配及已复现缺陷的最小修复；优先复用现成机制，避免自建调度框架、扩大复杂表单范围或穷举极端故障测试。核心接入、真实会话与问答/Queue 验收仍需保留，未测项明确记录。
 
 - 2026-11-17 工作区基线 `main` / `dad3d4a`，有多处未提交改动和未跟踪文档；接手先查看 `git status --short`、`git diff` 和实际代码。**保护并接续现有改动**，不要 reset、清理或覆盖。行号可能变化，用 `rg` 找符号。
-- 阅读仓库 `AGENTS.md`、[当前审计](../../2026-11-15_workspace-audit.md)、[原工作台目标](../../2026-11-14_pure-agent-workbench-goal.md)、[消息模型](../../MESSAGE-MODEL.md) 和[群聊专项计划](2026-11-15-thread-wake-github.md)。`DESIGN.md` 中部分项目管理描述属于旧设计，不能覆盖当前 Sessions / Threads / Machines 决策；源码与历史“DONE”不一致时以真实代码和验证为准。
+- 阅读仓库 `AGENTS.md`、[当前审计](../../2026-11-15_workspace-audit.md)、[协作设计](../../2026-11-17_channel-thread-design.md)、[消息模型](../../MESSAGE-MODEL.md) 和[群聊专项计划](2026-11-15-thread-wake-github.md)。根 `DESIGN.md` 仅为历史 stub；当前客户端是 `apps/web` / `apps/ios`，不是 Node-local / WKWebView mac 壳。源码与历史“DONE”不一致时以真实代码和验证为准。
 - 保留人的控制：审批和提问必须由人处理；人类可自然语言发言和 @成员，不强制建话题或任务。不要实现强制角色卡、专用交叉审阅或辩论模式；功能讨论、交叉审阅、QA 可以是普通群聊内容。
 - 测试允许适当启动真实 Agent 并消耗一定 token；记录真实 provider、版本、机器、Session 和脱敏证据。对外发消息、修改 GitHub 配置、推送、删除、历史改写等按仓库规则先获明确授权。凭据走 `credential-registry` skill，不在日志、参数、文件名或回复中输出密钥。
 - 机器指标和额度不做主动定时轮询；使用现有事件/快照、页面按需读取和用户刷新。用户数据、当前 Session、未提交代码、群消息与已有看板不可为测试清理。

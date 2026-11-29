@@ -1,16 +1,18 @@
 ---
-summary: Desktop services connect local sessions and remote Codex/DSH through SSH, Projects and Threads; provider HITL, Goal, Todo and remote Antigravity verification remain incomplete.
+summary: Historical Session-surface validation notes; WKWebView mac shell abandoned — current UI is apps/web and apps/ios.
 ---
+
+> **Historical.** Provider probe notes below remain useful as evidence pointers. The macOS WKWebView / SwiftUI shell queue is abandoned; do not implement those UI rows. Current human clients: `apps/web`, `apps/ios`.
 
 # Session 界面与 Agent 能力实测
 
 各家详情及证据边界分别记录在 [Codex](2026-11-07_codex-session-validation.md)、[Antigravity](2026-11-07_antigravity-session-validation.md) 和 [DSH](2026-11-07_dsh-session-validation.md)。
 
-## 工作队列
+## 工作队列（历史；mac 壳项勿复活）
 
 | 顺序 | 改进 | 状态 |
 | --- | --- | --- |
-| 1 | Grok Bot 外壳与 SVG 头像 | 复用 brainstorm mockup 的 HTML、CSS 和 SVG 动画，macOS 在同一 WKWebView 渲染。 |
+| 1 | Grok Bot 外壳与 SVG 头像 | 历史：曾计划在废弃的 WKWebView mac 壳渲染；勿复活。 |
 | 2 | Session 中间的 DSH 幕布 | 已实现。依据本机 DSH 0.2.2-rc.1 的组件样式收紧阅读列、圆角和折叠行。工具输入输出合并，表格只用横分隔线，宽表在正文列内滚动。 |
 | 3 | Thread 成员头像 | 已实现。桌面头像轻叠，超过五人显示四位加省略号，悬停和键盘聚焦触发依次展开。窄屏和原生 iOS 使用群头像，超过四人显示三位加省略号。直连 Session 仍显示单头像。 |
 | 4 | 保留右栏，补 Session 档案 | 已实现。Details 跟随选中会话显示 Agent、主机、会话 ID、状态、工作区和已有配置。Library 显示对话文件，Computer 保留终端输出和按主机绑定的 VNC 预留区。 |

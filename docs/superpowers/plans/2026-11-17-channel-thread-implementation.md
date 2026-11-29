@@ -10,7 +10,7 @@ summary: Backend-only Tasks1–5,8–11 complete locally; real Cursor context/CL
 
 **Architecture:** One `pharos-chat` store and delivery engine handles typed Channel/Thread destinations. Parent membership bounds child access; conversation-scoped bindings reuse the existing Sessions transport, wake and hook mechanisms. The migration preserves historical identities and uncertainty rather than translating old groups into artificial child Threads.
 
-**Tech Stack:** Rust/Axum/rusqlite, existing Pharos CLI, JavaScript/WebCanvas, Swift 6.x/SwiftPM on macOS 26.
+**Tech Stack:** Rust/Axum/rusqlite, existing Pharos CLI, `apps/web` (+ legacy `webui/` for dsh-session fixtures). Native SwiftPM / WebCanvas mac shell removed — iOS work is `apps/ios` only.
 
 **Spec:** [Channel + Thread design](../../2026-11-17_channel-thread-design.md). Read it and [GLOSSARY](../../../GLOSSARY.md) before implementation.
 
