@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { assignmentKey, sessionEntries } from './session-tree'
-import type { Host, MachineSessions, Project } from '@/data/client'
+import type { Host, MachineSessions } from '@/data/client'
+import type { ProjectMetadata } from './session-tree'
 const hosts: Host[] = ['a', 'b'].map(hostId => ({ hostId, displayName: hostId, reachable: true, isThisHost: false, agents: [] }))
-const project = (projectId: string | undefined, hostId: string, path: string): Project => ({ projectId, name: 'Same name', projectPath: path, locations: [{ hostId, path }], trackedDevices: [], activeSessionsCount: 0 })
+const project = (projectId: string | undefined, nodeId: string, path: string): ProjectMetadata => ({ projectId, name: 'Same name', locations: [{ nodeId, path }] })
 const inventory = (machineId: string, paths: (string | undefined)[]): MachineSessions => ({ machineId, inventoryStale: false, staleProviders: [], sessions: paths.map((workspacePath, i) => ({ sessionId: i === 0 ? 'same' : `id-${i}`, machineId, workspacePath, title: '', agentType: 'codex', status: 'idle', updatedAt: '' })) })
 describe('session project assignment', () => {
   it('matches exact owner and path, preserves same session IDs and keeps same-named project IDs distinct', () => {

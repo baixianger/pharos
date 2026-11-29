@@ -1,5 +1,6 @@
 //! Outbound WSS Execution Node stream & capability policy wire contracts (ADR-0008 / ADR-0009).
 
+use crate::session_intent::MachineUsageSnapshot;
 use serde::{Deserialize, Serialize};
 
 /// Protocol version carried in `Hello`.
@@ -169,6 +170,20 @@ pub enum NodeStreamClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_percent: Option<u8>,
     },
+    /// Display-only machine usage (hardware + provider quotas). Never secrets.
+    /// Server mirrors latest per `(tenant, nodeId)` for the enrolling principal.
+    #[serde(rename_all = "camelCase")]
+    MachineUsage {
+        observed_at_ms: i64,
+        snapshot: MachineUsageSnapshot,
+    },
+    /// Display-only local session inventory page. Never prompt/tool payloads.
+    /// `inventory` matches Node `GET /api/v1/machines/{id}/sessions` camelCase body.
+    #[serde(rename_all = "camelCase")]
+    MachineInventory {
+        observed_at_ms: i64,
+        inventory: serde_json::Value,
+    },
 }
 
 /// Frames sent by the Server to the Execution Node over the outbound WSS stream.
@@ -288,6 +303,22 @@ mod tests {
                 context_used_tokens: Some(50_000),
                 context_window_tokens: Some(200_000),
                 context_percent: Some(25),
+            },
+            NodeStreamClientFrame::MachineUsage {
+                observed_at_ms: 1_700_000_000_000,
+                snapshot: crate::session_intent::MachineUsageSnapshot {
+                    observation: None,
+                    machine_id: "n1".into(),
+                    display_name: "Desk".into(),
+                    reachable: true,
+                    updated_at: "2026-11-29T00:00:00Z".into(),
+                    providers: vec![],
+                    system_metrics: None,
+                },
+            },
+            NodeStreamClientFrame::MachineInventory {
+                observed_at_ms: 1_700_000_000_000,
+                inventory: json!({"machineId":"n1","inventoryStale":false,"sessions":[]}),
             },
         ];
         for frame in frames {

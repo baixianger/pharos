@@ -5,7 +5,7 @@ const json = (body: unknown, status = 200) =>
     status,
     headers: { "content-type": "application/json" },
   })
-const location = { hostId: "mac-a", path: "/work/a/../a" }
+const location = { nodeId: "mac-a", path: "/work/a/../a" }
 const row = { projectId: "p-1", name: "Project", locations: [location] }
 describe("tenant Project registry", () => {
   it("reads the selected tenant using same-origin cookie options", async () => {
@@ -48,7 +48,10 @@ describe("tenant Project registry", () => {
           "Content-Type": "application/json",
           "Idempotency-Key": "intent-1",
         },
-        body: JSON.stringify({ name: "Project", location }),
+        body: JSON.stringify({
+          name: "Project",
+          location: { hostId: location.nodeId, path: location.path },
+        }),
       })
     )
   })
@@ -90,7 +93,10 @@ describe("tenant Project registry", () => {
     ).rejects.toMatchObject({ kind: "invalid-response" })
     expect(fetcher).toHaveBeenCalledWith(
       "/api/v1/tenants/tenant/projects/p%2F1/locations",
-      expect.objectContaining({ method: "PUT", body: JSON.stringify(location) })
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ hostId: location.nodeId, path: location.path }),
+      })
     )
   })
   it.each([
@@ -114,7 +120,7 @@ describe("tenant Project registry", () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
         json({
-          projects: [{ ...row, locations: [{ hostId: "", path: "/x" }] }],
+          projects: [{ ...row, locations: [{ nodeId: "", path: "/x" }] }],
         })
       )
       .mockResolvedValueOnce(json(row, 200))

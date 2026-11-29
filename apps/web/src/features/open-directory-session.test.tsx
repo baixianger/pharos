@@ -2,7 +2,7 @@
 import { afterEach,expect,it,vi } from 'vitest'
 import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react'
 import { OpenDirectorySession } from './open-directory-session'
-const connection={source:'node-owner' as const,endpoint:'https://owner.example',hostId:'local',principalId:'u',authorizationRevision:'v1',bearerToken:'secret'}
+const connection={source:'node-owner' as const,endpoint:'https://owner.example',nodeId:'local',principalId:'u',authorizationRevision:'v1',bearerToken:'secret'}
 const session={sessionRef:'opaque',nodeId:'node',name:'Work',providerType:null,projectRef:null,ownerPrincipalId:'u',channelIds:[],presence:'recent' as const,lastSeenAt:1}
 afterEach(()=>{cleanup();vi.restoreAllMocks()})
 it('opens only the validated owner session',async()=>{vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(JSON.stringify({localNodeId:'local',sessionId:'native',revision:1}))).mockResolvedValueOnce(new Response(JSON.stringify({hosts:[{hostId:'local'}]})));const open=vi.fn();render(<OpenDirectorySession connection={connection} tenant="t" session={session} onOpen={open}/>);fireEvent.click(screen.getByRole('button',{name:'Open session'}));await waitFor(()=>expect(open).toHaveBeenCalledWith('local','native'))})

@@ -1,6 +1,6 @@
 import { expect,it,vi } from 'vitest'
 import { resolveOwnerDirectorySession } from './owner-directory-resolver'
-const connection={source:'node-owner' as const,endpoint:'https://owner.example',hostId:'local',principalId:'u',authorizationRevision:'v1',bearerToken:'secret'}
+const connection={source:'node-owner' as const,endpoint:'https://owner.example',nodeId:'local',principalId:'u',authorizationRevision:'v1',bearerToken:'secret'}
 const input={serverOrigin:'https://cloud.example',tenantId:'t',serverNodeId:'server-node',sessionRef:'opaque'}
 it('resolves on the owner and verifies its local host before opening',async()=>{
  const fetcher=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({localNodeId:'local',sessionId:'native',revision:1}))).mockResolvedValueOnce(new Response(JSON.stringify({hosts:[{hostId:'local'}]})))

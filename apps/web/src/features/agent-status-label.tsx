@@ -23,7 +23,7 @@ function Label({ state, loading }: { state: AgentDisplayState; loading?: boolean
 
 function OwnerAgentStatusLabel({ connection, sessionId, pollMs = 15_000 }: Omit<OwnerProps, 'mode'>) {
   const [state, setState] = useState<AgentDisplayState | null>(null)
-  const key = JSON.stringify([connection.endpoint, connection.hostId, connection.authorizationRevision, sessionId])
+  const key = JSON.stringify([connection.endpoint, connection.nodeId, connection.authorizationRevision, sessionId])
   useEffect(() => {
     const controller = new AbortController()
     let alive = true

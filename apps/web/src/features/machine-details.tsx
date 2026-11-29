@@ -13,7 +13,7 @@ import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status
 import { ProviderIcon } from '@/features/provider-icon'
 
 type Result<T> = { state: 'loading' } | { state: 'error'; error: unknown } | { state: 'ready'; value: T }
-export type MachineDetailsProps = { reader: MachineReader; displayName: string; onSelectSession: (machineId: string, sessionId: string) => void }
+export type MachineDetailsProps = { reader: MachineReader; displayName: string; onSelectSession: (nodeId: string, sessionId: string) => void }
 
 /** The reader must be an explicit node connection; tenant directory data uses a separate view. */
 export function MachineDetails(props: MachineDetailsProps) {
@@ -57,7 +57,6 @@ function MachineDetailsContent({ reader, displayName, onSelectSession }: Machine
     finally { if (!controller.signal.aborted) setLoadingMore(false) }
   }
   return <section className="flex min-w-0 flex-col gap-4" aria-label={displayName}>
-    <h2>{displayName}</h2>
     <Tabs defaultValue="usage"><TabsList><TabsTrigger value="usage">Usage</TabsTrigger><TabsTrigger value="sessions">Sessions</TabsTrigger></TabsList>
       <TabsContent value="usage"><ResultView result={usage}>{value => <Usage value={value} />}</ResultView></TabsContent>
       <TabsContent value="sessions"><div className="flex gap-2"><ToggleGroup type="single" value={archive} variant="outline" aria-label="Session archive filter" onValueChange={value => { if (value === 'include' || value === 'hide' || value === 'only') resetInventory(value) }}><ToggleGroupItem value="include">All</ToggleGroupItem><ToggleGroupItem value="hide">Active</ToggleGroupItem><ToggleGroupItem value="only">Archived</ToggleGroupItem></ToggleGroup><Button variant="outline" onClick={() => resetInventory()}>Refresh</Button></div><ResultView result={sessions}>{value => <Sessions value={value} onSelectSession={onSelectSession} onLoadMore={loadMore} loadingMore={loadingMore} pageError={pageError} />}</ResultView></TabsContent>
@@ -68,8 +67,8 @@ function ResultView<T>({ result, children }: { result: Result<T>; children: (val
   if (result.state === 'loading') return <Skeleton className="h-24 w-full" aria-label="Loading" />
   if (result.state === 'error') {
     const kind = result.error instanceof MachineReadError ? result.error.kind : 'http'
-    const title = ({ unauthorized: 'Sign in required', forbidden: 'Access denied', unsupported: 'Not supported', offline: 'Machine disconnected', 'invalid-response': 'Invalid machine response', 'snapshot-expired': 'Inventory expired; refresh to continue', http: 'Could not load machine data' } as const)[kind]
-    return <Alert variant="destructive"><AlertTitle>{title}</AlertTitle></Alert>
+    const title = ({ unauthorized: 'Sign in required', forbidden: 'Access denied', unsupported: 'Not supported', offline: 'Unavailable', 'invalid-response': 'Unavailable', 'snapshot-expired': 'Unavailable', http: 'Unavailable' } as const)[kind]
+    return <Empty><EmptyHeader><EmptyTitle>{title}</EmptyTitle></EmptyHeader></Empty>
   }
   return children(result.value)
 }
@@ -143,7 +142,7 @@ function Sessions({ value, onSelectSession, onLoadMore, loadingMore, pageError }
   return <div className="flex flex-col gap-3">
     {state && <Alert><AlertTitle>{state}</AlertTitle>{(value.asOf ?? value.observation?.sampledAt) ? <AlertDescription>{when(value.asOf ?? value.observation?.sampledAt)}</AlertDescription> : null}</Alert>}
     {!state && value.asOf && <p>{when(value.asOf)}</p>}
-    {value.sessions.length ? <Table><TableHeader><TableRow><TableHead>Session</TableHead><TableHead>Provider</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{value.sessions.map(session => <TableRow key={JSON.stringify([session.machineId, session.sessionId])}><TableCell><Button variant="link" onClick={() => onSelectSession(session.machineId, session.sessionId)}>{session.title || 'Untitled session'}</Button></TableCell><TableCell>{session.agentType}</TableCell><TableCell>{formatAgentStatusLabel(toAgentDisplayState(session.status))}{session.inventoryStale ? ' · stale' : ''}</TableCell></TableRow>)}</TableBody></Table> : state ? null : <Empty><EmptyHeader><EmptyTitle>No sessions reported</EmptyTitle></EmptyHeader></Empty>}
+    {value.sessions.length ? <Table><TableHeader><TableRow><TableHead>Session</TableHead><TableHead>Provider</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{value.sessions.map(session => <TableRow key={JSON.stringify([session.nodeId, session.sessionId])}><TableCell><Button variant="link" onClick={() => onSelectSession(session.nodeId, session.sessionId)}>{session.title || 'Untitled session'}</Button></TableCell><TableCell>{session.agentType}</TableCell><TableCell>{formatAgentStatusLabel(toAgentDisplayState(session.status))}{session.inventoryStale ? ' · stale' : ''}</TableCell></TableRow>)}</TableBody></Table> : state ? null : <Empty><EmptyHeader><EmptyTitle>No sessions reported</EmptyTitle></EmptyHeader></Empty>}
     {Boolean(pageError) && <Alert variant="destructive"><AlertTitle>{pageError instanceof MachineReadError && pageError.kind === 'snapshot-expired' ? 'Inventory expired; refresh to continue' : 'Could not load more sessions'}</AlertTitle></Alert>}
     {value.nextCursor && !pageError && <Button variant="outline" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? 'Loading' : 'Load more'}</Button>}
   </div>

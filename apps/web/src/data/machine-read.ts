@@ -1,9 +1,10 @@
-/** Direct, authenticated Node reads (formerly Owner). Never use a hosted tenant endpoint. */
+/** Node-local reads (legacy loopback) and Server-mirrored reads. Domain id is always `nodeId`. */
 export type OwnerConnection = {
   source: 'node-owner'
   endpoint: string
   principalId: string
-  hostId: string
+  /** Enrolled Node id (wire may still say hostId/machineId). */
+  nodeId: string
   /** Change whenever credentials or their authorization change; never include the secret. */
   authorizationRevision: string
   bearerToken: string
@@ -12,9 +13,9 @@ export type MachineObservation = { status: 'available' | 'partial' | 'stale' | '
 export type SystemMetrics = { observation?: MachineObservation; sampledAt?: string; cpuPercent?: number; cpuSampleWindowMs?: number; gpuPercent?: number; memoryUsedBytes?: number; memoryTotalBytes?: number; memoryPercent?: number; diskUsedBytes?: number; diskTotalBytes?: number; diskPercent?: number }
 export type UsageWindow = { label: string; group?: string; sharedPool?: string; usedPercent?: number; usedAmount?: number; limitAmount?: number; unit?: string; unlimited?: boolean; balance?: number; display?: string; resetsAt?: string }
 export type ProviderUsage = { id: string; name: string; observation?: MachineObservation; provider?: string; quotaKind?: string; balance?: string; accountLabel?: string; plan?: string; installed: boolean; loggedIn?: boolean; status: string; windows: UsageWindow[]; sessionCount?: number; tokensUsed?: number; error?: string }
-export type MachineUsage = { machineId: string; displayName: string; reachable: boolean; updatedAt: string; observation?: MachineObservation; providers: ProviderUsage[]; systemMetrics?: SystemMetrics }
-export type LocalSession = { sessionId: string; machineId: string; title: string; workspacePath?: string; agentType: string; status: string; updatedAt: string; inventoryStale?: boolean; archived?: boolean }
-export type MachineInventory = { machineId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean }
+export type MachineUsage = { nodeId: string; displayName: string; reachable: boolean; updatedAt: string; observation?: MachineObservation; providers: ProviderUsage[]; systemMetrics?: SystemMetrics }
+export type LocalSession = { sessionId: string; nodeId: string; title: string; workspacePath?: string; agentType: string; status: string; updatedAt: string; inventoryStale?: boolean; archived?: boolean }
+export type MachineInventory = { nodeId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean }
 export type MachineReadErrorKind = 'unauthorized' | 'forbidden' | 'unsupported' | 'offline' | 'invalid-response' | 'snapshot-expired' | 'http'
 export class MachineReadError extends Error {
   readonly kind: MachineReadErrorKind
@@ -28,6 +29,10 @@ function boolean(v: unknown): boolean { return typeof v === 'boolean' ? v : inva
 function optionalString(v: unknown): string | undefined { return v == null ? undefined : string(v) }
 function optionalNumber(v: unknown, max = Number.MAX_SAFE_INTEGER): number | undefined { return v == null ? undefined : typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : invalid() }
 function timestamp(v: unknown): string { const s = nonblank(v); return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(s) && Number.isFinite(Date.parse(s)) ? s : invalid() }
+/** Accept sole Node id from wire aliases (Node usage uses machineId; Server locations use hostId). */
+function wireNodeId(x: Record<string, unknown>): string {
+  return nonblank(x.machineId ?? x.nodeId ?? x.hostId)
+}
 function observation(v: unknown): MachineObservation | undefined {
   if (v == null) return undefined
   const x = object(v), status = string(x.status)
@@ -91,16 +96,33 @@ function parseProviders(v: unknown): ProviderUsage[] {
     }
   })
 }
-export function parseMachineUsage(value: unknown, hostId: string): MachineUsage {
-  const x = object(value); const machineId = nonblank(x.machineId)
-  if (machineId !== hostId) return invalid()
-  return { machineId, displayName: string(x.displayName), reachable: boolean(x.reachable), updatedAt: timestamp(x.updatedAt), observation: observation(x.observation), providers: parseProviders(x.providers), systemMetrics: metrics(x.systemMetrics) }
+export function parseMachineUsage(value: unknown, expectedNodeId: string): MachineUsage {
+  const x = object(value); const nodeId = wireNodeId(x)
+  if (nodeId !== expectedNodeId) return invalid()
+  return { nodeId, displayName: string(x.displayName), reachable: boolean(x.reachable), updatedAt: timestamp(x.updatedAt), observation: observation(x.observation), providers: parseProviders(x.providers), systemMetrics: metrics(x.systemMetrics) }
 }
-export function parseMachineInventory(value: unknown, hostId: string): MachineInventory {
-  const x = object(value); const machineId = nonblank(x.machineId)
-  if (machineId !== hostId || !Array.isArray(x.sessions)) return invalid()
+export function parseMachineInventory(value: unknown, expectedNodeId: string): MachineInventory {
+  const x = object(value); const nodeId = wireNodeId(x)
+  if (nodeId !== expectedNodeId || !Array.isArray(x.sessions)) return invalid()
   if (x.staleProviders !== undefined && !Array.isArray(x.staleProviders)) return invalid()
-  const sessions = x.sessions.map(raw => { const s = object(raw); const machine = nonblank(s.machineId); if (machine !== hostId) return invalid(); const status = nonblank(s.status); if (!['idle', 'working', 'needs_human', 'stopped', 'unknown'].includes(status)) return invalid(); return { sessionId: nonblank(s.sessionId), machineId: machine, title: string(s.title), workspacePath: s.workspacePath == null ? undefined : string(s.workspacePath), agentType: nonblank(s.agentType), status, updatedAt: timestamp(s.updatedAt), inventoryStale: s.inventoryStale == null ? undefined : boolean(s.inventoryStale), archived: s.archived == null ? undefined : boolean(s.archived) } })
+  const sessions = x.sessions.map(raw => {
+    const s = object(raw)
+    const sessionNodeId = wireNodeId(s)
+    if (sessionNodeId !== expectedNodeId) return invalid()
+    const status = nonblank(s.status)
+    if (!['idle', 'working', 'needs_human', 'stopped', 'unknown'].includes(status)) return invalid()
+    return {
+      sessionId: nonblank(s.sessionId),
+      nodeId: sessionNodeId,
+      title: string(s.title),
+      workspacePath: s.workspacePath == null ? undefined : string(s.workspacePath),
+      agentType: nonblank(s.agentType),
+      status,
+      updatedAt: timestamp(s.updatedAt),
+      inventoryStale: s.inventoryStale == null ? undefined : boolean(s.inventoryStale),
+      archived: s.archived == null ? undefined : boolean(s.archived),
+    }
+  })
   if (new Set(sessions.map(s => s.sessionId)).size !== sessions.length) return invalid()
   const paginated = x.snapshotId !== undefined || x.asOf !== undefined || x.nextCursor !== undefined || x.sourceComplete !== undefined
   const snapshotId = paginated ? nonblank(x.snapshotId) : undefined
@@ -108,16 +130,16 @@ export function parseMachineInventory(value: unknown, hostId: string): MachineIn
   const nextCursor = paginated ? (x.nextCursor === null ? null : nonblank(x.nextCursor)) : undefined
   const sourceComplete = paginated ? boolean(x.sourceComplete) : undefined
   if (nextCursor && sessions.length === 0) return invalid()
-  return { machineId, inventoryStale: boolean(x.inventoryStale), staleProviders: (x.staleProviders ?? []).map(nonblank), observation: observation(x.observation), sessions, snapshotId, asOf, nextCursor, sourceComplete }
+  return { nodeId, inventoryStale: boolean(x.inventoryStale), staleProviders: (x.staleProviders ?? []).map(nonblank), observation: observation(x.observation), sessions, snapshotId, asOf, nextCursor, sourceComplete }
 }
 export type InventoryQuery = { archived: 'hide' | 'include' | 'only'; limit: number; cursor?: string }
-export type MachineReader = { scopeKey: string; hostId: string; usage: (refresh?: boolean, signal?: AbortSignal) => Promise<MachineUsage>; sessions: (signal?: AbortSignal, query?: InventoryQuery) => Promise<MachineInventory> }
+export type MachineReader = { scopeKey: string; nodeId: string; usage: (refresh?: boolean, signal?: AbortSignal) => Promise<MachineUsage>; sessions: (signal?: AbortSignal, query?: InventoryQuery) => Promise<MachineInventory> }
 export function createOwnerMachineReader(connection: OwnerConnection, fetcher: typeof fetch = fetch): MachineReader {
   let url: URL
   try { url = new URL(connection.endpoint) } catch { return invalid() }
-  if (connection.source !== 'node-owner' || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !connection.principalId.trim() || !connection.hostId.trim() || !connection.authorizationRevision.trim() || !connection.bearerToken.trim() || /[\r\n]/.test(connection.bearerToken)) return invalid()
+  if (connection.source !== 'node-owner' || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !connection.principalId.trim() || !connection.nodeId.trim() || !connection.authorizationRevision.trim() || !connection.bearerToken.trim() || /[\r\n]/.test(connection.bearerToken)) return invalid()
   const base = url.href.replace(/\/$/, '')
-  const scopeKey = JSON.stringify([connection.source, base, connection.principalId, connection.hostId, connection.authorizationRevision])
+  const scopeKey = JSON.stringify([connection.source, base, connection.principalId, connection.nodeId, connection.authorizationRevision])
   async function get(path: string, signal?: AbortSignal): Promise<unknown> {
     let response: Response
     try { response = await fetcher(`${base}${path}`, { method: 'GET', headers: { Authorization: `Bearer ${connection.bearerToken}` }, credentials: 'omit', cache: 'no-store', redirect: 'error', signal }) }
@@ -129,19 +151,44 @@ export function createOwnerMachineReader(connection: OwnerConnection, fetcher: t
     }
     try { return await response.json() } catch { return invalid() }
   }
-  const path = `/api/v1/machines/${encodeURIComponent(connection.hostId)}`
-  return { scopeKey, hostId: connection.hostId, usage: async (refresh = false, signal) => parseMachineUsage(await get(`${path}/usage${refresh ? '?refresh=1' : ''}`, signal), connection.hostId), sessions: async (signal, query) => { const params = query ? new URLSearchParams({ archived: query.archived, limit: String(query.limit), ...(query.cursor ? { cursor: query.cursor } : {}) }) : undefined; return parseMachineInventory(await get(`${path}/sessions${params ? `?${params}` : ''}`, signal), connection.hostId) } }
+  const path = `/api/v1/machines/${encodeURIComponent(connection.nodeId)}`
+  return { scopeKey, nodeId: connection.nodeId, usage: async (refresh = false, signal) => parseMachineUsage(await get(`${path}/usage${refresh ? '?refresh=1' : ''}`, signal), connection.nodeId), sessions: async (signal, query) => { const params = query ? new URLSearchParams({ archived: query.archived, limit: String(query.limit), ...(query.cursor ? { cursor: query.cursor } : {}) }) : undefined; return parseMachineInventory(await get(`${path}/sessions${params ? `?${params}` : ''}`, signal), connection.nodeId) } }
 }
 
-/** Read every page of one immutable owner snapshot; provider completeness remains separate. */
-export async function readAllOwnerSessions(reader:MachineReader, signal:AbortSignal):Promise<MachineInventory>{
- const first=await reader.sessions(signal,{archived:'hide',limit:200});if(signal.aborted)throw new DOMException('Aborted','AbortError')
- if(first.snapshotId===undefined)return first
- const all=[...first.sessions], ids=new Set(all.map(s=>s.sessionId)), cursors=new Set<string>();let cursor=first.nextCursor
- while(cursor){if(cursors.has(cursor)||cursors.size>=100)throw new MachineReadError('invalid-response','Invalid inventory cursor');cursors.add(cursor)
-  const page=await reader.sessions(signal,{archived:'hide',limit:200,cursor});if(signal.aborted)throw new DOMException('Aborted','AbortError')
-  if(page.snapshotId!==first.snapshotId||page.asOf!==first.asOf||page.sourceComplete!==first.sourceComplete||page.inventoryStale!==first.inventoryStale)throw new MachineReadError('invalid-response','Inventory snapshot changed')
-  for(const row of page.sessions){if(ids.has(row.sessionId))throw new MachineReadError('invalid-response','Duplicate session');ids.add(row.sessionId);all.push(row)}cursor=page.nextCursor
- }
- return {...first,sessions:all,nextCursor:null}
+/** Server-mirrored machine reads (Node → WSS → Server). Same-origin session cookie. */
+export function createHostedMachineReader(tenantId: string, nodeId: string, fetcher: typeof fetch = fetch): MachineReader {
+  if (!tenantId.trim() || !nodeId.trim() || tenantId === '.' || tenantId === '..' || nodeId === '.' || nodeId === '..') return invalid()
+  const scopeKey = JSON.stringify(['hosted-machine', tenantId, nodeId])
+  const base = `/api/v1/tenants/${encodeURIComponent(tenantId)}/nodes/${encodeURIComponent(nodeId)}`
+  async function get(path: string, signal?: AbortSignal): Promise<unknown> {
+    let response: Response
+    try { response = await fetcher(path, { method: 'GET', credentials: 'include', cache: 'no-store', redirect: 'error', signal }) }
+    catch (error) { if (signal?.aborted) throw error; throw new MachineReadError('offline', 'Machine mirror unavailable') }
+    if (!response.ok) {
+      const kind = response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden' : 'http'
+      throw new MachineReadError(kind, `HTTP ${response.status}`)
+    }
+    try { return await response.json() } catch { return invalid() }
+  }
+  return {
+    scopeKey,
+    nodeId,
+    usage: async (_refresh = false, signal) => parseMachineUsage(await get(`${base}/usage`, signal), nodeId),
+    sessions: async (signal) => parseMachineInventory(await get(`${base}/inventory`, signal), nodeId),
+  }
+}
+
+/** Read every page of one immutable inventory snapshot; provider completeness remains separate. */
+export async function readAllOwnerSessions(reader: MachineReader, signal: AbortSignal): Promise<MachineInventory> {
+  const first = await reader.sessions(signal, { archived: 'hide', limit: 200 }); if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+  if (first.snapshotId === undefined) return first
+  const all = [...first.sessions], ids = new Set(all.map(s => s.sessionId)), cursors = new Set<string>(); let cursor = first.nextCursor
+  while (cursor) {
+    if (cursors.has(cursor) || cursors.size >= 100) throw new MachineReadError('invalid-response', 'Invalid inventory cursor'); cursors.add(cursor)
+    const page = await reader.sessions(signal, { archived: 'hide', limit: 200, cursor }); if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    if (page.snapshotId !== first.snapshotId || page.asOf !== first.asOf || page.sourceComplete !== first.sourceComplete || page.inventoryStale !== first.inventoryStale) throw new MachineReadError('invalid-response', 'Inventory snapshot changed')
+    for (const row of page.sessions) { if (ids.has(row.sessionId)) throw new MachineReadError('invalid-response', 'Duplicate session'); ids.add(row.sessionId); all.push(row) }
+    cursor = page.nextCursor
+  }
+  return { ...first, sessions: all, nextCursor: null }
 }

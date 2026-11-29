@@ -26,7 +26,10 @@ import { AgentStatusLabel } from '@/features/agent-status-label'
 
 export type WorkspaceSection = 'home' | 'sessions' | 'channels' | 'machines'
 export type ChannelTab = 'discussion' | 'tasks' | 'superagent'
-export type WorkspaceSelection = { projectId?: string; machineId?: string; sessionId?: string; channelId?: string; threadId?: string; tab?: ChannelTab }
+export type WorkspaceSelection = { projectId?: string; nodeId?: string; /** @deprecated wire/search alias — prefer nodeId */ machineId?: string; sessionId?: string; channelId?: string; threadId?: string; tab?: ChannelTab }
+function selectionNodeId(selection?: WorkspaceSelection): string | undefined {
+  return selection?.nodeId ?? selection?.machineId
+}
 export type ProjectProjection = { contextKey: string; projects?: Array<ProjectMetadata & { projectId: string }>; loading: boolean; error?: string }
 type Client = ReturnType<typeof createPharosClient>
 export type WorkspaceViewProps = { section: WorkspaceSection; mode: 'demo' | 'real'; client: Client; scope: Scope; demoFixture?: DemoFixtureId; accountContextKey?: string; onContextChange?: () => void; projectProjection?: ProjectProjection; selection?: WorkspaceSelection; onOpenSession?: (machineId: string, sessionId: string) => void; onOpenChannel?: (channelId: string, tab?: ChannelTab) => void }
@@ -92,8 +95,8 @@ function Workspace({ section, mode, api, scope, selection, demoFixture = 'popula
   const scoped = (key: readonly unknown[]) => [mode, clientId(api), ...key]
   const hosts = useLoad(scoped(keys.hosts()), section === 'home' || section === 'sessions' || section === 'machines', signal => api.listHosts(signal))
   const channels = useLoad(scoped(keys.channels()), section === 'home' || section === 'channels', signal => api.listChannels(signal))
-  const [hostId, setHostId] = useState(selection?.machineId)
-  const [sessionKey, setSessionKey] = useState(selection?.machineId && selection.sessionId ? JSON.stringify([selection.machineId, selection.sessionId]) : undefined)
+  const [hostId, setHostId] = useState(selectionNodeId(selection))
+  const [sessionKey, setSessionKey] = useState(selectionNodeId(selection) && selection?.sessionId ? JSON.stringify([selectionNodeId(selection), selection.sessionId]) : undefined)
   const [channelId, setChannelId] = useState(selection?.channelId)
   const [threadId, setThreadId] = useState(selection?.threadId)
   const [tab, setTab] = useState<ChannelTab>(selection?.tab ?? 'discussion')

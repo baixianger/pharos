@@ -7,7 +7,7 @@ vi.mock('@/data/project-registry', () => ({ ProjectRegistryError: class ProjectR
 vi.mock('@/data/host-worktrees', () => ({ HostWorktreeError: class HostWorktreeError extends Error { kind: string; constructor(kind: string, message: string) { super(message); this.kind = kind } }, createHostWorktreeClient: () => ({ list: api.listHostWorktrees }) }))
 vi.mock('@/data/invitations', async importOriginal => { const actual = await importOriginal<typeof import('@/data/invitations')>(); return { ...actual, createInvitationClient: () => actual.createInvitationClient((...args) => globalThis.fetch(...args)) } })
 vi.mock('@/data/hosted-collaboration', async importOriginal => { const actual = await importOriginal<typeof import('@/data/hosted-collaboration')>(); return { ...actual, createHostedClient: () => actual.createHostedClient((...args) => globalThis.fetch(...args)) } })
-vi.mock('@/features/session-workspace', () => ({ SessionWorkspace: ({ selection }: { selection: { machineId: string; sessionId: string } }) => <div>Owner session {selection.machineId} {selection.sessionId}</div> }))
+vi.mock('@/features/session-workspace', () => ({ SessionWorkspace: ({ selection }: { selection: { nodeId: string; sessionId: string } }) => <div>Session {selection.nodeId} {selection.sessionId}</div> }))
 vi.mock('@/features/workspace', () => ({ WorkspaceView: () => <main>DEMO WORKSPACE</main> }))
 import App, { router } from './App'
 import { IdentityError } from '@/data/identity'
@@ -19,7 +19,7 @@ beforeEach(() => {
   window.scrollTo = vi.fn(); window.matchMedia = vi.fn().mockImplementation(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
   Object.values(api).forEach(mock => mock.mockReset()); api.refresh.mockResolvedValue(identity); api.getDisplayMetadata.mockResolvedValue(metadata)
   api.getTenant.mockImplementation(async (id: string) => ({ tenantId: id, orgId: id === 't1' ? 'o1' : 'o2' }))
-  api.listProjects.mockImplementation(async (id: string) => id === 't1' ? [{ projectId: 'p1', name: 'Alpha', locations: [{ hostId: 'm1', path: '/alpha' }] }] : [])
+  api.listProjects.mockImplementation(async (id: string) => id === 't1' ? [{ projectId: 'p1', name: 'Alpha', locations: [{ nodeId: 'm1', path: '/alpha' }] }] : [])
   api.listHostWorktrees.mockResolvedValue([])
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -67,7 +67,7 @@ describe('production workspace', () => {
     void router.navigate({ to: '/$section', params: { section: 'home' }, search: {} }); render(<App profile="production" />)
     await selectOrganization('Personal')
     fireEvent.change(await screen.findByLabelText('Project name'), { target: { value: 'New' } })
-    fireEvent.change(screen.getByLabelText('Machine ID'), { target: { value: 'mac' } })
+    fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'mac' } })
     fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/new' } })
     fireEvent.click(screen.getByRole('button', { name: 'Register' }))
     await screen.findByRole('button', { name: 'Retry same request' })
@@ -188,18 +188,45 @@ it('opens a board thread only after confirming its channel and thread', async ()
   fetchSpy.mockRestore()
 })
 it('lists Machines from the tenant directory without a pasted owner token', async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const path = String(input)
+    if (path.endsWith('/nodes')) {
+      return Response.json({
+        nodes: [{ nodeId: 'n1', displayName: 'Desk', ownerPrincipalId: 'u1', presence: 'recent', lastSeenAt: 1 }],
+      })
+    }
+    if (path.endsWith('/usage')) {
+      return Response.json({
+        machineId: 'n1',
+        displayName: 'Desk',
+        reachable: true,
+        updatedAt: '2026-11-29T00:00:00Z',
+        providers: [],
+        systemMetrics: { cpuPercent: 10, observation: { status: 'partial', source: 'test' } },
+      })
+    }
+    if (path.endsWith('/inventory')) {
+      return Response.json({ machineId: 'n1', inventoryStale: false, staleProviders: [], sessions: [] })
+    }
+    if (path.endsWith('/sessions')) return Response.json({ sessions: [] })
+    return new Response('{}', { status: 404 })
+  })
   void router.navigate({ to: '/$section', params: { section: 'home' }, search: {} })
   render(<App profile="production" />)
   await selectOrganization('Personal')
   void router.navigate({ to: '/$section', params: { section: 'machines' }, search: {} })
-  expect(await screen.findByText('None')).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Desk' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Desk' }))
+  expect(await screen.findByRole('heading', { name: 'Desk' })).toBeTruthy()
+  expect(screen.queryByText('n1')).toBeNull()
+  expect(screen.queryByText('Unavailable')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Connect machine' })).toBeNull()
-  expect(screen.queryByLabelText('Node access token')).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Node connection' })).toBeNull()
+  expect(screen.queryByLabelText('Token')).toBeNull()
   await clickWorkspaceNav('Sessions')
   expect(screen.queryByRole('button', { name: 'Connect machine' })).toBeNull()
   await openSettings()
-  expect(screen.queryByRole('button', { name: 'Node connection' })).toBeNull()
+  expect(await screen.findByRole('button', { name: 'Node' })).toBeTruthy()
+  fetchSpy.mockRestore()
 })
 
 it('writes the selected project into the home route search', async () => {

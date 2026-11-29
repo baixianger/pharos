@@ -40389,7 +40389,7 @@
     },
     "/api/v1/tenants/{tenant}/nodes/me/stream": {
       "get": {
-        "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus frames (see NodeStreamAgentStatusFrame); Server mirrors latest display status per session.",
+        "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, and machineInventory frames; Server mirrors latest display status / usage / inventory for the enrolling principal.",
         "operationId": "connectNodeStream",
         "parameters": [
           {
@@ -40683,6 +40683,104 @@
               }
             },
             "description": "Node offline or service unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/inventory": {
+      "get": {
+        "description": "Read the latest local session inventory mirrored from the enrolled Node over WSS. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
+        "operationId": "getHostedMachineInventory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineSessionsResponse"
+                }
+              }
+            },
+            "description": "Mirrored MachineSessionsResponse",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Forbidden (not the enrolling principal)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Node not enrolled"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Unavailable"
           }
         },
         "security": [
@@ -41521,6 +41619,104 @@
               }
             },
             "description": "Node offline or service unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/usage": {
+      "get": {
+        "description": "Read the latest MachineUsageSnapshot mirrored from the enrolled Node over WSS. Only the enrolling principal may read. Missing reports return observation.status=unavailable.",
+        "operationId": "getHostedMachineUsage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineUsageSnapshot"
+                }
+              }
+            },
+            "description": "Mirrored MachineUsageSnapshot",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Forbidden (not the enrolling principal)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Node not enrolled"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Unavailable"
           }
         },
         "security": [

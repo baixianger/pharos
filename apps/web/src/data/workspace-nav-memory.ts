@@ -10,7 +10,7 @@ export type ChannelNavMemory = {
 
 export type WorkspaceNavMemory = {
   channels?: ChannelNavMemory
-  sessions?: { machineId?: string; sessionId?: string }
+  sessions?: { nodeId?: string; sessionId?: string }
   machines?: { nodeId?: string }
 }
 
@@ -36,9 +36,22 @@ function writeStore(next: ScopedStore) {
   }
 }
 
+function normalizeSessions(value: unknown): WorkspaceNavMemory['sessions'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Record<string, unknown>
+  const nodeId = typeof row.nodeId === 'string' ? row.nodeId : typeof row.machineId === 'string' ? row.machineId : undefined
+  const sessionId = typeof row.sessionId === 'string' ? row.sessionId : undefined
+  if (!nodeId && !sessionId) return undefined
+  return { nodeId, sessionId }
+}
+
 export function readWorkspaceNavMemory(scope: string): WorkspaceNavMemory {
   if (!scope) return {}
-  return readStore()[scope] ?? {}
+  const raw = readStore()[scope] ?? {}
+  return {
+    ...raw,
+    sessions: normalizeSessions(raw.sessions),
+  }
 }
 
 export function rememberChannelNav(scope: string, value: ChannelNavMemory) {
@@ -48,7 +61,7 @@ export function rememberChannelNav(scope: string, value: ChannelNavMemory) {
   writeStore({ ...all, [scope]: { ...current, channels: { ...current.channels, ...value } } })
 }
 
-export function rememberSessionNav(scope: string, value: { machineId?: string; sessionId?: string }) {
+export function rememberSessionNav(scope: string, value: { nodeId?: string; sessionId?: string }) {
   if (!scope) return
   const all = readStore()
   const current = all[scope] ?? {}

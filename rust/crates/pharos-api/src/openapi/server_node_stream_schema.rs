@@ -216,7 +216,7 @@ pub(super) fn install(doc: &mut Value) {
             "x-pharos-role": "server",
             "x-pharos-schema-status": "incomplete",
             "security": [{"NodeCredential": []}],
-            "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus frames (see NodeStreamAgentStatusFrame); Server mirrors latest display status per session.",
+            "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, and machineInventory frames; Server mirrors latest display status / usage / inventory for the enrolling principal.",
             "parameters": [
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}}
             ],
@@ -259,7 +259,7 @@ pub(super) fn install(doc: &mut Value) {
             "operationId": "getNodeCapabilities",
             "x-pharos-role": "server",
             "x-pharos-schema-status": "incomplete",
-            "security": user_sec,
+            "security": user_sec.clone(),
             "description": "Read-only advisory capability summary and online status for a tenant's enrolled Execution Node.",
             "parameters": [
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
@@ -270,6 +270,48 @@ pub(super) fn install(doc: &mut Value) {
                 "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "404": {"description": "Node not enrolled in tenant", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/usage"] = json!({
+        "get": {
+            "operationId": "getHostedMachineUsage",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "incomplete",
+            "security": user_sec.clone(),
+            "description": "Read the latest MachineUsageSnapshot mirrored from the enrolled Node over WSS. Only the enrolling principal may read. Missing reports return observation.status=unavailable.",
+            "parameters": [
+                {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}}
+            ],
+            "responses": {
+                "200": {"description": "Mirrored MachineUsageSnapshot", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MachineUsageSnapshot"}}}},
+                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden (not the enrolling principal)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "404": {"description": "Node not enrolled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/inventory"] = json!({
+        "get": {
+            "operationId": "getHostedMachineInventory",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "incomplete",
+            "security": user_sec,
+            "description": "Read the latest local session inventory mirrored from the enrolled Node over WSS. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
+            "parameters": [
+                {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}}
+            ],
+            "responses": {
+                "200": {"description": "Mirrored MachineSessionsResponse", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MachineSessionsResponse"}}}},
+                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden (not the enrolling principal)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "404": {"description": "Node not enrolled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
             }
         }

@@ -449,7 +449,11 @@ fn run_single_session(
 
     let mut ops_handled = 0usize;
     let mut last_policy_check = Instant::now();
+    let mut last_machine_mirror = Instant::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
     let policy_poll_interval = Duration::from_millis(heartbeat_ms.min(1_000));
+    let machine_mirror_interval = Duration::from_secs(30);
 
     loop {
         if last_policy_check.elapsed() >= policy_poll_interval {
@@ -472,6 +476,10 @@ fn run_single_session(
         // Drain Node-accepted display status and sync to Server (ADR-0016).
         if let Some(owner) = owner {
             let _ = flush_outbound_agent_status(owner, &mut ws);
+            if last_machine_mirror.elapsed() >= machine_mirror_interval {
+                last_machine_mirror = Instant::now();
+                let _ = flush_machine_mirrors(owner, &identity.node_id, &mut ws);
+            }
         }
 
         match ws.read_next_message(Duration::from_millis(250))? {
@@ -1262,6 +1270,58 @@ fn handle_shell_exec(
             "timedOut": timed_out,
         }),
     ))
+}
+
+/// Sample local machine usage + session inventory and mirror to Server over WSS.
+fn flush_machine_mirrors(
+    owner: &OwnerEndpoint,
+    enrolled_node_id: &str,
+    ws: &mut WsClient,
+) -> Result<(), String> {
+    let observed_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    if let Ok(mut usage) = call_owner_json(
+        owner,
+        "GET",
+        &["api", "v1", "machines", "local", "usage"],
+        None,
+    ) {
+        if let Some(obj) = usage.as_object_mut() {
+            obj.insert("machineId".into(), json!(enrolled_node_id));
+        }
+        if let Ok(snapshot) =
+            serde_json::from_value::<pharos_protocol::session_intent::MachineUsageSnapshot>(usage)
+        {
+            ws.send_json(&NodeStreamClientFrame::MachineUsage {
+                observed_at_ms,
+                snapshot,
+            })?;
+        }
+    }
+    if let Ok(mut inventory) = call_owner_json(
+        owner,
+        "GET",
+        &["api", "v1", "machines", "local", "sessions"],
+        None,
+    ) {
+        if let Some(obj) = inventory.as_object_mut() {
+            obj.insert("machineId".into(), json!(enrolled_node_id));
+            if let Some(sessions) = obj.get_mut("sessions").and_then(|v| v.as_array_mut()) {
+                for session in sessions {
+                    if let Some(s) = session.as_object_mut() {
+                        s.insert("machineId".into(), json!(enrolled_node_id));
+                    }
+                }
+            }
+        }
+        ws.send_json(&NodeStreamClientFrame::MachineInventory {
+            observed_at_ms,
+            inventory,
+        })?;
+    }
+    Ok(())
 }
 
 /// Pull accepted Node display-status observations and emit `agentStatus` frames.

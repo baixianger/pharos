@@ -1,5 +1,6 @@
 /** Tenant-scoped cookie API; tenantId selects a resource and does not grant access. */
-export type TenantProjectLocation = { hostId: string; path: string }
+/** Location host is always an enrolled `nodeId` (Server wire still names the field hostId). */
+export type TenantProjectLocation = { nodeId: string; path: string }
 export type TenantProject = {
   projectId: string
   name: string
@@ -42,7 +43,7 @@ function nonblank(value: unknown): string {
 }
 function location(value: unknown): TenantProjectLocation {
   const v = record(value)
-  return { hostId: nonblank(v.hostId), path: nonblank(v.path) }
+  return { nodeId: nonblank(v.nodeId ?? v.hostId), path: nonblank(v.path) }
 }
 function project(value: unknown): TenantProject {
   const v = record(value)
@@ -180,7 +181,7 @@ export function createProjectRegistryClient(
           {
             name: input.name,
             location: {
-              hostId: input.location.hostId,
+              hostId: input.location.nodeId,
               path: input.location.path,
             },
           },
@@ -200,7 +201,7 @@ export function createProjectRegistryClient(
           "PUT",
           200,
           signal,
-          { hostId: input.hostId, path: input.path }
+          { hostId: input.nodeId, path: input.path }
         )
       )
       if (result.projectId !== projectId) return invalid()

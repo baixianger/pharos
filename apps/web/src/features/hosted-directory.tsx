@@ -21,7 +21,7 @@ import { createHostedDirectoryClient, type DirectoryNode, type DirectorySession 
 
 const client = createHostedDirectoryClient((input, init) => globalThis.fetch(input, init))
 
-type Project = { projectId: string; name: string; locations?: { hostId: string; path: string }[] }
+type Project = { projectId: string; name: string; locations?: { nodeId: string; path: string }[] }
 type DirectoryGroup = 'machine' | 'project'
 type Props = {
   tenant: string
@@ -146,7 +146,7 @@ export function HostedDirectory({
   const localRows = mode === 'sessions' && !local.error ? local.data?.sessions ?? [] : []
   const localProject = (s: LocalSession): string | null => {
     if (!s.workspacePath) return null
-    const matches = projects.filter(p => p.locations?.some(l => l.hostId === s.machineId && l.path === s.workspacePath))
+    const matches = projects.filter(p => p.locations?.some(l => l.nodeId === s.nodeId && l.path === s.workspacePath))
     return matches.length === 1 ? matches[0].projectId : null
   }
   const projectName = (id: string | null) =>
@@ -165,11 +165,11 @@ export function HostedDirectory({
       sessionId: s.sessionRef,
     })),
     ...localRows.map(s => ({
-      key: JSON.stringify(['local', s.machineId, s.sessionId]),
+      key: JSON.stringify(['local', s.nodeId, s.sessionId]),
       name: s.title || 'Untitled session',
       provider: s.agentType,
-      machineKey: JSON.stringify(['local', s.machineId]),
-      machineLabel: s.machineId,
+      machineKey: JSON.stringify(['local', s.nodeId]),
+      machineLabel: s.nodeId,
       projectId: localProject(s),
       select: () => onSelectLocal?.(s.sessionId),
     })),

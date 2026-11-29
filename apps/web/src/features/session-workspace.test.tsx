@@ -5,8 +5,8 @@ import { SessionWorkspace } from './session-workspace'
 
 const clients: Array<{ close: ReturnType<typeof vi.fn>; invoke: ReturnType<typeof vi.fn>; openStream: ReturnType<typeof vi.fn> }> = []
 vi.mock('@/data/owner-session', () => ({ createOwnerSession: () => { const client = { close: vi.fn(), invoke: vi.fn().mockResolvedValue([]), openStream: vi.fn() }; clients.push(client); return client } }))
-const connection = { source: 'node-owner' as const, endpoint: 'https://owner.example', principalId: 'p', hostId: 'm', authorizationRevision: '1', bearerToken: 'private' }
-const selection = { machineId: 'm', sessionId: 's' }
+const connection = { source: 'node-owner' as const, endpoint: 'https://owner.example', principalId: 'p', nodeId: 'm', authorizationRevision: '1', bearerToken: 'private' }
+const selection = { nodeId: 'm', sessionId: 's' }
 class Port { close = vi.fn(); postMessage = vi.fn(); onmessage: ((event: MessageEvent) => void) | null = null }
 const channels: Array<{ port1: Port; port2: Port }> = []
 class Channel { port1 = new Port(); port2 = new Port(); constructor() { channels.push(this) } }

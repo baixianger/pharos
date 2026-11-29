@@ -53,6 +53,10 @@ import { AgentStatusLabel } from '@/features/agent-status-label'
 import { ChannelAgentDots } from '@/features/channel-agent-dots'
 import { readWorkspaceNavMemory, rememberChannelNav, rememberMachineNav, rememberSessionNav } from '@/data/workspace-nav-memory'
 import { createHostedDirectoryClient, type DirectoryNode, type DirectorySession } from '@/data/hosted-directory'
+import { MachinePane } from '@/features/machine-pane'
+import { SessionWorkspace } from '@/features/session-workspace'
+import { OpenDirectorySession } from '@/features/open-directory-session'
+import { createOwnerMachineReader, type OwnerConnection } from '@/data/machine-read'
 import { LoginForm } from '../registry-blocks/login-03/login-form'
 import { SettingsDialog } from '../registry-blocks/sidebar-13/settings-dialog'
 
@@ -64,16 +68,18 @@ const sections = [
 ] as const
 const productionProjectItem = { id: 'home', label: 'Projects', icon: FolderKanban } as const
 const productionChannelItem = { id: 'channels', label: 'Channels', icon: MessagesSquare } as const
-const productionItems = [{ id: 'sessions', label: 'Sessions', icon: Terminal }, productionChannelItem, { id: 'superagent', label: 'SuperAgent', icon: Bot }, productionProjectItem] as const
+const productionItems = [{ id: 'sessions', label: 'Sessions', icon: Terminal }, { id: 'machines', label: 'Machines', icon: Monitor }, productionChannelItem, { id: 'superagent', label: 'SuperAgent', icon: Bot }, productionProjectItem] as const
 const settingsItem = { id: 'settings', label: 'Settings', icon: Settings } as const
 const queryClient = new QueryClient()
 export type AppProfile = 'development' | 'production'
 export const BUILD_PROFILE: AppProfile = import.meta.env.VITE_PHAROS_PROFILE === 'production' ? 'production' : 'development'
 const ProfileContext = createContext<AppProfile>('development')
 const ownerScope = (principal: string | undefined, tenant: string | undefined, revision: number) => JSON.stringify([principal, tenant, revision])
+type OwnerState = { scope: string; connection: OwnerConnection; sessionId?: string }
+const OwnerContext = createContext<{ owner: OwnerState | null; setOwner: (owner: OwnerState | null) => void }>({ owner: null, setOwner: () => {} })
 const HostedIntentContext = createContext<{ intent: HostedIntent | null; setIntent: (value: HostedIntent | null) => void }>({ intent: null, setIntent: () => {} })
 const InvitationContext = createContext<{ token: string; clearToken: () => void; locked: string; setLocked: (value: string) => void; acceptUncertain: boolean; setAcceptUncertain: (value: boolean) => void }>({ token: '', clearToken: () => {}, locked: '', setLocked: () => {}, acceptUncertain: false, setAcceptUncertain: () => {} })
-const OpenProductionSettings = createContext<(section?: 'account' | 'projects') => void>(() => {})
+const OpenProductionSettings = createContext<(section?: 'account' | 'projects' | 'node') => void>(() => {})
 
 function Rail({ close }: { close?: () => void }) {
   const path = useLocation({ select: location => location.pathname })
@@ -86,13 +92,14 @@ function Rail({ close }: { close?: () => void }) {
   const recovery = useContext(RecoveryContext)!
   const invitations = useContext(InvitationContext)
   const hosted = useContext(HostedIntentContext)
+  const ownerState = useContext(OwnerContext)
   const display = useDisplayMetadata()
   const matching = recovery.items.some(item => item.scope.principalId === account.identity?.principal.id && item.scope.tenantId === account.tenant?.tenantId)
   const switchLocked = account.pending || Boolean(invitations.locked) || Boolean(hosted.intent) || matching
   const activeOrg = display.data?.organizations.find(org => org.id === account.tenant?.orgId)
   const name = display.data?.name ?? ''
   return <nav aria-label="Workspaces" className="flex h-full flex-col items-center gap-2 p-2">
-    {account.identity && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Switch organization" title={activeOrg?.name ?? 'Select organization'} disabled={switchLocked}><span>{(activeOrg?.name ?? 'O').slice(0, 1).toUpperCase()}</span></Button></DropdownMenuTrigger><DropdownMenuContent side="right" align="start"><DropdownMenuGroup><DropdownMenuLabel>Organizations</DropdownMenuLabel>{account.identity.tenants.map(item => <DropdownMenuItem key={item.tenantId} disabled={switchLocked} onSelect={() => { void account.selectTenant(item.tenantId); close?.() }}>{display.data?.organizations.find(org => org.id === item.orgId)?.name ?? 'Organization details unavailable'}</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent></DropdownMenu>}
+    {account.identity && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Switch organization" title={activeOrg?.name ?? 'Select organization'} disabled={switchLocked}><span>{(activeOrg?.name ?? 'O').slice(0, 1).toUpperCase()}</span></Button></DropdownMenuTrigger><DropdownMenuContent side="right" align="start"><DropdownMenuGroup><DropdownMenuLabel>Organizations</DropdownMenuLabel>{account.identity.tenants.map(item => <DropdownMenuItem key={item.tenantId} disabled={switchLocked} onSelect={() => { if (item.tenantId !== account.tenant?.tenantId) ownerState.setOwner(null); void account.selectTenant(item.tenantId); close?.() }}>{display.data?.organizations.find(org => org.id === item.orgId)?.name ?? 'Organization details unavailable'}</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent></DropdownMenu>}
     <SidebarMenu className="flex-1 justify-center">{profile === 'development' ? sections.map(item) : productionItems.map(item)}</SidebarMenu>
     <SidebarMenu>{profile === 'production' ? <SidebarMenuItem><Tooltip><TooltipTrigger asChild><SidebarMenuButton aria-label="Settings" className="size-8 justify-center p-0" onClick={() => { close?.(); openSettings() }}><Settings /></SidebarMenuButton></TooltipTrigger><TooltipContent side="right">Settings</TooltipContent></Tooltip></SidebarMenuItem> : item(settingsItem)}</SidebarMenu>
     {account.identity && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Account menu"><Avatar><AvatarFallback>{name ? name.slice(0, 1).toUpperCase() : '?'}</AvatarFallback></Avatar></Button></DropdownMenuTrigger><DropdownMenuContent side="right" align="end"><DropdownMenuGroup><DropdownMenuLabel>{name || 'Account'}</DropdownMenuLabel></DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onSelect={() => { void account.signOut(); close?.() }}>Sign out</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu>}
@@ -100,7 +107,7 @@ function Rail({ close }: { close?: () => void }) {
 }
 function Layout() {
   const [open, setOpen] = useState(false)
-  const [settingsSection, setSettingsSection] = useState<'account' | 'projects' | null>(null)
+  const [settingsSection, setSettingsSection] = useState<'account' | 'projects' | 'node' | null>(null)
   const path = useLocation({ select: location => location.pathname })
   const profile = useContext(ProfileContext)
   const nestedSidebar = profile === 'production' && ['/home', '/channels', '/sessions', '/superagent', '/machines'].includes(path)
@@ -283,12 +290,13 @@ function Account({ display, showProjects = true }: { showProjects?: boolean; dis
   const projection = useContext(ProjectionContext)!
   const invites = useContext(InvitationContext)
   const recovery = useContext(RecoveryContext)!
+  const ownerState = useContext(OwnerContext)
   const [lockedFor, setLockedFor] = useState<string | null>(null)
   const lockKey = JSON.stringify([identity?.principal.id, tenant?.tenantId])
   const matchingRecovery = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const projectLocked = lockedFor === lockKey || Boolean(matchingRecovery)
   return <div className="flex flex-col gap-4"><h2>Account</h2>{pending && <p role="status">Checking identity…</p>}{error && <Alert variant="destructive"><AlertTitle>Identity request failed</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
-    {identity ? <><p className="break-all" title={identity.principal.id}>{display ? `Signed in: ${display.name} · ${display.email}` : profile === 'production' ? 'Account details unavailable' : `Signed in: ${identity.principal.id}`}</p>{tenant && showProjects && <Dialog onOpenChange={(open, details) => { if (!open && projectLocked) details.cancel() }}><DialogTrigger render={<Button variant="outline" />}>Projects</DialogTrigger><DialogContent showCloseButton={!projectLocked} className="max-h-[85vh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-2xl"><DialogTitle>Tenant projects</DialogTitle><DialogDescription>Manage project locations for the selected tenant.</DialogDescription><ProjectRegistration key={JSON.stringify([lockKey, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} onAccessLost={() => { void refresh(); invalidateNow() }} onProjectsChanged={projection.refresh} recovery={matchingRecovery} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onIntentChange={locked => setLockedFor(locked ? lockKey : null)} /></DialogContent></Dialog>}{identity.tenants.length ? <><h3>Accessible tenants</h3>{identity.tenants.map(item => <Button key={item.tenantId} className="w-full min-w-0 justify-start" title={`${item.tenantId} · ${item.orgId}`} variant={tenant?.tenantId === item.tenantId ? 'secondary' : 'outline'} disabled={pending || Boolean(invites.locked) || (profile === 'production' && projectLocked)} aria-pressed={tenant?.tenantId === item.tenantId} onClick={() => { void selectTenant(item.tenantId) }}><span className="truncate">{profile === 'production' ? display?.organizations.find(org => org.id === item.orgId)?.name ?? 'Organization details unavailable' : item.tenantId}</span></Button>)}</> : <p>No accessible tenants.</p>}<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={pending} onClick={() => void refresh()}>Refresh identity</Button><Button variant="outline" disabled={pending} onClick={() => void signOut()}>Sign out</Button></div></> : <>{!pending && <p>{error ? 'Identity could not be verified.' : 'Not signed in.'}</p>}<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link to="/$section" params={{ section: 'login' }}>Sign in</Link></Button>{profile === 'development' && <Button asChild variant="outline"><Link to="/$section" params={{ section: 'signup' }}>Sign up</Link></Button>}<Button variant="outline" disabled={pending} onClick={() => void refresh()}>Refresh identity</Button></div></>}
+    {identity ? <><p className="break-all" title={identity.principal.id}>{display ? `Signed in: ${display.name} · ${display.email}` : profile === 'production' ? 'Account details unavailable' : `Signed in: ${identity.principal.id}`}</p>{tenant && showProjects && <Dialog onOpenChange={(open, details) => { if (!open && projectLocked) details.cancel() }}><DialogTrigger render={<Button variant="outline" />}>Projects</DialogTrigger><DialogContent showCloseButton={!projectLocked} className="max-h-[85vh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-2xl"><DialogTitle>Tenant projects</DialogTitle><DialogDescription>Manage project locations for the selected tenant.</DialogDescription><ProjectRegistration key={JSON.stringify([lockKey, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} onAccessLost={() => { void refresh(); invalidateNow() }} onProjectsChanged={projection.refresh} recovery={matchingRecovery} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onIntentChange={locked => setLockedFor(locked ? lockKey : null)} /></DialogContent></Dialog>}{identity.tenants.length ? <><h3>Accessible tenants</h3>{identity.tenants.map(item => <Button key={item.tenantId} className="w-full min-w-0 justify-start" title={`${item.tenantId} · ${item.orgId}`} variant={tenant?.tenantId === item.tenantId ? 'secondary' : 'outline'} disabled={pending || Boolean(invites.locked) || (profile === 'production' && projectLocked)} aria-pressed={tenant?.tenantId === item.tenantId} onClick={() => { if (item.tenantId !== tenant?.tenantId) ownerState.setOwner(null); void selectTenant(item.tenantId) }}><span className="truncate">{profile === 'production' ? display?.organizations.find(org => org.id === item.orgId)?.name ?? 'Organization details unavailable' : item.tenantId}</span></Button>)}</> : <p>No accessible tenants.</p>}<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={pending} onClick={() => void refresh()}>Refresh identity</Button><Button variant="outline" disabled={pending} onClick={() => void signOut()}>Sign out</Button></div></> : <>{!pending && <p>{error ? 'Identity could not be verified.' : 'Not signed in.'}</p>}<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link to="/$section" params={{ section: 'login' }}>Sign in</Link></Button>{profile === 'development' && <Button asChild variant="outline"><Link to="/$section" params={{ section: 'signup' }}>Sign up</Link></Button>}<Button variant="outline" disabled={pending} onClick={() => void refresh()}>Refresh identity</Button></div></>}
   </div>
 }
 function AuthPage({ kind, userCode }: { kind: 'login' | 'signup'; userCode?: string }) {
@@ -378,7 +386,56 @@ function useDisplayMetadata() {
   }, [query.error, invalidateNow])
   return query
 }
-function ProductionAccount({ onClose, initialSection }: { onClose?: () => void; initialSection?: 'account' | 'projects' }) {
+function OwnerConnectionSettings() {
+  const { identity, tenant, identityRevision } = useContext(IdentityContext)!
+  const { owner, setOwner } = useContext(OwnerContext)
+  const scope = ownerScope(identity?.principal.id, tenant?.tenantId, identityRevision)
+  const configured = owner?.scope === scope ? owner.connection : null
+  const [endpoint, setEndpoint] = useState(configured?.endpoint ?? 'http://127.0.0.1:18790')
+  const [nodeId, setNodeId] = useState(configured?.nodeId ?? '')
+  const [token, setToken] = useState('')
+  const [error, setError] = useState('')
+  function configure() {
+    if (!identity || !tenant) return
+    const connection: OwnerConnection = {
+      source: 'node-owner',
+      endpoint,
+      nodeId,
+      bearerToken: token,
+      principalId: identity.principal.id,
+      authorizationRevision: crypto.randomUUID(),
+    }
+    try {
+      createOwnerMachineReader(connection)
+      setOwner({ scope, connection })
+      setToken('')
+      setError('')
+    } catch {
+      setError('Invalid Node connection')
+    }
+  }
+  return (
+    <section className="flex flex-col gap-4" aria-label="Node">
+      <h2>Node</h2>
+      {configured ? (
+        <>
+          <p className="break-all font-mono text-xs">{configured.nodeId}</p>
+          <Button variant="outline" onClick={() => setOwner(null)}>Remove</Button>
+        </>
+      ) : null}
+      {error ? <Alert variant="destructive"><AlertTitle>Node</AlertTitle><AlertDescription>{error}</AlertDescription></Alert> : null}
+      <form onSubmit={event => { event.preventDefault(); configure() }}>
+        <FieldGroup>
+          <Field><FieldLabel htmlFor="owner-endpoint">Endpoint</FieldLabel><Input id="owner-endpoint" type="url" required value={endpoint} onChange={event => setEndpoint(event.target.value)} /></Field>
+          <Field><FieldLabel htmlFor="owner-node">Machine</FieldLabel><Input id="owner-node" required value={nodeId} onChange={event => setNodeId(event.target.value)} /></Field>
+          <Field><FieldLabel htmlFor="owner-access-token">Token</FieldLabel><Input id="owner-access-token" type="password" autoComplete="off" required value={token} onChange={event => setToken(event.target.value)} /></Field>
+          <Button type="submit" disabled={!identity || !tenant}>Save</Button>
+        </FieldGroup>
+      </form>
+    </section>
+  )
+}
+function ProductionAccount({ onClose, initialSection }: { onClose?: () => void; initialSection?: 'account' | 'projects' | 'node' }) {
   const display = useDisplayMetadata()
   const navigate = useNavigate()
   const { identity, tenant, identityRevision, invalidateNow, invalidateTenant } = useContext(IdentityContext)!
@@ -386,7 +443,7 @@ function ProductionAccount({ onClose, initialSection }: { onClose?: () => void; 
   const [locked, setLocked] = useState(false)
   const matching = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const projects = identity && tenant ? <ProjectRegistration key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} recovery={matching} onIntentChange={setLocked} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else invalidateTenant() }} onProjectsChanged={() => { void queryClient.invalidateQueries({ queryKey: ['tenant-projects'] }) }} /> : <p>Select an organization in Account.</p>
-  return <SettingsDialog initialSection={initialSection} locked={locked || Boolean(matching)} onClose={onClose ?? (() => void navigate({ to: '/$section', params: { section: 'home' }, search: {} }))} account={<><Account showProjects={false} display={display.error ? undefined : display.data} />{display.error && <Alert><AlertTitle>Account details unavailable</AlertTitle></Alert>}</>} projects={projects} />
+  return <SettingsDialog initialSection={initialSection} locked={locked || Boolean(matching)} onClose={onClose ?? (() => void navigate({ to: '/$section', params: { section: 'home' }, search: {} }))} account={<><Account showProjects={false} display={display.error ? undefined : display.data} />{display.error && <Alert><AlertTitle>Account details unavailable</AlertTitle></Alert>}</>} projects={projects} node={<OwnerConnectionSettings />} />
 }
 function ProductionWorkspace({ section = 'home', selection }: { section?: 'home' | 'channels' | 'sessions' | 'superagent' | 'machines'; selection?: { projectId?: string; channelId?: string; threadId?: string; panel?: ChannelDetailPanel } }) {
   const { identity, tenant, identityRevision, pending, error, selectTenant, signOut, invalidateNow, invalidateTenant, refresh: refreshIdentityForInvitation } = useContext(IdentityContext)!
@@ -400,8 +457,10 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
   const [sessionDirectoryGroup, setSessionDirectoryGroup] = useState<'machine' | 'project'>('machine')
   const sessionDirectoryRefresh = useRef<(() => void) | null>(null)
   const openSettings = useContext(OpenProductionSettings)
+  const ownerState = useContext(OwnerContext)
   const [directorySelection, setDirectorySelection] = useState<{scope:string; node?:DirectoryNode; session?:DirectorySession} | null>(null)
   const directoryScope = ownerScope(identity?.principal.id, tenant?.tenantId, identityRevision)
+  const scopedOwner = ownerState.owner?.scope === directoryScope ? ownerState.owner : null
   const selectedDirectory = directorySelection?.scope === directoryScope ? directorySelection : null
   const [, setIntentLockedFor] = useState<string | null>(null)
   const [autoBlocked, setAutoBlocked] = useState(false)
@@ -485,6 +544,13 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
         restoredSections.current.add('sessions')
         return
       }
+      if (selectedDirectory || scopedOwner?.sessionId) {
+        restoredSections.current.add('sessions')
+        return
+      }
+      if (scopedOwner && memory.sessions.nodeId === scopedOwner.connection.nodeId) {
+        ownerState.setOwner({ ...scopedOwner, sessionId: memory.sessions.sessionId })
+      }
       restoredSections.current.add('sessions')
       return
     }
@@ -502,13 +568,21 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       }, () => { /* Restore is best-effort. */ })
       return () => { cancelled = true }
     }
-  }, [directoryScope, goChannels, identity, navMemoryScope, rawSearch.channelId, rawSearch.threadId, section, selectedDirectory, selection?.channelId, tenant])
+  }, [directoryScope, goChannels, identity, navMemoryScope, ownerState, rawSearch.channelId, rawSearch.threadId, scopedOwner, section, selectedDirectory, selection?.channelId, tenant])
   const matchingRecovery = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const lockKey = JSON.stringify([identity?.principal.id, tenant?.tenantId])
   const channelPanel = selection?.panel === 'files' || selection?.panel === 'kanban' || selection?.panel === 'superagent'
     ? selection.panel
     : undefined
-  const insetTitle = section === 'channels' ? 'Channels' : section === 'sessions' ? 'Sessions' : section === 'machines' ? 'Machines' : section === 'superagent' ? 'Super Agent' : 'Projects'
+  const insetTitle = section === 'channels'
+    ? 'Channels'
+    : section === 'sessions'
+      ? (selectedDirectory?.session?.name ?? 'Sessions')
+      : section === 'machines'
+        ? (selectedDirectory?.node?.displayName ?? 'Machines')
+        : section === 'superagent'
+          ? 'Super Agent'
+          : 'Projects'
   const display = useDisplayMetadata()
   const switchLocked = pending || Boolean(invites?.locked) || Boolean(hosted.intent) || Boolean(matchingRecovery)
   const organizations = (identity?.tenants ?? []).map(item => ({
@@ -532,6 +606,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       activeTenantId={tenant?.tenantId}
       disabled={switchLocked || !identity}
       onSelect={tenantId => {
+        if (tenantId !== tenant?.tenantId) ownerState.setOwner(null)
         void selectTenant(tenantId)
       }}
       onOpenSettings={() => { openSettings('account'); setOpen(false) }}
@@ -686,20 +761,29 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
             </SidebarGroupLabel>
             <SidebarGroupContent className="min-h-0 overflow-auto">
               <HostedDirectory
-                key={JSON.stringify([directoryScope, section])}
+                key={JSON.stringify([directoryScope, section, scopedOwner?.connection.authorizationRevision])}
                 tenant={tenant.tenantId}
                 principal={identity.principal.id}
                 revision={identityRevision}
                 projects={!projects.error ? projects.data ?? [] : []}
                 mode={section}
                 dense
+                owner={scopedOwner?.connection}
+                ownerScope={scopedOwner?.scope}
                 group={sessionDirectoryGroup}
                 onGroupChange={setSessionDirectoryGroup}
                 showGroupingControls={false}
                 showRefresh={false}
                 onRefreshReady={refresh => { sessionDirectoryRefresh.current = refresh }}
+                onSelectLocal={sessionId => {
+                  if (!scopedOwner) return
+                  rememberSessionNav(navMemoryScope, { nodeId: scopedOwner.connection.nodeId, sessionId })
+                  setDirectorySelection(null)
+                  ownerState.setOwner({ ...scopedOwner, sessionId })
+                  setOpen(false)
+                }}
                 onSelectNode={node => { rememberMachineNav(navMemoryScope, { nodeId: node.nodeId }); setDirectorySelection({ scope: directoryScope, node }); setOpen(false) }}
-                onSelectSession={session => { rememberSessionNav(navMemoryScope, { machineId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); setOpen(false) }}
+                onSelectSession={session => { rememberSessionNav(navMemoryScope, { nodeId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); setOpen(false) }}
               />
             </SidebarGroupContent>
           </SidebarGroup>
@@ -720,18 +804,48 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       <SuperAgentDesk navigationTarget={open ? deskMobileNav : deskDesktopNav} tenant={tenant.tenantId} account={identity.principal.id} principal={identity.principal.id} authRevision={identityRevision} channels={deskChannelOptions} onOpenThread={(channelId, threadId) => goChannels({ channelId, threadId })} onUnauthorized={onDeskUnauthorized} />
       {open ? <div ref={setDeskMobileNav} className="hidden" /> : null}
     </div>
-  ) : section === 'sessions' || section === 'machines' ? (
+  ) : section === 'machines' ? (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-3 text-sm">
-      <h2 className="text-sm font-medium">{section === 'sessions' ? 'Sessions' : 'Machines'}</h2>
-      {selectedDirectory ? (
-        <>
-          <h2 className="text-sm font-medium">{selectedDirectory.node?.displayName ?? selectedDirectory.session?.name}</h2>
-          <p className="text-muted-foreground text-xs">{selectedDirectory.node?.presence ?? selectedDirectory.session?.presence}</p>
-          {selectedDirectory.session && tenant ? <AgentStatusLabel mode="hosted" tenant={tenant.tenantId} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} /> : null}
-          {selectedDirectory.node && identity && selectedDirectory.node.ownerPrincipalId !== identity.principal.id ? (
-            <p className="text-muted-foreground text-xs">Machine details unavailable.</p>
-          ) : null}
-        </>
+      <MachinePane
+        node={selectedDirectory?.node ?? null}
+        principalId={identity?.principal.id}
+        tenantId={tenant?.tenantId}
+        onSelectSession={(nodeId, sessionId) => {
+          rememberSessionNav(navMemoryScope, { nodeId, sessionId })
+          void navigate({ to: '/$section', params: { section: 'sessions' }, search: { nodeId, sessionId } })
+        }}
+      />
+    </div>
+  ) : section === 'sessions' ? (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden p-3 text-sm">
+      {scopedOwner?.sessionId ? (
+        <SessionWorkspace
+          connection={scopedOwner.connection}
+          selection={{ nodeId: scopedOwner.connection.nodeId, sessionId: scopedOwner.sessionId }}
+          frameUrl="/dsh-session/index.html"
+        />
+      ) : selectedDirectory?.session && scopedOwner && tenant ? (
+        <div className="flex flex-col gap-2">
+          <h2 className="text-sm font-medium">{selectedDirectory.session.name}</h2>
+          <AgentStatusLabel mode="hosted" tenant={tenant.tenantId} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} />
+          <OpenDirectorySession
+            key={JSON.stringify([directoryScope, scopedOwner.connection.authorizationRevision, selectedDirectory.session.nodeId, selectedDirectory.session.sessionRef])}
+            connection={scopedOwner.connection}
+            tenant={tenant.tenantId}
+            session={selectedDirectory.session}
+            onOpen={(localNodeId, sessionId) => {
+              if (localNodeId !== scopedOwner.connection.nodeId) return
+              rememberSessionNav(navMemoryScope, { nodeId: localNodeId, sessionId })
+              ownerState.setOwner({ ...scopedOwner, sessionId })
+            }}
+          />
+        </div>
+      ) : selectedDirectory?.session && tenant ? (
+        <div className="flex flex-col gap-2">
+          <h2 className="text-sm font-medium">{selectedDirectory.session.name}</h2>
+          <AgentStatusLabel mode="hosted" tenant={tenant.tenantId} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} />
+          <Button size="sm" variant="outline" className="self-start" onClick={() => openSettings('node')}>Node</Button>
+        </div>
       ) : (
         <Empty>
           <EmptyHeader>
@@ -850,7 +964,7 @@ function Page() {
   const selected = sections.find(item => item.id === section)
   if (!selected) return <main className="p-6">Workspace not found.</main>
   return <><div className="shrink-0 border-b px-4 py-2">{mode === 'demo' ? `Demo · ${demoFixtureLabel}` : 'Legacy node server · read-only'}</div><WorkspaceView accountContextKey={accountContextKey} onContextChange={() => { void navigate({ to: '/$section', params: { section }, search: {}, replace: true }) }} section={selected.id as WorkspaceSection} mode={mode} demoFixture={demoFixture} client={client} scope={scope} selection={trustedSelection} {...(projection.enabled && projection.available ? { projectProjection: { contextKey: projection.contextKey, projects: projection.projects, loading: projection.loading, error: projection.error } } : {})}
-    onOpenSession={(machineId, sessionId) => { void navigate({ to: '/$section', params: { section: 'sessions' }, search: { machineId, sessionId }, state: previous => ({ ...previous, pharosSelectionKey: selectionKey }) }) }}
+    onOpenSession={(nodeId, sessionId) => { void navigate({ to: '/$section', params: { section: 'sessions' }, search: { nodeId, sessionId }, state: previous => ({ ...previous, pharosSelectionKey: selectionKey }) }) }}
     onOpenChannel={(channelId, tab) => { void navigate({ to: '/$section', params: { section: 'channels' }, search: { channelId, tab }, state: previous => ({ ...previous, pharosSelectionKey: selectionKey }) }) }} /></>
 }
 const root = createRootRoute({ component: Layout })
@@ -860,7 +974,7 @@ const workspace = createRoute({ getParentRoute: () => root, path: '$section', co
   validateSearch: (search: Record<string, unknown>): WorkspaceSelection & { user_code?: string; panel?: ChannelDetailPanel } => ({
     user_code: typeof search.user_code === 'string' && /^[A-Za-z0-9-]{1,32}$/.test(search.user_code) ? search.user_code : undefined,
     projectId: typeof search.projectId === 'string' ? search.projectId : undefined,
-    machineId: typeof search.machineId === 'string' ? search.machineId : undefined,
+    nodeId: typeof search.nodeId === 'string' ? search.nodeId : typeof search.machineId === 'string' ? search.machineId : undefined,
     sessionId: typeof search.sessionId === 'string' ? search.sessionId : undefined,
     channelId: typeof search.channelId === 'string' ? search.channelId : undefined,
     threadId: typeof search.threadId === 'string' ? search.threadId : undefined,
@@ -880,9 +994,10 @@ export default function App({ profile = BUILD_PROFILE }: { profile?: AppProfile 
   const [hostedIntent, setHostedIntent] = useState<HostedIntent | null>(null)
   const [inviteLock, setInviteLock] = useState('')
   const [acceptUncertain, setAcceptUncertain] = useState(false)
+  const [owner, setOwner] = useState<OwnerState | null>(null)
   const [receipts, setReceipts] = useState<ProjectRecovery[]>([])
   const updateRecovery = (scope: { principalId: string; tenantId: string }, value: ProjectRecovery | null) => setReceipts(current => [...current.filter(item => item.scope.principalId !== scope.principalId || item.scope.tenantId !== scope.tenantId), ...(value ? [value] : [])])
-  const settings = useWorkspaceSettings(); const identity = useIdentityState(principal => { try { reconcileNativeOperations(sessionStorage, principal) } catch { /* Native actions remain unavailable if storage cannot be verified. */ } setReceipts(current => current.filter(item => item.scope.principalId === principal)); setHostedIntent(current => current?.principal === principal ? current : null) }, () => { try { clearNativeOperations(sessionStorage) } catch { /* Native actions remain unavailable if storage cannot be cleared. */ } setReceipts([]); setHostedIntent(null) })
+  const settings = useWorkspaceSettings(); const identity = useIdentityState(principal => { try { reconcileNativeOperations(sessionStorage, principal) } catch { /* Native actions remain unavailable if storage cannot be verified. */ } setReceipts(current => current.filter(item => item.scope.principalId === principal)); setHostedIntent(current => current?.principal === principal ? current : null); setOwner(null) }, () => { try { clearNativeOperations(sessionStorage) } catch { /* Native actions remain unavailable if storage cannot be cleared. */ } setReceipts([]); setHostedIntent(null); setOwner(null) })
   const contextKey = JSON.stringify([identity.identity?.principal.id, identity.tenant?.tenantId, identity.identityRevision, settings.mode, settings.ownerRevision])
-  return <HostedIntentContext.Provider value={{ intent: hostedIntent, setIntent: setHostedIntent }}><InvitationContext.Provider value={{ token: inviteToken, clearToken: () => setInviteToken(''), locked: inviteLock, setLocked: setInviteLock, acceptUncertain, setAcceptUncertain }}><ProfileContext.Provider value={profile}><RecoveryContext.Provider value={{ items: receipts, update: updateRecovery }}><IdentityContext.Provider value={identity}><SettingsContext.Provider value={settings}><QueryClientProvider client={queryClient}><TooltipProvider><ProjectionRoot contextKey={contextKey}><RouterProvider router={router} />{DevAgentation ? <Suspense fallback={null}><DevAgentation /></Suspense> : null}</ProjectionRoot></TooltipProvider></QueryClientProvider></SettingsContext.Provider></IdentityContext.Provider></RecoveryContext.Provider></ProfileContext.Provider></InvitationContext.Provider></HostedIntentContext.Provider>
+  return <OwnerContext.Provider value={{ owner, setOwner }}><HostedIntentContext.Provider value={{ intent: hostedIntent, setIntent: setHostedIntent }}><InvitationContext.Provider value={{ token: inviteToken, clearToken: () => setInviteToken(''), locked: inviteLock, setLocked: setInviteLock, acceptUncertain, setAcceptUncertain }}><ProfileContext.Provider value={profile}><RecoveryContext.Provider value={{ items: receipts, update: updateRecovery }}><IdentityContext.Provider value={identity}><SettingsContext.Provider value={settings}><QueryClientProvider client={queryClient}><TooltipProvider><ProjectionRoot contextKey={contextKey}><RouterProvider router={router} />{DevAgentation ? <Suspense fallback={null}><DevAgentation /></Suspense> : null}</ProjectionRoot></TooltipProvider></QueryClientProvider></SettingsContext.Provider></IdentityContext.Provider></RecoveryContext.Provider></ProfileContext.Provider></InvitationContext.Provider></HostedIntentContext.Provider></OwnerContext.Provider>
 }

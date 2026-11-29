@@ -20,7 +20,7 @@ Its history is available on demand through recent/ranged messages, complete snap
 _Avoid_: Topic as a second product name for the same subject conversation; Thread when referring to an entire Channel.
 
 **Project**:
-A logical work resource with a stable identity, such as a repository or a folder-based project. Its display name, repository locator and machine locations are separate attributes; matching names or paths alone does not establish a shared identity. A Project may have multiple locations on one machine or across several machines and may relate to several Channels or Threads. A location is identified by its host and declared path; registering it shares that metadata within the selected Tenant but does not publish unregistered local locations, mount files, prove ownership or grant execution access. Sessions retain their original execution host and authorization even when displayed under the same Project.
+A logical work resource with a stable identity, such as a repository or a folder-based project. Its display name, repository locator and machine locations are separate attributes; matching names or paths alone does not establish a shared identity. A Project may have multiple locations on one machine or across several machines and may relate to several Channels or Threads. A location is identified by its `nodeId` and declared path (wire may still say `hostId`); registering it shares that metadata within the selected Tenant but does not publish unregistered local locations, mount files, prove ownership or grant execution access. Sessions retain their original execution Node and authorization even when displayed under the same Project.
 
 **User（用户）**:
 An authenticated person who participates in one or more Tenants and is accountable for the Agents they own. A User is distinct from a Tenant, an Agent and a Session.
@@ -57,8 +57,16 @@ A person's or team's independent Pharos collaboration space, owning its members,
 The authority for Tenants, collaboration conversations, tasks and coordination. Home Host names the machine where that Server runs, not another business entity.
 
 **Execution Node（执行节点）** / **Node (formerly Owner)**:
-A registered machine runtime that accepts authorized work and owns the resulting Sessions and working locations. The local loopback daemon that serves Sessions on a machine is this Node (historically called Owner); it is not a separate product role.
-_Avoid_: Owner as a current product name for the machine daemon.
+A registered machine runtime that accepts authorized work and owns the resulting Sessions and working locations. The local loopback daemon that serves Sessions on a machine is this Node (historically called Owner); it is not a separate product role. Its sole identity is `nodeId`. UI may call it a Machine.
+_Avoid_: Owner as a current product name for the machine daemon; parallel machine identities.
+
+**Machine（机器）**:
+The UI display name for an Execution Node. Not a second product entity and not a second identifier.
+_Avoid_: Treating Machine as a domain role beside Node; inventing a separate Machine id.
+
+**nodeId**:
+The sole identity of an Execution Node. Project location hosts and local inventory machine references must use this same id.
+_Avoid_: Parallel `hostId` / `machineId` semantics; those names are compatibility aliases only.
 
 **SuperAgent**:
 A Channel's Pharos affairs Agent that receives requests, coordinates tasks, follows progress and returns results. Other authorized members may submit and assign tasks without going through it.

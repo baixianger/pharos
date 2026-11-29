@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOwnerSession } from './owner-session'
 
-const connection = { source: 'node-owner' as const, endpoint: 'https://owner.example', principalId: 'p', hostId: 'm', authorizationRevision: 'r1', bearerToken: 'private' }
-const selection = { machineId: 'm', sessionId: 's' }
+const connection = { source: 'node-owner' as const, endpoint: 'https://owner.example', principalId: 'p', nodeId: 'm', authorizationRevision: 'r1', bearerToken: 'private' }
+const selection = { nodeId: 'm', sessionId: 's' }
 function fixture(send?: () => Promise<Response>) {
   return vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
-    if (url.endsWith('/hosts')) return Response.json({ hosts: [{ hostId: 'm', isThisHost: true }] })
-    if (url.endsWith('/machines/m/sessions')) return Response.json({ machineId: 'm', sessions: [{ machineId: 'm', sessionId: 's', title: 'Session' }] })
+    if (url.endsWith('/hosts')) return Response.json({ hosts: [{ nodeId: 'm', isThisHost: true }] })
+    if (url.endsWith('/machines/m/sessions')) return Response.json({ machineId: 'm', sessions: [{ nodeId: 'm', sessionId: 's', title: 'Session' }] })
     if (url.endsWith('/messages')) return send ? send() : Response.json({ sessionId: 's', turnId: 'turn', status: 'completed' })
     return Response.json([{ turnId: 't' }])
   }) as unknown as typeof fetch
@@ -23,7 +23,7 @@ describe('owner session', () => {
     await expect(client.invoke('history', ['other'])).rejects.toThrow('scope mismatch')
     expect(await client.invoke('history', ['s'])).toEqual([{ turnId: 't' }])
     expect(fetcher).toHaveBeenLastCalledWith('https://owner.example/api/v1/sessions/s/history', expect.objectContaining({ credentials: 'omit', headers: { Authorization: 'Bearer private' } }))
-    expect(() => createOwnerSession(connection, { machineId: 'other', sessionId: 's' })).toThrow()
+    expect(() => createOwnerSession(connection, { nodeId: 'other', sessionId: 's' })).toThrow()
     await expect(client.invoke('stopSession', ['s'])).rejects.toThrow('No current request')
     client.close()
   })
@@ -135,7 +135,7 @@ describe('owner session', () => {
     reopened.close()
   })
   it('rejects an endpoint for a different owner before session data', async () => {
-    const fetcher = vi.fn(async () => Response.json({ hosts: [{ hostId: 'm', isThisHost: false }] })) as unknown as typeof fetch
+    const fetcher = vi.fn(async () => Response.json({ hosts: [{ nodeId: 'm', isThisHost: false }] })) as unknown as typeof fetch
     const client = createOwnerSession(connection, selection, fetcher)
     await expect(client.invoke('history', ['s'])).rejects.toThrow('does not match')
     expect(fetcher).toHaveBeenCalledTimes(1)

@@ -11,7 +11,7 @@ vi.mock('@/data/identity', () => ({
   createIdentityClient: () => mocks,
 }))
 vi.mock('@/data/project-registry', () => ({ ProjectRegistryError: class ProjectRegistryError extends Error { kind: string; status?: number; constructor(kind: string, message: string, status?: number) { super(message); this.kind = kind; this.status = status } }, createProjectRegistryClient: () => mocks }))
-vi.mock('@/features/workspace', () => ({ WorkspaceView: ({ selection, onOpenSession }: { selection?: { machineId?: string; sessionId?: string }; onOpenSession?: (machine: string, session: string) => void }) => <main>Workspace {selection?.machineId ?? 'none'} {selection?.sessionId ?? 'none'}<button onClick={() => onOpenSession?.('machine-a', 'session-a')}>Open test session</button></main> }))
+vi.mock('@/features/workspace', () => ({ WorkspaceView: ({ selection, onOpenSession }: { selection?: { nodeId?: string; machineId?: string; sessionId?: string }; onOpenSession?: (machine: string, session: string) => void }) => <main>Workspace {selection?.nodeId ?? selection?.machineId ?? 'none'} {selection?.sessionId ?? 'none'}<button onClick={() => onOpenSession?.('machine-a', 'session-a')}>Open test session</button></main> }))
 import App, { router } from './App'
 import { IdentityError } from '@/data/identity'
 import { ProjectRegistryError } from '@/data/project-registry'
@@ -129,7 +129,7 @@ describe('account isolation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
     await screen.findByText('No projects.')
     fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Synthetic' } })
-    fireEvent.change(screen.getByLabelText('Machine ID'), { target: { value: 'machine-a' } })
+    fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'machine-a' } })
     fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/synthetic' } })
     fireEvent.click(screen.getByRole('button', { name: 'Register' }))
     await screen.findByRole('button', { name: 'Retry same request' })
@@ -146,7 +146,7 @@ describe('account isolation', () => {
 
   it('recovers an acknowledged write after passive auth loss by reading first, without another POST', async () => {
     const person = { principal: { id: 'user-a' }, tenants: [{ tenantId: 'tenant-a', orgId: 'org-a' }] }
-    const project = { projectId: 'project-a', name: 'Synthetic', locations: [{ hostId: 'machine-a', path: '/synthetic' }] }
+    const project = { projectId: 'project-a', name: 'Synthetic', locations: [{ nodeId: 'machine-a', path: '/synthetic' }] }
     mocks.refresh.mockResolvedValueOnce(person).mockRejectedValueOnce(new IdentityError('unauthorized', 'Authentication required')).mockResolvedValueOnce(person)
     mocks.getTenant.mockResolvedValue({ tenantId: 'tenant-a', orgId: 'org-a' })
     mocks.listProjects.mockResolvedValueOnce([]).mockRejectedValueOnce(new ProjectRegistryError('unauthorized', 'Authentication required', 401)).mockResolvedValueOnce([project])
@@ -156,7 +156,7 @@ describe('account isolation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
     await screen.findByText('No projects.')
     fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Synthetic' } })
-    fireEvent.change(screen.getByLabelText('Machine ID'), { target: { value: 'machine-a' } })
+    fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'machine-a' } })
     fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/synthetic' } })
     fireEvent.click(screen.getByRole('button', { name: 'Register' }))
     await screen.findByText('Not signed in.')
@@ -171,13 +171,13 @@ describe('account isolation', () => {
     mocks.refresh.mockResolvedValueOnce(person('user-a')).mockRejectedValueOnce(new IdentityError('unauthorized', 'Authentication required')).mockResolvedValueOnce(person('user-b'))
     mocks.getTenant.mockResolvedValue({ tenantId: 'tenant-a', orgId: 'org-a' })
     mocks.listProjects.mockResolvedValueOnce([]).mockRejectedValueOnce(new ProjectRegistryError('forbidden', 'Access denied', 403)).mockResolvedValueOnce([])
-    mocks.createProject.mockResolvedValue({ projectId: 'project-a', name: 'Synthetic', locations: [{ hostId: 'machine-a', path: '/synthetic' }] })
+    mocks.createProject.mockResolvedValue({ projectId: 'project-a', name: 'Synthetic', locations: [{ nodeId: 'machine-a', path: '/synthetic' }] })
     await account()
     fireEvent.click(await screen.findByRole('button', { name: 'tenant-a' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
     await screen.findByText('No projects.')
     fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Synthetic' } })
-    fireEvent.change(screen.getByLabelText('Machine ID'), { target: { value: 'machine-a' } })
+    fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'machine-a' } })
     fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/synthetic' } })
     fireEvent.click(screen.getByRole('button', { name: 'Register' }))
     await screen.findByText('Not signed in.')
@@ -191,7 +191,7 @@ describe('account isolation', () => {
 
   it('reopens an unconfirmed write after 403 with a still-valid same tenant, without a second POST', async () => {
     const person = { principal: { id: 'user-a' }, tenants: [{ tenantId: 'tenant-a', orgId: 'org-a' }] }
-    const project = { projectId: 'project-a', name: 'Synthetic', locations: [{ hostId: 'machine-a', path: '/synthetic' }] }
+    const project = { projectId: 'project-a', name: 'Synthetic', locations: [{ nodeId: 'machine-a', path: '/synthetic' }] }
     mocks.refresh.mockResolvedValue(person)
     mocks.getTenant.mockResolvedValue({ tenantId: 'tenant-a', orgId: 'org-a' })
     mocks.listProjects.mockResolvedValueOnce([]).mockRejectedValueOnce(new ProjectRegistryError('forbidden', 'Access denied', 403)).mockResolvedValueOnce([project])
@@ -201,7 +201,7 @@ describe('account isolation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
     await screen.findByText('No projects.')
     fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Synthetic' } })
-    fireEvent.change(screen.getByLabelText('Machine ID'), { target: { value: 'machine-a' } })
+    fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'machine-a' } })
     fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/synthetic' } })
     fireEvent.click(screen.getByRole('button', { name: 'Register' }))
     await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2))
@@ -238,7 +238,7 @@ describe('account isolation', () => {
 
   it('retains an unknown POST intent if its retry encounters auth loss', async () => {
     const person = { principal: { id: 'user-a' }, tenants: [{ tenantId: 'tenant-a', orgId: 'org-a' }] }
-    const project = { projectId: 'project-a', name: 'Synthetic', locations: [{ hostId: 'machine-a', path: '/synthetic' }] }
+    const project = { projectId: 'project-a', name: 'Synthetic', locations: [{ nodeId: 'machine-a', path: '/synthetic' }] }
     mocks.refresh.mockResolvedValueOnce(person).mockRejectedValueOnce(new IdentityError('unauthorized', 'Authentication required')).mockResolvedValueOnce(person)
     mocks.getTenant.mockResolvedValue({ tenantId: 'tenant-a', orgId: 'org-a' })
     mocks.listProjects.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([project])
@@ -248,7 +248,7 @@ describe('account isolation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
     await screen.findByText('No projects.')
     fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Synthetic' } })
-    fireEvent.change(screen.getByLabelText('Machine ID'), { target: { value: 'machine-a' } })
+    fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'machine-a' } })
     fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/synthetic' } })
     fireEvent.click(screen.getByRole('button', { name: 'Register' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Retry same request' }))

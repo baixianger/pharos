@@ -17,7 +17,7 @@ it('new frame reads pending send and unknown stop without replaying either POST'
   if(url.includes('/requests/')){requestGets++;return Response.json({sessionId:'s',requestId,state:'running',turn:null})}
   throw Error('unexpected fixture request')
  }))
- const connection={source:'node-owner' as const,endpoint:'http://127.0.0.1:1111',principalId:'p',hostId:'m',authorizationRevision:'r1',bearerToken:'synthetic'};const selection={machineId:'m',sessionId:'s'}
+ const connection={source:'node-owner' as const,endpoint:'http://127.0.0.1:1111',principalId:'p',nodeId:'m',authorizationRevision:'r1',bearerToken:'synthetic'};const selection={nodeId:'m',sessionId:'s'}
  render(<SessionWorkspace connection={connection} selection={selection} frameUrl="/dsh-session/index.html" />)
  const first=screen.getByTitle('Session') as HTMLIFrameElement;const post=vi.spyOn(first.contentWindow!,'postMessage');fireEvent.load(first);const nonce=(post.mock.calls[0][0] as {nonce:string}).nonce
  act(()=>{channels[0].port1.onmessage?.({data:{type:'ready',nonce}} as MessageEvent);channels[0].port1.onmessage?.({data:{type:'call',id:1,method:'sendMessage',args:['s','synthetic',{requestId:'request-a',mode:'queue'}]}} as MessageEvent)})

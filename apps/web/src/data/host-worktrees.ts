@@ -65,7 +65,7 @@ export function createHostWorktreeClient(fetcher: typeof fetch = fetch) {
       } catch {
         return invalid()
       }
-      const url = new URL(`${base.href.replace(/\/$/, '')}/api/v1/hosts/${encodeURIComponent(connection.hostId)}/worktrees`)
+      const url = new URL(`${base.href.replace(/\/$/, '')}/api/v1/hosts/${encodeURIComponent(connection.nodeId)}/worktrees`)
       if (repoPath?.trim()) url.searchParams.set('repoPath', repoPath)
       let response: Response
       try {

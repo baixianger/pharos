@@ -17,8 +17,8 @@ const clientWith = (handler: typeof fetch) =>
 describe("read-only Pharos client", () => {
   it("reads registered projects without changing machine-specific paths", async () => {
     const locations = [
-      { hostId: "mini", path: "/Users/a/source" },
-      { hostId: "pro", path: "/Volumes/data/source/../source" },
+      { nodeId: "mini", path: "/Users/a/source" },
+      { nodeId: "pro", path: "/Volumes/data/source/../source" },
     ]
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
       json([
@@ -67,7 +67,7 @@ describe("read-only Pharos client", () => {
         json([
           {
             projectId: "p",
-            locations: [{ hostId: "host", path: 4 }],
+            locations: [{ nodeId: "host", path: 4 }],
             projectPath: "/work",
             name: "x",
             trackedDevices: [],
@@ -143,7 +143,7 @@ describe("read-only Pharos client", () => {
   it("rejects blank project identity and location components", async () => {
     const base = {
       projectId: "p",
-      locations: [{ hostId: "host", path: "/x" }],
+      locations: [{ nodeId: "host", path: "/x" }],
       projectPath: "/x",
       name: "x",
       trackedDevices: [],
@@ -151,8 +151,8 @@ describe("read-only Pharos client", () => {
     }
     for (const row of [
       { ...base, projectId: "  " },
-      { ...base, locations: [{ hostId: " ", path: "/x" }] },
-      { ...base, locations: [{ hostId: "host", path: " " }] },
+      { ...base, locations: [{ nodeId: " ", path: "/x" }] },
+      { ...base, locations: [{ nodeId: "host", path: " " }] },
     ]) {
       const client = clientWith(
         vi.fn<typeof fetch>().mockResolvedValue(json([row]))
@@ -164,8 +164,8 @@ describe("read-only Pharos client", () => {
   })
   it("accepts multiple distinct checkout paths on one host", async () => {
     const locations = [
-      { hostId: "h", path: "/one" },
-      { hostId: "h", path: "/two" },
+      { nodeId: "h", path: "/one" },
+      { nodeId: "h", path: "/two" },
     ]
     const client = clientWith(
       vi.fn<typeof fetch>().mockResolvedValue(

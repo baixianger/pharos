@@ -10,7 +10,7 @@ const connection: OwnerConnection = {
   source: 'node-owner',
   endpoint: 'http://127.0.0.1:18790',
   principalId: 'p',
-  hostId: 'h',
+  nodeId: 'h',
   authorizationRevision: '1',
   bearerToken: 'tok',
 }

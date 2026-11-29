@@ -112,7 +112,7 @@ describe('workspace ownership', () => {
   })
   it('does not route an unknown selected machine to any other owner', async () => {
     const api = client()
-    mount(<WorkspaceView scope={scope} section="sessions" mode="real" client={typed(api)} selection={{ machineId: 'missing', sessionId: 'same' }} />)
+    mount(<WorkspaceView scope={scope} section="sessions" mode="real" client={typed(api)} selection={{ nodeId: 'missing', sessionId: 'same' }} />)
     expect(await screen.findByText('Machine unavailable')).toBeTruthy()
     expect(api.listMachineSessions.mock.calls.every(call => call[0] !== 'missing')).toBe(true)
   })
@@ -179,21 +179,21 @@ describe('workspace ownership', () => {
   })
   it('opens the owner-qualified selected leaf from a Home deep link', async () => {
     const api = client()
-    mount(<WorkspaceView scope={scope} section="sessions" mode="demo" client={typed(api)} selection={{ machineId: 'demo-laptop', sessionId: 'demo-session' }} />)
+    mount(<WorkspaceView scope={scope} section="sessions" mode="demo" client={typed(api)} selection={{ nodeId: 'demo-laptop', sessionId: 'demo-session' }} />)
     expect(await screen.findByText('Demo laptop · demo-laptop')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Earlier planning session' })).toBeTruthy()
   })
 
   it('ignores tenant metadata in Demo mode', async () => {
     const api = client()
-    mount(<WorkspaceView scope={scope} section="sessions" mode="demo" client={typed(api)} projectProjection={{ contextKey: 'real-tenant', loading: false, projects: [{ projectId: 'private', name: 'Private tenant project', locations: [{ hostId: 'demo-mac-mini', path: '/demo/alpha' }] }] }} />)
+    mount(<WorkspaceView scope={scope} section="sessions" mode="demo" client={typed(api)} projectProjection={{ contextKey: 'real-tenant', loading: false, projects: [{ projectId: 'private', name: 'Private tenant project', locations: [{ nodeId: 'demo-mac-mini', path: '/demo/alpha' }] }] }} />)
     expect((await screen.findAllByRole('button', { name: 'Demo project · demo-alpha group' })).length).toBeGreaterThan(0)
     expect(screen.queryByText(/Private tenant project/)).toBeNull()
     expect(screen.queryByText('Node sessions · Tenant project groups')).toBeNull()
   })
   it('replaces owner projects, reclassifies on same-context refresh and resets selection across contexts', async () => {
     const api = client()
-    const projection = { contextKey: 'principal:tenant-one:owner', loading: false, projects: [{ projectId: 'p1', name: 'First tenant', locations: [{ hostId: 'a', path: '/repo' }] }] }
+    const projection = { contextKey: 'principal:tenant-one:owner', loading: false, projects: [{ projectId: 'p1', name: 'First tenant', locations: [{ nodeId: 'a', path: '/repo' }] }] }
     const view = mount(<WorkspaceView scope={scope} section="sessions" mode="real" client={typed(api)} projectProjection={projection} />)
     expect(await screen.findByRole('button', { name: 'First tenant · p1 group' })).toBeTruthy()
     expect(api.listProjects).not.toHaveBeenCalled()
@@ -220,10 +220,10 @@ describe('workspace ownership', () => {
 
   it('clears a deep-linked selection when changing source and hides stale projection while loading', async () => {
     const api = client()
-    const selection = { machineId: 'a', sessionId: 'same' }
+    const selection = { nodeId: 'a', sessionId: 'same' }
     const view = mount(<WorkspaceView scope={scope} section="sessions" mode="real" client={typed(api)} selection={selection} />)
     expect(await screen.findByText('Machine A · a')).toBeTruthy()
-    view.rerender(<WorkspaceView scope={scope} section="sessions" mode="real" client={typed(api)} selection={selection} projectProjection={{ contextKey: 'p:t:o', loading: true, projects: [{ projectId: 'stale', name: 'Stale projection', locations: [{ hostId: 'a', path: '/repo' }] }] }} />)
+    view.rerender(<WorkspaceView scope={scope} section="sessions" mode="real" client={typed(api)} selection={selection} projectProjection={{ contextKey: 'p:t:o', loading: true, projects: [{ projectId: 'stale', name: 'Stale projection', locations: [{ nodeId: 'a', path: '/repo' }] }] }} />)
     expect(screen.queryByText('Machine A · a')).toBeNull()
     expect(screen.queryByText(/Stale projection/)).toBeNull()
     expect(await screen.findByRole('button', { name: 'Project assignment unavailable group' })).toBeTruthy()
@@ -231,7 +231,7 @@ describe('workspace ownership', () => {
 
   it('clears owner session selection across verified account and tenant changes even without projection', async () => {
     const api = client()
-    const selection = { machineId: 'a', sessionId: 'same' }, onContextChange = vi.fn()
+    const selection = { nodeId: 'a', sessionId: 'same' }, onContextChange = vi.fn()
     const view = mount(<WorkspaceView scope={scope} section="sessions" mode="real" client={typed(api)} accountContextKey="principal-one:tenant-one" onContextChange={onContextChange} selection={selection} />)
     expect(await screen.findByText('Machine A · a')).toBeTruthy()
     view.rerender(<WorkspaceView scope={scope} section="sessions" mode="real" client={typed(api)} accountContextKey="principal-one:tenant-one" onContextChange={onContextChange} selection={{ ...selection }} />)

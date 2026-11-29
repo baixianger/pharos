@@ -6,7 +6,7 @@ it("does not follow or cache private owner reads", async () => {
     source: "node-owner" as const,
     endpoint: "https://owner.example",
     principalId: "u",
-    hostId: "m",
+    nodeId: "m",
     authorizationRevision: "1",
     bearerToken: "synthetic",
   }

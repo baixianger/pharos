@@ -1,6 +1,6 @@
 import type { OwnerConnection } from './machine-read'
 
-export type SessionSelection = { machineId: string; sessionId: string }
+export type SessionSelection = { nodeId: string; sessionId: string }
 type StreamHandlers = { onFrame: (value: unknown) => void; onError: (error: Error) => void; onClose: () => void }
 export type OwnerSession = { scopeKey: string; invoke(method: string, args: unknown[]): Promise<unknown>; openStream(kind: 'surface' | 'terminal' | 'session-events', streamId: string | null, revision: number | null, handlers: StreamHandlers): () => void; close(): void }
 
@@ -14,10 +14,10 @@ const segment = (value: string) => encodeURIComponent(value)
 
 export function createOwnerSession(connection: OwnerConnection, selection: SessionSelection, fetcher: typeof fetch = fetch): OwnerSession {
   const url = new URL(connection.endpoint)
-  if (connection.source !== 'node-owner' || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !connection.principalId.trim() || !connection.hostId.trim() || !connection.authorizationRevision.trim() || !connection.bearerToken.trim() || /[\r\n]/.test(connection.bearerToken) || selection.machineId !== connection.hostId || !selection.sessionId.trim()) throw new Error('Invalid owner session scope')
+  if (connection.source !== 'node-owner' || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !connection.principalId.trim() || !connection.nodeId.trim() || !connection.authorizationRevision.trim() || !connection.bearerToken.trim() || /[\r\n]/.test(connection.bearerToken) || selection.nodeId !== connection.nodeId || !selection.sessionId.trim()) throw new Error('Invalid owner session scope')
   const base = url.href.replace(/\/$/, '')
-  const scopeKey = JSON.stringify([base, connection.principalId, connection.hostId, connection.authorizationRevision, selection.sessionId])
-  const submissionScope = JSON.stringify([base, connection.principalId, connection.hostId, selection.sessionId])
+  const scopeKey = JSON.stringify([base, connection.principalId, connection.nodeId, connection.authorizationRevision, selection.sessionId])
+  const submissionScope = JSON.stringify([base, connection.principalId, connection.nodeId, selection.sessionId])
   async function submissionKey(): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(submissionScope))
     return `pharos.pending.${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`
@@ -87,10 +87,19 @@ export function createOwnerSession(connection: OwnerConnection, selection: Sessi
   }
   async function verify(): Promise<unknown> {
     const hosts = record(await request('/api/v1/hosts')).hosts
-    if (!Array.isArray(hosts) || !hosts.some(item => { const h = record(item); return h.hostId === connection.hostId && h.isThisHost === true })) throw new Error('Node endpoint does not match machine')
-    const inventory = record(await request(`/api/v1/machines/${segment(connection.hostId)}/sessions`))
-    if (inventory.machineId !== connection.hostId || !Array.isArray(inventory.sessions)) throw new Error('Invalid machine inventory')
-    const matches = inventory.sessions.filter(item => { const s = record(item); return s.machineId === connection.hostId && s.sessionId === selection.sessionId })
+    if (!Array.isArray(hosts) || !hosts.some(item => {
+      const h = record(item)
+      const id = h.hostId ?? h.nodeId
+      return id === connection.nodeId && h.isThisHost === true
+    })) throw new Error('Node endpoint does not match machine')
+    const inventory = record(await request(`/api/v1/machines/${segment(connection.nodeId)}/sessions`))
+    const inventoryNodeId = inventory.machineId ?? inventory.nodeId
+    if (inventoryNodeId !== connection.nodeId || !Array.isArray(inventory.sessions)) throw new Error('Invalid machine inventory')
+    const matches = inventory.sessions.filter(item => {
+      const s = record(item)
+      const id = s.machineId ?? s.nodeId
+      return id === connection.nodeId && s.sessionId === selection.sessionId
+    })
     if (matches.length !== 1) throw new Error('Session is not present on this machine')
     return matches[0]
   }

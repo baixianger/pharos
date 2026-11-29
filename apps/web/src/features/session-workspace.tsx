@@ -34,7 +34,7 @@ function stopMessage(value: unknown): string | null {
 export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
   const frame = useRef<HTMLIFrameElement>(null)
   const activePort = useRef<MessagePort | null>(null)
-  const key = JSON.stringify([connection.endpoint, connection.principalId, connection.hostId, connection.authorizationRevision, selection.machineId, selection.sessionId, frameUrl])
+  const key = JSON.stringify([connection.endpoint, connection.principalId, connection.nodeId, connection.authorizationRevision, selection.nodeId, selection.sessionId, frameUrl])
   const [streamStatus, setStreamStatus] = useState<{ key: string; state: 'connected' | 'disconnected' | 'recovery-failed' | 'submission-uncertain' | 'boot-failed' } | null>(null)
   const [terminal, setTerminal] = useState<{ key: string; available: boolean; opened?: boolean } | null>(null)
   const [interactionStatus, setInteractionStatus] = useState<{ key: string; text: string; refresh?: boolean } | null>(null)

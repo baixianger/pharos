@@ -14,6 +14,6 @@ export async function resolveOwnerDirectorySession(connection:OwnerConnection,in
  const localNodeId=nonblank(result.localNodeId),sessionId=nonblank(result.sessionId),revision=result.revision
  if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<1)throw new MachineReadError('invalid-response','Invalid owner revision')
  const hosts=record(await request('/api/v1/hosts',{method:'GET'})).hosts
- if(!Array.isArray(hosts)||!hosts.some(host=>record(host).hostId===localNodeId)||localNodeId!==connection.hostId)throw new MachineReadError('forbidden','Machine is not authorized by this connection')
+ if(!Array.isArray(hosts)||!hosts.some(host=>{const h=record(host);return (h.hostId??h.nodeId)===localNodeId})||localNodeId!==connection.nodeId)throw new MachineReadError('forbidden','Machine is not authorized by this connection')
  return {localNodeId,sessionId,revision}
 }

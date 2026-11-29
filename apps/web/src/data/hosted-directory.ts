@@ -16,7 +16,7 @@ export function createHostedDirectoryClient(fetcher:typeof fetch=fetch){
 
 /** Owner-authorized resolution is a separate capability from directory visibility. */
 export type DirectorySessionSelection = { tenantId: string; nodeId: string; sessionRef: string }
-export type OwnerSessionSelection = { machineId: string; sessionId: string }
+export type OwnerSessionSelection = { nodeId: string; sessionId: string }
 export interface OwnerSessionResolver {
   resolve(selection: DirectorySessionSelection, signal: AbortSignal): Promise<OwnerSessionSelection>
 }

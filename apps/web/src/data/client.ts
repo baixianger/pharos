@@ -38,7 +38,7 @@ export type MachineSessions = {
   observation?: Observation
   sessions: Session[]
 }
-export type ProjectLocation = { hostId: string; path: string }
+export type ProjectLocation = { nodeId: string; path: string }
 /** Session IDs are preserved as returned and are not guaranteed globally machine-qualified. */
 export type Project = {
   projectId?: string
@@ -184,7 +184,7 @@ function nonblank(value: unknown): string {
 }
 function projectLocation(value: unknown): ProjectLocation {
   const v = object(value)
-  return { hostId: nonblank(v.hostId), path: nonblank(v.path) }
+  return { nodeId: nonblank(v.nodeId ?? v.hostId), path: nonblank(v.path) }
 }
 function project(value: unknown): Project {
   const v = object(value)

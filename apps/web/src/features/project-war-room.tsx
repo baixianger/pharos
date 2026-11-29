@@ -45,9 +45,9 @@ const hostedClient = createHostedClient(fetchNow)
 const nativeHumanClient = createNativeHumanClient(fetchNow)
 const humanRequestsClient = createHumanRequestsClient(fetchNow)
 
-function matchesProjectLocation(project: TenantProject, machineId: string, workspacePath?: string): boolean {
+function matchesProjectLocation(project: TenantProject, nodeId: string, workspacePath?: string): boolean {
   if (!workspacePath) return false
-  return project.locations.some(location => location.hostId === machineId && location.path === workspacePath)
+  return project.locations.some(location => location.nodeId === nodeId && location.path === workspacePath)
 }
 
 function shortCommit(value?: string) {
@@ -89,7 +89,7 @@ export function ProjectWarRoom({
 }) {
   const [view, setView] = useState<View>('overview')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [prefillAttach, setPrefillAttach] = useState<{ hostId: string; path: string } | null>(null)
+  const [prefillAttach, setPrefillAttach] = useState<{ nodeId: string; path: string } | null>(null)
   const [remoteDraft, setRemoteDraft] = useState('')
   const [remoteError, setRemoteError] = useState<string | null>(null)
 
@@ -120,10 +120,10 @@ export function ProjectWarRoom({
 
   const ownerLocations = !project || !owner
     ? []
-    : project.locations.filter(location => location.hostId === owner.hostId)
+    : project.locations.filter(location => location.nodeId === owner.nodeId)
   const worktreeQueries = useQueries({
     queries: ownerLocations.map(location => ({
-      queryKey: ['project-war-room-worktrees', owner?.endpoint, owner?.hostId, owner?.authorizationRevision, location.path],
+      queryKey: ['project-war-room-worktrees', owner?.endpoint, owner?.nodeId, owner?.authorizationRevision, location.path],
       enabled: Boolean(project && owner),
       retry: false,
       queryFn: ({ signal }: { signal: AbortSignal }) => hostWorktreeClient.list(owner!, signal, location.path),
@@ -178,20 +178,20 @@ export function ProjectWarRoom({
 
   const matchedLocalSessions = !localSessions.data
     ? []
-    : localSessions.data.sessions.filter(session => matchesProjectLocation(project, session.machineId, session.workspacePath))
+    : localSessions.data.sessions.filter(session => matchesProjectLocation(project, session.nodeId, session.workspacePath))
   const machineById = new Map((nodes.data ?? []).map(node => [node.nodeId, node]))
-  const machineIds = [...new Set([
-    ...project.locations.map(location => location.hostId),
+  const nodeIds = [...new Set([
+    ...project.locations.map(location => location.nodeId),
     ...matchedHostedSessions.map(session => session.nodeId),
-    ...matchedLocalSessions.map(session => session.machineId),
+    ...matchedLocalSessions.map(session => session.nodeId),
   ])]
 
-  const discoveredWorktrees = new Map<string, { machineId: string; path: string; branch?: string; commit?: string; baseCommit?: string; repositoryRoot?: string; status: 'attached' | 'claimed' | 'candidate'; claimedBy?: string }>()
+  const discoveredWorktrees = new Map<string, { nodeId: string; path: string; branch?: string; commit?: string; baseCommit?: string; repositoryRoot?: string; status: 'attached' | 'claimed' | 'candidate'; claimedBy?: string }>()
   worktreeQueries.forEach(query => {
     for (const worktree of query.data ?? []) {
       if (discoveredWorktrees.has(worktree.path)) continue
       const attachedProject = allProjects.find(item =>
-        item.locations.some(location => location.hostId === owner?.hostId && location.path === worktree.path),
+        item.locations.some(location => location.nodeId === owner?.nodeId && location.path === worktree.path),
       )
       const status = attachedProject?.projectId === project.projectId
         ? 'attached'
@@ -199,7 +199,7 @@ export function ProjectWarRoom({
           ? 'claimed'
           : 'candidate'
       discoveredWorktrees.set(worktree.path, {
-        machineId: owner?.hostId ?? 'owner',
+        nodeId: owner?.nodeId ?? 'owner',
         path: worktree.path,
         branch: worktree.branch,
         commit: worktree.commit,
@@ -213,14 +213,14 @@ export function ProjectWarRoom({
   const projectWorktrees = [...discoveredWorktrees.values()]
   const worktreesLoading = worktreeQueries.some(query => query.isLoading)
   const worktreesFailed = worktreeQueries.some(query => query.isError)
-  const machines = machineIds.map(machineId => {
-    const hostedCount = matchedHostedSessions.filter(session => session.nodeId === machineId).length
-    const localCount = matchedLocalSessions.filter(session => session.machineId === machineId).length
-    const locationCount = project.locations.filter(location => location.hostId === machineId).length
+  const machines = nodeIds.map(nodeId => {
+    const hostedCount = matchedHostedSessions.filter(session => session.nodeId === nodeId).length
+    const localCount = matchedLocalSessions.filter(session => session.nodeId === nodeId).length
+    const locationCount = project.locations.filter(location => location.nodeId === nodeId).length
     return {
-      machineId,
-      displayName: machineById.get(machineId)?.displayName ?? machineId,
-      presence: machineById.get(machineId)?.presence ?? (machineId === owner?.hostId ? 'owner' : 'unknown'),
+      nodeId,
+      displayName: machineById.get(nodeId)?.displayName ?? nodeId,
+      presence: machineById.get(nodeId)?.presence ?? (nodeId === owner?.nodeId ? 'owner' : 'unknown'),
       hostedCount,
       localCount,
       locationCount,
@@ -266,16 +266,16 @@ export function ProjectWarRoom({
     taskQueries[index]?.isLoading || nativeQueries[index]?.isLoading || requestQueries[index]?.isLoading,
   )
 
-  const attachKey = JSON.stringify([project.projectId, prefillAttach?.hostId, prefillAttach?.path])
-  const gitRows = machineIds.flatMap(machineId => {
+  const attachKey = JSON.stringify([project.projectId, prefillAttach?.nodeId, prefillAttach?.path])
+  const gitRows = nodeIds.flatMap(nodeId => {
     const locationPaths = project.locations
-      .filter(location => location.hostId === machineId)
+      .filter(location => location.nodeId === nodeId)
       .map(location => location.path)
-    if (machineId === owner?.hostId && projectWorktrees.length) {
-      return projectWorktrees.map(row => ({ ...row, machineId }))
+    if (nodeId === owner?.nodeId && projectWorktrees.length) {
+      return projectWorktrees.map(row => ({ ...row, nodeId }))
     }
     return locationPaths.map(path => ({
-      machineId,
+      nodeId,
       path,
       branch: undefined as string | undefined,
       commit: undefined as string | undefined,
@@ -291,11 +291,11 @@ export function ProjectWarRoom({
     const key = row.baseCommit && row.baseCommit !== row.commit
       ? `${row.baseCommit}->${row.commit}`
       : row.commit
-    commitGroups.set(key, [...(commitGroups.get(key) ?? []), row.machineId])
+    commitGroups.set(key, [...(commitGroups.get(key) ?? []), row.nodeId])
   }
 
-  function openAttach(hostId: string, path: string) {
-    setPrefillAttach({ hostId, path })
+  function openAttach(nodeId: string, path: string) {
+    setPrefillAttach({ nodeId, path })
     setSettingsOpen(true)
   }
 
@@ -373,7 +373,7 @@ export function ProjectWarRoom({
               </Empty>
             ) : null}
             {machines.map(machine => (
-              <div key={machine.machineId} className="flex items-center justify-between gap-2 py-1.5">
+              <div key={machine.nodeId} className="flex items-center justify-between gap-2 py-1.5">
                 <div className="min-w-0">
                   <p className="truncate font-medium">{machine.displayName}</p>
                   <p className="text-xs text-muted-foreground">
@@ -427,12 +427,12 @@ export function ProjectWarRoom({
             </div>
           ))}
           {matchedLocalSessions.map(session => (
-            <div key={JSON.stringify(['local', session.machineId, session.sessionId])} className="flex items-center justify-between gap-2 py-1.5">
+            <div key={JSON.stringify(['local', session.nodeId, session.sessionId])} className="flex items-center justify-between gap-2 py-1.5">
               <div className="flex min-w-0 items-center gap-2">
                 <ProviderIcon provider={session.agentType} />
                 <div className="min-w-0">
                   <p className="truncate font-medium">{session.title || session.sessionId}</p>
-                  <p className="text-xs text-muted-foreground">{session.machineId}</p>
+                  <p className="text-xs text-muted-foreground">{session.nodeId}</p>
                 </div>
               </div>
               <Badge variant="outline">{session.status}</Badge>
@@ -449,7 +449,7 @@ export function ProjectWarRoom({
               </EmptyHeader>
             </Empty>
           ) : null}
-          {owner && !worktreesLoading && !machineIds.length && !projectWorktrees.length ? (
+          {owner && !worktreesLoading && !nodeIds.length && !projectWorktrees.length ? (
             <Empty>
               <EmptyHeader>
                 <EmptyTitle>None</EmptyTitle>
@@ -466,15 +466,15 @@ export function ProjectWarRoom({
             </div>
           ) : null}
           <Trace>
-            {machineIds.map(machineId => {
-              const node = machineById.get(machineId)
-              const laneRows = gitRows.filter(row => row.machineId === machineId)
-              const laneLabel = machineId === owner?.hostId ? 'owner' : 'peer'
+            {nodeIds.map(nodeId => {
+              const node = machineById.get(nodeId)
+              const laneRows = gitRows.filter(row => row.nodeId === nodeId)
+              const laneLabel = nodeId === owner?.nodeId ? 'owner' : 'peer'
               return (
-                <TraceCollapsible key={machineId} defaultOpen>
+                <TraceCollapsible key={nodeId} defaultOpen>
                   <TraceCollapsibleTrigger>
                     <TraceLine>
-                      <TraceTitle>{node?.displayName ?? machineId}</TraceTitle>
+                      <TraceTitle>{node?.displayName ?? nodeId}</TraceTitle>
                       <TraceDescription>{laneRows.length} · {laneLabel}</TraceDescription>
                     </TraceLine>
                   </TraceCollapsibleTrigger>
@@ -499,7 +499,7 @@ export function ProjectWarRoom({
                             {row.status === 'attached' ? 'Attached' : row.status === 'claimed' ? row.claimedBy ?? 'Claimed' : 'Candidate'}
                           </Badge>
                           {row.status === 'candidate' && owner ? (
-                            <Button size="sm" variant="outline" onClick={() => openAttach(owner.hostId, row.path)}>
+                            <Button size="sm" variant="outline" onClick={() => openAttach(owner.nodeId, row.path)}>
                               Attach
                             </Button>
                           ) : null}
@@ -527,7 +527,7 @@ export function ProjectWarRoom({
             <section className="flex flex-col gap-2">
               <h3 className="font-heading text-sm font-medium">Machine</h3>
               {owner ? (
-                <p className="text-xs text-muted-foreground">{owner.hostId}</p>
+                <p className="text-xs text-muted-foreground">{owner.nodeId}</p>
               ) : (
                 <p className="text-xs text-muted-foreground">None</p>
               )}
@@ -545,7 +545,7 @@ export function ProjectWarRoom({
                 onAccessLost={onAccessLost}
                 onProjectsChanged={onProjectsChanged}
                 prefill={prefillAttach
-                  ? { kind: 'attach', projectId: project.projectId, hostId: prefillAttach.hostId, path: prefillAttach.path }
+                  ? { kind: 'attach', projectId: project.projectId, nodeId: prefillAttach.nodeId, path: prefillAttach.path }
                   : { kind: 'attach', projectId: project.projectId }}
               />
             </section>

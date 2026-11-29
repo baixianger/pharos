@@ -12,11 +12,11 @@ afterEach(() => { localStorage.clear() })
 describe('workspace nav memory', () => {
   it('persists the last channel panel and session selection per account scope', () => {
     rememberChannelNav('u1:t1', { channelId: 'c1', panel: 'kanban' })
-    rememberSessionNav('u1:t1', { machineId: 'm1', sessionId: 's1' })
+    rememberSessionNav('u1:t1', { nodeId: 'm1', sessionId: 's1' })
     rememberMachineNav('u1:t1', { nodeId: 'n1' })
     expect(readWorkspaceNavMemory('u1:t1')).toEqual({
       channels: { channelId: 'c1', panel: 'kanban' },
-      sessions: { machineId: 'm1', sessionId: 's1' },
+      sessions: { nodeId: 'm1', sessionId: 's1' },
       machines: { nodeId: 'n1' },
     })
     rememberChannelNav('u1:t1', { threadId: 'th' })

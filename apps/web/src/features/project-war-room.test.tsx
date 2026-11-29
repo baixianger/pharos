@@ -21,7 +21,7 @@ function mockProjectFetch() {
       return new Response(JSON.stringify({ sessions: [{ sessionRef: 'shared-1', nodeId: 'm1', name: 'Shared Alpha', providerType: 'codex', projectRef: 'p1', ownerPrincipalId: 'u1', channelIds: ['c-main'], presence: 'recent', lastSeenAt: 1 }] }))
     }
     if (path.includes('/api/v1/machines/m1/sessions')) {
-      return new Response(JSON.stringify({ machineId: 'm1', inventoryStale: false, staleProviders: [], snapshotId: 'snap', asOf: '2026-11-29T00:00:00Z', nextCursor: null, sourceComplete: true, sessions: [{ sessionId: 'local-1', machineId: 'm1', title: 'Local Alpha', workspacePath: '/alpha', agentType: 'codex', status: 'idle', updatedAt: '2026-11-29T00:00:00Z' }] }))
+      return new Response(JSON.stringify({ nodeId: 'm1', inventoryStale: false, staleProviders: [], snapshotId: 'snap', asOf: '2026-11-29T00:00:00Z', nextCursor: null, sourceComplete: true, sessions: [{ sessionId: 'local-1', nodeId: 'm1', title: 'Local Alpha', workspacePath: '/alpha', agentType: 'codex', status: 'idle', updatedAt: '2026-11-29T00:00:00Z' }] }))
     }
     if (path.includes('/api/v1/hosts/m1/worktrees')) {
       return new Response(JSON.stringify([
@@ -91,12 +91,12 @@ function mount() {
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <ProjectWarRoom
         scope={{ principalId: 'u1', tenantId: 't1' }}
-        project={{ projectId: 'p1', name: 'Alpha', locations: [{ hostId: 'm1', path: '/alpha' }] }}
-        allProjects={[{ projectId: 'p1', name: 'Alpha', locations: [{ hostId: 'm1', path: '/alpha' }] }]}
+        project={{ projectId: 'p1', name: 'Alpha', locations: [{ nodeId: 'm1', path: '/alpha' }] }}
+        allProjects={[{ projectId: 'p1', name: 'Alpha', locations: [{ nodeId: 'm1', path: '/alpha' }] }]}
         tenantId="t1"
         principalId="u1"
         revision={1}
-        owner={{ source: 'node-owner', endpoint: 'https://owner.example.test', principalId: 'u1', hostId: 'm1', authorizationRevision: '1', bearerToken: 'secret' }}
+        owner={{ source: 'node-owner', endpoint: 'https://owner.example.test', principalId: 'u1', nodeId: 'm1', authorizationRevision: '1', bearerToken: 'secret' }}
         ownerScope="scope"
         onOpenThread={openThread}
       />
@@ -139,6 +139,6 @@ it('git lists worktrees on machine lanes and settings attaches candidates', asyn
   expect(await screen.findByText('base abcdef12')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
   expect(await screen.findByRole('dialog', { name: 'Add Source' })).toBeTruthy()
-  expect((screen.getByLabelText('Machine ID') as HTMLInputElement).value).toBe('m1')
+  expect((screen.getByLabelText('Machine') as HTMLInputElement).value).toBe('m1')
   expect((screen.getByLabelText('Path') as HTMLInputElement).value).toBe('/alpha-wt')
 })

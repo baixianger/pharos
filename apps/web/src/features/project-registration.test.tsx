@@ -6,13 +6,13 @@ import { ProjectRegistryError, type createProjectRegistryClient } from '@/data/p
 
 afterEach(cleanup)
 const scope = { principalId: 'principal-a', tenantId: 'tenant-a' }
-const project = { projectId: 'project-a', name: 'Alpha', locations: [{ hostId: 'mac-a', path: '/work/alpha' }] }
+const project = { projectId: 'project-a', name: 'Alpha', locations: [{ nodeId: 'mac-a', path: '/work/alpha' }] }
 function client() { return { listProjects: vi.fn().mockResolvedValue([]), createProject: vi.fn(), attachLocation: vi.fn() } }
 function typed(value: ReturnType<typeof client>) { return value as unknown as ReturnType<typeof createProjectRegistryClient> }
 async function fill() {
   expect((await screen.findByText('No projects.')).closest('[data-slot="empty"]')).toBeTruthy()
   fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Alpha' } })
-  fireEvent.change(screen.getByLabelText('Machine ID'), { target: { value: 'mac-a' } })
+  fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'mac-a' } })
   fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/work/alpha' } })
   fireEvent.click(screen.getByRole('button', { name: 'Register' }))
 }
@@ -20,7 +20,7 @@ describe('project registration', () => {
   it('retries uncertain create with the same key and exact body, and confirms GET including later locations', async () => {
     const api = client()
     api.createProject.mockRejectedValueOnce(new ProjectRegistryError('offline', 'Offline')).mockResolvedValueOnce(project)
-    api.listProjects.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...project, locations: [...project.locations, { hostId: 'mac-b', path: '/other' }] }])
+    api.listProjects.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...project, locations: [...project.locations, { nodeId: 'mac-b', path: '/other' }] }])
     render(<ProjectRegistration scope={scope} client={typed(api)} />)
     await fill()
     fireEvent.click(await screen.findByRole('button', { name: 'Retry same request' }))
@@ -66,13 +66,13 @@ describe('project registration', () => {
     expect((screen.getByRole('button', { name: 'Register' }) as HTMLButtonElement).disabled).toBe(true)
   })
   it('retries an existing project location with an identical PUT and confirms readback', async () => {
-    const api = client(); api.listProjects.mockResolvedValueOnce([project]).mockResolvedValueOnce([{ ...project, locations: [...project.locations, { hostId: 'mac-b', path: '/new' }] }])
+    const api = client(); api.listProjects.mockResolvedValueOnce([project]).mockResolvedValueOnce([{ ...project, locations: [...project.locations, { nodeId: 'mac-b', path: '/new' }] }])
     api.attachLocation.mockRejectedValueOnce(new ProjectRegistryError('offline', 'Offline')).mockResolvedValueOnce(project)
     render(<ProjectRegistration scope={scope} client={typed(api)} />)
     await screen.findByText('/work/alpha', { exact: false })
     fireEvent.click(screen.getByRole('radio', { name: 'Existing project' }))
     fireEvent.click(screen.getByRole('button', { name: 'Alpha' }))
-    fireEvent.change(screen.getByLabelText('Machine ID'), { target: { value: 'mac-b' } })
+    fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'mac-b' } })
     fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/new' } })
     fireEvent.click(screen.getByRole('button', { name: 'Register' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Retry same request' }))
