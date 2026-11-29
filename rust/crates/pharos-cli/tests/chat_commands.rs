@@ -1198,8 +1198,16 @@ async fn executable_paired_chat_uses_owner_route_and_scoped_header() {
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // Wait until the mock accepts connections before driving the CLI.
+    for _ in 0..50 {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     for operation in ["get", "read", "reply"] {
         let mut values = args(&[
             "thread",

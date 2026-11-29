@@ -11,20 +11,42 @@ autobins = false
 name = "pharos"
 path = "src/main.rs"
 
+[features]
+default = ["daemon"]
+daemon = ["dep:pharos-web"]
+
+[[test]]
+name = "headless_daemon"
+required-features = ["daemon"]
+
+[[test]]
+name = "pairing_live"
+required-features = ["daemon"]
+
+[[test]]
+name = "chat_commands"
+required-features = ["daemon"]
+
+[[example]]
+name = "chat_cli_acceptance"
+required-features = ["daemon"]
+
 [dependencies]
-pharos-web = { workspace = true }
-pharos-grokbot = { path = "../pharos-grokbot" }
+pharos-api = { workspace = true }
+pharos-web = { workspace = true, optional = true }
 pharos-protocol = { workspace = true }
-pharos-chat = { path = "../pharos-chat" }
 serde_json = { workspace = true }
 ureq = { version = "2.12", features = ["json"] }
 url = "2"
 libc = "0.2"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+base64 = "0.22"
+hex = "0.4"
 
 [dev-dependencies]
+pharos-chat = { path = "../pharos-chat" }
 axum = { workspace = true }
 tempfile = "3"
-pharos-api = { workspace = true }
 pharos-http = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 reqwest = { workspace = true }

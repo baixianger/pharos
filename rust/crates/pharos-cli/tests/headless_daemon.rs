@@ -23,15 +23,18 @@ fn port() -> u16 {
         .unwrap()
         .port()
 }
-fn command(home: &Path) -> Command {
+fn command(home: &Path, lock: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pharos"));
     cmd.env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
-        .env("PHAROS_WEBUI_DIR", home.join("missing-web-files"));
+        .env("PHAROS_WEBUI_DIR", home.join("missing-web-files"))
+        // Shared lock path so a second profile still hits host exclusivity,
+        // while staying off the production /tmp/me.pai.pharos.daemon.lock.
+        .env("PHAROS_TEST_DAEMON_LOCK", lock);
     cmd
 }
-fn start(home: &Path, data: &Path, port: u16) -> Owned {
+fn start(home: &Path, lock: &Path, data: &Path, port: u16) -> Owned {
     let log = fs::File::create(home.join(format!("daemon-{port}.log"))).unwrap();
     let token = home.join("owner-token");
     if !token.exists() {
@@ -46,7 +49,7 @@ fn start(home: &Path, data: &Path, port: u16) -> Owned {
         file.write_all(b"non-secret-owned-daemon-test").unwrap();
     }
     let mut child = Owned(
-        command(home)
+        command(home, lock)
             .args([
                 "serve",
                 "--addr",
@@ -65,7 +68,8 @@ fn start(home: &Path, data: &Path, port: u16) -> Owned {
     while Instant::now() < deadline {
         assert!(
             child.0.try_wait().unwrap().is_none(),
-            "daemon exited before health"
+            "daemon exited before health: {}",
+            fs::read_to_string(home.join(format!("daemon-{port}.log"))).unwrap_or_default()
         );
         if ureq::get(&format!("http://127.0.0.1:{port}/health"))
             .call()
@@ -82,10 +86,11 @@ fn start(home: &Path, data: &Path, port: u16) -> Owned {
 fn one_host_daemon_serves_without_ui_rejects_other_profiles_and_recovers_after_exit() {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
+    let lock = a.path().join("shared-daemon.lock");
     let data = a.path().join("data");
     let never_open = b.path().join("must-not-open");
     let first_port = port();
-    let mut first = start(a.path(), &data, first_port);
+    let mut first = start(a.path(), &lock, &data, first_port);
     let base = format!("http://127.0.0.1:{first_port}");
     assert!(matches!(
         ureq::get(&base).call(),
@@ -97,7 +102,7 @@ fn one_host_daemon_serves_without_ui_rejects_other_profiles_and_recovers_after_e
     ));
     let id_file = data.join("mesh/node-identity.json");
     let identity = fs::read(&id_file).unwrap();
-    let listed = command(a.path())
+    let listed = command(a.path(), &lock)
         .args(["machine", "list", "--base-url", &base])
         .arg("--owner-token-file")
         .arg(a.path().join("owner-token"))
@@ -109,7 +114,7 @@ fn one_host_daemon_serves_without_ui_rejects_other_profiles_and_recovers_after_e
         String::from_utf8_lossy(&listed.stderr)
     );
     assert!(serde_json::from_slice::<serde_json::Value>(&listed.stdout).is_ok());
-    let other = command(b.path())
+    let other = command(b.path(), &lock)
         .args([
             "serve",
             "--addr",
@@ -131,7 +136,7 @@ fn one_host_daemon_serves_without_ui_rejects_other_profiles_and_recovers_after_e
     first.0.kill().unwrap();
     first.0.wait().unwrap();
     let second_port = port();
-    let mut recovered = start(a.path(), &data, second_port);
+    let mut recovered = start(a.path(), &lock, &data, second_port);
     assert_eq!(fs::read(id_file).unwrap(), identity);
     #[cfg(unix)]
     {
@@ -155,8 +160,9 @@ fn one_host_daemon_serves_without_ui_rejects_other_profiles_and_recovers_after_e
 #[test]
 fn version_is_available_without_starting_a_daemon_or_creating_state() {
     let home = tempfile::tempdir().unwrap();
+    let lock = home.path().join("unused-daemon.lock");
     for flag in ["--version", "-V"] {
-        let result = command(home.path()).arg(flag).output().unwrap();
+        let result = command(home.path(), &lock).arg(flag).output().unwrap();
         assert!(result.status.success());
         assert_eq!(
             String::from_utf8(result.stdout).unwrap().trim(),

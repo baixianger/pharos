@@ -209,6 +209,156 @@ async fn qualified_session_send_preserves_identity_body_and_request_key_without_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_status_posts_vendor_observation_without_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("owner-token");
+    private_token(&token);
+    let response = json!({"accepted":true});
+    let api = Api {
+        requests: Arc::default(),
+        response: response.clone(),
+        reject: false,
+    };
+    let (url, _server) = serve(api.clone()).await;
+    let output = cli(
+        [
+            "session",
+            "status",
+            "--session",
+            "thr_local",
+            "--state",
+            "working",
+            "--vendor",
+            "codex",
+            "--owner-token-file",
+            token.to_str().unwrap(),
+            "--base-url",
+            &url,
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        root.path(),
+    )
+    .await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        response
+    );
+    {
+        let requests = api.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "must not retry a status observation");
+        assert_eq!(requests[0]["method"], "POST");
+        assert_eq!(requests[0]["uri"], "/api/v1/sessions/status");
+        assert_eq!(
+            requests[0]["body"],
+            json!({"vendorSessionId":"thr_local","state":"working","vendor":"codex"})
+        );
+    }
+    for bad in ["busy", "Idle", "waiting"] {
+        let code = cli(
+            [
+                "session",
+                "status",
+                "--session",
+                "thr_local",
+                "--state",
+                bad,
+                "--owner-token-file",
+                token.to_str().unwrap(),
+                "--base-url",
+                &url,
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            root.path(),
+        )
+        .await
+        .status
+        .code();
+        assert_eq!(code, Some(2), "rejected state {bad:?}");
+    }
+    assert_eq!(api.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_status_maps_hook_stdin_without_hardcoded_session() {
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("owner-token");
+    private_token(&token);
+    let api = Api {
+        requests: Arc::default(),
+        response: json!({"accepted":true}),
+        reject: false,
+    };
+    let (url, _server) = serve(api.clone()).await;
+    let hook = json!({
+        "session_id": "abc123",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash"
+    })
+    .to_string();
+    let output = tokio::task::spawn_blocking({
+        let home = root.path().to_owned();
+        let token = token.to_str().unwrap().to_owned();
+        let url = url.clone();
+        let hook = hook.clone();
+        move || {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            let mut child = Command::new(env!("CARGO_BIN_EXE_pharos"))
+                .env_clear()
+                .env("HOME", home)
+                .args([
+                    "session",
+                    "status",
+                    "--from-hook-stdin",
+                    "--owner-token-file",
+                    &token,
+                    "--base-url",
+                    &url,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(hook.as_bytes())
+                .unwrap();
+            child.wait_with_output().unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests = api.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["uri"], "/api/v1/sessions/status");
+    assert_eq!(
+        requests[0]["body"],
+        json!({
+            "vendorSessionId":"abc123",
+            "state":"waiting_human",
+            "hookEventName":"PermissionRequest"
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_read_and_lifecycle_commands_address_only_the_explicit_owner() {
     let root = tempfile::tempdir().unwrap();
     let token = root.path().join("owner-token");

@@ -3,11 +3,28 @@
 use std::env;
 use std::process::ExitCode;
 mod chat_commands;
+mod human_commands;
+mod hook;
+#[cfg(feature = "daemon")]
+mod node_store_commands;
+mod node_audit;
+mod node_connect;
+mod node_policy;
+mod node_worker;
 mod owner_api;
 mod pairing_commands;
 mod session_commands;
+mod tenant_commands;
 
 fn main() -> ExitCode {
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("hook") {
+        return hook::run(&raw_args[1..]);
+    }
+    if hook::is_retired_hook(&raw_args) {
+        return hook::retired();
+    }
+    #[cfg(feature = "daemon")]
     match pharos_web::daemon::run_guarded_child_if_requested() {
         Ok(true) => return ExitCode::SUCCESS,
         Ok(false) => {}
@@ -16,7 +33,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let mut args: Vec<String> = env::args().skip(1).collect();
+    let mut args = raw_args;
     if args.is_empty() {
         return usage(
             "serve | pairing … | machine … | session … | channel … | thread … --channel PARENT",
@@ -28,12 +45,21 @@ fn main() -> ExitCode {
             println!("pharos {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        "serve" => pharos_web::daemon::run_cli(args),
+        "serve" => run_serve(args),
         "channel" => chat_commands::run(false, args),
         "thread" => chat_commands::run(true, args),
         "machine" => session_commands::run(true, args),
         "session" => session_commands::run(false, args),
         "pairing" => pairing_commands::run(args),
+        "identity" => tenant_commands::run(true, args),
+        "node" => tenant_commands::run_node(args),
+        "node-worker" => node_worker::run(args),
+        "node-hitl-worker" => node_worker::hitl::run(args),
+        "node-directory" => node_worker::directory::run(args),
+        #[cfg(feature = "daemon")]
+        "node-store" => node_store_commands::run(args),
+        "project" => tenant_commands::run(false, args),
+        "human-request" => human_commands::run(args),
         "grokbot" => run_grokbot(args),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -41,6 +67,17 @@ fn main() -> ExitCode {
         }
         other => usage(&format!("unknown command: {other}")),
     }
+}
+
+#[cfg(feature = "daemon")]
+fn run_serve(args: Vec<String>) -> ExitCode {
+    pharos_web::daemon::run_cli(args)
+}
+
+#[cfg(not(feature = "daemon"))]
+fn run_serve(_args: Vec<String>) -> ExitCode {
+    eprintln!("pharos serve is unavailable in this client-only build; use a daemon-enabled build");
+    ExitCode::from(2)
 }
 
 fn run_grokbot(_args: Vec<String>) -> ExitCode {
@@ -62,14 +99,40 @@ fn usage(detail: &str) -> ExitCode {
 }
 
 fn print_usage() {
+    eprintln!("pharos human-request list|create|decide --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID --channel ID; create/decide: --body-file ABS or --stdin true and --idempotency-key KEY");
+    eprintln!("pharos hook -- <pharos CLI arguments>: silent, bounded best-effort invocation");
     eprintln!(
         "pharos --version (-V): CLI component version; archive release/source identity is in MANIFEST.json"
     );
+    #[cfg(feature = "daemon")]
     eprintln!(
-        "pharos serve [--addr 127.0.0.1:18790] [--data-dir PATH] [--session-adapter PROVIDER] [--owner-token-file PATH]"
+        "pharos serve [--role combined|node] [--addr 127.0.0.1:18790] [--data-dir PATH | --node-data-dir PATH] [--session-adapter PROVIDER] [--owner-token-file PATH] [--disable-control]"
     );
+    #[cfg(not(feature = "daemon"))]
+    eprintln!("pharos serve: unavailable in this client-only build; use a daemon-enabled build");
     eprintln!("{}", session_commands::HELP);
     eprintln!("{}", pairing_commands::HELP);
+    eprintln!("{}", tenant_commands::HELP);
+    eprintln!(
+        "pharos node enroll|status|reverify|revoke|connect --base-url URL --origin ORIGIN --tenant ID [options]; reverify requires --device-file OLD --node-dir PATH --out NEW"
+    );
+    eprintln!("    {}", node_connect::HELP);
+    eprintln!(
+        "pharos node policy show|allow-root|revoke-root|enable|disable [--path ABS] [--capability CAP] [--policy-file ABS]"
+    );
+    eprintln!(
+        "pharos node-directory grant|presence|publish|unpublish|revoke|import --device-file PATH --node-dir PATH [options]; run pharos node-directory --help for details"
+    );
+    eprintln!(
+        "pharos node-hitl-worker --device-file PATH --grant-file PATH --owner-base URL --owner-token-file PATH --journal-dir PATH [--once]"
+    );
+    eprintln!(
+        "pharos node-worker --device-file PATH --grant-file PATH --journal-dir PATH [--policy-file PATH] [--audit-log PATH] [--once]"
+    );
+    #[cfg(feature = "daemon")]
+    eprintln!(
+        "pharos node-store migrate-lifecycle|migrate-lifecycle-v2|migrate-approvals|migrate-questions --db ABSOLUTE --backup NEW_ABSOLUTE --confirm-stopped"
+    );
     eprintln!(
         "pharos channel create|list|get|read|send|reply|join|leave --channel ID\npharos thread create|list --channel ID\npharos thread recent|read-all|summary|get|read|send|reply|join|leave --channel ID --thread ID\nUse private --owner-token-file / --token-file; join saves --token-out without printing it.\nLegacy grokbot serve is retired; Grokbot uses the same scoped chat reply commands."
     );
