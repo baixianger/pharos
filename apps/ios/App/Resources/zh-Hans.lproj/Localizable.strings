@@ -53,7 +53,20 @@
 "threads.empty" = "暂无主题";
 
 "composer.placeholder" = "输入消息";
+"composer.askPlaceholder" = "询问超级代理";
+"composer.messageChannel" = "发送消息到 #%@";
 "composer.send" = "发送";
+"composer.attach" = "添加";
+"composer.mic" = "语音输入";
+"composer.voice" = "语音模式";
+"composer.mention" = "提及";
+"composer.format" = "格式";
+"composer.photo" = "照片";
+"composer.scrollToBottom" = "滚到底部";
+
+"channel.title" = "#%@";
+"channel.search" = "搜索";
+"channel.searchStub" = "频道搜索尚未接入。";
 
 "approvals.empty" = "没有待审批项";
 "approvals.approve" = "批准";

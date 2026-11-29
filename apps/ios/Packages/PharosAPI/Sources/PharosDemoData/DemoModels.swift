@@ -36,10 +36,41 @@ public struct DemoReactionSummary: Identifiable, Sendable, Equatable, Hashable {
     public var id: String { emoji }
     public var emoji: String
     public var count: Int
+    /// When true, chip uses the “mine” highlight (Slack blue border).
+    public var reactedByMe: Bool
 
-    public init(emoji: String, count: Int) {
+    public init(emoji: String, count: Int, reactedByMe: Bool = false) {
         self.emoji = emoji
         self.count = count
+        self.reactedByMe = reactedByMe
+    }
+}
+
+public enum DemoMessageAttachmentKind: String, Sendable, Equatable, Hashable {
+    case event
+    case file
+}
+
+/// Slack-style attachment / event card under a channel message.
+public struct DemoMessageAttachment: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var kind: DemoMessageAttachmentKind
+    public var title: String
+    public var subtitle: String?
+    public var accentHex: UInt32
+
+    public init(
+        id: String = UUID().uuidString,
+        kind: DemoMessageAttachmentKind,
+        title: String,
+        subtitle: String? = nil,
+        accentHex: UInt32 = 0x2BAC76
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.accentHex = accentHex
     }
 }
 
@@ -57,6 +88,7 @@ public struct DemoChatMessage: Identifiable, Sendable, Equatable, Hashable {
     public var replyCount: Int?
     public var threadId: String?
     public var reactionSummaries: [DemoReactionSummary]?
+    public var attachment: DemoMessageAttachment?
 
     public init(
         id: String,
@@ -69,7 +101,8 @@ public struct DemoChatMessage: Identifiable, Sendable, Equatable, Hashable {
         senderRole: String? = nil,
         replyCount: Int? = nil,
         threadId: String? = nil,
-        reactionSummaries: [DemoReactionSummary]? = nil
+        reactionSummaries: [DemoReactionSummary]? = nil,
+        attachment: DemoMessageAttachment? = nil
     ) {
         self.id = id
         self.conversationId = conversationId
@@ -82,6 +115,7 @@ public struct DemoChatMessage: Identifiable, Sendable, Equatable, Hashable {
         self.replyCount = replyCount
         self.threadId = threadId
         self.reactionSummaries = reactionSummaries
+        self.attachment = attachment
     }
 }
 

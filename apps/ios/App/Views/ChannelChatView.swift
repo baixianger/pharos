@@ -7,6 +7,7 @@ struct ChannelChatView: View {
 
     @State private var messages: [DemoChatMessage] = []
     @State private var draft: String = ""
+    @State private var showSearchStub = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,9 +27,45 @@ struct ChannelChatView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             }
-            ComposerView(text: $draft, onSend: send)
+
+            ComposerView(
+                text: $draft,
+                style: .slack(channelTitle: channel.title),
+                onSend: send
+            )
         }
         .background(Color(uiColor: .systemBackground))
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Button {
+                    // Channel switcher stub — list stays in left drawer.
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("#\(channel.title)")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(format: String(localized: "channel.title"), channel.title))
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showSearchStub = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel(String(localized: "channel.search"))
+            }
+        }
+        .alert(String(localized: "channel.search"), isPresented: $showSearchStub) {
+            Button(String(localized: "common.ok"), role: .cancel) {}
+        } message: {
+            Text(String(localized: "channel.searchStub"))
+        }
         .task { await reload() }
     }
 

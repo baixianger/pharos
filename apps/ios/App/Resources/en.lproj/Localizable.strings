@@ -53,7 +53,20 @@
 "threads.empty" = "No threads";
 
 "composer.placeholder" = "Message";
+"composer.askPlaceholder" = "Ask Super Agent";
+"composer.messageChannel" = "Message #%@";
 "composer.send" = "Send";
+"composer.attach" = "Attach";
+"composer.mic" = "Voice input";
+"composer.voice" = "Voice mode";
+"composer.mention" = "Mention";
+"composer.format" = "Format";
+"composer.photo" = "Photo";
+"composer.scrollToBottom" = "Scroll to bottom";
+
+"channel.title" = "#%@";
+"channel.search" = "Search";
+"channel.searchStub" = "Channel search is not wired yet.";
 
 "approvals.empty" = "No pending approvals";
 "approvals.approve" = "Approve";

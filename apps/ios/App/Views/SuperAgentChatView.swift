@@ -8,41 +8,79 @@ struct SuperAgentChatView: View {
     @State private var state: DemoSuperAgentState?
     @State private var draft: String = ""
     @State private var compactStubAlert = false
+    private let bottomID = "sa_bottom"
 
     var body: some View {
         VStack(spacing: 0) {
             if let state {
-                HStack {
-                    Text(state.displayName)
-                        .font(.headline)
-                    Spacer()
-                    ContextRing(fill: state.contextFill)
-                        .frame(width: 28, height: 28)
-                    Button(String(localized: "superAgent.compact")) {
-                        compactStubAlert = true
-                    }
-                    .disabled(!state.compactionSupported)
-                    .opacity(state.compactionSupported ? 1 : 0.45)
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(state.messages) { message in
-                            DirectMessageBubble(message: message)
+                ZStack(alignment: .bottom) {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 16) {
+                                if let first = state.messages.first {
+                                    ChatDateSeparator(date: first.createdAt)
+                                }
+                                ForEach(state.messages) { message in
+                                    DirectMessageBubble(message: message)
+                                        .id(message.id)
+                                }
+                                Color.clear.frame(height: 1).id(bottomID)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 8)
+                            .padding(.bottom, 96)
+                        }
+                        .scrollDismissesKeyboard(.interactively)
+                        .overlay(alignment: .bottom) {
+                            // ChatGPT-style scroll affordance (demo always shows when content exists).
+                            if state.messages.count > 1 {
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.25)) {
+                                        proxy.scrollTo(bottomID, anchor: .bottom)
+                                    }
+                                } label: {
+                                    Image(systemName: "arrow.down")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 36, height: 36)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.bottom, 100)
+                                .accessibilityLabel(String(localized: "composer.scrollToBottom"))
+                            }
                         }
                     }
-                    .padding()
+
+                    ComposerView(text: $draft, style: .chatGPT, onSend: send)
                 }
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            ComposerView(text: $draft, onSend: send)
         }
+        .background(Color(uiColor: .systemBackground))
         .navigationTitle(String(localized: "channel.superAgent"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        compactStubAlert = true
+                    } label: {
+                        Label(String(localized: "superAgent.compact"), systemImage: "arrow.down.right.and.arrow.up.left")
+                    }
+                    .disabled(!(state?.compactionSupported ?? false))
+                } label: {
+                    ContextRing(fill: state?.contextFill ?? 0)
+                        .frame(width: 22, height: 22)
+                }
+                .accessibilityLabel(
+                    String(format: String(localized: "context.fill"), Int((state?.contextFill ?? 0) * 100))
+                )
+            }
+        }
         .alert(String(localized: "superAgent.compactStubTitle"), isPresented: $compactStubAlert) {
             Button(String(localized: "common.ok"), role: .cancel) {}
         } message: {

@@ -51,7 +51,8 @@ struct MainWorkspaceView: View {
                 }
             }
             .workspaceOverflowToolbar()
-            .navigationTitle(mainTitle)
+            // Channel supplies its own `#title ▾` principal; other sections use title.
+            .navigationTitle(appModel.section == .channels ? "" : mainTitle)
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showApprovals) {
                 NavigationStack {
