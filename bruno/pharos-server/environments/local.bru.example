@@ -1,0 +1,11 @@
+vars {
+  baseUrl: https://pharos.constpi.com
+  origin: https://pharos.constpi.com
+  tenantId: tenant-562cdfc9ea984607b77e3aa4dcf6f9b7
+  email: baixianger@gmail.com
+  sessionCookie: 
+}
+
+vars:secret [
+  password: 
+]

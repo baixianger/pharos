@@ -1,8 +1,9 @@
+"use client"
+
 import * as React from "react"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 import { cn } from "cn"
 import { ChevronRightIcon, CheckIcon } from "lucide-react"
-import { splitAsChild } from "@/lib/as-child"
 
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
   return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />
@@ -12,22 +13,8 @@ function DropdownMenuPortal({ ...props }: MenuPrimitive.Portal.Props) {
   return <MenuPrimitive.Portal data-slot="dropdown-menu-portal" {...props} />
 }
 
-function DropdownMenuTrigger({
-  asChild = false,
-  children,
-  render,
-  ...props
-}: MenuPrimitive.Trigger.Props & { asChild?: boolean }) {
-  const split = splitAsChild(asChild, children, render as React.ReactElement | undefined)
-  return (
-    <MenuPrimitive.Trigger
-      data-slot="dropdown-menu-trigger"
-      render={split.render}
-      {...props}
-    >
-      {split.children}
-    </MenuPrimitive.Trigger>
-  )
+function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
+  return <MenuPrimitive.Trigger data-slot="dropdown-menu-trigger" {...props} />
 }
 
 function DropdownMenuContent({
@@ -89,13 +76,10 @@ function DropdownMenuItem({
   className,
   inset,
   variant = "default",
-  onSelect,
-  onClick,
   ...props
 }: MenuPrimitive.Item.Props & {
   inset?: boolean
   variant?: "default" | "destructive"
-  onSelect?: (event: Event) => void
 }) {
   return (
     <MenuPrimitive.Item
@@ -107,10 +91,6 @@ function DropdownMenuItem({
         className
       )}
       {...props}
-      onClick={(event) => {
-        onClick?.(event)
-        onSelect?.(event.nativeEvent)
-      }}
     />
   )
 }

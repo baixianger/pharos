@@ -19,8 +19,28 @@ describe('owner machine reads', () => {
     expect(() => parseMachineUsage({ ...usage, machineId: 'foreign' }, 'm1')).toThrow(MachineReadError)
     expect(() => parseMachineUsage({ ...usage, systemMetrics: { cpuPercent: 101 } }, 'm1')).toThrow(MachineReadError)
     expect(() => parseMachineUsage({ ...usage, systemMetrics: { diskUsedBytes: 5, diskTotalBytes: 3 } }, 'm1')).toThrow(MachineReadError)
+    expect(() => parseMachineUsage({ ...usage, providers: [{ id: 'x', name: 'X', installed: true, status: 'ok', windows: 'nope' }] }, 'm1')).toThrow(MachineReadError)
     expect(() => parseMachineInventory({ ...inventory, sessions: [{ ...inventory.sessions[0], machineId: 'foreign' }] }, 'm1')).toThrow(MachineReadError)
     expect(() => parseMachineInventory({ ...inventory, observation: { status: 'good', source: 'scan' } }, 'm1')).toThrow(MachineReadError)
+  })
+  it('keeps Magpie quota windows', () => {
+    const parsed = parseMachineUsage({
+      ...usage,
+      providers: [{
+        id: 'codex',
+        name: 'Codex',
+        provider: 'codex',
+        plan: 'Plus',
+        balance: '$12',
+        installed: true,
+        loggedIn: true,
+        status: 'ok',
+        windows: [{ label: '5h', usedPercent: 40, usedAmount: 2, limitAmount: 5, unit: 'hours', display: '2 / 5' }],
+      }],
+    }, 'm1')
+    expect(parsed.providers[0]?.windows[0]?.usedPercent).toBe(40)
+    expect(parsed.providers[0]?.plan).toBe('Plus')
+    expect(parseMachineUsage({ ...usage, providers: undefined }, 'm1').providers).toEqual([])
   })
   it('rejects unsafe connection descriptors and distinguishes auth from network failure', async () => {
     expect(() => createOwnerMachineReader({ ...connection, endpoint: 'http://user:pass@example.test' })).toThrow(MachineReadError)

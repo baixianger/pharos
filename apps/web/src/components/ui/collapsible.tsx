@@ -1,32 +1,12 @@
-"use client"
-
-import * as React from "react"
 import { Collapsible as CollapsiblePrimitive } from "@base-ui/react/collapsible"
-import { splitAsChild } from "@/lib/as-child"
 
-function Collapsible({
-  asChild: _asChild,
-  ...props
-}: CollapsiblePrimitive.Root.Props & { asChild?: boolean }) {
-  void _asChild
+function Collapsible({ ...props }: CollapsiblePrimitive.Root.Props) {
   return <CollapsiblePrimitive.Root data-slot="collapsible" {...props} />
 }
 
-function CollapsibleTrigger({
-  asChild = false,
-  children,
-  render,
-  ...props
-}: CollapsiblePrimitive.Trigger.Props & { asChild?: boolean }) {
-  const split = splitAsChild(asChild, children, render as React.ReactElement | undefined)
+function CollapsibleTrigger({ ...props }: CollapsiblePrimitive.Trigger.Props) {
   return (
-    <CollapsiblePrimitive.Trigger
-      data-slot="collapsible-trigger"
-      render={split.render}
-      {...props}
-    >
-      {split.children}
-    </CollapsiblePrimitive.Trigger>
+    <CollapsiblePrimitive.Trigger data-slot="collapsible-trigger" {...props} />
   )
 }
 

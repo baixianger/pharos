@@ -10,7 +10,9 @@ export type OwnerConnection = {
 }
 export type MachineObservation = { status: 'available' | 'partial' | 'stale' | 'unavailable'; source: string; sampledAt?: string; reason?: string }
 export type SystemMetrics = { observation?: MachineObservation; sampledAt?: string; cpuPercent?: number; cpuSampleWindowMs?: number; gpuPercent?: number; memoryUsedBytes?: number; memoryTotalBytes?: number; memoryPercent?: number; diskUsedBytes?: number; diskTotalBytes?: number; diskPercent?: number }
-export type MachineUsage = { machineId: string; displayName: string; reachable: boolean; updatedAt: string; observation?: MachineObservation; systemMetrics?: SystemMetrics }
+export type UsageWindow = { label: string; group?: string; sharedPool?: string; usedPercent?: number; usedAmount?: number; limitAmount?: number; unit?: string; unlimited?: boolean; balance?: number; display?: string; resetsAt?: string }
+export type ProviderUsage = { id: string; name: string; observation?: MachineObservation; provider?: string; quotaKind?: string; balance?: string; accountLabel?: string; plan?: string; installed: boolean; loggedIn?: boolean; status: string; windows: UsageWindow[]; sessionCount?: number; tokensUsed?: number; error?: string }
+export type MachineUsage = { machineId: string; displayName: string; reachable: boolean; updatedAt: string; observation?: MachineObservation; providers: ProviderUsage[]; systemMetrics?: SystemMetrics }
 export type LocalSession = { sessionId: string; machineId: string; title: string; workspacePath?: string; agentType: string; status: string; updatedAt: string; inventoryStale?: boolean; archived?: boolean }
 export type MachineInventory = { machineId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean }
 export type MachineReadErrorKind = 'unauthorized' | 'forbidden' | 'unsupported' | 'offline' | 'invalid-response' | 'snapshot-expired' | 'http'
@@ -40,28 +42,59 @@ function metrics(v: unknown): SystemMetrics | undefined {
   if ((out.memoryTotalBytes !== undefined && out.memoryTotalBytes <= 0) || (out.diskTotalBytes !== undefined && out.diskTotalBytes <= 0) || (out.memoryUsedBytes !== undefined && out.memoryTotalBytes !== undefined && out.memoryUsedBytes > out.memoryTotalBytes) || (out.diskUsedBytes !== undefined && out.diskTotalBytes !== undefined && out.diskUsedBytes > out.diskTotalBytes)) return invalid()
   return out
 }
-function validateProviders(v: unknown): void {
-  if (v === undefined) return
+function optionalFinite(v: unknown): number | undefined {
+  if (v == null) return undefined
+  if (typeof v !== 'number' || !Number.isFinite(v)) return invalid()
+  return v
+}
+function parseProviders(v: unknown): ProviderUsage[] {
+  if (v === undefined) return []
   if (!Array.isArray(v)) return invalid()
-  for (const item of v) {
-    const p = object(item); nonblank(p.id); string(p.name); boolean(p.installed); nonblank(p.status); observation(p.observation)
-    for (const k of ['provider', 'quotaKind', 'balance', 'accountLabel', 'plan', 'error']) optionalString(p[k])
-    if (p.loggedIn != null) boolean(p.loggedIn)
-    for (const k of ['sessionCount', 'tokensUsed']) { const n = optionalNumber(p[k]); if (n !== undefined && !Number.isSafeInteger(n)) invalid() }
-    if (p.windows !== undefined && !Array.isArray(p.windows)) return invalid()
-    for (const raw of (p.windows ?? []) as unknown[]) {
-      const w = object(raw); string(w.label)
-      for (const k of ['group', 'sharedPool', 'unit', 'display', 'resetsAt']) optionalString(w[k])
-      for (const k of ['usedPercent', 'usedAmount', 'limitAmount', 'balance']) if (w[k] != null && (typeof w[k] !== 'number' || !Number.isFinite(w[k]))) invalid()
-      if (w.unlimited != null) boolean(w.unlimited)
+  return v.map(item => {
+    const p = object(item)
+    const windows = p.windows === undefined ? [] : Array.isArray(p.windows) ? p.windows.map(raw => {
+      const w = object(raw)
+      return {
+        label: string(w.label),
+        group: optionalString(w.group),
+        sharedPool: optionalString(w.sharedPool),
+        usedPercent: optionalFinite(w.usedPercent),
+        usedAmount: optionalFinite(w.usedAmount),
+        limitAmount: optionalFinite(w.limitAmount),
+        unit: optionalString(w.unit),
+        unlimited: w.unlimited == null ? undefined : boolean(w.unlimited),
+        balance: optionalFinite(w.balance),
+        display: optionalString(w.display),
+        resetsAt: optionalString(w.resetsAt),
+      }
+    }) : invalid()
+    const sessionCount = optionalNumber(p.sessionCount)
+    const tokensUsed = optionalNumber(p.tokensUsed)
+    if (sessionCount !== undefined && !Number.isSafeInteger(sessionCount)) invalid()
+    if (tokensUsed !== undefined && !Number.isSafeInteger(tokensUsed)) invalid()
+    return {
+      id: nonblank(p.id),
+      name: string(p.name),
+      observation: observation(p.observation),
+      provider: optionalString(p.provider),
+      quotaKind: optionalString(p.quotaKind),
+      balance: optionalString(p.balance),
+      accountLabel: optionalString(p.accountLabel),
+      plan: optionalString(p.plan),
+      installed: boolean(p.installed),
+      loggedIn: p.loggedIn == null ? undefined : boolean(p.loggedIn),
+      status: nonblank(p.status),
+      windows,
+      sessionCount,
+      tokensUsed,
+      error: optionalString(p.error),
     }
-  }
+  })
 }
 export function parseMachineUsage(value: unknown, hostId: string): MachineUsage {
   const x = object(value); const machineId = nonblank(x.machineId)
   if (machineId !== hostId) return invalid()
-  validateProviders(x.providers)
-  return { machineId, displayName: string(x.displayName), reachable: boolean(x.reachable), updatedAt: timestamp(x.updatedAt), observation: observation(x.observation), systemMetrics: metrics(x.systemMetrics) }
+  return { machineId, displayName: string(x.displayName), reachable: boolean(x.reachable), updatedAt: timestamp(x.updatedAt), observation: observation(x.observation), providers: parseProviders(x.providers), systemMetrics: metrics(x.systemMetrics) }
 }
 export function parseMachineInventory(value: unknown, hostId: string): MachineInventory {
   const x = object(value); const machineId = nonblank(x.machineId)

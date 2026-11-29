@@ -1,0 +1,6 @@
+{
+  "version": "1",
+  "name": "Pharos Server",
+  "type": "collection",
+  "ignore": ["node_modules", ".git", "*.local.bru", ".env"]
+}

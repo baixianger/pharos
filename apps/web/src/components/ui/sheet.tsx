@@ -5,47 +5,18 @@ import { Dialog as SheetPrimitive } from "@base-ui/react/dialog"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { splitAsChild } from "@/lib/as-child"
 import { XIcon } from "lucide-react"
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />
 }
 
-function SheetTrigger({
-  asChild = false,
-  children,
-  render,
-  ...props
-}: SheetPrimitive.Trigger.Props & { asChild?: boolean }) {
-  const split = splitAsChild(asChild, children, render as React.ReactElement | undefined)
-  return (
-    <SheetPrimitive.Trigger
-      data-slot="sheet-trigger"
-      render={split.render}
-      {...props}
-    >
-      {split.children}
-    </SheetPrimitive.Trigger>
-  )
+function SheetTrigger({ ...props }: SheetPrimitive.Trigger.Props) {
+  return <SheetPrimitive.Trigger data-slot="sheet-trigger" {...props} />
 }
 
-function SheetClose({
-  asChild = false,
-  children,
-  render,
-  ...props
-}: SheetPrimitive.Close.Props & { asChild?: boolean }) {
-  const split = splitAsChild(asChild, children, render as React.ReactElement | undefined)
-  return (
-    <SheetPrimitive.Close
-      data-slot="sheet-close"
-      render={split.render}
-      {...props}
-    >
-      {split.children}
-    </SheetPrimitive.Close>
-  )
+function SheetClose({ ...props }: SheetPrimitive.Close.Props) {
+  return <SheetPrimitive.Close data-slot="sheet-close" {...props} />
 }
 
 function SheetPortal({ ...props }: SheetPrimitive.Portal.Props) {

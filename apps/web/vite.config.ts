@@ -30,7 +30,7 @@ export default defineConfig({
       target: 'http://127.0.0.1:18790',
       bypass(request) {
         const path = (request.url ?? '').split('?')[0]
-        if (request.method !== 'GET' || !/^\/owner\/api\/v1\/(?:hosts|projects|machines\/[^/]+\/sessions)$/.test(path)) return false
+        if (request.method !== 'GET' || !/^\/owner\/api\/v1\/(?:hosts|projects|machines\/[^/]+\/(?:sessions|usage))$/.test(path)) return false
       },
       rewrite: path => path.replace(/^\/owner/, ''),
       configure(proxy) {

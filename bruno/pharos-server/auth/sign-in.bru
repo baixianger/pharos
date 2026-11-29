@@ -1,0 +1,49 @@
+meta {
+  name: sign-in
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/auth/sign-in/email
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  Origin: {{origin}}
+  Host: pharos.constpi.com
+}
+
+body:json {
+  {
+    "email": "{{email}}",
+    "password": "{{password}}"
+  }
+}
+
+script:post-response {
+  const setCookie = res.headers["set-cookie"] || res.headers["Set-Cookie"];
+  const list = Array.isArray(setCookie) ? setCookie : (setCookie ? [setCookie] : []);
+  let token = null;
+  for (const line of list) {
+    const m = String(line).match(/^(__Secure-better-auth\.session_token=[^;]+)/);
+    if (m) { token = m[1]; break; }
+  }
+  if (!token && res.status === 200) {
+    // Some stacks put the cookie only on jar; keep prior env value.
+    token = bru.getEnvVar("sessionCookie") || null;
+  }
+  if (token) {
+    // Persist into the selected env file (environments/local.bru) for later bru runs.
+    bru.setEnvVar("sessionCookie", token);
+  }
+}
+
+tests {
+  test("signed in", function() {
+    expect(res.status).to.equal(200);
+    expect(bru.getEnvVar("sessionCookie")).to.be.a("string").and.not.empty;
+  });
+}

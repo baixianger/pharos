@@ -1,0 +1,23 @@
+meta {
+  name: sessions
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/v1/tenants/{{tenantId}}/sessions
+  body: none
+  auth: none
+}
+
+headers {
+  Origin: {{origin}}
+  Host: pharos.constpi.com
+  Cookie: {{sessionCookie}}
+}
+
+tests {
+  test("sessions list", function() {
+    expect(res.status).to.equal(200);
+  });
+}

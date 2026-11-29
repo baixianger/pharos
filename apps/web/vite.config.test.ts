@@ -9,7 +9,7 @@ const project = proxy['^/api/v1/tenants/[^/?]+/projects(?:/[^/?]+/locations)?(?:
 const bypass = (entry: ProxyOptions, method: string, url: string) => entry.bypass!({ method, url } as never, {} as never, {} as never)
 describe('development proxy boundaries', () => {
   it('only sends allowed owner reads, removes cookies and strips response cookies', () => {
-    for (const path of ['/owner/api/v1/hosts', '/owner/api/v1/projects', '/owner/api/v1/machines/a/sessions']) expect(bypass(owner, 'GET', path)).toBeUndefined()
+    for (const path of ['/owner/api/v1/hosts', '/owner/api/v1/projects', '/owner/api/v1/machines/a/sessions', '/owner/api/v1/machines/a/usage']) expect(bypass(owner, 'GET', path)).toBeUndefined()
     expect(bypass(owner, 'POST', '/owner/api/v1/projects')).toBe(false)
     expect(bypass(owner, 'GET', '/owner/api/v1/channels')).toBe(false)
     const events = new EventEmitter(); owner.configure!(events as never, {} as never)

@@ -8,6 +8,7 @@ describe('Agentation App wiring', () => {
     expect(app).not.toMatch(/from ['"]agentation['"]/)
     expect(app).not.toMatch(/from ['"].*agentation-overlay['"]/)
     expect(app).toMatch(/import\.meta\.env\.DEV/)
+    expect(app).toMatch(/VITE_PHAROS_AGENTATION/)
     expect(app).toMatch(/agentation-overlay/)
   })
 })

@@ -64,3 +64,7 @@ Tests/Contracts/__pycache__/
 /rust/third_party/better-auth/docs/
 /rust/third_party/better-auth/examples/
 Scripts/__pycache__/
+
+# Bruno local session / secrets (keep *.example)
+bruno/**/environments/local.bru
+bruno/**/environments/*.local.bru

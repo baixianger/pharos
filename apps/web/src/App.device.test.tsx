@@ -91,7 +91,7 @@ describe('production profile', () => {
   })
   it('shows unimplemented tenant workspaces instead of Demo for a signed-in account', async () => {
     void router.navigate({ to: '/$section', params: { section: 'sessions' }, search: {} }); render(<App profile="production" />)
-    expect(await screen.findByText('Select an authorized machine to view its sessions.')).toBeTruthy()
+    expect(await screen.findByText('None')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Sessions' }).hasAttribute('data-active')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Channels' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/channels'))

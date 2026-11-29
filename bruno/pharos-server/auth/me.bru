@@ -1,0 +1,23 @@
+meta {
+  name: me
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/me
+  body: none
+  auth: none
+}
+
+headers {
+  Origin: {{origin}}
+  Host: pharos.constpi.com
+  Cookie: {{sessionCookie}}
+}
+
+tests {
+  test("me is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}

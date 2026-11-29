@@ -1,0 +1,22 @@
+meta {
+  name: ready
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/ready
+  body: none
+  auth: none
+}
+
+headers {
+  Host: pharos.constpi.com
+  Origin: {{origin}}
+}
+
+tests {
+  test("ready is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}

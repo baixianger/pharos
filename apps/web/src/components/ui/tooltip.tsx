@@ -1,9 +1,7 @@
 "use client"
 
-import * as React from "react"
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import { cn } from "cn"
-import { splitAsChild } from "@/lib/as-child"
 
 function TooltipProvider({
   delay = 0,
@@ -22,22 +20,8 @@ function Tooltip({ ...props }: TooltipPrimitive.Root.Props) {
   return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
 }
 
-function TooltipTrigger({
-  asChild = false,
-  children,
-  render,
-  ...props
-}: TooltipPrimitive.Trigger.Props & { asChild?: boolean }) {
-  const split = splitAsChild(asChild, children, render as React.ReactElement | undefined)
-  return (
-    <TooltipPrimitive.Trigger
-      data-slot="tooltip-trigger"
-      render={split.render}
-      {...props}
-    >
-      {split.children}
-    </TooltipPrimitive.Trigger>
-  )
+function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {
+  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
 }
 
 function TooltipContent({

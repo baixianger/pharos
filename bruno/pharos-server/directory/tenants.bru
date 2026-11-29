@@ -1,0 +1,29 @@
+meta {
+  name: tenants
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/tenants
+  body: none
+  auth: none
+}
+
+headers {
+  Origin: {{origin}}
+  Host: pharos.constpi.com
+  Cookie: {{sessionCookie}}
+}
+
+script:post-response {
+  if (res.status === 200 && res.body && Array.isArray(res.body.tenants) && res.body.tenants[0]) {
+    bru.setEnvVar("tenantId", res.body.tenants[0].tenantId);
+  }
+}
+
+tests {
+  test("tenants list", function() {
+    expect(res.status).to.equal(200);
+  });
+}

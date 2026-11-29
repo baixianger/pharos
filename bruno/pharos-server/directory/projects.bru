@@ -1,0 +1,23 @@
+meta {
+  name: projects
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/api/v1/tenants/{{tenantId}}/projects
+  body: none
+  auth: none
+}
+
+headers {
+  Origin: {{origin}}
+  Host: pharos.constpi.com
+  Cookie: {{sessionCookie}}
+}
+
+tests {
+  test("projects list", function() {
+    expect([200, 404, 503]).to.include(res.status);
+  });
+}

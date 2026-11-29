@@ -14,10 +14,10 @@ export type ProjectRecovery = { scope: ProjectScope; intent: ProjectIntent; proj
 const defaultClient = createProjectRegistryClient()
 
 /** ProjectScope must come from the verified identity and accessible tenant, never user-entered values. */
-export function ProjectRegistration({ scope, client = defaultClient, onAccessLost, onProjectsChanged, onIntentChange, recovery, onRecoveryChange, showHeading = true }: { showHeading?: boolean; scope: ProjectScope; client?: Client; onAccessLost?: (kind: 'unauthorized' | 'forbidden') => void; onProjectsChanged?: () => void; onIntentChange?: (locked: boolean) => void; recovery?: ProjectRecovery; onRecoveryChange?: (value: ProjectRecovery | null) => void }) {
-  return <Registration key={JSON.stringify([scope.principalId, scope.tenantId])} scope={scope} client={client} onAccessLost={onAccessLost} onProjectsChanged={onProjectsChanged} onIntentChange={onIntentChange} recovery={recovery} onRecoveryChange={onRecoveryChange} showHeading={showHeading} />
+export function ProjectRegistration({ scope, client = defaultClient, onAccessLost, onProjectsChanged, onIntentChange, recovery, onRecoveryChange, showHeading = true, prefill }: { showHeading?: boolean; scope: ProjectScope; client?: Client; onAccessLost?: (kind: 'unauthorized' | 'forbidden') => void; onProjectsChanged?: () => void; onIntentChange?: (locked: boolean) => void; recovery?: ProjectRecovery; onRecoveryChange?: (value: ProjectRecovery | null) => void; prefill?: Partial<{ kind: 'create' | 'attach'; name: string; projectId: string; hostId: string; path: string }> }) {
+  return <Registration key={JSON.stringify([scope.principalId, scope.tenantId, prefill?.kind, prefill?.projectId, prefill?.hostId, prefill?.path, prefill?.name])} scope={scope} client={client} onAccessLost={onAccessLost} onProjectsChanged={onProjectsChanged} onIntentChange={onIntentChange} recovery={recovery} onRecoveryChange={onRecoveryChange} showHeading={showHeading} prefill={prefill} />
 }
-function Registration({ scope, client, onAccessLost, onProjectsChanged, onIntentChange, recovery, onRecoveryChange, showHeading }: { showHeading: boolean; scope: ProjectScope; client: Client; onAccessLost?: (kind: 'unauthorized' | 'forbidden') => void; onProjectsChanged?: () => void; onIntentChange?: (locked: boolean) => void; recovery?: ProjectRecovery; onRecoveryChange?: (value: ProjectRecovery | null) => void }) {
+function Registration({ scope, client, onAccessLost, onProjectsChanged, onIntentChange, recovery, onRecoveryChange, showHeading, prefill }: { showHeading: boolean; scope: ProjectScope; client: Client; onAccessLost?: (kind: 'unauthorized' | 'forbidden') => void; onProjectsChanged?: () => void; onIntentChange?: (locked: boolean) => void; recovery?: ProjectRecovery; onRecoveryChange?: (value: ProjectRecovery | null) => void; prefill?: Partial<{ kind: 'create' | 'attach'; name: string; projectId: string; hostId: string; path: string }> }) {
   const [projects, setProjects] = useState<TenantProject[] | null>(null)
   const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState(false)
@@ -25,11 +25,11 @@ function Registration({ scope, client, onAccessLost, onProjectsChanged, onIntent
   const [conflict, setConflict] = useState(false)
   const [accessLost, setAccessLost] = useState(false)
   const [confirmed, setConfirmed] = useState('')
-  const [kind, setKind] = useState<'create' | 'attach'>(recovery?.intent.kind ?? 'create')
-  const [name, setName] = useState(recovery?.intent.kind === 'create' ? recovery.intent.name : '')
-  const [projectId, setProjectId] = useState(recovery?.intent.kind === 'attach' ? recovery.intent.projectId : '')
-  const [hostId, setHostId] = useState(recovery?.intent.location.hostId ?? '')
-  const [path, setPath] = useState(recovery?.intent.location.path ?? '')
+  const [kind, setKind] = useState<'create' | 'attach'>(recovery?.intent.kind ?? prefill?.kind ?? 'create')
+  const [name, setName] = useState(recovery?.intent.kind === 'create' ? recovery.intent.name : prefill?.name ?? '')
+  const [projectId, setProjectId] = useState(recovery?.intent.kind === 'attach' ? recovery.intent.projectId : prefill?.projectId ?? '')
+  const [hostId, setHostId] = useState(recovery?.intent.location.hostId ?? prefill?.hostId ?? '')
+  const [path, setPath] = useState(recovery?.intent.location.path ?? prefill?.path ?? '')
   const [intent, setProjectIntent] = useState<ProjectIntent | null>(recovery?.intent ?? null)
   const active = useRef<AbortController | null>(null)
   const alive = useRef(true)

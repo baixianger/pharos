@@ -1,0 +1,16 @@
+meta {
+  name: Pharos Server
+}
+
+auth {
+  mode: none
+}
+
+docs {
+  Cookie session against the hosted Server (default https://pharos.constpi.com).
+  1. Copy environments/local.bru.example → environments/local.bru
+  2. Fill password (or export PHAROS_BOOTSTRAP_OPERATOR_PASSWORD)
+  3. bru run auth/sign-in.bru --env local
+     → writes sessionCookie into local.bru for later runs
+  4. bru run directory -r --env local
+}

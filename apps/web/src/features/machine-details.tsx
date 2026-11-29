@@ -1,14 +1,16 @@
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { useEffect, useRef, useState } from 'react'
+import { Cpu } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChartResult } from '@/components/chart-result'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { MachineReadError, type InventoryQuery, type MachineInventory, type MachineObservation, type MachineReader, type MachineUsage } from '@/data/machine-read'
+import { MachineReadError, type InventoryQuery, type MachineInventory, type MachineObservation, type MachineReader, type MachineUsage, type ProviderUsage } from '@/data/machine-read'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
+import { ProviderIcon } from '@/features/provider-icon'
 
 type Result<T> = { state: 'loading' } | { state: 'error'; error: unknown } | { state: 'ready'; value: T }
 export type MachineDetailsProps = { reader: MachineReader; displayName: string; onSelectSession: (machineId: string, sessionId: string) => void }
@@ -62,7 +64,7 @@ function MachineDetailsContent({ reader, displayName, onSelectSession }: Machine
     </Tabs>
   </section>
 }
-function ResultView<T>({ result, children }: { result: Result<T>; children: (value: T) => React.ReactNode }) {
+function ResultView<T>({ result, children }: { result: Result<T>; children: (value: T) => ReactNode }) {
   if (result.state === 'loading') return <Skeleton className="h-24 w-full" aria-label="Loading" />
   if (result.state === 'error') {
     const kind = result.error instanceof MachineReadError ? result.error.kind : 'http'
@@ -77,27 +79,72 @@ function quality(observation?: MachineObservation): string | undefined {
 }
 function when(date?: string): string | undefined { return date ? new Date(date).toLocaleString() : undefined }
 function bytes(value: number): string { const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; let n = value, i = 0; while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ } return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(n)} ${units[i]}` }
-function metric(percent?: number, used?: number, total?: number): string {
-  const parts = [percent === undefined ? undefined : `${percent}%`, used !== undefined && total !== undefined ? `${bytes(used)} / ${bytes(total)}` : undefined].filter(Boolean)
-  return parts.length ? parts.join(' · ') : 'Unavailable'
+function ratioPercent(used?: number, total?: number, fallback?: number): number | undefined {
+  if (fallback !== undefined) return fallback
+  if (used === undefined || total === undefined || total <= 0) return undefined
+  return Math.min(100, (used / total) * 100)
+}
+function percentDisplay(value?: number): string {
+  return value == null || !Number.isFinite(value) ? '—' : `${Math.round(value)}%`
 }
 function Usage({ value }: { value: MachineUsage }) {
   const observation = value.systemMetrics?.observation ?? value.observation
   const m = observation?.status === 'unavailable' ? undefined : value.systemMetrics
-  const state = quality(observation); const sampled = when(value.systemMetrics?.sampledAt ?? observation?.sampledAt) ?? 'Time unknown' 
-  const rows = [['CPU', metric(m?.cpuPercent)], ['Memory', metric(m?.memoryPercent, m?.memoryUsedBytes, m?.memoryTotalBytes)], ['Disk', metric(m?.diskPercent, m?.diskUsedBytes, m?.diskTotalBytes)], ['GPU', metric(m?.gpuPercent)]]
-  return <Card><CardHeader><CardTitle>Resource usage</CardTitle></CardHeader><CardContent className="flex flex-col gap-3">
-    {(state || sampled) && <p>{[state, sampled].filter(Boolean).join(' · ')}</p>}
-    <Table><TableBody>{rows.map(([label, value]) => <TableRow key={label}><TableHead scope="row">{label}</TableHead><TableCell>{value}</TableCell></TableRow>)}</TableBody></Table>
-  </CardContent></Card>
+  const state = quality(observation)
+  const sampled = when(value.systemMetrics?.sampledAt ?? observation?.sampledAt)
+  const cpu = m?.cpuPercent
+  const gpu = m?.gpuPercent
+  const memory = ratioPercent(m?.memoryUsedBytes, m?.memoryTotalBytes, m?.memoryPercent)
+  const disk = ratioPercent(m?.diskUsedBytes, m?.diskTotalBytes, m?.diskPercent)
+  const memoryCaption = m?.memoryUsedBytes !== undefined && m.memoryTotalBytes !== undefined ? `${bytes(m.memoryUsedBytes)} / ${bytes(m.memoryTotalBytes)}` : percentDisplay(memory)
+  const diskCaption = m?.diskUsedBytes !== undefined && m.diskTotalBytes !== undefined ? `${bytes(m.diskUsedBytes)} / ${bytes(m.diskTotalBytes)}` : percentDisplay(disk)
+  return (
+    <div className="flex max-w-md flex-col gap-4">
+      <ChartResult
+        title="Host"
+        icon={<Cpu />}
+        kind="columns"
+        meta={[state, sampled].filter(Boolean).join(' · ') || undefined}
+        rows={[
+          { label: 'CPU', value: cpu, display: percentDisplay(cpu) },
+          { label: 'GPU', value: gpu, display: percentDisplay(gpu) },
+          { label: 'Memory', value: memory, display: memoryCaption, chartLabel: percentDisplay(memory) },
+          { label: 'Disk', value: disk, display: diskCaption, chartLabel: percentDisplay(disk) },
+        ]}
+      />
+      {!value.providers.length ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>None</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      ) : value.providers.map(provider => {
+        const bits = [provider.plan, provider.balance, provider.accountLabel].filter(Boolean)
+        return (
+          <ChartResult
+            key={provider.id}
+            title={provider.name}
+            icon={<ProviderIcon provider={provider.provider ?? provider.name} />}
+            kind="bars"
+            meta={bits.join(' · ') || undefined}
+            rows={provider.windows.map(item => ({
+              label: item.label,
+              value: item.unlimited ? 100 : item.usedPercent,
+              display: item.display ?? (item.unlimited ? '∞' : percentDisplay(item.usedPercent)),
+            }))}
+          />
+        )
+      })}
+    </div>
+  )
 }
 function Sessions({ value, onSelectSession, onLoadMore, loadingMore, pageError }: { value: MachineInventory; onSelectSession: MachineDetailsProps['onSelectSession']; onLoadMore: () => void; loadingMore: boolean; pageError: unknown }) {
   const q = quality(value.observation); const state = q === 'Unavailable' ? 'Inventory unavailable' : q === 'Partial' || value.sourceComplete === false ? 'Partial inventory' : value.inventoryStale || q === 'Stale' ? 'Stale inventory' : value.sourceComplete === undefined || q === 'Quality unknown' ? 'Inventory completeness unknown' : undefined
-  return <Card><CardHeader><CardTitle>Sessions</CardTitle></CardHeader><CardContent className="flex flex-col gap-3">
-    {state && <Alert><AlertTitle>{state}</AlertTitle>{(value.asOf ?? value.observation?.sampledAt) && <AlertDescription>{when(value.asOf ?? value.observation?.sampledAt)}</AlertDescription>}</Alert>}
+  return <div className="flex flex-col gap-3">
+    {state && <Alert><AlertTitle>{state}</AlertTitle>{(value.asOf ?? value.observation?.sampledAt) ? <AlertDescription>{when(value.asOf ?? value.observation?.sampledAt)}</AlertDescription> : null}</Alert>}
     {!state && value.asOf && <p>{when(value.asOf)}</p>}
     {value.sessions.length ? <Table><TableHeader><TableRow><TableHead>Session</TableHead><TableHead>Provider</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{value.sessions.map(session => <TableRow key={JSON.stringify([session.machineId, session.sessionId])}><TableCell><Button variant="link" onClick={() => onSelectSession(session.machineId, session.sessionId)}>{session.title || 'Untitled session'}</Button></TableCell><TableCell>{session.agentType}</TableCell><TableCell>{formatAgentStatusLabel(toAgentDisplayState(session.status))}{session.inventoryStale ? ' · stale' : ''}</TableCell></TableRow>)}</TableBody></Table> : state ? null : <Empty><EmptyHeader><EmptyTitle>No sessions reported</EmptyTitle></EmptyHeader></Empty>}
     {Boolean(pageError) && <Alert variant="destructive"><AlertTitle>{pageError instanceof MachineReadError && pageError.kind === 'snapshot-expired' ? 'Inventory expired; refresh to continue' : 'Could not load more sessions'}</AlertTitle></Alert>}
     {value.nextCursor && !pageError && <Button variant="outline" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? 'Loading' : 'Load more'}</Button>}
-  </CardContent></Card>
+  </div>
 }

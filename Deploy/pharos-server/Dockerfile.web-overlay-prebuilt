@@ -1,0 +1,12 @@
+# Replace /opt/pharos/web in an already-verified Server image with a prebuilt apps/web dist.
+# Build context is a directory that contains ./dist (production web assets, including dsh-session).
+# Example:
+#   docker build -f Deploy/pharos-server/Dockerfile.web-overlay-prebuilt \
+#     --build-arg BASE_IMAGE=sha256:<verified-server-image> \
+#     -t pharos-server:web-overlay-<id> /path/to/overlay-context
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+USER 0:0
+RUN rm -rf -- /opt/pharos/web
+COPY dist/ /opt/pharos/web/
+USER 10001:10001

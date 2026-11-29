@@ -11,9 +11,11 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from '@/components/ui/sidebar'
-import { Building2Icon, ChevronDownIcon, SettingsIcon } from 'lucide-react'
+import { Building2Icon, ChevronsUpDownIcon, SettingsIcon } from 'lucide-react'
 
+/** sidebar-07 TeamSwitcher skin; Pharos org wiring. Hard-edge rail. */
 export function ProductionTeamSwitcher({
   organizations,
   activeTenantId,
@@ -27,6 +29,7 @@ export function ProductionTeamSwitcher({
   onSelect: (tenantId: string) => void
   onOpenSettings: () => void
 }) {
+  const { isMobile } = useSidebar()
   const active = organizations.find(item => item.tenantId === activeTenantId) ?? organizations[0]
   const label = active?.name ?? 'Select organization'
   return (
@@ -37,19 +40,24 @@ export function ProductionTeamSwitcher({
             render={
               <SidebarMenuButton
                 size="sm"
-                className="w-fit max-w-full gap-1.5 px-1.5"
+                className="h-8 data-open:bg-sidebar-accent data-open:text-sidebar-accent-foreground"
                 aria-label="Switch organization"
                 title={label}
               />
             }
           >
-            <div className="flex size-5 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-[0.65rem] font-medium text-sidebar-primary-foreground">
+            <div className="flex aspect-square size-6 items-center justify-center rounded-md bg-sidebar-primary text-[0.65rem] font-medium text-sidebar-primary-foreground">
               {(label.slice(0, 1) || 'O').toUpperCase()}
             </div>
             <span className="truncate font-medium">{label}</span>
-            <ChevronDownIcon className="size-3.5 opacity-50" />
+            <ChevronsUpDownIcon className="ml-auto size-3.5 opacity-50" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-64 rounded-lg" align="start" side="bottom" sideOffset={4}>
+          <DropdownMenuContent
+            className="w-64 rounded-lg"
+            align="start"
+            side={isMobile ? 'bottom' : 'right'}
+            sideOffset={4}
+          >
             <DropdownMenuGroup>
               <DropdownMenuLabel className="text-xs text-muted-foreground">Organizations</DropdownMenuLabel>
               {organizations.map(org => (
@@ -62,7 +70,7 @@ export function ProductionTeamSwitcher({
                   <div className="flex size-6 items-center justify-center rounded-md border">
                     <Building2Icon className="size-3.5" />
                   </div>
-                  <span className="truncate">{org.name}</span>
+                  {org.name}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuGroup>

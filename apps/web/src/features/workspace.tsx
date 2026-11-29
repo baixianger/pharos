@@ -26,7 +26,7 @@ import { AgentStatusLabel } from '@/features/agent-status-label'
 
 export type WorkspaceSection = 'home' | 'sessions' | 'channels' | 'machines'
 export type ChannelTab = 'discussion' | 'tasks' | 'superagent'
-export type WorkspaceSelection = { machineId?: string; sessionId?: string; channelId?: string; threadId?: string; tab?: ChannelTab }
+export type WorkspaceSelection = { projectId?: string; machineId?: string; sessionId?: string; channelId?: string; threadId?: string; tab?: ChannelTab }
 export type ProjectProjection = { contextKey: string; projects?: Array<ProjectMetadata & { projectId: string }>; loading: boolean; error?: string }
 type Client = ReturnType<typeof createPharosClient>
 export type WorkspaceViewProps = { section: WorkspaceSection; mode: 'demo' | 'real'; client: Client; scope: Scope; demoFixture?: DemoFixtureId; accountContextKey?: string; onContextChange?: () => void; projectProjection?: ProjectProjection; selection?: WorkspaceSelection; onOpenSession?: (machineId: string, sessionId: string) => void; onOpenChannel?: (channelId: string, tab?: ChannelTab) => void }

@@ -1,0 +1,24 @@
+meta {
+  name: nodes
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/tenants/{{tenantId}}/nodes
+  body: none
+  auth: none
+}
+
+headers {
+  Origin: {{origin}}
+  Host: pharos.constpi.com
+  Cookie: {{sessionCookie}}
+}
+
+tests {
+  test("nodes list", function() {
+    expect(res.status).to.equal(200);
+    expect(res.body).to.have.property("nodes");
+  });
+}
