@@ -1,0 +1,43 @@
+[package]
+name = "pharos-server-host"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+local-invitation-test = ["pharos-server/local-invitation-test"]
+worker = ["pharos-server/superagent", "pharos-server-http/superagent-surface", "dep:rig-core", "dep:rig-reqwest"]
+
+[dependencies]
+zeroize = "=1.9.1"
+libc = "0.2"
+pharos-server = { path = "../pharos-server", features = ["identity"] }
+pharos-server-http = { workspace = true, features = ["server-identity"] }
+pharos-api.workspace = true
+better-auth = { git = "https://github.com/better-auth-rs/better-auth-rs", rev = "23c89f4e51999fe5767804879c82c60249cf9f84", default-features = false, features = ["axum", "seaorm2", "rustls"] }
+axum.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+serde = { workspace = true, features = ["derive"] }
+sha2 = "0.10"
+hex = "0.4"
+rig-core = { version = "=0.44.0", default-features = false, features = ["reqwest", "rustls"], optional = true }
+rig-reqwest = { version = "=0.44.0", optional = true }
+tower-http.workspace = true
+
+[dev-dependencies]
+pharos-server = { path = "../pharos-server", features = ["identity", "superagent-test"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = "=2.5.8"
+http-body = "1"
+ed25519-dalek = "2"
+hex = "0.4"
+pharos-protocol.workspace = true
+reqwest.workspace = true
+tower = { workspace = true, features = ["util"] }
+tempfile = "3"
+rusqlite.workspace = true
+hmac = "0.12"

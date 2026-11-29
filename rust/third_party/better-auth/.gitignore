@@ -1,0 +1,19 @@
+**/target
+**/node_modules
+.DS_Store
+
+better-auth/
+
+internal-docs/
+CLAUDE.md
+AGENTS.md
+.codex
+.codex/
+.zed/
+
+# Stakpak session files
+.stakpak/session*
+
+# Local devenv state
+.devenv/
+.direnv/

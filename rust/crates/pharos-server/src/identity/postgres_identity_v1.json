@@ -1,0 +1,897 @@
+{
+  "tables": [
+    "account",
+    "deviceCode",
+    "invitation",
+    "member",
+    "organization",
+    "organizationRole",
+    "session",
+    "team",
+    "teamMember",
+    "user",
+    "verification"
+  ],
+  "columns": [
+    {
+      "table": "account",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "accountId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "providerId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "userId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "accessToken",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "refreshToken",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "idToken",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "accessTokenExpiresAt",
+      "type": "timestamp with time zone",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "refreshTokenExpiresAt",
+      "type": "timestamp with time zone",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "scope",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "password",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "account",
+      "name": "updatedAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "deviceCode",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "userCode",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "userId",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "expiresAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "status",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "lastPolledAt",
+      "type": "timestamp with time zone",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "pollingInterval",
+      "type": "double precision",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "clientId",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "deviceCode",
+      "name": "scope",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "organizationId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "email",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "role",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "teamId",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "status",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "expiresAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "invitation",
+      "name": "inviterId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "member",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "member",
+      "name": "organizationId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "member",
+      "name": "userId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "member",
+      "name": "role",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "member",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organization",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organization",
+      "name": "name",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organization",
+      "name": "slug",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organization",
+      "name": "logo",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "organization",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organization",
+      "name": "metadata",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "organizationRole",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organizationRole",
+      "name": "organizationId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organizationRole",
+      "name": "role",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organizationRole",
+      "name": "permission",
+      "type": "jsonb",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organizationRole",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "organizationRole",
+      "name": "updatedAt",
+      "type": "timestamp with time zone",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "expiresAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "token",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "updatedAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "ipAddress",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "userAgent",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "userId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "activeOrganizationId",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "session",
+      "name": "activeTeamId",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "team",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "team",
+      "name": "name",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "team",
+      "name": "memberCount",
+      "type": "bigint",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "team",
+      "name": "organizationId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "team",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "team",
+      "name": "updatedAt",
+      "type": "timestamp with time zone",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "teamMember",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "teamMember",
+      "name": "teamId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "teamMember",
+      "name": "userId",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "teamMember",
+      "name": "membershipKey",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "teamMember",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "user",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "user",
+      "name": "name",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "user",
+      "name": "email",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "user",
+      "name": "emailVerified",
+      "type": "boolean",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "user",
+      "name": "image",
+      "type": "text",
+      "not_null": false,
+      "default": null
+    },
+    {
+      "table": "user",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "user",
+      "name": "updatedAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "verification",
+      "name": "id",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "verification",
+      "name": "identifier",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "verification",
+      "name": "value",
+      "type": "text",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "verification",
+      "name": "expiresAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "verification",
+      "name": "createdAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    },
+    {
+      "table": "verification",
+      "name": "updatedAt",
+      "type": "timestamp with time zone",
+      "not_null": true,
+      "default": null
+    }
+  ],
+  "constraints": [
+    {
+      "table": "account",
+      "name": "account_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "account",
+      "name": "fk_account_userId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"userId\") REFERENCES \"user\"(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "deviceCode",
+      "name": "deviceCode_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "invitation",
+      "name": "fk_invitation_inviterId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"inviterId\") REFERENCES \"user\"(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "invitation",
+      "name": "fk_invitation_organizationId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"organizationId\") REFERENCES organization(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "invitation",
+      "name": "invitation_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "member",
+      "name": "fk_member_organizationId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"organizationId\") REFERENCES organization(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "member",
+      "name": "fk_member_userId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"userId\") REFERENCES \"user\"(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "member",
+      "name": "member_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "organization",
+      "name": "organization_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "organization",
+      "name": "organization_slug_key",
+      "kind": "u",
+      "definition": "UNIQUE (slug)"
+    },
+    {
+      "table": "organizationRole",
+      "name": "fk_organizationRole_organizationId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"organizationId\") REFERENCES organization(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "organizationRole",
+      "name": "organizationRole_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "session",
+      "name": "fk_session_userId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"userId\") REFERENCES \"user\"(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "session",
+      "name": "session_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "session",
+      "name": "session_token_key",
+      "kind": "u",
+      "definition": "UNIQUE (token)"
+    },
+    {
+      "table": "team",
+      "name": "fk_team_organizationId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"organizationId\") REFERENCES organization(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "team",
+      "name": "team_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "teamMember",
+      "name": "fk_teamMember_teamId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"teamId\") REFERENCES team(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "teamMember",
+      "name": "fk_teamMember_userId",
+      "kind": "f",
+      "definition": "FOREIGN KEY (\"userId\") REFERENCES \"user\"(id) ON DELETE CASCADE"
+    },
+    {
+      "table": "teamMember",
+      "name": "teamMember_membershipKey_key",
+      "kind": "u",
+      "definition": "UNIQUE (\"membershipKey\")"
+    },
+    {
+      "table": "teamMember",
+      "name": "teamMember_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "user",
+      "name": "user_email_key",
+      "kind": "u",
+      "definition": "UNIQUE (email)"
+    },
+    {
+      "table": "user",
+      "name": "user_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "table": "verification",
+      "name": "verification_pkey",
+      "kind": "p",
+      "definition": "PRIMARY KEY (id)"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "account",
+      "name": "account_pkey",
+      "definition": "CREATE UNIQUE INDEX account_pkey ON pharos_identity.account USING btree (id)"
+    },
+    {
+      "table": "account",
+      "name": "account_userId_idx",
+      "definition": "CREATE INDEX \"account_userId_idx\" ON pharos_identity.account USING btree (\"userId\")"
+    },
+    {
+      "table": "deviceCode",
+      "name": "deviceCode_deviceCode_uidx",
+      "definition": "CREATE UNIQUE INDEX \"deviceCode_deviceCode_uidx\" ON pharos_identity.\"deviceCode\" USING btree (\"deviceCode\")"
+    },
+    {
+      "table": "deviceCode",
+      "name": "deviceCode_pkey",
+      "definition": "CREATE UNIQUE INDEX \"deviceCode_pkey\" ON pharos_identity.\"deviceCode\" USING btree (id)"
+    },
+    {
+      "table": "deviceCode",
+      "name": "deviceCode_userCode_uidx",
+      "definition": "CREATE UNIQUE INDEX \"deviceCode_userCode_uidx\" ON pharos_identity.\"deviceCode\" USING btree (\"userCode\")"
+    },
+    {
+      "table": "invitation",
+      "name": "invitation_email_idx",
+      "definition": "CREATE INDEX invitation_email_idx ON pharos_identity.invitation USING btree (email)"
+    },
+    {
+      "table": "invitation",
+      "name": "invitation_organizationId_idx",
+      "definition": "CREATE INDEX \"invitation_organizationId_idx\" ON pharos_identity.invitation USING btree (\"organizationId\")"
+    },
+    {
+      "table": "invitation",
+      "name": "invitation_pkey",
+      "definition": "CREATE UNIQUE INDEX invitation_pkey ON pharos_identity.invitation USING btree (id)"
+    },
+    {
+      "table": "member",
+      "name": "member_organizationId_idx",
+      "definition": "CREATE INDEX \"member_organizationId_idx\" ON pharos_identity.member USING btree (\"organizationId\")"
+    },
+    {
+      "table": "member",
+      "name": "member_pkey",
+      "definition": "CREATE UNIQUE INDEX member_pkey ON pharos_identity.member USING btree (id)"
+    },
+    {
+      "table": "member",
+      "name": "member_userId_idx",
+      "definition": "CREATE INDEX \"member_userId_idx\" ON pharos_identity.member USING btree (\"userId\")"
+    },
+    {
+      "table": "organization",
+      "name": "organization_pkey",
+      "definition": "CREATE UNIQUE INDEX organization_pkey ON pharos_identity.organization USING btree (id)"
+    },
+    {
+      "table": "organization",
+      "name": "organization_slug_key",
+      "definition": "CREATE UNIQUE INDEX organization_slug_key ON pharos_identity.organization USING btree (slug)"
+    },
+    {
+      "table": "organizationRole",
+      "name": "organizationRole_organizationId_idx",
+      "definition": "CREATE INDEX \"organizationRole_organizationId_idx\" ON pharos_identity.\"organizationRole\" USING btree (\"organizationId\")"
+    },
+    {
+      "table": "organizationRole",
+      "name": "organizationRole_pkey",
+      "definition": "CREATE UNIQUE INDEX \"organizationRole_pkey\" ON pharos_identity.\"organizationRole\" USING btree (id)"
+    },
+    {
+      "table": "organizationRole",
+      "name": "organizationRole_role_idx",
+      "definition": "CREATE INDEX \"organizationRole_role_idx\" ON pharos_identity.\"organizationRole\" USING btree (role)"
+    },
+    {
+      "table": "session",
+      "name": "session_pkey",
+      "definition": "CREATE UNIQUE INDEX session_pkey ON pharos_identity.session USING btree (id)"
+    },
+    {
+      "table": "session",
+      "name": "session_token_key",
+      "definition": "CREATE UNIQUE INDEX session_token_key ON pharos_identity.session USING btree (token)"
+    },
+    {
+      "table": "session",
+      "name": "session_userId_idx",
+      "definition": "CREATE INDEX \"session_userId_idx\" ON pharos_identity.session USING btree (\"userId\")"
+    },
+    {
+      "table": "team",
+      "name": "team_organizationId_idx",
+      "definition": "CREATE INDEX \"team_organizationId_idx\" ON pharos_identity.team USING btree (\"organizationId\")"
+    },
+    {
+      "table": "team",
+      "name": "team_pkey",
+      "definition": "CREATE UNIQUE INDEX team_pkey ON pharos_identity.team USING btree (id)"
+    },
+    {
+      "table": "teamMember",
+      "name": "teamMember_membershipKey_key",
+      "definition": "CREATE UNIQUE INDEX \"teamMember_membershipKey_key\" ON pharos_identity.\"teamMember\" USING btree (\"membershipKey\")"
+    },
+    {
+      "table": "teamMember",
+      "name": "teamMember_pkey",
+      "definition": "CREATE UNIQUE INDEX \"teamMember_pkey\" ON pharos_identity.\"teamMember\" USING btree (id)"
+    },
+    {
+      "table": "teamMember",
+      "name": "teamMember_teamId_idx",
+      "definition": "CREATE INDEX \"teamMember_teamId_idx\" ON pharos_identity.\"teamMember\" USING btree (\"teamId\")"
+    },
+    {
+      "table": "teamMember",
+      "name": "teamMember_userId_idx",
+      "definition": "CREATE INDEX \"teamMember_userId_idx\" ON pharos_identity.\"teamMember\" USING btree (\"userId\")"
+    },
+    {
+      "table": "user",
+      "name": "user_email_key",
+      "definition": "CREATE UNIQUE INDEX user_email_key ON pharos_identity.\"user\" USING btree (email)"
+    },
+    {
+      "table": "user",
+      "name": "user_pkey",
+      "definition": "CREATE UNIQUE INDEX user_pkey ON pharos_identity.\"user\" USING btree (id)"
+    },
+    {
+      "table": "verification",
+      "name": "verification_identifier_idx",
+      "definition": "CREATE INDEX verification_identifier_idx ON pharos_identity.verification USING btree (identifier)"
+    },
+    {
+      "table": "verification",
+      "name": "verification_pkey",
+      "definition": "CREATE UNIQUE INDEX verification_pkey ON pharos_identity.verification USING btree (id)"
+    }
+  ]
+}

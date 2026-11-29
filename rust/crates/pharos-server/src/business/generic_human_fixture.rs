@@ -1,0 +1,79 @@
+//! Owned, ignored PG18 fixture. No provider; never print config, tokens or rows.
+use super::*;
+use better_auth::seaorm::sea_orm::{ConnectionTrait,DbBackend,Statement};
+use std::{io::Read,os::unix::fs::{MetadataExt,OpenOptionsExt},path::PathBuf};
+use tracing::instrument::WithSubscriber;
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+#[ignore="requires a fresh owned checked PG18 two-tenant business fixture"]
+async fn generic_human_and_channel_checked_session_real_pg() {
+    assert!(fixture().await.is_ok(),"generic human/channel PG fixture failed");
+}
+async fn fixture()->Result<(),()> {
+    let path=PathBuf::from(std::env::var_os("PHAROS_PG_BUSINESS_CONFIG").ok_or(())?);
+    let mut file=std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path).map_err(|_|())?;
+    let meta=file.metadata().map_err(|_|())?;
+    if !path.is_absolute()||!meta.is_file()||meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o7777!=0o600||meta.len()>65536{return Err(())}
+    let mut bytes=Vec::new();Read::by_ref(&mut file).take(65537).read_to_end(&mut bytes).map_err(|_|())?;
+    if bytes.len()>65536{return Err(())}let v:serde_json::Value=serde_json::from_slice(&bytes).map_err(|_|())?;
+    let get=|key:&str|->Result<String,()>{v.get(key).and_then(|x|x.as_str()).map(str::to_owned).ok_or(())};
+    let app=get("app_url")?;let migration=get("migration_url")?;let principal=get("principal_a")?;let tenant=get("tenant_a")?;let other=get("tenant_b")?;
+    let mut needles=vec![app.clone(),migration.clone()];
+    for raw in [&app,&migration] {let url=url::Url::parse(raw).map_err(|_|())?;let encoded=url.password().filter(|x|!x.is_empty()).ok_or(())?;needles.push(encoded.into());let query=format!("p={}",encoded.replace('+',"%2B"));needles.push(url::form_urlencoded::parse(query.as_bytes()).next().ok_or(())?.1.into_owned());}
+    let guard=crate::identity::PgSecretGuard::new(needles.clone());
+    let result:Result<(),()>=async {
+        let identity=crate::identity::PgIdentityStore::open(&app).await.map_err(|_|())?;
+        initialize_generic_human(&identity,&migration).await.map_err(|_|())?;
+        let owner=crate::identity::control_connect(&migration,false).await.map_err(|_|())?;
+        let session=format!("fixture-{}",uuid::Uuid::new_v4());let token=format!("fixture-{}",uuid::Uuid::new_v4());
+        owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO pharos_identity.session(id,token,\"userId\",\"expiresAt\",\"createdAt\",\"updatedAt\") VALUES($1,$2,$3,now()+interval '1 hour',now(),now())",vec![session.clone().into(),token.clone().into(),principal.into()])).await.map_err(|_|())?;
+        let mut token_needles=needles.clone();token_needles.push(token.clone());let token_guard=crate::identity::PgSecretGuard::new(token_needles);
+        let outcome:Result<(),()>=async {
+            let authority=crate::identity::PgSessionAuthority::new(better_auth::AuthConfig::new("synthetic-fixture-secret-0123456789").base_url("http://localhost:12345".to_owned()).base_path("/auth"),&identity).await.map_err(|_|())?;
+            let mut headers=axum::http::HeaderMap::new();headers.insert(axum::http::header::AUTHORIZATION,format!("Bearer {token}").parse().map_err(|_|())?);
+            let proof=authority.authenticate(&headers).await.map_err(|_|())?.ok_or(())?;
+            let ledger=BusinessLedger::open_postgres(&identity).await.map_err(|_|())?;
+            let tid=crate::TenantId::parse(&tenant).map_err(|_|())?;let other_tid=crate::TenantId::parse(&other).map_err(|_|())?;
+            if !matches!(ledger.bind_postgres(&other_tid,proof.clone()).await,Err(BusinessError::Denied)){return Err(())}
+            let scoped=ledger.bind_postgres(&tid,proof.clone()).await.map_err(|_|())?;
+            // A separate checked store supplies an independent single-connection pool.
+            // Re-authenticate on that store: opaque proof is bound to its originating pool.
+            let second_identity=crate::identity::PgIdentityStore::open(&app).await.map_err(|_|())?;
+            let second_authority=crate::identity::PgSessionAuthority::new(better_auth::AuthConfig::new("synthetic-fixture-secret-0123456789").base_url("http://localhost:12345".to_owned()).base_path("/auth"),&second_identity).await.map_err(|_|())?;
+            let second_proof=second_authority.authenticate(&headers).await.map_err(|_|())?.ok_or(())?;
+            let second_ledger=BusinessLedger::open_postgres(&second_identity).await.map_err(|_|())?;
+            let second_scope=second_ledger.bind_postgres(&tid,second_proof).await.map_err(|_|())?;
+            let ch=scoped.create_channel("fixture-channel-key","Fixture channel").await.map_err(|_|())?.id;
+            let thread=scoped.create_thread("fixture-thread-key",&ch,"Fixture thread").await.map_err(|_|())?.id;
+            let first=scoped.pg_channel_send(&ch," first ","message-1").await.map_err(|_|())?;
+            if first.body!="first"||scoped.pg_channel_send(&ch," first ","message-1").await.map_err(|_|())?!=first{return Err(())}
+            if !matches!(scoped.pg_channel_send(&ch,"changed","message-1").await,Err(BusinessError::Conflict)){return Err(())}
+            let second=scoped.pg_channel_send(&ch,"second","message-2").await.map_err(|_|())?;
+            if scoped.pg_channel_request(&ch,"message-1").await.map_err(|_|())?!=first{return Err(())}
+            let page=scoped.pg_channel_page(&ch,None,Some(&first.id),10).await.map_err(|_|())?;if page.len()!=1||page[0]!=second{return Err(())}
+            if !matches!(scoped.pg_channel_page(&ch,Some("missing"),None,10).await,Err(BusinessError::NotFound)){return Err(())}
+            let spec=crate::human_requests::Spec{kind:"choice".into(),question:"Choose".into(),options:vec![crate::human_requests::OptionItem{id:"yes".into(),label:"Yes".into()}],eligible:"members".into(),expires_at:None};
+            // Shared shape contract: the same public validator is called by SQLite and PG.
+            if !pharos_chat::human_requests::validation::valid_spec(&spec){return Err(())}
+            let mut invalid_spec=spec.clone();invalid_spec.options.push(invalid_spec.options[0].clone());
+            if pharos_chat::human_requests::validation::valid_spec(&invalid_spec) || !matches!(scoped.pg_human_create(&ch,&thread,"invalid-shape",&invalid_spec).await,Err(BusinessError::Invalid)){return Err(())}
+            let (left,right)=tokio::join!(scoped.pg_human_create(&ch,&thread,"human-1",&spec),second_scope.pg_human_create(&ch,&thread,"human-1",&spec));
+            let request=left.map_err(|_|())?;if right.map_err(|_|())?.id!=request.id{return Err(())}
+            if request.source_kind!="thread"||request.source_id!=thread||scoped.pg_human_create(&ch,&thread,"human-1",&spec).await.map_err(|_|())?.id!=request.id{return Err(())}
+            let mut changed=spec.clone();changed.question="Changed".into();if !matches!(scoped.pg_human_create(&ch,&thread,"human-1",&changed).await,Err(BusinessError::Conflict)){return Err(())}
+            if scoped.pg_human_list(&ch,Some(&thread)).await.map_err(|_|())?.len()!=1{return Err(())}
+            let answer=crate::human_requests::Answer{option_id:Some("yes".into()),text:None};
+            let decision=scoped.pg_human_decide(&ch,&request.id,1,"decision-1",&answer).await.map_err(|_|())?;
+            if scoped.pg_human_decide(&ch,&request.id,1,"decision-1",&answer).await.map_err(|_|())?.id!=decision.id{return Err(())}
+            if !matches!(scoped.pg_human_decide(&ch,&request.id,1,"different",&answer).await,Err(BusinessError::Conflict)){return Err(())}
+            let listed=scoped.pg_human_list(&ch,Some(&thread)).await.map_err(|_|())?;if listed.len()!=1||listed[0].state!="answered"||listed[0].revision!=2{return Err(())}
+            let mut expired=spec.clone();expired.expires_at=Some(1);if !matches!(scoped.pg_human_create(&ch,&thread,"expired-key",&expired).await,Err(BusinessError::Invalid)){return Err(())}
+            // Revoke the exact synthetic session after binding; the next effect must recheck it.
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"DELETE FROM pharos_identity.session WHERE id=$1",vec![session.clone().into()])).await.map_err(|_|())?;
+            if scoped.pg_channel_send(&ch,"must not appear","revoked-key").await.is_ok(){return Err(())}
+            Ok(())
+        }.with_subscriber(token_guard.subscriber()).await;
+        if !token_guard.safe_and_observed(){return Err(())}outcome
+    }.with_subscriber(guard.subscriber()).await;
+    if !guard.safe_and_observed(){return Err(())}result
+}

@@ -1,0 +1,327 @@
+//! Fixed real Rig factory. Configuration and digest share the same owned data.
+use super::{ModelPort, Scope, Turn};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, atomic::AtomicBool};
+
+/// Configuration contains only a credential reference, never a credential value.
+#[derive(Clone)]
+pub struct ModelConfig {
+    pub tenant: String,
+    pub model: String,
+    pub instructions: String,
+    pub budget_ms: i64,
+    pub human_input_allow_members: bool,
+    pub human_input_max_wait_seconds: u32,
+    pub credential_ref_kind: String,
+    pub credential_ref: String,
+}
+pub struct ConfiguredModel {
+    config: ModelConfig,
+    digest: String,
+    cancelled: Arc<AtomicBool>,
+    session: Option<String>,
+}
+/// Immutable profiles installed by the trusted Host from its administrative
+/// configuration. This is an in-process Host boundary, not an HTTP input type.
+pub struct HostModelProfiles {
+    profiles: std::collections::HashMap<String, ModelConfig>,
+}
+impl HostModelProfiles {
+    pub fn from_host_config(entries: Vec<(String, ModelConfig)>) -> Result<Self, &'static str> {
+        let mut profiles = std::collections::HashMap::new();
+        for (id, config) in entries {
+            if id.is_empty()
+                || id.len() > 256
+                || id.chars().any(char::is_control)
+                || profiles.contains_key(&id)
+            {
+                return Err("invalid profile");
+            }
+            ConfiguredModel::new(config.clone(), Arc::new(AtomicBool::new(false)))?;
+            profiles.insert(id, config);
+        }
+        Ok(Self { profiles })
+    }
+    pub fn get(&self, id: &str) -> Option<InstalledModel> {
+        self.profiles
+            .get(id)
+            .cloned()
+            .map(|config| InstalledModel { config })
+    }
+}
+/// Only an installed Host profile can construct a model or supply its digest.
+pub struct InstalledModel {
+    config: ModelConfig,
+}
+impl InstalledModel {
+    pub(crate) fn create(
+        &self,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<ConfiguredModel, &'static str> {
+        ConfiguredModel::new(self.config.clone(), cancelled)
+    }
+    pub(crate) fn digest(&self) -> Result<String, &'static str> {
+        Ok(self
+            .create(Arc::new(AtomicBool::new(false)))?
+            .digest()
+            .to_owned())
+    }
+    pub(crate) fn human_policy(&self) -> (bool,u32) { (self.config.human_input_allow_members,self.config.human_input_max_wait_seconds) }
+    pub(crate) fn matches_issuer(&self, tenant: &str, model_ref: &str, budget_ms: i64) -> bool {
+        self.config.tenant == tenant
+            && model_ref == "opencode-go"
+            && self.config.budget_ms == budget_ms
+    }
+}
+impl ConfiguredModel {
+    fn new(config: ModelConfig, cancelled: Arc<AtomicBool>) -> Result<Self, &'static str> {
+        if config.tenant.is_empty()
+            || config.model.is_empty()
+            || config.instructions.is_empty()
+            || !(1..=3_600_000).contains(&config.budget_ms)
+            || !matches!(config.credential_ref_kind.as_str(), "environment" | "file")
+            || config.credential_ref.is_empty()
+            || config.credential_ref.len() > 4096
+            || config.credential_ref.chars().any(char::is_control)
+            || (config.credential_ref_kind == "environment"
+                && (config.credential_ref.len() > 128
+                    || !config
+                        .credential_ref
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')))
+            || (config.credential_ref_kind == "file"
+                && !std::path::Path::new(&config.credential_ref).is_absolute())
+        {
+            return Err("invalid model configuration");
+        }
+        let credential = if config.credential_ref_kind == "environment" {
+            serde_json::json!({"kind":"environment","name":config.credential_ref})
+        } else {
+            serde_json::json!({"kind":"file","path":config.credential_ref})
+        };
+        let value=serde_json::json!({"version":1,"provider":"opencode-go","endpoint":"https://opencode.ai/inference/go/openai/v1","model":config.model,"instructions":config.instructions,"tools":"pharos-channel-tools-v4","humanInputAllowMembers":config.human_input_allow_members,"humanInputMaxWaitSeconds":config.human_input_max_wait_seconds,"credentialRef":credential,"budgetMs":config.budget_ms}).to_string();
+        let digest = hex::encode(Sha256::digest(value.as_bytes()));
+        Ok(Self {
+            config,
+            digest,
+            cancelled,
+            session: None,
+        })
+    }
+    pub(crate) fn matches_issuer(&self, tenant: &str, model_ref: &str, budget_ms: i64) -> bool {
+        self.config.tenant == tenant
+            && model_ref == "opencode-go"
+            && self.config.budget_ms == budget_ms
+    }
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+    fn resolve_credential(&self) -> Result<String, String> {
+        use std::io::Read;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let value = if self.config.credential_ref_kind == "environment" {
+            std::env::var(&self.config.credential_ref)
+                .map_err(|_| "credential reference unavailable")?
+        } else {
+            let path = std::path::Path::new(&self.config.credential_ref);
+            if !path.is_absolute() {
+                return Err("invalid credential reference".into());
+            }
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)
+                .map_err(|_| "credential reference unavailable")?;
+            let meta = file
+                .metadata()
+                .map_err(|_| "credential reference unavailable")?;
+            if !meta.is_file()
+                || meta.mode() & 0o077 != 0
+                || meta.uid() != unsafe { libc::geteuid() }
+                || meta.len() > 8192
+            {
+                return Err("credential reference unavailable".into());
+            }
+            let mut bytes = Vec::new();
+            file.take(8193)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "credential reference unavailable")?;
+            if bytes.len() > 8192 {
+                return Err("credential reference unavailable".into());
+            }
+            String::from_utf8(bytes).map_err(|_| "invalid credential")?
+        };
+        let value = value.trim_end_matches(['\r', '\n']);
+        if value.is_empty() || value.len() > 8192 || value.contains(['\r', '\n', '\0']) {
+            return Err("invalid credential".into());
+        }
+        Ok(value.to_owned())
+    }
+    fn model(&self, session: &str) -> Result<super::rig_adapter::RigModelPort, String> {
+        use rig_core::{completion::ToolDefinition, providers::openai::OpenAIConfig};
+        let credential = self.resolve_credential()?;
+        let mut headers = rig_reqwest::reqwest::header::HeaderMap::new();
+        headers.insert(
+            "x-opencode-session",
+            session.parse().map_err(|_| "invalid model session")?,
+        );
+        let http = rig_reqwest::reqwest::Client::builder()
+            .default_headers(headers)
+            .retry(rig_reqwest::reqwest::retry::never())
+            .user_agent("pharos-worker/0.1")
+            .build()
+            .map_err(|_| "model client unavailable")?;
+        let provider = OpenAIConfig::new(credential)
+            .with_base_url("https://opencode.ai/inference/go/openai/v1")
+            .connect(rig_reqwest::ReqwestClient::from(http));
+        let mut tools = Vec::new();
+        for (name, description, properties, required) in [
+            (
+                "request_human_input",
+                "Request a human response in the current authorized thread",
+                serde_json::json!({
+                    "threadId":{"type":"string","minLength":1,"maxLength":256},
+                    "kind":{"type":"string","enum":["approval","clarification","choice"]},
+                    "question":{"type":"string","minLength":1,"maxLength":8192},
+                    "options":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","minLength":1,"maxLength":1024}},"required":["id","label"],"additionalProperties":false}}
+                }),
+                vec!["threadId", "kind", "question", "options"],
+            ),
+            (
+                "read_channel_message",
+                "Read an authorized channel message",
+                serde_json::json!({"messageId":{"type":"string"}}),
+                vec!["messageId"],
+            ),
+            (
+                "reply_channel_message",
+                "Reply to the current authorized channel message",
+                serde_json::json!({"messageId":{"type":"string"},"body":{"type":"string"}}),
+                vec!["messageId", "body"],
+            ),
+            (
+                "create_thread",
+                "Create an authorized channel thread",
+                serde_json::json!({"title":{"type":"string"}}),
+                vec!["title"],
+            ),
+            (
+                "read_thread",
+                "Read an authorized thread",
+                serde_json::json!({"threadId":{"type":"string"}}),
+                vec!["threadId"],
+            ),
+            (
+                "create_task",
+                "Create a bounded task",
+                serde_json::json!({"threadId":{"type":"string"},"objective":{"type":"string"}}),
+                vec!["threadId", "objective"],
+            ),
+            (
+                "list_execution_targets",
+                "List authorized execution targets for the current channel",
+                serde_json::json!({}),
+                vec![],
+            ),
+            (
+                "dispatch_task",
+                "Dispatch an authorized task",
+                serde_json::json!({"threadId":{"type":"string"},"nodeId":{"type":"string"},"grantId":{"type":"string"},"revision":{"type":"integer"}}),
+                vec!["threadId", "nodeId", "grantId", "revision"],
+            ),
+            (
+                "publish_message",
+                "Publish to an authorized thread",
+                serde_json::json!({"threadId":{"type":"string"},"body":{"type":"string"}}),
+                vec!["threadId", "body"],
+            ),
+            (
+                "request_human_review",
+                "Request a human review",
+                serde_json::json!({"threadId":{"type":"string"}}),
+                vec!["threadId"],
+            ),
+        ] {
+            tools.push(ToolDefinition::new(name.try_into().map_err(|_|"invalid tool definition")?,description,serde_json::json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})));
+        }
+        Ok(super::rig_adapter::RigModelPort {
+            model: provider.chat(self.config.model.clone()).erase(),
+            tools,
+            instructions: self.config.instructions.clone(),
+            max_tokens: 1024,
+            timeout: std::time::Duration::from_millis((self.config.budget_ms as u64).min(60_000)),
+        })
+    }
+}
+impl ModelPort for ConfiguredModel {
+    fn set_run(&mut self, run: &str) -> Result<(), String> {
+        if run.is_empty() || run.len() > 256 || run.chars().any(char::is_control) {
+            return Err("invalid model run".into());
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"pharos-opencode-session-v1\0");
+        hash.update((self.config.tenant.len() as u64).to_be_bytes());
+        hash.update(self.config.tenant.as_bytes());
+        hash.update(run.as_bytes());
+        self.session = Some(format!("ses_pharos_{}", hex::encode(hash.finalize())));
+        Ok(())
+    }
+    fn turn(&mut self, scope: &Scope, history: &[String]) -> Result<Turn, String> {
+        if scope.tenant != self.config.tenant {
+            return Err("model scope mismatch".into());
+        }
+        let session = self.session.as_deref().ok_or("model run unavailable")?;
+        super::rig_adapter::CancellableRigModelPort {
+            inner: self.model(session)?,
+            cancelled: self.cancelled.clone(),
+        }
+        .turn(scope, history)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn config(instructions: &str, credential_ref: &str) -> ModelConfig {
+        ModelConfig {
+            tenant: "synthetic-tenant".into(),
+            model: "synthetic-model".into(),
+            instructions: instructions.into(),
+            budget_ms: 1000,
+            human_input_allow_members: false,
+            human_input_max_wait_seconds: 60,
+            credential_ref_kind: "environment".into(),
+            credential_ref: credential_ref.into(),
+        }
+    }
+    fn model(c: ModelConfig) -> ConfiguredModel {
+        ConfiguredModel::new(c, Arc::new(AtomicBool::new(false))).unwrap()
+    }
+    #[test]
+    fn digest_is_bound_to_owned_configuration_and_reference() {
+        let a = model(config("first", "SYNTHETIC_ONE"));
+        let same = model(config("first", "SYNTHETIC_ONE"));
+        let changed_instruction = model(config("second", "SYNTHETIC_ONE"));
+        let changed_reference = model(config("first", "SYNTHETIC_TWO"));
+        assert_eq!(a.digest(), same.digest());
+        assert_ne!(a.digest(), changed_instruction.digest());
+        assert_ne!(a.digest(), changed_reference.digest());
+    }
+    #[test]
+    fn only_installed_profile_ids_resolve() {
+        let profiles = HostModelProfiles::from_host_config(vec![(
+            "approved".into(),
+            config("first", "SYNTHETIC_ONE"),
+        )])
+        .unwrap();
+        assert!(profiles.get("approved").is_some());
+        assert!(profiles.get("/private/unapproved").is_none());
+        assert!(
+            HostModelProfiles::from_host_config(vec![
+                ("same".into(), config("first", "SYNTHETIC_ONE")),
+                ("same".into(), config("second", "SYNTHETIC_TWO"))
+            ])
+            .is_err()
+        );
+    }
+}

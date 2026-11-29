@@ -1,0 +1,64 @@
+use super::SchemaValue;
+use crate::{AuthError, AuthResult, FieldDate, FieldValue};
+use chrono::{DateTime, Utc};
+
+impl SchemaValue<FieldDate> {
+    /// Read the Date timestamp without invoking named property methods.
+    pub fn date_milliseconds(&self) -> AuthResult<f64> {
+        match self {
+            Self::Typed(date) => Ok(date.milliseconds()),
+            Self::Dynamic(_) | Self::Undefined => {
+                Err(AuthError::internal("Date.getTime is not a function"))
+            }
+        }
+    }
+
+    /// Compare a projected date as the upstream relational expression does.
+    /// Undefined and invalid dates produce NaN, so neither comparison reports an expired value.
+    pub fn is_before(&self, now: DateTime<Utc>) -> AuthResult<bool> {
+        Ok(self.relational_milliseconds()? < now.timestamp_millis() as f64)
+    }
+
+    /// Compare a projected date without replacing NaN with a valid timestamp.
+    pub fn is_after(&self, now: DateTime<Utc>) -> AuthResult<bool> {
+        Ok(self.relational_milliseconds()? > now.timestamp_millis() as f64)
+    }
+
+    /// Apply an inclusive comparison without treating NaN as an expired value.
+    pub fn is_before_or_equal(&self, now: DateTime<Utc>) -> AuthResult<bool> {
+        Ok(self.relational_milliseconds()? <= now.timestamp_millis() as f64)
+    }
+
+    /// Apply an inclusive comparison without treating NaN as a valid expiration.
+    pub fn is_after_or_equal(&self, now: DateTime<Utc>) -> AuthResult<bool> {
+        Ok(self.relational_milliseconds()? >= now.timestamp_millis() as f64)
+    }
+
+    fn relational_milliseconds(&self) -> AuthResult<f64> {
+        crate::query::field_number(&self.field_value())
+    }
+
+    /// Compute create-cache TTL. Upstream accepts a number or calls the Date object's getTime method.
+    /// Preserve NaN and infinity; each caller applies its upstream write condition.
+    pub fn cache_ttl(&self, now: DateTime<Utc>) -> AuthResult<f64> {
+        let expires = self.field_value();
+        let millis = match expires {
+            FieldValue::Number(value) => value,
+            value => crate::query::field_number(&value.get_time_method("expiresAt")?)?,
+        };
+        let seconds = ((millis - now.timestamp_millis() as f64) / 1_000.0).floor();
+        Ok(if seconds < 0.0 { 0.0 } else { seconds })
+    }
+
+    /// Compute update-cache TTL after the endpoint's explicit Date constructor conversion.
+    pub fn converted_cache_ttl(&self, now: DateTime<Utc>) -> AuthResult<f64> {
+        self.clone().converted_date()?.cache_ttl(now)
+    }
+
+    /// Apply the Date constructor used when consuming a secondary verification snapshot.
+    pub fn converted_date(self) -> AuthResult<Self> {
+        Ok(Self::Typed(crate::query::field_date(
+            &self.into_field_value(),
+        )?))
+    }
+}

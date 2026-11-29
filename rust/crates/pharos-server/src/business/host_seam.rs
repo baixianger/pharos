@@ -1,0 +1,251 @@
+//! Candidate human-only transaction seam; it is not mounted by Host.
+//! The transport must authenticate the principal and obtain the current membership
+//! instance; the database independently rechecks both inside each transaction.
+use super::store::{Actor, CheckedTenant, Error};
+use crate::{TenantId, identity::PgIdentityStore};
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HumanBusinessError {
+    Invalid,
+    Denied,
+    Conflict,
+    Unavailable,
+    UnknownCommit,
+    MissingCapability,
+}
+impl fmt::Display for HumanBusinessError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "invalid request",
+            Self::Denied => "access denied",
+            Self::Conflict => "request conflict",
+            Self::Unavailable => "business unavailable",
+            Self::UnknownCommit => "business commit outcome unknown",
+            Self::MissingCapability => "business capability unavailable",
+        })
+    }
+}
+impl std::error::Error for HumanBusinessError {}
+impl From<Error> for HumanBusinessError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Invalid => Self::Invalid,
+            Error::Denied => Self::Denied,
+            Error::Conflict => Self::Conflict,
+            Error::Unavailable => Self::Unavailable,
+            Error::UnknownCommit => Self::UnknownCommit,
+            Error::MissingCapability => Self::MissingCapability,
+        }
+    }
+}
+
+/// An identity-bound tenant capability. It exposes neither a pool nor SQL.
+/// Opening is not proof of an authenticated HTTP session and does not provision
+/// the tenant; transport authentication remains mandatory.
+pub(crate) struct HumanBusiness {
+    identity: PgIdentityStore,
+    tenant: CheckedTenant,
+    actor: Actor,
+}
+impl HumanBusiness {
+    #[cfg(test)]
+    pub(crate) async fn open(
+        identity: &PgIdentityStore,
+        tenant: &TenantId,
+        principal: &str,
+        membership: &str,
+    ) -> Result<Self, HumanBusinessError> {
+        if membership.is_empty()
+            || membership.len() > 256
+            || membership.chars().any(char::is_control)
+        {
+            return Err(HumanBusinessError::Invalid);
+        }
+        let tenant = CheckedTenant::open(identity, tenant, principal).await?;
+        Ok(Self {
+            identity: identity.clone(),
+            tenant,
+            actor: Actor {
+                principal: principal.into(),
+                membership: membership.into(),
+            },
+        })
+    }
+    pub(crate) async fn open_session(identity:&PgIdentityStore,tenant:&TenantId,principal:&str,membership:&str,session_id:&str)->Result<Self,HumanBusinessError> {
+        if membership.is_empty() || membership.len()>256 || membership.chars().any(char::is_control) || session_id.is_empty() || session_id.len()>256 || session_id.chars().any(char::is_control) {return Err(HumanBusinessError::Invalid)}
+        let mut tenant=CheckedTenant::open(identity,tenant,principal).await?;
+        tenant.require_session(session_id);
+        Ok(Self {identity:identity.clone(),tenant,actor:Actor{principal:principal.into(),membership:membership.into()}})
+    }
+    pub(crate) async fn create_task(&self,thread:&str,key:&str,objective:&str,policy:&str)->Result<crate::collaboration::Task,HumanBusinessError> {
+        Ok(to_task(self.tenant.create_task(&self.actor,thread,key,objective,policy).await?))
+    }
+    pub(crate) async fn task(&self,thread:&str)->Result<crate::collaboration::Task,HumanBusinessError> {
+        Ok(to_task(self.tenant.task(&self.actor,thread).await?))
+    }
+    pub(crate) async fn tasks(&self,channel:&str)->Result<Vec<crate::collaboration::Task>,HumanBusinessError> {
+        Ok(self.tenant.tasks(&self.actor,channel).await?.into_iter().map(to_task).collect())
+    }
+    // Internal candidate only. Transport must bind a framework session and
+    // validate explicit owner session sharing before invoking worker_grant.
+    pub(crate) async fn worker_grant(&self,key:&str,ch:&str,node:&str,session:&str,project:Option<&str>,expires:i64)->Result<String,HumanBusinessError>{
+        Ok(self.tenant.worker_grant(&self.actor,key,ch,node,session,project,expires).await?)
+    }
+    pub(crate) async fn worker_dispatch(&self,key:&str,ch:&str,thread:&str,node:&str,grant:&str,revision:i64)->Result<String,HumanBusinessError>{
+        Ok(self.tenant.worker_dispatch(&self.actor,key,ch,thread,node,grant,revision).await?)
+    }
+    pub(crate) async fn worker_review(&self,ch:&str,thread:&str,revision:i64,digest:&str,approved:bool)->Result<(),HumanBusinessError>{
+        Ok(self.tenant.worker_review(&self.actor,ch,thread,revision,digest,approved).await?)
+    }
+    pub(crate) async fn recover_expired_worker(&self,ch:&str,operation:&str,epoch:i64,revision:i64)->Result<(),HumanBusinessError>{
+        Ok(self.tenant.recover_expired_worker(&self.actor,ch,operation,epoch,revision).await?)
+    }
+    /// Current authorized channels in creation order.
+    pub async fn list_channels(&self)->Result<Vec<HumanChannel>,HumanBusinessError> {
+        Ok(self.tenant.list_channels(&self.actor).await?.into_iter().map(|(id,name)|HumanChannel{id,name}).collect())
+    }
+    pub async fn list_threads(&self,channel:&str)->Result<Vec<HumanThread>,HumanBusinessError> {
+        Ok(self.tenant.list_threads(&self.actor,channel).await?.into_iter().map(|(id,channel_id,title)|HumanThread{id,channel_id,title}).collect())
+    }
+    pub async fn list_thread_messages(&self,thread:&str)->Result<Vec<HumanMessage>,HumanBusinessError> {
+        Ok(self.tenant.list_thread_messages(&self.actor,thread).await?.into_iter().map(|(id,channel_id,body,author_principal_id)|HumanMessage{id,channel_id,thread_id:thread.to_owned(),body,author_principal_id}).collect())
+    }
+    /// Return the committed channel identifier. UnknownCommit must be resolved
+    /// by replaying the identical request key and body; never manufacture success.
+    pub async fn create_channel(
+        &self,
+        name: &str,
+        request_key: &str,
+    ) -> Result<HumanChannel, HumanBusinessError> {
+        let id = self
+            .tenant
+            .create_channel(&self.actor, name, request_key)
+            .await?;
+        Ok(HumanChannel {
+            id,
+            name: name.trim().to_owned(),
+        })
+    }
+    pub async fn create_thread(
+        &self,
+        channel: &str,
+        title: &str,
+        request_key: &str,
+    ) -> Result<HumanThread, HumanBusinessError> {
+        let id = self
+            .tenant
+            .create_thread(&self.actor, channel, title, request_key)
+            .await?;
+        Ok(HumanThread {
+            id,
+            channel_id: channel.to_owned(),
+            title: title.trim().to_owned(),
+        })
+    }
+    /// The existing HTTP route addresses a thread, so resolution and
+    /// authorization occur within the message transaction.
+    pub async fn send_thread(
+        &self,
+        thread: &str,
+        body: &str,
+        request_key: &str,
+    ) -> Result<HumanMessage, HumanBusinessError> {
+        let (id, channel_id, body) = self
+            .tenant
+            .send_thread(&self.actor, thread, body, request_key)
+            .await?;
+        Ok(HumanMessage {
+            id,
+            channel_id,
+            thread_id: thread.to_owned(),
+            body,
+            author_principal_id: self.actor.principal.clone(),
+        })
+    }
+}
+
+pub(super) fn to_task(row:super::store::TaskRow)->crate::collaboration::Task {
+    crate::collaboration::Task {thread_id:row.thread_id,channel_id:row.channel_id,objective:row.objective,state:row.state,revision:row.revision,result:row.result,review_policy:row.review_policy,cancel_status:None}
+}
+
+/// Fields required by the current human message HTTP response. Wire adapters
+/// derive the fixed human/local author tags after authenticating the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanMessage {
+    pub id: String,
+    pub channel_id: String,
+    pub thread_id: String,
+    pub body: String,
+    pub author_principal_id: String,
+}
+
+/// Exact fields in the existing create-channel response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanChannel {
+    pub id: String,
+    pub name: String,
+}
+/// Exact fields in the existing create-thread response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanThread {
+    pub id: String,
+    pub channel_id: String,
+    pub title: String,
+}
+
+impl HumanBusiness {
+    pub(crate) async fn channel_page(&self,ch:&str,before:Option<&str>,after:Option<&str>,limit:u32)->Result<Option<Vec<super::store::channel_stream_domain::ChannelMessage>>,HumanBusinessError>{
+        Ok(self.tenant.channel_page_checked(&self.actor,ch,before,after,limit).await?)
+    }
+    pub(crate) async fn channel_send(&self,ch:&str,body:&str,key:&str)->Result<super::store::channel_stream_domain::ChannelMessage,HumanBusinessError>{
+        Ok(self.tenant.channel_send_checked(&self.actor,ch,body,key).await?)
+    }
+    pub(crate) async fn channel_request(&self,ch:&str,key:&str)->Result<Option<super::store::channel_stream_domain::ChannelMessage>,HumanBusinessError>{
+        Ok(self.tenant.channel_request_checked(&self.actor,ch,key).await?)
+    }
+}
+
+// Temporary release fence: replace only with an independently measured exact
+// generic-human catalog/ACL/manifest validator. Never treat a flag as proof.
+fn generic_human_catalog_measured() -> Result<(),HumanBusinessError> { if cfg!(test) { Ok(()) } else { Err(HumanBusinessError::MissingCapability) } }
+impl HumanBusiness {
+    pub(crate) async fn generic_human_create(&self,ch:&str,thread:&str,key:&str,spec:&crate::human_requests::Spec)->Result<crate::human_requests::Request,HumanBusinessError>{
+        generic_human_catalog_measured()?;let id=crate::control::initializer::checked_identity(&self.identity).await.map_err(|_|HumanBusinessError::Unavailable)?;Ok(self.tenant.generic_human_create(&self.actor,&id,ch,thread,key,spec).await?)
+    }
+    pub(crate) async fn generic_human_list(&self,ch:&str,thread:Option<&str>)->Result<Vec<crate::human_requests::Request>,HumanBusinessError>{
+        generic_human_catalog_measured()?;let id=crate::control::initializer::checked_identity(&self.identity).await.map_err(|_|HumanBusinessError::Unavailable)?;Ok(self.tenant.generic_human_list(&self.actor,&id,ch,thread).await?)
+    }
+    pub(crate) async fn generic_human_decide(&self,ch:&str,id:&str,revision:i64,key:&str,answer:&crate::human_requests::Answer)->Result<Option<crate::human_requests::Decision>,HumanBusinessError>{
+        generic_human_catalog_measured()?;let binding=crate::control::initializer::checked_identity(&self.identity).await.map_err(|_|HumanBusinessError::Unavailable)?;Ok(self.tenant.generic_human_decide(&self.actor,&binding,ch,id,revision,key,answer).await?)
+    }
+}
+
+impl HumanBusiness {
+    pub(crate) async fn change_human_member(&self, channel:&str, target_membership:&str, role:&str, enabled:bool, key:&str)->Result<(),HumanBusinessError> {
+        self.tenant.change_human_channel_member(&self.actor,channel,target_membership,role,enabled,key).await?;Ok(())
+    }
+}
+
+// Human's independent production release fence remains closed pending exact PG18 measurement.
+#[cfg(feature="superagent")]
+fn coordinator_human_catalog_measured()->Result<(),HumanBusinessError>{Err(HumanBusinessError::MissingCapability)}
+#[cfg(feature="superagent")]
+impl HumanBusiness {
+    async fn coordinator_human_binding(&self)->Result<(String,String,String,String),HumanBusinessError>{
+        coordinator_human_catalog_measured()?;
+        crate::control::initializer::checked_identity(&self.identity).await.map_err(|_|HumanBusinessError::Unavailable)
+    }
+    pub(crate) async fn coordinator_human_list(&self,ch:&str)->Result<Vec<crate::human_requests::Request>,HumanBusinessError>{
+        let binding=self.coordinator_human_binding().await?;
+        Ok(self.tenant.human_list(&self.actor,&binding,ch).await?)
+    }
+    pub(crate) async fn coordinator_human_view(&self,ch:&str,id:&str,revision:i64,hash:&str)->Result<(),HumanBusinessError>{
+        let binding=self.coordinator_human_binding().await?;
+        Ok(self.tenant.human_view(&self.actor,&binding,ch,id,revision,hash).await?)
+    }
+    pub(crate) async fn coordinator_human_decide(&self,ch:&str,id:&str,revision:i64,hash:&str,key:&str,answer:&crate::human_requests::Answer)->Result<String,HumanBusinessError>{
+        let binding=self.coordinator_human_binding().await?;
+        Ok(self.tenant.human_decide(&self.actor,&binding,ch,id,revision,hash,key,answer).await?)
+    }
+}

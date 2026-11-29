@@ -134,10 +134,12 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     let tb = access.provision("org-b").unwrap();
     let (_, ra) = access.resolve("alice", &ta).await.unwrap();
     let (_, rb) = access.resolve("carol", &tb).await.unwrap();
-    Directory::initialize(&ra).unwrap();
-    Directory::initialize(&rb).unwrap();
-    let chat = ra.initialize_collaboration().unwrap();
-    rb.initialize_collaboration().unwrap();
+    // provision() already installs the directory schema before publishing ready;
+    // reopen the live stores instead of re-initializing nonempty tenant DBs.
+    Directory::open(&ra).unwrap();
+    Directory::open(&rb).unwrap();
+    let chat = ra.collaboration().unwrap();
+    rb.collaboration().unwrap();
     let alice = actor("alice", "alice-1");
     let bob = actor("bob", "bob-1");
     let ch = chat

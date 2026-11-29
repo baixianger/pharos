@@ -100,7 +100,8 @@ async fn decision_authority_replay_and_recovery_over_http() {
         TenantAccess::initialize(catalog, root.join("mapping.sqlite"), authority.clone()).unwrap();
     let tenant = access.provision("org").unwrap();
     let (_, rt) = access.resolve("alice", &tenant).await.unwrap();
-    let store = rt.initialize_collaboration().unwrap();
+    // provision() already installs collaboration before publishing ready.
+    let store = rt.collaboration().unwrap();
     let alice = actor("alice");
     let bob = actor("bob");
     let channel = store

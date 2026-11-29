@@ -1,0 +1,814 @@
+//! Internal helpers for applying admin user-list query semantics.
+
+use crate::{FieldDate, FieldMap, FieldValue as Value};
+use chrono::{DateTime, Utc};
+use std::cmp::Ordering;
+
+use crate::store::schema::resolve_field_name;
+use crate::types::ListUsersParams;
+use crate::user_fields::{UserConfig, UserFieldConfig, UserFieldType};
+use crate::{AuthRecordFields, AuthResult, UserView};
+
+fn string_field(user: &UserView, field: &str) -> Option<Value> {
+    let value = user.native_field_value(if field == "_id" { "id" } else { field });
+    value.filter(|value| matches!(value, Value::String(_) | Value::Utf16String(_)))
+}
+
+fn bool_field(user: &UserView, field: &str) -> Option<bool> {
+    match field {
+        "banned" => user.banned.field_value().as_bool(),
+        _ => None,
+    }
+}
+
+fn date_field(user: &UserView, field: &str) -> Option<FieldDate> {
+    match field {
+        "createdAt" => user.created_at.field_value().as_date().cloned(),
+        "updatedAt" => user.updated_at.field_value().as_date().cloned(),
+        "banExpires" => user.ban_expires.field_value().as_date().cloned(),
+        _ => None,
+    }
+}
+
+fn matches_search(user: &UserView, params: &ListUsersParams) -> bool {
+    let Some(search_value) = params
+        .search_value
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+
+    let field = params
+        .search_field
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("email");
+    let operator = params.search_operator.as_deref().unwrap_or("contains");
+    let haystack = match string_field(user, field) {
+        Some(value) => value,
+        None => return false,
+    };
+
+    matches!(operator, "contains" | "starts_with" | "ends_with")
+        && compare_string(&haystack, &Value::from(search_value), operator)
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_date(value: &str) -> Option<FieldDate> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|value| FieldDate::from(value.with_timezone(&Utc)))
+}
+
+fn compare_string(lhs: &Value, rhs: &Value, operator: &str) -> bool {
+    let (Some(lhs), Some(rhs)) = (
+        crate::query::field_string_units(lhs),
+        crate::query::field_string_units(rhs),
+    ) else {
+        return false;
+    };
+    match operator {
+        "eq" => lhs == rhs,
+        "ne" => lhs != rhs,
+        "lt" => lhs < rhs,
+        "lte" => lhs <= rhs,
+        "gt" => lhs > rhs,
+        "gte" => lhs >= rhs,
+        "contains" => rhs.is_empty() || lhs.windows(rhs.len()).any(|window| window == &*rhs),
+        "starts_with" => lhs.starts_with(&rhs),
+        "ends_with" => lhs.ends_with(&rhs),
+        _ => false,
+    }
+}
+
+fn compare_bool(lhs: bool, rhs: bool, operator: &str) -> bool {
+    match operator {
+        "eq" => lhs == rhs,
+        "ne" => lhs != rhs,
+        _ => false,
+    }
+}
+
+fn compare_date(lhs: FieldDate, rhs: FieldDate, operator: &str) -> bool {
+    let (lhs, rhs) = (lhs.milliseconds(), rhs.milliseconds());
+    match operator {
+        "eq" => lhs == rhs,
+        "ne" => lhs != rhs,
+        "lt" => lhs < rhs,
+        "lte" => lhs <= rhs,
+        "gt" => lhs > rhs,
+        "gte" => lhs >= rhs,
+        _ => false,
+    }
+}
+
+fn matches_filter(user: &UserView, params: &ListUsersParams) -> AuthResult<bool> {
+    let Some(filter_value) = params.filter_value.as_ref() else {
+        return Ok(true);
+    };
+    let field = params
+        .filter_field
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("email");
+    let operator = params.filter_operator.as_deref().unwrap_or("eq");
+    let matches = |expected: &Value, operator: &str| {
+        if let Some(value) = string_field(user, field) {
+            return compare_string(&value, expected, operator);
+        }
+        if let Some(value) = bool_field(user, field) {
+            let expected = expected
+                .as_bool()
+                .or_else(|| expected.as_str().and_then(parse_bool));
+            return expected.is_some_and(|expected| compare_bool(value, expected, operator));
+        }
+        if let Some(value) = date_field(user, field) {
+            return expected
+                .as_str()
+                .and_then(parse_date)
+                .is_some_and(|expected| compare_date(value, expected, operator));
+        }
+        false
+    };
+    match_filter(filter_value, operator, matches)
+}
+
+fn match_filter(
+    filter_value: &Value,
+    operator: &str,
+    matches: impl Fn(&Value, &str) -> bool,
+) -> AuthResult<bool> {
+    if matches!(operator, "in" | "not_in") {
+        let Some(values) = filter_value.as_array() else {
+            return Ok(false);
+        };
+        let mut present = false;
+        for expected in values.iter()? {
+            if matches(&expected?, "eq") {
+                present = true;
+                break;
+            }
+        }
+        return Ok(if operator == "in" { present } else { !present });
+    }
+    Ok(matches(filter_value, operator))
+}
+
+pub(crate) fn declared_field<'a>(
+    name: &str,
+    fields: &'a UserConfig,
+) -> Option<(&'a str, &'a UserFieldConfig)> {
+    let (logical, field) = fields.fields().get_key_value(name).or_else(|| {
+        fields.fields().iter().find(|(logical, field)| {
+            resolve_field_name(field.field_name.as_deref(), logical) == name
+        })
+    })?;
+    Some((logical, field))
+}
+
+fn additional_field<'a>(
+    name: &str,
+    fields: &'a UserConfig,
+) -> Option<(&'a str, &'a UserFieldConfig)> {
+    if name == "_id" || UserView::NATIVE_FIELDS.contains(&name) {
+        return None;
+    }
+    let (logical, field) = declared_field(name, fields)?;
+    if logical == "_id" || UserView::NATIVE_FIELDS.contains(&logical) {
+        return None;
+    }
+    Some((
+        resolve_field_name(field.field_name.as_deref(), logical),
+        field,
+    ))
+}
+
+/// Convert number and boolean query values without invoking field input transforms.
+pub fn bind_filter(field: &UserFieldConfig, value: &Value) -> AuthResult<Value> {
+    match (&field.field_type, value) {
+        (UserFieldType::Number, Value::String(value)) => {
+            crate::organization_fields::numeric_filter(value)
+                .map(Value::Number)
+                .map_or_else(|| Ok(Value::String(value.clone())), Ok)
+        }
+        (UserFieldType::Number, Value::Array(values)) => {
+            let mut numbers = Some(Vec::new());
+            for value in values.iter()? {
+                if let Some(number) = value?
+                    .as_str()
+                    .and_then(crate::organization_fields::numeric_filter)
+                {
+                    if let Some(numbers) = &mut numbers {
+                        numbers.push(number);
+                    }
+                } else {
+                    numbers = None;
+                    break;
+                }
+            }
+            match numbers {
+                Some(numbers) => Ok(numbers
+                    .into_iter()
+                    .map(Value::Number)
+                    .collect::<Vec<_>>()
+                    .into()),
+                None => Ok(value.clone()),
+            }
+        }
+        (UserFieldType::Boolean, value @ (Value::String(_) | Value::Utf16String(_))) => {
+            Ok(Value::Bool(value.strict_equals(&Value::from("true"))))
+        }
+        _ => Ok(value.clone()),
+    }
+}
+
+fn additional_filter<'a>(
+    params: &ListUsersParams,
+    fields: &'a UserConfig,
+) -> AuthResult<Option<(&'a str, &'a UserFieldConfig, Value)>> {
+    let Some(value) = params.filter_value.as_ref() else {
+        return Ok(None);
+    };
+    crate::query::validate_where_operand(
+        crate::query::where_operator(params.filter_operator.as_deref().unwrap_or("eq")),
+        value,
+    )?;
+    let name = params
+        .filter_field
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("email");
+    if name == "_id" || UserView::NATIVE_FIELDS.contains(&name) {
+        return Ok(None);
+    }
+    let (logical, field) = declared_field(name, fields).ok_or_else(|| {
+        crate::AuthError::internal(format!("Field {name} not found in model user"))
+    })?;
+    if logical == "_id" || UserView::NATIVE_FIELDS.contains(&logical) {
+        return Ok(None);
+    }
+    Ok(Some((
+        resolve_field_name(field.field_name.as_deref(), logical),
+        field,
+        bind_filter(field, value)?,
+    )))
+}
+
+fn matches_value(actual: Option<&Value>, expected: &Value, operator: &str) -> bool {
+    match (actual, expected) {
+        (
+            Some(actual @ (Value::String(_) | Value::Utf16String(_))),
+            expected @ (Value::String(_) | Value::Utf16String(_)),
+        ) => compare_string(actual, expected, operator),
+        (Some(Value::Bool(actual)), Value::Bool(expected)) => {
+            compare_bool(*actual, *expected, operator)
+        }
+        (Some(Value::Number(actual)), Value::Number(expected)) => {
+            let ordering = actual.partial_cmp(expected);
+            match operator {
+                "eq" => ordering.is_some_and(Ordering::is_eq),
+                "ne" => actual != expected,
+                "lt" => ordering.is_some_and(Ordering::is_lt),
+                "lte" => ordering.is_some_and(|ordering| !ordering.is_gt()),
+                "gt" => ordering.is_some_and(Ordering::is_gt),
+                "gte" => ordering.is_some_and(|ordering| !ordering.is_lt()),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn matches_memory_value(actual: &Value, expected: &Value, operator: &str) -> AuthResult<bool> {
+    crate::memory_query::matches(
+        Some(actual),
+        expected,
+        crate::query::where_operator(operator),
+        crate::WhereMode::Sensitive,
+    )
+}
+
+fn matches_record(
+    (user, raw): (&UserView, &FieldMap),
+    params: &ListUsersParams,
+    filter: &Option<(&str, &UserFieldConfig, Value)>,
+) -> AuthResult<bool> {
+    if !matches_search(user, params) {
+        return Ok(false);
+    }
+    match filter {
+        Some((name, field, value)) => {
+            let operator = params.filter_operator.as_deref().unwrap_or("eq");
+            let actual = raw.get(*name);
+            if matches!(
+                field.field_type,
+                UserFieldType::String | UserFieldType::Boolean | UserFieldType::Number
+            ) && field.references.is_none()
+                && value.is_null()
+                && matches!(operator, "eq" | "ne")
+            {
+                Ok(match operator {
+                    "eq" => actual.is_none_or(|value| value.is_null() || value.is_undefined()),
+                    _ => !matches!(actual, Some(Value::Null)),
+                })
+            } else {
+                match_filter(value, operator, |expected, operator| {
+                    matches_value(actual, expected, operator)
+                })
+            }
+        }
+        None => matches_filter(user, params),
+    }
+}
+
+fn compare_values(left: Option<&Value>, right: Option<&Value>, direction: &str) -> Ordering {
+    let ordering = match (left, right) {
+        (Some(Value::Number(left)), Some(Value::Number(right))) => {
+            left.partial_cmp(right).unwrap_or(Ordering::Equal)
+        }
+        (
+            Some(left @ (Value::String(_) | Value::Utf16String(_))),
+            Some(right @ (Value::String(_) | Value::Utf16String(_))),
+        ) => crate::query::field_string_units(left).cmp(&crate::query::field_string_units(right)),
+        (Some(Value::Bool(left)), Some(Value::Bool(right))) => left.cmp(right),
+        (
+            None | Some(Value::Null | Value::Undefined),
+            None | Some(Value::Null | Value::Undefined),
+        ) => Ordering::Equal,
+        (None | Some(Value::Null | Value::Undefined), _) => Ordering::Less,
+        (_, None | Some(Value::Null | Value::Undefined)) => Ordering::Greater,
+        _ => Ordering::Equal,
+    };
+    if direction == "asc" {
+        ordering
+    } else {
+        ordering.reverse()
+    }
+}
+
+fn compare_option_strings(lhs: Option<Value>, rhs: Option<Value>, direction: &str) -> Ordering {
+    compare_values(lhs.as_ref(), rhs.as_ref(), direction)
+}
+
+fn compare_option_dates(
+    lhs: Option<FieldDate>,
+    rhs: Option<FieldDate>,
+    direction: &str,
+) -> Ordering {
+    let compare = |left: Option<FieldDate>, right: Option<FieldDate>| match (left, right) {
+        (Some(left), Some(right)) => left
+            .milliseconds()
+            .partial_cmp(&right.milliseconds())
+            .unwrap_or(Ordering::Equal),
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+    };
+    if direction == "asc" {
+        compare(lhs, rhs)
+    } else {
+        compare(rhs, lhs)
+    }
+}
+
+/// Bind a user filter once while retaining adapter-specific sort validation timing.
+pub struct PreparedUserQuery<'a> {
+    params: &'a ListUsersParams,
+    fields: &'a UserConfig,
+    filter: Option<(&'a str, &'a UserFieldConfig, Value)>,
+    memory_filter: Option<(String, Value)>,
+    memory_search: Option<(String, Value)>,
+}
+
+impl<'a> PreparedUserQuery<'a> {
+    /// Resolve and bind Where fields without validating the sort declaration.
+    pub fn new(params: &'a ListUsersParams, fields: &'a UserConfig) -> AuthResult<Self> {
+        if let Some(value) = params
+            .search_value
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            crate::query::validate_where_operand(
+                crate::query::where_operator(
+                    params.search_operator.as_deref().unwrap_or("contains"),
+                ),
+                &Value::from(value),
+            )?;
+            let name = params
+                .search_field
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("email");
+            if name != "_id"
+                && !UserView::NATIVE_FIELDS.contains(&name)
+                && declared_field(name, fields).is_none()
+            {
+                return Err(crate::AuthError::internal(format!(
+                    "Field {name} not found in model user"
+                )));
+            }
+        }
+        let filter = additional_filter(params, fields)?;
+        Ok(Self {
+            params,
+            fields,
+            filter,
+            memory_filter: None,
+            memory_search: None,
+        })
+    }
+
+    /// Bind Memory search and filter operands in Where order, retaining each physical field name.
+    /// The callback resolves the original request field name, including physical aliases and `_id`.
+    /// The callback applies the complete adapter policy; `select_memory` uses `fields` for static sorting.
+    /// Prepare a new query before a separate count so the callback observes the current ID policy.
+    pub fn for_memory_adapter(
+        params: &'a ListUsersParams,
+        fields: &'a UserConfig,
+        mut bind: impl FnMut(&str, Value) -> AuthResult<(String, Value)>,
+    ) -> AuthResult<Self> {
+        let mut query = Self {
+            params,
+            fields,
+            filter: None,
+            memory_filter: None,
+            memory_search: None,
+        };
+        if let Some(value) = params
+            .search_value
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            crate::query::validate_where_operand(
+                crate::query::where_operator(
+                    params.search_operator.as_deref().unwrap_or("contains"),
+                ),
+                &Value::from(value),
+            )?;
+            let name = params
+                .search_field
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("email");
+            query.memory_search = Some(bind(name, Value::from(value))?);
+        }
+        if let Some(value) = params.filter_value.as_ref() {
+            crate::query::validate_where_operand(
+                crate::query::where_operator(params.filter_operator.as_deref().unwrap_or("eq")),
+                value,
+            )?;
+            let name = params
+                .filter_field
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("email");
+            query.memory_filter = Some(bind(name, value.clone())?);
+        }
+        Ok(query)
+    }
+
+    fn memory_value(
+        &self,
+        (user, raw): (&UserView, &FieldMap),
+        storage: &str,
+    ) -> AuthResult<Value> {
+        if UserView::NATIVE_FIELDS.contains(&storage) {
+            return Ok(user.field_values()?.remove(storage).unwrap_or_default());
+        }
+        Ok(raw.get(storage).cloned().unwrap_or_default())
+    }
+
+    fn memory_storage_name<'n>(&'n self, name: &'n str) -> &'n str {
+        Self::storage_name(self.fields, name)
+    }
+
+    fn storage_name<'n>(fields: &'n UserConfig, name: &'n str) -> &'n str {
+        let name = if name == "_id" { "id" } else { name };
+        declared_field(name, fields).map_or(name, |(logical, field)| {
+            resolve_field_name(field.field_name.as_deref(), logical)
+        })
+    }
+
+    fn matches_memory(&self, record: (&UserView, &FieldMap)) -> AuthResult<bool> {
+        self.matches_memory_fields(|name| self.memory_value(record, name))
+    }
+
+    pub(crate) fn matches_memory_fields(
+        &self,
+        mut field: impl FnMut(&str) -> AuthResult<Value>,
+    ) -> AuthResult<bool> {
+        let search_value = self
+            .params
+            .search_value
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(Value::from);
+        let search = search_value.as_ref().map(|expected| {
+            let field = self
+                .params
+                .search_field
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("email");
+            let (field, expected) = self.memory_search.as_ref().map_or(
+                (self.memory_storage_name(field), expected),
+                |(name, value)| (name.as_str(), value),
+            );
+            (
+                field,
+                expected,
+                self.params.search_operator.as_deref().unwrap_or("contains"),
+            )
+        });
+        let filter = self
+            .memory_filter
+            .as_ref()
+            .map(|(_, value)| value)
+            .or_else(|| self.filter.as_ref().map(|(_, _, value)| value))
+            .or(self.params.filter_value.as_ref())
+            .map(|expected| {
+                let field = self
+                    .params
+                    .filter_field
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("email");
+                let field = self.memory_filter.as_ref().map_or_else(
+                    || self.memory_storage_name(field),
+                    |(name, _)| name.as_str(),
+                );
+                (
+                    field,
+                    expected,
+                    self.params.filter_operator.as_deref().unwrap_or("eq"),
+                )
+            });
+        crate::memory_query::matches_all(
+            search.into_iter().chain(filter),
+            |(name, expected, operator)| matches_memory_value(&field(name)?, expected, operator),
+        )
+    }
+
+    /// Count Memory rows with native object identity and JavaScript comparisons.
+    pub fn count_memory<'r, T: 'r>(
+        &self,
+        users: impl IntoIterator<Item = &'r T>,
+        record: impl Fn(&T) -> (&UserView, &FieldMap),
+    ) -> AuthResult<usize> {
+        users.into_iter().try_fold(0, |count, user| {
+            self.matches_memory(record(user))
+                .map(|matched| count + usize::from(matched))
+        })
+    }
+
+    /// Select Memory rows without serializing their native field values.
+    pub fn select_memory<T>(
+        &self,
+        users: Vec<T>,
+        record: impl Fn(&T) -> (&UserView, &FieldMap),
+    ) -> AuthResult<(Vec<T>, usize)> {
+        let mut selected = Vec::with_capacity(users.len());
+        for user in users {
+            if self.matches_memory(record(&user))? {
+                selected.push(user);
+            }
+        }
+        self.page_memory(selected, self.fields, |user, name| {
+            self.memory_value(record(user), name)
+        })
+    }
+
+    pub(crate) fn page_memory<T>(
+        &self,
+        mut selected: Vec<T>,
+        fields: &UserConfig,
+        field: impl Fn(&T, &str) -> AuthResult<Value>,
+    ) -> AuthResult<(Vec<T>, usize)> {
+        if selected.len() > 1 {
+            self.validate_sort_fields(fields)?;
+        }
+        if let Some(name) = self
+            .params
+            .sort_by
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        {
+            let descending = self
+                .params
+                .sort_direction
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .unwrap_or("asc")
+                != "asc";
+            crate::memory_sort::sort(&mut selected, descending, |user| {
+                field(user, Self::storage_name(fields, name))
+            })?;
+        }
+        let total = selected.len();
+        Ok((
+            crate::query::paginate_memory(selected, self.params.limit, self.params.offset),
+            total,
+        ))
+    }
+
+    /// Report whether a declared name selects an additional field instead of a native getter.
+    pub fn is_additional_field(&self, name: &str) -> bool {
+        additional_field(name, self.fields).is_some()
+    }
+
+    /// Validate a nonempty sort declaration before a SQL adapter executes its query.
+    pub fn validate_sort(&self) -> AuthResult<()> {
+        self.validate_sort_fields(self.fields)
+    }
+
+    fn validate_sort_fields(&self, fields: &UserConfig) -> AuthResult<()> {
+        if let Some(name) = self
+            .params
+            .sort_by
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            && name != "_id"
+            && !UserView::NATIVE_FIELDS.contains(&name)
+            && declared_field(name, fields).is_none()
+        {
+            return Err(crate::AuthError::internal(format!(
+                "Field {name} not found in model user"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Count fresh raw rows without sorting, paging, or output transforms.
+    pub fn count<'r, T: 'r>(
+        &self,
+        users: impl IntoIterator<Item = &'r T>,
+        record: impl Fn(&T) -> (&UserView, &FieldMap),
+    ) -> AuthResult<usize> {
+        users.into_iter().try_fold(0, |count, user| {
+            Ok(count + usize::from(matches_record(record(user), self.params, &self.filter)?))
+        })
+    }
+
+    /// Select original rows, validating sort only when filtered rows require comparison.
+    /// SQL adapters must also call `validate_sort` before their database read.
+    pub fn select<T>(
+        &self,
+        users: Vec<T>,
+        record: impl Fn(&T) -> (&UserView, &FieldMap),
+    ) -> AuthResult<(Vec<T>, usize)> {
+        let params = self.params;
+        let fields = self.fields;
+        let mut selected = Vec::new();
+        for user in users {
+            if matches_record(record(&user), params, &self.filter)? {
+                selected.push(user);
+            }
+        }
+        let mut users = selected;
+        if users.len() > 1 {
+            self.validate_sort()?;
+        }
+
+        if let Some(sort_by) = params.sort_by.as_deref().filter(|value| !value.is_empty()) {
+            let sort_direction = params
+                .sort_direction
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .unwrap_or("asc");
+            let additional_sort = additional_field(sort_by, fields).map(|(name, _)| name);
+
+            users.sort_by(|lhs, rhs| {
+                let ((lhs, left), (rhs, right)) = (record(lhs), record(rhs));
+                if let Some(name) = additional_sort {
+                    return compare_values(left.get(name), right.get(name), sort_direction);
+                }
+                match sort_by {
+                    "id" | "_id" | "email" | "name" | "username" | "role" => {
+                        compare_option_strings(
+                            string_field(lhs, sort_by),
+                            string_field(rhs, sort_by),
+                            sort_direction,
+                        )
+                    }
+                    "createdAt" | "updatedAt" | "banExpires" => compare_option_dates(
+                        date_field(lhs, sort_by),
+                        date_field(rhs, sort_by),
+                        sort_direction,
+                    ),
+                    "banned" => match sort_direction {
+                        "asc" => bool_field(lhs, sort_by).cmp(&bool_field(rhs, sort_by)),
+                        _ => bool_field(rhs, sort_by).cmp(&bool_field(lhs, sort_by)),
+                    },
+                    _ => compare_option_dates(
+                        date_field(lhs, "createdAt"),
+                        date_field(rhs, "createdAt"),
+                        sort_direction,
+                    ),
+                }
+            });
+        }
+
+        let total = users.len();
+        let paged = crate::query::paginate_memory(users, params.limit, params.offset);
+
+        Ok((paged, total))
+    }
+}
+
+/// Count matching rows without sorting, paging, or applying output transforms.
+pub fn count_users<'a, T: 'a>(
+    users: impl IntoIterator<Item = &'a T>,
+    params: &ListUsersParams,
+    fields: &UserConfig,
+    record: impl Fn(&T) -> (&UserView, &FieldMap),
+) -> AuthResult<usize> {
+    PreparedUserQuery::new(params, fields)?.count(users, record)
+}
+
+/// Select raw user records while retaining each adapter's original row association.
+pub fn apply_list_users_by<T>(
+    users: Vec<T>,
+    params: &ListUsersParams,
+    fields: &UserConfig,
+    record: impl Fn(&T) -> (&UserView, &FieldMap),
+) -> AuthResult<(Vec<T>, usize)> {
+    PreparedUserQuery::new(params, fields)?.select(users, record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_string_filters_and_sorting_preserve_utf16_code_units() {
+        let supplementary = Value::from("😀");
+        let private_use = Value::from("\u{e000}");
+        let lone = Value::Utf16String(crate::Utf16String::prefix("😀", 1));
+        let same_text = Value::Utf16String(crate::Utf16String::from("😀"));
+        assert!(matches_value(Some(&supplementary), &private_use, "lt"));
+        assert!(matches_value(Some(&supplementary), &same_text, "eq"));
+        assert!(matches_value(Some(&supplementary), &lone, "contains"));
+        assert!(matches_value(Some(&supplementary), &lone, "starts_with"));
+        assert!(!matches_value(Some(&supplementary), &lone, "ends_with"));
+        assert_eq!(
+            compare_values(Some(&supplementary), Some(&private_use), "asc"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_option_strings(Some(lone), Some(supplementary), "desc"),
+            Ordering::Greater
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_queries_retain_native_date_identity_and_nan_membership() -> AuthResult<()> {
+        use crate::store::{EphemeralStore, UserStore};
+        let user = EphemeralStore::default()
+            .create_user(crate::CreateUser::new())
+            .await?;
+        let config = UserConfig::default();
+        let shared = user.created_at.field_value();
+        let distinct = Value::from(FieldDate::from_milliseconds(
+            user.created_at.date_milliseconds()?,
+        ));
+        for (expected, operator, matches) in [
+            (shared.clone(), "eq", 1),
+            (distinct.clone(), "eq", 0),
+            (Value::from(vec![shared]), "in", 1),
+            (distinct, "lte", 1),
+        ] {
+            let params = ListUsersParams {
+                filter_field: Some("createdAt".into()),
+                filter_value: Some(expected),
+                filter_operator: Some(operator.into()),
+                ..Default::default()
+            };
+            let query = PreparedUserQuery::new(&params, &config)?;
+            assert_eq!(
+                query.count_memory([&user], |user| (user, &user.additional_fields))?,
+                matches
+            );
+            let (selected, total) =
+                query.select_memory(vec![user.clone()], |user| (user, &user.additional_fields))?;
+            assert_eq!(selected.len(), matches);
+            assert_eq!(total, matches);
+        }
+        let nan = Value::Number(f64::NAN);
+        assert!(!matches_memory_value(&nan, &nan, "eq")?);
+        assert!(matches_memory_value(
+            &nan,
+            &Value::from(vec![nan.clone()]),
+            "in"
+        )?);
+        assert!(!matches_memory_value(&nan, &Value::from(0.0), "gte")?);
+        Ok(())
+    }
+}

@@ -1,0 +1,80 @@
+[package]
+name = "better-auth-core"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Core abstractions for better-auth: traits, types, config, error handling"
+repository = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+# Asynchronous runtime
+tokio = { workspace = true }
+async-trait = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+
+# Error handling
+thiserror = { workspace = true }
+
+# Validation
+validator = { workspace = true }
+
+# Time handling
+chrono = { workspace = true }
+
+# Data structures
+uuid = { workspace = true }
+
+# Cookie parsing
+cookie = { workspace = true }
+
+# Pattern matching
+glob-match = "0.2.1"
+# Crypto
+argon2 = { workspace = true }
+rand = { workspace = true }
+base64 = { workspace = true }
+jsonwebtoken = { workspace = true }
+redis = { workspace = true, optional = true, features = ["connection-manager", "tokio-comp"] }
+
+better-auth-macros = { workspace = true }
+axum = { workspace = true, optional = true }
+url = { workspace = true }
+tracing.workspace = true
+unicode-normalization = "0.1.25"
+hmac.workspace = true
+hkdf.workspace = true
+sha2.workspace = true
+josekit.workspace = true
+percent-encoding = "2.3.2"
+better-auth-schema-registry.workspace = true
+indexmap = { workspace = true, features = ["serde"] }
+scrypt.workspace = true
+hex.workspace = true
+chacha20poly1305.workspace = true
+subtle.workspace = true
+regex.workspace = true
+futures-util = "0.3.34"
+rust_icu_ucol = { version = "5.8.0", default-features = false, features = ["renaming", "icu_version_in_env"] }
+rust_icu_ustring = { version = "5.8.0", default-features = false, features = ["renaming", "icu_version_in_env"] }
+rust_icu_sys = { version = "5.8.0", default-features = false, features = ["renaming", "icu_version_in_env"] }
+parking_lot = { workspace = true }
+
+[features]
+default = []
+redis-cache = ["dep:redis"]
+axum = ["dep:axum"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["feature"] }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.190"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization"] }

@@ -1,0 +1,415 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use serde_json::Value;
+use sha2::Sha256;
+
+use crate::config::{AuthConfig, CookieCacheConfig, CookieCacheStrategy};
+use crate::utils::cookie_utils::{
+    clear_existing_cookies, create_chunked_cookies, expire_cookie, related_cookie_name,
+};
+use crate::{AuthError, AuthRequest, AuthResult, CookieAttributes, FieldMap, FieldValue};
+
+pub(super) use crate::utils::cookie_utils::get_chunked_cookie as read;
+
+use super::NativeSessionData;
+
+#[derive(Debug)]
+pub(super) struct CachedSession {
+    pub data: NativeSessionData,
+    pub version: String,
+}
+
+fn cache_cookie(
+    config: &AuthConfig,
+    cache: &CookieCacheConfig,
+    dont_remember: bool,
+) -> crate::request_runtime::ResolvedCookie {
+    let mut cookie = config.auth_cookie(
+        "session_data",
+        CookieAttributes {
+            max_age: Some(cache.max_age().as_seconds_f64()),
+            ..Default::default()
+        },
+    );
+    if dont_remember {
+        cookie.attributes.max_age = None;
+    }
+    cookie
+}
+
+// Upstream revives UTC dates before checking the Compact HMAC. Use the same
+// millisecond representation so JSON.stringify(Date) preserves the signed bytes.
+fn normalize_dates(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some(date) = crate::utils::json::parse_json_date(text) {
+                *text = date.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(normalize_dates),
+        Value::Object(values) => values.values_mut().for_each(normalize_dates),
+        _ => {}
+    }
+}
+
+pub(super) async fn payload(
+    data: &NativeSessionData,
+    config: &AuthConfig,
+    cache: &CookieCacheConfig,
+    dont_remember: bool,
+) -> AuthResult<(FieldMap, f64)> {
+    let session = if config.session.additional_fields.is_some() {
+        data.public_session(&config.session)?
+    } else {
+        data.session_value()?
+    };
+    let user = data.public_user(&config.user)?;
+    let version = cache.version.resolve(data).await?;
+    let mut payload = FieldMap::new();
+    let _ = payload.insert("session".into(), session);
+    let _ = payload.insert("user".into(), user);
+    let _ = payload.insert("updatedAt".into(), Utc::now().timestamp_millis().into());
+    let _ = payload.insert("version".into(), version.into());
+    let max_age = cache_cookie(config, cache, dont_remember)
+        .attributes
+        .max_age
+        .filter(|age| *age != 0.0 && !age.is_nan())
+        .unwrap_or(300.0);
+    Ok((payload, max_age))
+}
+
+pub(super) async fn encode(
+    data: &NativeSessionData,
+    config: &AuthConfig,
+    cache: &CookieCacheConfig,
+    dont_remember: bool,
+) -> AuthResult<String> {
+    let (payload, max_age) = payload(data, config, cache, dont_remember).await?;
+    match cache.strategy() {
+        CookieCacheStrategy::Compact => {
+            let expires_at = crate::utils::date::from_milliseconds(
+                Utc::now().timestamp_millis() as f64
+                    + cache_cookie(config, cache, dont_remember)
+                        .attributes
+                        .max_age
+                        .filter(|age| *age != 0.0 && !age.is_nan())
+                        .unwrap_or(60.0)
+                        * 1000.0,
+            )
+            .ok_or_else(|| AuthError::config("Invalid cookie cache lifetime"))?
+            .timestamp_millis();
+            let mut signed = payload.clone();
+            let _ = signed.insert("expiresAt".into(), expires_at.into());
+            let mut mac = Hmac::<Sha256>::new_from_slice(config.signing_secret().as_bytes())
+                .map_err(|error| AuthError::internal(format!("Signing session cache: {error}")))?;
+            let signed = FieldValue::from(signed)
+                .stringify()?
+                .ok_or_else(|| AuthError::internal("Session cache is not valid JSON"))?;
+            mac.update(signed.as_bytes());
+            let envelope = FieldMap::from([
+                ("session".into(), payload.into()),
+                ("expiresAt".into(), expires_at.into()),
+                (
+                    "signature".into(),
+                    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()).into(),
+                ),
+            ]);
+            let encoded = FieldValue::from(envelope)
+                .stringify()?
+                .ok_or_else(|| AuthError::internal("Session cache is not valid JSON"))?;
+            Ok(URL_SAFE_NO_PAD.encode(encoded))
+        }
+        CookieCacheStrategy::Jwt => {
+            let mut claims = crate::StructuredCloneContext::new().clone_map(&payload)?;
+            let _ = claims.insert("iat".into(), Utc::now().timestamp().into());
+            let _ = claims.insert(
+                "exp".into(),
+                crate::utils::jwt::numeric_date(
+                    &(Utc::now().timestamp() as f64 + max_age).into(),
+                    "setExpirationTime",
+                )?,
+            );
+            let payload = crate::utils::jwt::serialize_claims(claims)?;
+            let input = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#),
+                URL_SAFE_NO_PAD.encode(payload)
+            );
+            let mut mac = Hmac::<Sha256>::new_from_slice(config.signing_secret().as_bytes())
+                .map_err(|error| AuthError::internal(format!("Signing session cache: {error}")))?;
+            mac.update(input.as_bytes());
+            Ok(format!(
+                "{input}.{}",
+                URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+            ))
+        }
+        CookieCacheStrategy::Jwe => crate::utils::jwe::encode_fields(
+            payload,
+            config.encryption_secret(),
+            "better-auth-session",
+            max_age,
+        ),
+    }
+}
+
+fn parse_payload(payload: Value) -> Option<CachedSession> {
+    fn core_fields(fields: &mut FieldMap) -> Option<()> {
+        let _ = fields.get("id")?.as_str()?;
+        for name in ["createdAt", "updatedAt"] {
+            if fields.get(name).is_none_or(FieldValue::is_undefined) {
+                let _ = fields.insert(name.into(), Utc::now().into());
+            }
+            if !fields.get(name)?.as_date()?.milliseconds().is_finite() {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    fn optional_string(fields: &FieldMap, name: &str) -> bool {
+        fields
+            .get(name)
+            .is_none_or(|value| value.is_undefined() || value.is_null() || value.as_str().is_some())
+    }
+
+    // All signed cache strategies validate the upstream schemas after reviving ISO dates.
+    // Adapter views remain permissive; cookie validity is a separate trust boundary.
+    let payload =
+        crate::utils::json::safe_parse_field(&FieldValue::from_json(payload).ok()?).ok()?;
+    let fields = payload.as_object()?.snapshot_fields().ok()?;
+    let _ = fields.get("updatedAt")?.as_f64()?;
+    let version = match fields.get("version") {
+        None | Some(FieldValue::Undefined) => "1".to_owned(),
+        Some(value) => value.as_str()?.to_owned(),
+    };
+    let mut user = fields.get("user")?.as_object()?.snapshot_fields().ok()?;
+    core_fields(&mut user)?;
+    let email = user.get("email")?.as_str()?.to_lowercase();
+    let _ = user.get("name")?.as_str()?;
+    if !optional_string(&user, "image") {
+        return None;
+    }
+    match user.get("emailVerified") {
+        None | Some(FieldValue::Undefined) => {
+            let _ = user.insert("emailVerified".into(), false.into());
+        }
+        Some(FieldValue::Bool(_)) => {}
+        _ => return None,
+    }
+    let _ = user.insert("email".into(), email.into());
+    let user = user.in_field_order(&[
+        "id".into(),
+        "createdAt".into(),
+        "updatedAt".into(),
+        "email".into(),
+        "emailVerified".into(),
+        "name".into(),
+        "image".into(),
+    ]);
+    let mut session = fields.get("session")?.as_object()?.snapshot_fields().ok()?;
+    core_fields(&mut session)?;
+    let user_id = session
+        .get("userId")
+        .unwrap_or(&FieldValue::Undefined)
+        .display_utf16()
+        .ok()?;
+    let _ = session.insert("userId".into(), user_id.into());
+    let _ = session.get("token")?.as_str()?;
+    if !session
+        .get("expiresAt")?
+        .as_date()?
+        .milliseconds()
+        .is_finite()
+        || !optional_string(&session, "ipAddress")
+        || !optional_string(&session, "userAgent")
+    {
+        return None;
+    }
+    let session = session.in_field_order(&[
+        "id".into(),
+        "createdAt".into(),
+        "updatedAt".into(),
+        "userId".into(),
+        "expiresAt".into(),
+        "token".into(),
+        "ipAddress".into(),
+        "userAgent".into(),
+    ]);
+    Some(CachedSession {
+        data: NativeSessionData::from_native(
+            FieldMap::from([
+                ("session".into(), session.into()),
+                ("user".into(), user.into()),
+            ])
+            .into(),
+            true,
+        ),
+        version,
+    })
+}
+
+pub(super) fn parse_jwt(payload: serde_json::Map<String, Value>) -> Option<(CachedSession, i64)> {
+    let expires = crate::utils::date::from_milliseconds(payload.get("exp")?.as_f64()? * 1000.0)?
+        .timestamp_millis();
+    let parsed = parse_payload(Value::Object(payload))?;
+    Some((parsed, expires))
+}
+
+pub(super) fn decode(
+    value: &str,
+    config: &AuthConfig,
+    cache: &CookieCacheConfig,
+) -> Option<(CachedSession, i64)> {
+    let (payload, expires_at) = match cache.strategy() {
+        CookieCacheStrategy::Compact => {
+            let mut raw: Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(value).ok()?).ok()?;
+            normalize_dates(&mut raw);
+            let payload = raw.get("session")?.as_object()?;
+            let expires = raw.get("expiresAt")?.as_i64()?;
+            let signature = URL_SAFE_NO_PAD
+                .decode(raw.get("signature")?.as_str()?)
+                .ok()?;
+            let mut signed = payload.clone();
+            let _ = signed.insert("expiresAt".into(), expires.into());
+            let mut mac =
+                Hmac::<Sha256>::new_from_slice(config.signing_secret().as_bytes()).ok()?;
+            mac.update(&serde_json::to_vec(&signed).ok()?);
+            mac.verify_slice(&signature).ok()?;
+            (Value::Object(payload.clone()), expires)
+        }
+        CookieCacheStrategy::Jwt => {
+            let mut validation = Validation::new(Algorithm::HS256);
+            validation.leeway = 0;
+            validation.validate_aud = false;
+            let payload = jsonwebtoken::decode::<Value>(
+                value,
+                &DecodingKey::from_secret(config.signing_secret().as_bytes()),
+                &validation,
+            )
+            .ok()?
+            .claims;
+            let expires =
+                crate::utils::date::from_milliseconds(payload.get("exp")?.as_f64()? * 1000.0)?
+                    .timestamp_millis();
+            (payload, expires)
+        }
+        CookieCacheStrategy::Jwe => {
+            let payload = Value::Object(crate::utils::jwe::decode(
+                value,
+                config.encryption_secret(),
+                "better-auth-session",
+            )?);
+            let expires =
+                crate::utils::date::from_milliseconds(payload.get("exp")?.as_f64()? * 1000.0)?
+                    .timestamp_millis();
+            (payload, expires)
+        }
+    };
+    let payload = parse_payload(payload)?;
+    Some((payload, expires_at))
+}
+
+pub(super) fn clear_existing(req: &AuthRequest, config: &AuthConfig) -> AuthResult<()> {
+    clear_existing_cookies(
+        req,
+        &config.auth_cookie("session_data", Default::default()),
+        None,
+    )
+}
+
+pub(super) fn expire(req: &AuthRequest, config: &AuthConfig) -> AuthResult<()> {
+    expire_cookie(
+        req,
+        &config.auth_cookie("session_data", Default::default()),
+        None,
+    )
+}
+
+pub(super) async fn write(
+    req: &AuthRequest,
+    data: &NativeSessionData,
+    config: &AuthConfig,
+    dont_remember: bool,
+    signed: Option<String>,
+    bind_account_user: bool,
+    response_headers: Option<&crate::Headers>,
+) -> AuthResult<()> {
+    let Some(cache) = config
+        .session
+        .cookie_cache
+        .as_ref()
+        .filter(|cache| cache.enabled())
+    else {
+        return Ok(());
+    };
+    let value = match signed {
+        Some(value) => value,
+        None => encode(data, config, cache, dont_remember).await?,
+    };
+    let cookie = cache_cookie(config, cache, dont_remember);
+    for cookie in create_chunked_cookies(req, &cookie, &value)? {
+        req.append_response_header("Set-Cookie", cookie)?;
+    }
+    renew_account_cookie(
+        req,
+        data,
+        config,
+        cache,
+        bind_account_user,
+        response_headers,
+    )
+}
+
+fn renew_account_cookie(
+    req: &AuthRequest,
+    data: &NativeSessionData,
+    config: &AuthConfig,
+    cache: &CookieCacheConfig,
+    bind_account_user: bool,
+    response_headers: Option<&crate::Headers>,
+) -> AuthResult<()> {
+    let name = related_cookie_name(config, "account_data");
+    if !config.account.store_account_cookie()
+        || req.has_response_cookie(&name)?
+        || response_headers.is_some_and(|headers| headers.has_set_cookie(&name))
+    {
+        return Ok(());
+    }
+    let Some(account) = read(req, &name).and_then(|value| {
+        crate::utils::jwe::decode(&value, config.encryption_secret(), "better-auth-account")
+    }) else {
+        return Ok(());
+    };
+    if bind_account_user
+        && account.get("userId").and_then(Value::as_str) != data.user_field("id")?.as_str()
+    {
+        let cookie = config.auth_cookie("account_data", Default::default());
+        expire_cookie(req, &cookie, None)?;
+        return clear_existing_cookies(req, &cookie, None);
+    }
+    let cookie = config.auth_cookie(
+        "account_data",
+        CookieAttributes {
+            max_age: Some(cache.max_age().as_seconds_f64()),
+            ..Default::default()
+        },
+    );
+    let max_age = cookie.attributes.max_age.unwrap_or(300.0);
+    let value = crate::utils::jwe::encode(
+        account,
+        config.encryption_secret(),
+        "better-auth-account",
+        max_age,
+    )?;
+    for cookie in create_chunked_cookies(req, &cookie, &value)? {
+        req.append_response_header("Set-Cookie", cookie)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "cookie_cache_json_tests.rs"]
+mod json_tests;

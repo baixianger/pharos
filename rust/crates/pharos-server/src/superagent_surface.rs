@@ -1,0 +1,213 @@
+//! Trusted host boundary for the SuperAgent information desk.
+//!
+//! The host supplies only validated, active worker bindings. Implementations of
+//! `DirectStore` must commit the private message, source and wake atomically.
+use crate::{collaboration::ChatActor, orchestration::Binding, Result, TenantRuntime};
+
+#[derive(Clone, Debug)]
+pub struct ConfiguredAgent {
+    pub binding: Binding,
+    /// The host has observed the scheduler, rather than inferred its state.
+    pub availability: LiveAvailability,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Ready,
+    Unavailable,
+    Unknown,
+}
+/// Shared with the actual worker lifetime; dropping/stopping the worker must
+/// set Unavailable before the host continues serving requests.
+#[derive(Clone, Debug)]
+pub struct LiveAvailability {
+    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl LiveAvailability {
+    pub fn new(value: Availability) -> Self {
+        let v = Self::with_cancel(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )));
+        v.set(value);
+        v
+    }
+    pub fn with_cancel(cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            cancel,
+        }
+    }
+    pub fn set(&self, value: Availability) {
+        self.state.store(
+            match value {
+                Availability::Unknown => 0,
+                Availability::Ready => 1,
+                Availability::Unavailable => 2,
+            },
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+    pub fn get(&self) -> Availability {
+        if self.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Availability::Unavailable;
+        }
+        match self.state.load(std::sync::atomic::Ordering::SeqCst) {
+            1 => Availability::Ready,
+            2 => Availability::Unavailable,
+            _ => Availability::Unknown,
+        }
+    }
+}
+
+/// A snapshot taken from the active worker configuration, not the agent registry.
+#[derive(Clone, Default)]
+pub struct ConfiguredAgents(Vec<ConfiguredAgent>);
+impl ConfiguredAgents {
+    pub fn new(bindings: Vec<ConfiguredAgent>) -> Result<Self> {
+        let mut seen = std::collections::HashSet::new();
+        for item in &bindings {
+            let b = &item.binding;
+            if b.tenant.is_empty()
+                || b.channel.is_empty()
+                || b.agent.is_empty()
+                || !seen.insert((b.tenant.clone(), b.channel.clone()))
+            {
+                return Err(crate::Error::Conflict);
+            }
+        }
+        Ok(Self(bindings))
+    }
+    pub fn get(&self, tenant: &str, channel: &str) -> Option<&ConfiguredAgent> {
+        self.0
+            .iter()
+            .find(|b| b.binding.tenant == tenant && b.binding.channel == channel)
+    }
+    pub fn for_tenant<'a>(
+        &'a self,
+        tenant: &'a str,
+    ) -> impl Iterator<Item = &'a ConfiguredAgent> + 'a {
+        self.0.iter().filter(move |b| b.binding.tenant == tenant)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicConsent {
+    pub actions: Vec<String>,
+    pub thread_ids: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Accepted {
+    pub message_id: String,
+    pub run_id: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisibleMessage {
+    pub id: String,
+    pub run_id: String,
+    pub role: VisibleRole,
+    pub body: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisibleRole {
+    User,
+    Assistant,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestReceipt {
+    pub message_id: String,
+    pub run_id: String,
+    pub status: RunStatus,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub id: String,
+    pub status: RunStatus,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunStatus {
+    Accepted,
+    Running,
+    Waiting,
+    Completed,
+    Failed,
+    Cancelled,
+    Uncertain,
+}
+
+/// Durable, owner-scoped private interaction. Authorization must be checked in
+/// the storage transaction as well as at the HTTP boundary. Idempotency keys are
+/// scoped to the actor membership and channel; mismatched replay is Conflict.
+/// A successful send proves a committed wake, never that the model completed.
+pub trait DirectStore: Send + Sync + 'static {
+    fn send(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        key: &str,
+        body: &str,
+        consent: &PublicConsent,
+    ) -> Result<Accepted>;
+    fn messages(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<VisibleMessage>>;
+    fn recent(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<VisibleMessage>>;
+    fn request(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        request_id: &str,
+    ) -> Result<RequestReceipt>;
+    fn run(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        run_id: &str,
+    ) -> Result<Run>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn agent(tenant: &str, channel: &str) -> ConfiguredAgent {
+        ConfiguredAgent {
+            availability: LiveAvailability::new(Availability::Unknown),
+            binding: Binding {
+                tenant: tenant.into(),
+                channel: channel.into(),
+                principal: "owner".into(),
+                member_instance: "membership".into(),
+                agent: "agent".into(),
+                model_ref: "private".into(),
+                model_config_revision: "revision".into(),
+                max_steps: 1,
+                max_tools: 0,
+                budget_ms: 1000,
+                human_input_allow_members: false,
+                human_input_max_wait_seconds: 86400,
+            },
+        }
+    }
+    #[test]
+    fn one_configured_agent_per_tenant_channel() {
+        assert!(ConfiguredAgents::new(vec![agent("a", "one"), agent("a", "one")]).is_err());
+        let configured = ConfiguredAgents::new(vec![agent("a", "one"), agent("b", "one")]).unwrap();
+        assert!(configured.get("a", "one").is_some());
+        assert!(configured.get("a", "other").is_none());
+        assert_eq!(configured.for_tenant("a").count(), 1);
+    }
+}

@@ -1,0 +1,1301 @@
+//! Trusted bridge from the information desk to the active worker configuration.
+use crate::worker::{WorkerBinding, WorkerConfig};
+use pharos_server::{
+    Error, Result, TenantRuntime,
+    agents::Registry,
+    collaboration::{ChatActor, ChatActorKind},
+    identity::IdentityMembership,
+    orchestration::{self, Binding, SharedChannelBusiness},
+    superagent::{Coordinator, DirectConsent, DirectOwner},
+    superagent_surface::{
+        Accepted, Availability, ConfiguredAgents, DirectStore, PublicConsent, RequestReceipt, Run,
+        RunStatus, VisibleMessage, VisibleRole,
+    },
+};
+use pharos_server_http::{
+    agents::LiveAuthority,
+    server_identity::tenant_bridge::{BetterAuthSessions, IdentityTenantBridge},
+};
+use std::sync::Arc;
+
+type Bridge = IdentityTenantBridge<BetterAuthSessions, IdentityMembership>;
+
+/// This object stays inside the host and must be constructed from the same
+/// validated configuration used to start the worker. It never serializes it.
+pub struct HostDirectStore {
+    bridge: Arc<Bridge>,
+    config: WorkerConfig,
+    configured: ConfiguredAgents,
+}
+impl HostDirectStore {
+    pub fn new(
+        bridge: Arc<Bridge>,
+        config: WorkerConfig,
+        configured: ConfiguredAgents,
+    ) -> std::result::Result<Self, &'static str> {
+        config.validate()?;
+        if !config.enabled {
+            return Err("worker disabled");
+        }
+        Ok(Self {
+            bridge,
+            config,
+            configured,
+        })
+    }
+    fn binding(
+        &self,
+        supplied: &Binding,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+    ) -> Result<&WorkerBinding> {
+        if actor.kind != ChatActorKind::User
+            || actor.actor_id != actor.owner_principal_id
+            || actor.session_ref.is_some()
+            || supplied.tenant != runtime.id().as_str()
+        {
+            return Err(Error::NotFound);
+        }
+        self.config
+            .bindings
+            .iter()
+            .find(|b| b.binding() == *supplied)
+            .ok_or(Error::NotFound)
+    }
+    fn execute<T>(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        f: impl FnOnce(
+            &mut Coordinator,
+            &DirectOwner,
+            &mut SharedChannelBusiness<'_, LiveAuthority<BetterAuthSessions, IdentityMembership>>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        let configured = self.binding(binding, runtime, actor)?;
+        let token = configured
+            .agent_secret
+            .resolve()
+            .map_err(|_| Error::NotFound)?;
+        let mut coordinator = Coordinator::open(runtime)?;
+        let registry = Registry::open(runtime)?;
+        let store = runtime.collaboration()?;
+        let authority = LiveAuthority {
+            bridge: self.bridge.clone(),
+        };
+        let mut business = SharedChannelBusiness {
+            store: &store,
+            registry: &registry,
+            authority: &authority,
+            agent_token: &token,
+            guest_authorizer: None,
+        };
+        let owner = DirectOwner {
+            principal: actor.owner_principal_id.clone(),
+            member_instance: actor.membership_instance.clone(),
+        };
+        f(&mut coordinator, &owner, &mut business)
+    }
+}
+/// Trusted grant verifier for guest-originated Channel work. The caller must
+/// separately match the immutable source event before invoking this check.
+pub(crate) struct GuestSourceVerifier {
+    pub bridge: Arc<Bridge>,
+}
+impl GuestSourceVerifier {
+    fn membership(
+        &self,
+        tenant: &str,
+        principal: &str,
+        expected: &str,
+    ) -> std::result::Result<(), orchestration::GuestAuthorization> {
+        use orchestration::GuestAuthorization::{Denied, Unavailable};
+        use pharos_server::{TenantId, tenant_access::AccessError};
+        let id = TenantId::parse(tenant).map_err(|_| Denied)?;
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let executor = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|_| Unavailable)?;
+                    match executor.block_on(self.bridge.tenants.membership_id(principal, &id)) {
+                        Ok(value) if value == expected => Ok(()),
+                        Ok(_) | Err(AccessError::Denied) => Err(Denied),
+                        Err(AccessError::Unavailable) => Err(Unavailable),
+                    }
+                })
+                .join()
+                .unwrap_or(Err(Unavailable))
+        })
+    }
+    /// Reconstruct and compare the immutable event on each admission/effect.
+    pub fn authorize(
+        &self,
+        binding: &Binding,
+        origin: &orchestration::GuestEventOrigin,
+    ) -> orchestration::GuestAuthorization {
+        use orchestration::GuestAuthorization::{Allowed, Denied, Unavailable};
+        use pharos_server::{
+            guest_channel::{GuestEventEntity, GuestEventSourceResult, GuestEventSubject},
+            tenant_access::AccessError,
+        };
+        let check = || -> std::result::Result<(), orchestration::GuestAuthorization> {
+            if origin.sequence <= 0 || origin.channel != binding.channel || origin.grant_epoch <= 0
+            {
+                return Err(Denied);
+            }
+            let id = pharos_server::TenantId::parse(&binding.tenant).map_err(|_| Denied)?;
+            let (_, host) =
+                self.bridge
+                    .tenants
+                    .authentication_runtime(&id)
+                    .map_err(|e| match e {
+                        AccessError::Denied => Denied,
+                        AccessError::Unavailable => Unavailable,
+                    })?;
+            let source = match host.guest_event_source(origin.sequence, &binding.channel) {
+                GuestEventSourceResult::Found(v) => v,
+                GuestEventSourceResult::InvalidSource => return Err(Denied),
+                GuestEventSourceResult::Unavailable => return Err(Unavailable),
+            };
+            if source.sequence != origin.sequence
+                || source.channel_id != origin.channel
+                || source.grant_id != origin.grant_id
+                || source.grant_epoch != origin.grant_epoch
+            {
+                return Err(Denied);
+            }
+            let subject = match source.subject {
+                GuestEventSubject::Agent { .. } => "agent",
+                GuestEventSubject::Human { .. } => "human",
+            };
+            let (kind, entity) = match source.entity {
+                GuestEventEntity::ChannelMessage { message_id } => {
+                    ("guest_channel_message_posted", message_id)
+                }
+                GuestEventEntity::ThreadMessage {
+                    thread_id,
+                    message_id,
+                } => ("guest_message_posted", format!("{thread_id}:{message_id}")),
+                GuestEventEntity::Thread { .. } => return Err(Denied),
+            };
+            if subject != origin.subject_kind || kind != origin.kind || entity != origin.entity {
+                return Err(Denied);
+            }
+            self.check_grant_identity(
+                &host,
+                &binding.channel,
+                subject,
+                &origin.grant_id,
+                origin.grant_epoch,
+            )
+        };
+        match check() {
+            Ok(()) => Allowed,
+            Err(v) => v,
+        }
+    }
+    pub fn check_grant_identity(
+        &self,
+        host: &TenantRuntime,
+        channel: &str,
+        subject: &str,
+        grant_id: &str,
+        epoch: i64,
+    ) -> std::result::Result<(), orchestration::GuestAuthorization> {
+        use orchestration::GuestAuthorization::{Denied, Unavailable};
+        use pharos_server::{
+            TenantId, guest_channel::GuestPrincipal, guest_human::HumanGuestPrincipal,
+            tenant_access::AccessError,
+        };
+        fn map(e: Error) -> orchestration::GuestAuthorization {
+            if matches!(e, Error::NotFound) {
+                Denied
+            } else {
+                Unavailable
+            }
+        }
+        match subject {
+            "agent" => {
+                let grant = host.guest_grant_record(grant_id).map_err(map)?;
+                if grant.channel_id != channel || grant.epoch != epoch || !grant.read || !grant.post
+                {
+                    return Err(Denied);
+                }
+                let home = TenantId::parse(&grant.identity.home_tenant_id).map_err(|_| Denied)?;
+                let (_, runtime) =
+                    self.bridge
+                        .tenants
+                        .authentication_runtime(&home)
+                        .map_err(|e| match e {
+                            AccessError::Denied => Denied,
+                            AccessError::Unavailable => Unavailable,
+                        })?;
+                let registry = Registry::open(&runtime).map_err(|_| Unavailable)?;
+                let agent = registry
+                    .candidate_by_id(&grant.identity.agent_id)
+                    .map_err(map)?;
+                if agent.owner != grant.identity.owner_principal_id
+                    || agent.membership != grant.identity.owner_membership_id
+                    || !agent.capabilities.iter().any(|c| c == "channel.post")
+                {
+                    return Err(Denied);
+                }
+                self.membership(
+                    home.as_str(),
+                    &grant.identity.owner_principal_id,
+                    &grant.identity.owner_membership_id,
+                )?;
+                self.membership(
+                    host.id().as_str(),
+                    &grant.issuer_principal_id,
+                    &grant.issuer_membership_id,
+                )?;
+                host.guest_validate(&GuestPrincipal {
+                    identity: grant.identity,
+                    grant_id: grant.id,
+                    epoch,
+                })
+                .map_err(map)?;
+                Ok(())
+            }
+            "human" => {
+                let grant = host.human_guest_grant_record(grant_id).map_err(map)?;
+                if grant.channel_id != channel || grant.epoch != epoch || !grant.read || !grant.post
+                {
+                    return Err(Denied);
+                }
+                self.membership(
+                    &grant.identity.home_tenant_id,
+                    &grant.identity.principal_id,
+                    &grant.identity.membership_id,
+                )?;
+                self.membership(
+                    host.id().as_str(),
+                    &grant.issuer_principal_id,
+                    &grant.issuer_membership_id,
+                )?;
+                host.human_guest_validate(&HumanGuestPrincipal {
+                    identity: grant.identity,
+                    grant_id: grant.id,
+                    epoch,
+                })
+                .map_err(map)?;
+                Ok(())
+            }
+            _ => Err(Denied),
+        }
+    }
+}
+impl DirectStore for HostDirectStore {
+    fn send(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        key: &str,
+        body: &str,
+        consent: &PublicConsent,
+    ) -> Result<Accepted> {
+        let available = self
+            .configured
+            .get(&binding.tenant, &binding.channel)
+            .filter(|c| c.binding == *binding)
+            .is_some_and(|c| c.availability.get() == Availability::Ready);
+        if !available {
+            return Err(Error::Io(std::io::Error::other("worker unavailable")));
+        }
+        self.execute(runtime, actor, binding, |coordinator, owner, business| {
+            let consent = DirectConsent {
+                channel_id: binding.channel.clone(),
+                actions: consent.actions.clone(),
+                thread_ids: consent.thread_ids.clone(),
+            };
+            let receipt = orchestration::direct_send(
+                coordinator,
+                binding,
+                owner,
+                business,
+                key,
+                body,
+                &consent,
+            )?;
+            Ok(Accepted {
+                message_id: receipt.message_id.to_string(),
+                run_id: receipt.run_id,
+            })
+        })
+    }
+    fn messages(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<VisibleMessage>> {
+        self.execute(runtime, actor, binding, |coordinator, owner, business| {
+            orchestration::direct_list(coordinator, binding, owner, business, after, limit)?
+                .into_iter()
+                .map(|m| {
+                    let role = match m.role.as_str() {
+                        "user" => VisibleRole::User,
+                        "assistant" => VisibleRole::Assistant,
+                        _ => return Err(Error::Conflict),
+                    };
+                    Ok(VisibleMessage {
+                        id: m.id.to_string(),
+                        run_id: m.run,
+                        role,
+                        body: m.text,
+                    })
+                })
+                .collect()
+        })
+    }
+    fn recent(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<VisibleMessage>> {
+        self.execute(runtime, actor, binding, |coordinator, owner, business| {
+            orchestration::direct_recent(coordinator, binding, owner, business, before, limit)?
+                .into_iter()
+                .map(|m| {
+                    let role = match m.role.as_str() {
+                        "user" => VisibleRole::User,
+                        "assistant" => VisibleRole::Assistant,
+                        _ => return Err(Error::Conflict),
+                    };
+                    Ok(VisibleMessage {
+                        id: m.id.to_string(),
+                        run_id: m.run,
+                        role,
+                        body: m.text,
+                    })
+                })
+                .collect()
+        })
+    }
+    fn request(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        request_id: &str,
+    ) -> Result<RequestReceipt> {
+        self.execute(runtime, actor, binding, |coordinator, owner, business| {
+            let (receipt, status) = orchestration::direct_lookup_request(
+                coordinator,
+                binding,
+                owner,
+                business,
+                request_id,
+            )?;
+            Ok(RequestReceipt {
+                message_id: receipt.message_id.to_string(),
+                run_id: receipt.run_id,
+                status: map_status(&status)?,
+            })
+        })
+    }
+    fn run(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        run_id: &str,
+    ) -> Result<Run> {
+        self.execute(runtime, actor, binding, |coordinator, owner, business| {
+            let status = map_status(&orchestration::direct_status(
+                coordinator,
+                binding,
+                owner,
+                business,
+                run_id,
+            )?)?;
+            Ok(Run {
+                id: run_id.into(),
+                status,
+            })
+        })
+    }
+}
+
+fn map_status(value: &str) -> Result<RunStatus> {
+    match value {
+        "ready" => Ok(RunStatus::Accepted),
+        "running" | "modeling" => Ok(RunStatus::Running),
+        "waiting" => Ok(RunStatus::Waiting),
+        "complete" => Ok(RunStatus::Completed),
+        "model_error" | "budget" | "expired" => Ok(RunStatus::Failed),
+        "cancelled" => Ok(RunStatus::Cancelled),
+        "unknown" | "cancelled_unknown" | "expired_unknown" => Ok(RunStatus::Uncertain),
+        _ => Err(Error::Conflict),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::SecretRef;
+    use better_auth::integrations::axum::AxumIntegration;
+    use pharos_server::{
+        TenantId,
+        agents::{Authority, User},
+        bootstrap::{BootstrapOwner, initialize_new, open_ready},
+        identity::build_auth,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    async fn capture(
+        out: &mut Vec<serde_json::Value>,
+        operation: &str,
+        request: Option<serde_json::Value>,
+        response: reqwest::Response,
+    ) -> (reqwest::StatusCode, serde_json::Value) {
+        let status = response.status();
+        let cache = response
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        assert_eq!(
+            cache.as_deref(),
+            Some("no-store"),
+            "{operation} cache policy"
+        );
+        let original: serde_json::Value = response.json().await.expect("JSON response");
+        let mut redacted = original.clone();
+        if let Some(messages) = redacted.get_mut("messages").and_then(|v| v.as_array_mut()) {
+            for message in messages {
+                if message.get("body").is_some() {
+                    message["body"] = serde_json::json!("synthetic message");
+                }
+            }
+        }
+        out.push(serde_json::json!({"operationId":operation,"status":status.as_u16(),"cacheControl":cache,"request":request,"response":redacted}));
+        (status, original)
+    }
+    struct FixtureAuthority {
+        tenant: String,
+        owner: String,
+        membership: String,
+    }
+    impl Authority for FixtureAuthority {
+        fn membership_current(&self, t: &str, p: &str, m: &str) -> bool {
+            t == self.tenant && p == self.owner && m == self.membership
+        }
+        fn is_admin(&self, t: &str, p: &str, m: &str) -> bool {
+            self.membership_current(t, p, m)
+        }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guest_grant_verifier_uses_live_two_tenant_authorities() {
+        use axum::{Router, http::header};
+        use pharos_server::guest_channel::{GuestIdentity, InviteSpec};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = dir.path().join("root");
+        let config = crate::HostConfig::new("https://pharos.constpi.com").unwrap();
+        let secret = "synthetic-guest-verifier-secret-32bytes";
+        let state = initialize_new(
+            &root,
+            crate::auth_config(secret.into(), &config),
+            BootstrapOwner {
+                email: "verifier@example.test",
+                name: "Verifier",
+                password: "SyntheticPassword123!",
+                organization_name: "A",
+                organization_slug: "a",
+            },
+        )
+        .await
+        .unwrap();
+        let handles = open_ready(&root).await.unwrap();
+        let principal = state.owner_id.unwrap();
+        let host_id = TenantId::parse(&state.tenant_id.unwrap()).unwrap();
+        let host_membership = handles
+            .tenants
+            .membership_id(&principal, &host_id)
+            .await
+            .unwrap();
+        let (_, host_rt) = handles.tenants.resolve(&principal, &host_id).await.unwrap();
+        let actor = ChatActor {
+            kind: ChatActorKind::User,
+            actor_id: principal.clone(),
+            owner_principal_id: principal.clone(),
+            membership_instance: host_membership,
+            session_ref: None,
+        };
+        let store = host_rt.collaboration().unwrap();
+        let channel = store
+            .create_channel(&actor, "channel", "Fixture")
+            .unwrap()
+            .channel_id;
+        let auth = build_auth(
+            crate::auth_config(secret.into(), &config),
+            &handles.identity,
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .nest("/auth", auth.clone().axum_router())
+            .with_state(auth.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let login = client
+            .post(format!("http://{addr}/auth/sign-in/email"))
+            .header(header::HOST, "pharos.constpi.com")
+            .header(header::ORIGIN, "https://pharos.constpi.com")
+            .json(&json!({"email":"verifier@example.test","password":"SyntheticPassword123!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), 200);
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let org = client
+            .post(format!("http://{addr}/auth/organization/create"))
+            .header(header::HOST, "pharos.constpi.com")
+            .header(header::ORIGIN, "https://pharos.constpi.com")
+            .header(header::COOKIE, cookie)
+            .json(&json!({"name":"B","slug":"guest-b"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(org.status(), 200);
+        let org: serde_json::Value = org.json().await.unwrap();
+        let home = handles
+            .tenants
+            .provision_for_admin(&principal, org["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        let membership = handles
+            .tenants
+            .membership_id(&principal, &home)
+            .await
+            .unwrap();
+        let (_, home_rt) = handles.tenants.resolve(&principal, &home).await.unwrap();
+        let authority = FixtureAuthority {
+            tenant: home.as_str().into(),
+            owner: principal.clone(),
+            membership: membership.clone(),
+        };
+        let mut registry = Registry::open(&home_rt).unwrap();
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 600;
+        let (agent, _token) = registry
+            .register(
+                &authority,
+                &User {
+                    principal: &principal,
+                    membership: &membership,
+                },
+                "Guest",
+                None,
+                None,
+                expires,
+                &["channel.read".into(), "channel.post".into()],
+            )
+            .unwrap();
+        let identity = GuestIdentity {
+            home_tenant_id: home.as_str().into(),
+            agent_id: agent.id.clone(),
+            owner_principal_id: principal.clone(),
+            owner_membership_id: membership.clone(),
+        };
+        let spec = InviteSpec {
+            channel_id: channel.clone(),
+            identity: identity.clone(),
+            read: true,
+            post: true,
+            expires_at: expires,
+            history_mode: "from_accept".into(),
+        };
+        let invite = host_rt.guest_invite(&actor, &spec, "invite").unwrap();
+        let grant = host_rt
+            .guest_accept(&identity, &invite.id, "accept")
+            .unwrap();
+        let (second_agent, _token) = registry
+            .register(
+                &authority,
+                &User {
+                    principal: &principal,
+                    membership: &membership,
+                },
+                "Second Guest",
+                None,
+                None,
+                expires,
+                &["channel.read".into(), "channel.post".into()],
+            )
+            .unwrap();
+        let second_identity = GuestIdentity {
+            agent_id: second_agent.id.clone(),
+            ..identity.clone()
+        };
+        let second_spec = InviteSpec {
+            identity: second_identity.clone(),
+            ..spec.clone()
+        };
+        let second_invite = host_rt
+            .guest_invite(&actor, &second_spec, "invite-2")
+            .unwrap();
+        let second_grant = host_rt
+            .guest_accept(&second_identity, &second_invite.id, "accept-2")
+            .unwrap();
+        let guest_principal = pharos_server::guest_channel::GuestPrincipal {
+            identity: identity.clone(),
+            grant_id: grant.id.clone(),
+            epoch: grant.epoch,
+        };
+        let message = host_rt
+            .guest_send(
+                &guest_principal,
+                None,
+                "guest event",
+                None,
+                "source-message",
+            )
+            .unwrap();
+        let event = store
+            .pending_events(&actor, &channel, 100)
+            .unwrap()
+            .into_iter()
+            .find(|event| {
+                event.kind == "guest_channel_message_posted" && event.entity_id == message.id
+            })
+            .unwrap();
+        let origin = orchestration::GuestEventOrigin {
+            sequence: event.sequence,
+            channel: channel.clone(),
+            kind: event.kind,
+            entity: event.entity_id,
+            subject_kind: "agent".into(),
+            grant_id: grant.id.clone(),
+            grant_epoch: grant.epoch,
+        };
+        let binding = Binding {
+            tenant: host_id.as_str().into(),
+            channel: channel.clone(),
+            principal: principal.clone(),
+            member_instance: actor.membership_instance.clone(),
+            agent: "host-agent".into(),
+            model_ref: "synthetic".into(),
+            model_config_revision: "synthetic".into(),
+            max_steps: 1,
+            max_tools: 1,
+            budget_ms: 1000,
+            human_input_allow_members: false,
+            human_input_max_wait_seconds: 86400,
+        };
+        let verifier = GuestSourceVerifier {
+            bridge: Arc::new(IdentityTenantBridge {
+                sessions: BetterAuthSessions(auth),
+                tenants: handles.tenants,
+            }),
+        };
+        tokio::task::spawn_blocking(move || {
+            assert!(matches!(
+                verifier.authorize(&binding, &origin),
+                orchestration::GuestAuthorization::Allowed
+            ));
+            let mut forged = origin.clone();
+            forged.entity = "other-message".into();
+            assert!(matches!(
+                verifier.authorize(&binding, &forged),
+                orchestration::GuestAuthorization::Denied
+            ));
+            assert!(
+                verifier
+                    .check_grant_identity(&host_rt, &channel, "agent", &grant.id, grant.epoch)
+                    .is_ok()
+            );
+            assert!(
+                verifier
+                    .check_grant_identity(
+                        &host_rt,
+                        "other-channel",
+                        "agent",
+                        &grant.id,
+                        grant.epoch
+                    )
+                    .is_err()
+            );
+            assert!(
+                verifier
+                    .check_grant_identity(&host_rt, &channel, "agent", &grant.id, grant.epoch + 1)
+                    .is_err()
+            );
+            host_rt
+                .guest_revoke(&actor, &grant.id, grant.epoch)
+                .unwrap();
+            assert!(matches!(
+                verifier.authorize(&binding, &origin),
+                orchestration::GuestAuthorization::Denied
+            ));
+            assert!(
+                verifier
+                    .check_grant_identity(&host_rt, &channel, "agent", &grant.id, grant.epoch)
+                    .is_err()
+            );
+            assert!(
+                verifier
+                    .check_grant_identity(
+                        &host_rt,
+                        &channel,
+                        "agent",
+                        &second_grant.id,
+                        second_grant.epoch
+                    )
+                    .is_ok()
+            );
+            registry
+                .revoke(
+                    &authority,
+                    &User {
+                        principal: &principal,
+                        membership: &membership,
+                    },
+                    &second_agent.id,
+                )
+                .unwrap();
+            assert!(
+                verifier
+                    .check_grant_identity(
+                        &host_rt,
+                        &channel,
+                        "agent",
+                        &second_grant.id,
+                        second_grant.epoch
+                    )
+                    .is_err()
+            );
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn persisted_wake_reopens_and_rejects_other_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = dir.path().join("root");
+        let host = crate::HostConfig::new("https://pharos.constpi.com").unwrap();
+        let secret = "synthetic-test-secret-32-bytes-long";
+        let status = initialize_new(
+            &root,
+            crate::auth_config(secret.into(), &host),
+            BootstrapOwner {
+                email: "owner@example.test",
+                name: "Owner",
+                password: "SyntheticPassword123!",
+                organization_name: "Fixture",
+                organization_slug: "fixture",
+            },
+        )
+        .await
+        .unwrap();
+        let h = open_ready(&root).await.unwrap();
+        let tenant = status.tenant_id.unwrap();
+        let principal = status.owner_id.unwrap();
+        let tid = TenantId::parse(&tenant).unwrap();
+        let membership = h.tenants.membership_id(&principal, &tid).await.unwrap();
+        let (_, runtime) = h.tenants.resolve(&principal, &tid).await.unwrap();
+        let chat = runtime.collaboration().unwrap();
+        let mut registry = Registry::open(&runtime).unwrap();
+        let authority = FixtureAuthority {
+            tenant: tenant.clone(),
+            owner: principal.clone(),
+            membership: membership.clone(),
+        };
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 600;
+        let (agent, token) = registry
+            .register(
+                &authority,
+                &User {
+                    principal: &principal,
+                    membership: &membership,
+                },
+                "Agent",
+                None,
+                None,
+                expires,
+                &["channel.read".into(), "channel.post".into()],
+            )
+            .unwrap();
+        let user = ChatActor {
+            kind: ChatActorKind::User,
+            actor_id: principal.clone(),
+            owner_principal_id: principal.clone(),
+            membership_instance: membership.clone(),
+            session_ref: None,
+        };
+        let agent_actor = ChatActor {
+            kind: ChatActorKind::Agent,
+            actor_id: agent.id.clone(),
+            owner_principal_id: principal.clone(),
+            membership_instance: membership.clone(),
+            session_ref: None,
+        };
+        let channel = chat.create_channel(&user, "channel", "Fixture").unwrap();
+        chat.set_member(&user, &channel.channel_id, &agent_actor, "member", true)
+            .unwrap();
+        let token_file = dir.path().join("agent-token");
+        std::fs::write(&token_file, token).unwrap();
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let binding = WorkerBinding {
+            tenant: tenant.clone(),
+            channel: channel.channel_id,
+            principal: principal.clone(),
+            member_instance: membership.clone(),
+            agent: agent.id,
+            model_ref: "opencode-go".into(),
+            model: "synthetic".into(),
+            instructions: "synthetic".into(),
+            max_steps: 2,
+            max_tools: 2,
+            budget_ms: 60000,
+            human_input_allow_members: false,
+            human_input_max_wait_seconds: 86400,
+            agent_secret: SecretRef::File {
+                path: token_file.to_str().unwrap().into(),
+            },
+            model_secret: SecretRef::File {
+                path: token_file.to_str().unwrap().into(),
+            },
+        };
+        Coordinator::open(&runtime).unwrap();
+        let auth = build_auth(crate::auth_config(secret.into(), &host), &h.identity)
+            .await
+            .unwrap();
+        let bridge = Arc::new(IdentityTenantBridge {
+            sessions: BetterAuthSessions(auth),
+            tenants: h.tenants,
+        });
+        let config = WorkerConfig {
+            version: 1,
+            enabled: true,
+            poll_seconds: 1,
+            bindings: vec![binding.clone()],
+            subscriptions: vec![],
+            feedback_bindings: vec![],
+            product_feedback_bindings: vec![],
+        };
+        let live = pharos_server::superagent_surface::LiveAvailability::new(Availability::Ready);
+        let configured =
+            ConfiguredAgents::new(vec![pharos_server::superagent_surface::ConfiguredAgent {
+                binding: binding.binding(),
+                availability: live.clone(),
+            }])
+            .unwrap();
+        let surface = HostDirectStore::new(bridge, config.clone(), configured).unwrap();
+        let work = binding.binding();
+        let consent = PublicConsent {
+            actions: vec![],
+            thread_ids: vec![],
+        };
+        let first = surface
+            .send(&runtime, &user, &work, "request", "hello", &consent)
+            .unwrap();
+        let recovered = surface.request(&runtime, &user, &work, "request").unwrap();
+        assert_eq!(recovered.message_id, first.message_id);
+        assert_eq!(recovered.run_id, first.run_id);
+        let second = surface
+            .send(&runtime, &user, &work, "request", "hello", &consent)
+            .unwrap();
+        assert_eq!(first, second);
+        assert!(matches!(
+            surface.send(&runtime, &user, &work, "request", "different", &consent),
+            Err(Error::Conflict)
+        ));
+        let messages = surface.messages(&runtime, &user, &work, 0, 10).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].body, "hello");
+        assert_eq!(
+            surface
+                .run(&runtime, &user, &work, &first.run_id)
+                .unwrap()
+                .status,
+            RunStatus::Accepted
+        );
+        Coordinator::open(&runtime)
+            .unwrap()
+            .cancel(&first.run_id)
+            .unwrap();
+        let second_run = surface
+            .send(&runtime, &user, &work, "request-two", "second", &consent)
+            .unwrap();
+        Coordinator::open(&runtime)
+            .unwrap()
+            .cancel(&second_run.run_id)
+            .unwrap();
+        let third_run = surface
+            .send(&runtime, &user, &work, "request-three", "third", &consent)
+            .unwrap();
+        Coordinator::open(&runtime)
+            .unwrap()
+            .cancel(&third_run.run_id)
+            .unwrap();
+        let recent = surface.recent(&runtime, &user, &work, None, 2).unwrap();
+        assert_eq!(
+            recent.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            vec!["second", "third"]
+        );
+        let previous = surface
+            .recent(
+                &runtime,
+                &user,
+                &work,
+                Some(recent[0].id.parse().unwrap()),
+                2,
+            )
+            .unwrap();
+        assert_eq!(
+            previous.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            vec!["hello"]
+        );
+        assert!(
+            surface
+                .recent(&runtime, &user, &work, Some(999999), 2)
+                .is_err()
+        );
+        live.set(Availability::Unavailable);
+        assert!(
+            surface
+                .send(&runtime, &user, &work, "after-stop", "hello", &consent)
+                .is_err()
+        );
+        assert_eq!(
+            surface
+                .request(&runtime, &user, &work, "request")
+                .unwrap()
+                .run_id,
+            first.run_id
+        );
+        live.set(Availability::Ready);
+        let mut removed = user.clone();
+        removed.membership_instance = "other-membership".into();
+        assert!(
+            surface
+                .request(&runtime, &removed, &work, "request")
+                .is_err()
+        );
+        assert!(surface.messages(&runtime, &removed, &work, 0, 10).is_err());
+        assert!(
+            surface
+                .run(&runtime, &removed, &work, &first.run_id)
+                .is_err()
+        );
+        assert!(
+            surface
+                .send(&runtime, &removed, &work, "other", "hello", &consent)
+                .is_err()
+        );
+        let web = dir.path().join("web");
+        std::fs::create_dir(&web).unwrap();
+        std::fs::write(web.join("index.html"), "fixture").unwrap();
+        let mut host_config = host.clone();
+        host_config.worker = Some(config);
+        host_config.scripted_worker = true;
+        let stopped = host_config.worker_cancelled.clone();
+        let app = crate::router(root, web, secret.into(), host_config)
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let sign = |email: &str| {
+            client
+                .post(format!("{base}/auth/sign-in/email"))
+                .header("host", "pharos.constpi.com")
+                .header("origin", "https://pharos.constpi.com")
+                .json(&serde_json::json!({"email":email,"password":"SyntheticPassword123!"}))
+        };
+        let login = sign("owner@example.test").send().await.unwrap();
+        assert_eq!(login.status(), 200);
+        let alice = login.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let alice_body: serde_json::Value = login.json().await.unwrap();
+        assert_eq!(alice_body["user"]["id"], principal);
+        let prefix = format!("{base}/api/v1/tenants/{tenant}");
+        let invitation = client
+            .post(format!("{prefix}/invitations"))
+            .header("host", "pharos.constpi.com")
+            .header("origin", "https://pharos.constpi.com")
+            .header("cookie", &alice)
+            .json(&serde_json::json!({"email":"bob@example.test","role":"member"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invitation.status(), 200);
+        let invitation: serde_json::Value = invitation.json().await.unwrap();
+        let token = invitation["acceptLink"]
+            .as_str()
+            .unwrap()
+            .split("#token=")
+            .nth(1)
+            .unwrap();
+        let accept = client
+            .post(format!("{base}/api/v1/invitations/accept"))
+            .header("host", "pharos.constpi.com")
+            .header("origin", "https://pharos.constpi.com")
+            .json(
+                &serde_json::json!({"token":token,"name":"Bob","password":"SyntheticPassword123!"}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(accept.status(), 200);
+        let login = sign("bob@example.test").send().await.unwrap();
+        assert_eq!(login.status(), 200);
+        let bob = login.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let body: serde_json::Value = login.json().await.unwrap();
+        let bob_id = body["user"]["id"].as_str().unwrap();
+        let member = client
+            .put(format!(
+                "{prefix}/channels/{}/members/{bob_id}",
+                work.channel
+            ))
+            .header("host", "pharos.constpi.com")
+            .header("origin", "https://pharos.constpi.com")
+            .header("cookie", &alice)
+            .json(&serde_json::json!({"role":"member"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(member.status(), 200);
+        let probe = surface
+            .send(&runtime, &user, &work, "pre-http", "probe", &consent)
+            .expect("local direct probe after invitation");
+        Coordinator::open(&runtime)
+            .unwrap()
+            .cancel(&probe.run_id)
+            .unwrap();
+        let mut receipts = Vec::new();
+        let list = client
+            .get(format!("{prefix}/superagents"))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &alice)
+            .send()
+            .await
+            .unwrap();
+        let (status, list) = capture(&mut receipts, "listServerSuperAgents", None, list).await;
+        assert_eq!(status, 200);
+        assert!(!list["superagents"].as_array().unwrap().is_empty());
+        let desk = format!("{prefix}/channels/{}/superagent", work.channel);
+        let metadata = client
+            .get(&desk)
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &alice)
+            .send()
+            .await
+            .unwrap();
+        let (metadata_status, metadata_body) =
+            capture(&mut receipts, "getServerSuperAgent", None, metadata).await;
+        assert_eq!(metadata_status, 200, "GET desk: {metadata_body}");
+        assert!(metadata_body["superagent"]["agentId"].is_string());
+        let posted = client
+            .post(format!("{desk}/messages"))
+            .header("host", "pharos.constpi.com")
+            .header("origin", "https://pharos.constpi.com")
+            .header("cookie", &alice)
+            .header("idempotency-key", "http-request")
+            .json(&serde_json::json!({"body":"private HTTP message"}))
+            .send()
+            .await
+            .unwrap();
+        let (status, posted) = capture(
+            &mut receipts,
+            "sendServerSuperAgentMessage",
+            Some(serde_json::json!({"body":"synthetic message"})),
+            posted,
+        )
+        .await;
+        assert_eq!(status, 202, "POST response: {posted}");
+        let recovery = client
+            .get(format!("{desk}/requests/http-request"))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &alice)
+            .send()
+            .await
+            .unwrap();
+        let (status, recovery) =
+            capture(&mut receipts, "getServerSuperAgentRequest", None, recovery).await;
+        assert_eq!(status, 200);
+        assert_eq!(posted["runId"], recovery["runId"]);
+        assert_eq!(posted["messageId"], recovery["messageId"]);
+        let run = client
+            .get(format!("{desk}/runs/{}", posted["runId"].as_str().unwrap()))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &alice)
+            .send()
+            .await
+            .unwrap();
+        let (status, _) = capture(&mut receipts, "getServerSuperAgentRun", None, run).await;
+        assert_eq!(status, 200);
+        let recent = client
+            .get(format!("{desk}/messages?window=latest&limit=2"))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &alice)
+            .send()
+            .await
+            .unwrap();
+        let (status, recent) =
+            capture(&mut receipts, "listServerSuperAgentMessages", None, recent).await;
+        assert_eq!(status, 200);
+        let recent_messages = recent["messages"].as_array().unwrap();
+        assert_eq!(recent_messages.len(), 2);
+        let cursor = recent["previousCursor"].as_str().unwrap();
+        assert_eq!(cursor, recent_messages[0]["id"].as_str().unwrap());
+        let previous = client
+            .get(format!(
+                "{desk}/messages?window=latest&limit=2&before={cursor}"
+            ))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &alice)
+            .send()
+            .await
+            .unwrap();
+        let (status, previous) = capture(
+            &mut receipts,
+            "listServerSuperAgentMessages",
+            None,
+            previous,
+        )
+        .await;
+        assert_eq!(status, 200);
+        let previous_messages = previous["messages"].as_array().unwrap();
+        assert!(!previous_messages.is_empty());
+        assert!(
+            previous_messages
+                .iter()
+                .all(|m| m["id"].as_str().unwrap().parse::<i64>().unwrap()
+                    < cursor.parse::<i64>().unwrap())
+        );
+        for (query, expected) in [
+            ("window=latest&before=999999", 404),
+            ("window=latest&before=0", 400),
+            ("limit=0", 400),
+            ("limit=101", 400),
+            ("window=latest&after=1", 400),
+            ("before=1", 400),
+        ] {
+            let invalid = client
+                .get(format!("{desk}/messages?{query}"))
+                .header("host", "pharos.constpi.com")
+                .header("cookie", &alice)
+                .send()
+                .await
+                .unwrap();
+            let (status, _) =
+                capture(&mut receipts, "listServerSuperAgentMessages", None, invalid).await;
+            assert_eq!(status.as_u16(), expected, "query {query}");
+        }
+        for id in ["%21", &"x".repeat(129)] {
+            let invalid = client
+                .get(format!("{desk}/requests/{id}"))
+                .header("host", "pharos.constpi.com")
+                .header("cookie", &alice)
+                .send()
+                .await
+                .unwrap();
+            let (status, _) =
+                capture(&mut receipts, "getServerSuperAgentRequest", None, invalid).await;
+            assert_eq!(status, 400);
+        }
+        let invalid = client
+            .post(format!("{desk}/messages"))
+            .header("host", "pharos.constpi.com")
+            .header("origin", "https://pharos.constpi.com")
+            .header("cookie", &alice)
+            .header("idempotency-key", "invalid/key")
+            .json(&serde_json::json!({"body":"synthetic message"}))
+            .send()
+            .await
+            .unwrap();
+        let (status, _) = capture(
+            &mut receipts,
+            "sendServerSuperAgentMessage",
+            Some(serde_json::json!({"body":"synthetic message"})),
+            invalid,
+        )
+        .await;
+        assert_eq!(status, 400);
+        let other = client
+            .get(format!("{desk}/requests/http-request"))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &bob)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(other.status(), 404);
+        let listing = client
+            .get(format!("{desk}/messages?window=latest"))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &bob)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(listing.status(), 200);
+        let listing: serde_json::Value = listing.json().await.unwrap();
+        assert!(listing["messages"].as_array().unwrap().is_empty());
+        stopped.store(true, std::sync::atomic::Ordering::Release);
+        let stopped_send = client
+            .post(format!("{desk}/messages"))
+            .header("host", "pharos.constpi.com")
+            .header("origin", "https://pharos.constpi.com")
+            .header("cookie", &alice)
+            .header("idempotency-key", "stopped")
+            .json(&serde_json::json!({"body":"after stop"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stopped_send.status(), 503);
+        let recovery = client
+            .get(format!("{desk}/requests/http-request"))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &alice)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(recovery.status(), 200);
+        if let Some(path) = std::env::var_os("PHAROS_SUPERAGENT_SCHEMA_EVIDENCE") {
+            std::fs::write(path, serde_json::to_vec_pretty(&receipts).unwrap()).unwrap();
+        }
+        server.abort();
+    }
+}

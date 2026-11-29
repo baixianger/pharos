@@ -1,0 +1,35 @@
+//! Exact source-sealed PG18 catalog measurements; never bypass live catalog validation.
+use sha2::{Digest,Sha256};
+fn matches(bytes:&[u8],expected:&str)->bool {hex::encode(Sha256::digest(bytes))==expected}
+pub(crate) fn business()->bool {initializer() && matches(include_bytes!("schema.sql"),"1e517fd078fcb1f9a91dfcdd1aa2861b73f6585fe22802cbc5741a2dbdeaa711") && matches(include_bytes!("catalog.rs"),"0da8f18ebff143f38dc6b278d91d939e879b276341ba6a6259f48e45c6d8907e") && matches(include_bytes!("catalog_v8-unmeasured.json"),"322097fb74486039ad6e5b230957be1d91a286bfd3add1d0466f62375804853f")}
+pub(crate) fn agent()->bool {initializer() && matches(include_bytes!("agent_schema.sql"),"9555143514d229b152ba6e68df0589b4a275da6d05d0a66884a788c5b9ad3a03") && matches(include_bytes!("agent_catalog.rs"),"5211c49df796cbc19696ed32d3ae2fe1ace3cdf83ef483b53041ceacd3009781") && matches(include_bytes!("agent_catalog_v2.json"),"33c67ad4307b8564fe61e7831eb08f8c6c468e43909ce7d7ea8c642263643b56")}
+pub(crate) fn superagent()->bool {initializer() && matches(include_bytes!("superagent_schema.sql"),"5c4df3529c45d626df2de616f43f55348dc4592cec5ed0074537de32bb05848a") && matches(include_bytes!("superagent_catalog.rs"),"68ebb823ef4ca1fc97cf8877a53d2f8d67a7448633fdaa2f143cee092391380b") && matches(include_bytes!("superagent_catalog_v3.json"),"de099f22a965476badb4a4f436bda6c498b69a6ef42e09f317902307650b3fa0")}
+fn initializer()->bool {matches(include_bytes!("../control/initializer.rs"),"51de9154b13d1f233e2ce87ecead903ada87bd4596e825edbbb4ab86d66af6d0")}
+#[cfg(test)] mod tests {use super::*; #[test] fn measured_sources_match_and_drift_fails(){assert!(business()&&agent()&&superagent());assert!(!matches(b"changed source","1e517fd078fcb1f9a91dfcdd1aa2861b73f6585fe22802cbc5741a2dbdeaa711"));}}
+
+// Fixed independent Node physical and compiler evidence; never caller-controlled.
+const NODE_V2_APPROVED_EVIDENCE_SHA256: Option<&str> = Some("804de8006f17873d7bb2b44297d7f9078ff515060fc02a162f29524336a58803");
+pub(crate) fn node()->bool {
+    let Some(evidence_sha) = NODE_V2_APPROVED_EVIDENCE_SHA256 else { return false };
+    let Ok(receipt) = serde_json::from_slice::<serde_json::Value>(include_bytes!("node_v2_measurement.json")) else { return false };
+    let Some(fields) = receipt.as_object() else { return false };
+    if fields.len() != 11 || receipt["scope"] != "node-v2-pg18-catalog-acl" || receipt["accepted"] != true
+        || receipt["schema_sha256"] != "cd2d6e8cf6225d8dbe5b7333c0e1bc9b135ed5e180ccb571603deb173ba7a42b"
+        || receipt["catalog_sha256"] != "f92d60b7c5484c00d3891ea4864606f580a482215035e7fb1e2dbb49716d8fd9"
+        || receipt["initializer_sha256"] != "51de9154b13d1f233e2ce87ecead903ada87bd4596e825edbbb4ab86d66af6d0"
+        || receipt["postgres_sha256"] != "60ba84acd99c229b098060b40d86df76e4106fcb4bf5fa03d303df8457767018"
+        || receipt["physical_proof_sha256"] != "aac1dc328ea69b70106c3ff291827b0603e19dffdbe6b4d4e2b0274ca84f6b7b"
+        || receipt["compile_proof_sha256"] != "015726aa030a20b8f9ffd9ec2be183cb5c322f7653c202643ac807084371c7db"
+        || receipt["validator_sha256"] != "ab04056f7c90a6506ce6eb3fa90588de5ff34663114972f7d3eb01f6348cbca0"
+        || receipt["live_rust_validator"] != true || receipt["rollback_drift"] != true { return false }
+    initializer()
+        && matches(include_bytes!("../nodes/pg_node/schema.rs"),"cd2d6e8cf6225d8dbe5b7333c0e1bc9b135ed5e180ccb571603deb173ba7a42b")
+        && matches(include_bytes!("../nodes/pg_node/catalog.rs"),"f92d60b7c5484c00d3891ea4864606f580a482215035e7fb1e2dbb49716d8fd9")
+        && matches(include_bytes!("../nodes/pg_node/postgres.rs"),"60ba84acd99c229b098060b40d86df76e4106fcb4bf5fa03d303df8457767018")
+        && matches(include_bytes!("node_v2_measurement.json"), evidence_sha)
+}
+#[cfg(test)]
+mod node_release_tests {
+    #[test]
+    fn measured_node_release_matches_and_tamper_fails() { assert!(super::node()); assert!(!super::matches(b"modified receipt",super::NODE_V2_APPROVED_EVIDENCE_SHA256.unwrap())); }
+}

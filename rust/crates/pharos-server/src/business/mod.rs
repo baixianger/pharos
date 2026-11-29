@@ -1,0 +1,153 @@
+//! Internal, unmounted PG tenant transaction core. Not a validated Host backend.
+pub(crate) mod catalog;
+pub(crate) mod schema;
+pub(crate) mod store;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod worker_lock_tests;
+
+mod host_seam;
+mod generic_agent_facade;
+pub use generic_agent_facade::{GenericAgentOwner,GenericAgentSession};
+mod worker_seam;
+pub(crate) use worker_seam::PgWorkerCapability;
+pub(crate) use host_seam::HumanBusiness;
+pub use host_seam::HumanBusinessError;
+#[cfg(test)]
+mod fixture_seed;
+#[cfg(test)]
+mod http_fixture_seed;
+#[cfg(test)]
+mod catalog_v1;
+#[cfg(test)]
+mod v1_rejection_tests;
+mod ledger;
+pub use ledger::{BusinessLedger,BusinessScope,BusinessError,BusinessChannel,BusinessThread,BusinessMessage,BusinessAuthor,BusinessChannelMessage};
+#[cfg(test)]
+mod v1_strong_rejection_tests;
+
+#[cfg(test)]
+mod catalog_v2;
+#[cfg(test)]
+mod v2_rejection_tests;
+#[cfg(test)]
+mod catalog_v3;
+#[cfg(test)]
+mod acl_tests;
+#[cfg(test)]
+mod v3_rejection_tests;
+#[cfg(test)]
+mod worker_replay_tests;
+#[cfg(all(test, feature = "superagent"))]
+mod worker_fullchain_tests;
+
+pub(crate) mod agent_catalog;
+pub(crate) mod superagent_catalog;
+
+#[cfg(feature = "superagent")]
+pub use store::superagent_model::ModelSupervisor;
+
+#[cfg(feature = "superagent")]
+mod pg_superagent;
+#[cfg(feature = "superagent")]
+pub use pg_superagent::{PgSuperAgentService, PgRunLease, PgSuperAgentError, PgToolDispatch, PgToolSettlement, PgSuperAgentOwner, PgSubscriptionConfig};
+
+pub(crate) mod human_catalog;
+
+#[cfg(all(feature = "identity", feature = "superagent-test"))]
+pub use store::owner_http_test_support;
+mod directory_facade;
+pub use directory_facade::{PgTenantRegistry,PgDirectoryScope,PgProjectsScope,DirectoryError,ProjectRegistryError,DirectoryNodeView,DirectorySessionView,DirectoryPublish,ProjectView,ProjectCheckout};
+
+pub use store::human_worker::{PgHumanWorker,PgExecutionTarget};
+
+
+mod tenant_provision;
+
+pub(crate) mod generic_human_catalog;
+
+/// Explicit fresh-schema setup only; production remains closed until independent
+/// physical PG catalog measurement. Existing coordinator data is not migrated.
+pub async fn initialize_generic_human(checked:&crate::identity::PgIdentityStore, migration_url:&str)->Result<(),BusinessError>{
+    crate::control::initializer::initialize(crate::control::initializer::ComponentKind::GenericHuman,checked,crate::control::initializer::MigrationCredential(migration_url)).await.map_err(|_|BusinessError::Unavailable)
+}
+#[cfg(test)]
+mod generic_human_fixture;
+pub use directory_facade::migrate_directory_v1_offline;
+
+mod directory_witness;
+pub(crate) use directory_witness::check_session_channel;
+
+#[cfg(all(feature="identity",feature="superagent-test"))]
+pub use store::receipt_test_support;
+// Source-bound independent PG18 physical catalog measurements.
+pub(crate) mod measured_pg;
+
+/// Explicit per-component offline initialization on the checked identity pool.
+/// Never accepts DDL or an arbitrary component name.
+#[derive(Clone, Copy)]
+pub enum MeasuredComponent { Business, Agents, SuperAgent }
+pub async fn initialize_measured_component(checked:&crate::identity::PgIdentityStore,migration_url:&str,component:MeasuredComponent)->Result<(),crate::control::ControlError>{
+    use crate::control::initializer::{initialize,ComponentKind,MigrationCredential};
+    let kind=match component {MeasuredComponent::Business=>ComponentKind::Business,MeasuredComponent::Agents=>ComponentKind::Agents,MeasuredComponent::SuperAgent=>ComponentKind::SuperAgent};
+    initialize(kind,checked,MigrationCredential(migration_url)).await
+}
+/// Fixed diagnostic classes: no backend error, SQL, URL, or credential is exposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasuredVerifyError { Unavailable, BusinessCatalogRejected, BusinessBindingRejected }
+fn classify_delete_grant(value:Result<bool,()>)->Result<(),MeasuredVerifyError>{
+    match value {Ok(true)=>Err(MeasuredVerifyError::BusinessCatalogRejected),Ok(false)=>Ok(()),Err(())=>Err(MeasuredVerifyError::Unavailable)}
+}
+#[cfg(test)] mod measured_diagnostic_tests {
+    #[test] fn sql_error_is_not_a_catalog_mismatch() {
+        use super::{classify_delete_grant as classify,MeasuredVerifyError as E};
+        assert_eq!(classify(Ok(false)),Ok(()));
+        assert_eq!(classify(Ok(true)),Err(E::BusinessCatalogRejected));
+        assert_eq!(classify(Err(())),Err(E::Unavailable));
+    }
+}
+/// Revalidate the actual namespace and identity binding as the app role.
+pub async fn verify_measured_components(checked:&crate::identity::PgIdentityStore)->Result<(),MeasuredVerifyError>{
+    use MeasuredVerifyError::*;
+    if !(measured_pg::business()&&measured_pg::agent()&&measured_pg::superagent()){return Err(Unavailable)}
+    let id=crate::control::initializer::checked_identity(checked).await.map_err(|_|Unavailable)?;
+    crate::control::PgControlStore::open(checked).await.map_err(|_|Unavailable)?;
+    use better_auth::seaorm::sea_orm::{ConnectionTrait,TransactionTrait,DbBackend,Statement};
+    let db=checked.database();
+    let tx=db.begin().await.map_err(|_|Unavailable)?;
+    // Classify only the independently observed forbidden DELETE grant.
+    // A query/decoding error is always Unavailable, never a mismatch.
+    let privilege=tx.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT pg_catalog.has_table_privilege($1::text,'pharos_business.messages','DELETE') AS value",vec![id.2.clone().into()])).await.map_err(|_|Unavailable)?.ok_or(Unavailable)?;
+    classify_delete_grant(privilege.try_get::<bool>("","value").map_err(|_|()))?;
+    catalog::validate(&tx,&id.1,&id.2).await.map_err(|_|Unavailable)?;
+    let rows=tx.query_all_raw(Statement::from_string(DbBackend::Postgres,"SELECT format_version,identity_nonce::text AS nonce,identity_database,owner_role,app_role FROM pharos_business.manifest".to_owned())).await.map_err(|_|Unavailable)?;
+    if rows.len()!=1{return Err(BusinessBindingRejected)}
+    let row=&rows[0];
+    let version:i32=row.try_get("","format_version").map_err(|_|Unavailable)?;
+    let nonce:String=row.try_get("","nonce").map_err(|_|Unavailable)?;
+    let database:String=row.try_get("","identity_database").map_err(|_|Unavailable)?;
+    let owner:String=row.try_get("","owner_role").map_err(|_|Unavailable)?;
+    let app:String=row.try_get("","app_role").map_err(|_|Unavailable)?;
+    if version!=8 || (&database,&owner,&app,&nonce)!=(&id.0,&id.1,&id.2,&id.3){return Err(BusinessBindingRejected)}
+    tx.rollback().await.map_err(|_|Unavailable)?;
+    store::validate_namespace(checked).await.map_err(|_|Unavailable)?;
+    store::validate_agents_namespace(checked).await.map_err(|_|Unavailable)?;
+    superagent_catalog::validate(&db,&id.1,&id.2).await.map_err(|_|Unavailable)?;
+    superagent_catalog::validate_manifest(&db,&id.1,&id.2,&id.0,&id.3).await.map_err(|_|Unavailable)?;Ok(())
+}
+
+#[cfg(all(test, feature = "superagent-test"))]
+mod receipt_framework_seed;
+#[cfg(all(test, feature = "superagent-test"))]
+mod receipt_pending_real_identity;
+#[cfg(all(test, feature = "superagent-test"))]
+mod receipt_owner_fullchain;
+#[cfg(test)] mod receipt_trace;
+#[cfg(test)] pub(crate) mod receipt_target_guard;
+#[cfg(test)] mod receipt_supervisor;
+
+// Independent generic Agent credential registry; distinct from SA model bindings.
+pub(crate) mod generic_agent_catalog;
+
+pub mod files_memory;

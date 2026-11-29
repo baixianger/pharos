@@ -1,0 +1,13 @@
+{
+  "accepted": true,
+  "catalog_sha256": "f92d60b7c5484c00d3891ea4864606f580a482215035e7fb1e2dbb49716d8fd9",
+  "compile_proof_sha256": "015726aa030a20b8f9ffd9ec2be183cb5c322f7653c202643ac807084371c7db",
+  "initializer_sha256": "51de9154b13d1f233e2ce87ecead903ada87bd4596e825edbbb4ab86d66af6d0",
+  "live_rust_validator": true,
+  "physical_proof_sha256": "aac1dc328ea69b70106c3ff291827b0603e19dffdbe6b4d4e2b0274ca84f6b7b",
+  "postgres_sha256": "60ba84acd99c229b098060b40d86df76e4106fcb4bf5fa03d303df8457767018",
+  "rollback_drift": true,
+  "schema_sha256": "cd2d6e8cf6225d8dbe5b7333c0e1bc9b135ed5e180ccb571603deb173ba7a42b",
+  "scope": "node-v2-pg18-catalog-acl",
+  "validator_sha256": "ab04056f7c90a6506ce6eb3fa90588de5ff34663114972f7d3eb01f6348cbca0"
+}
