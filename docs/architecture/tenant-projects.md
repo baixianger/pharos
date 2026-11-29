@@ -1,8 +1,12 @@
 ---
-summary: Tenant projects use a versioned tenant SQLite registry with explicit registration, durable idempotency and separately authorized execution.
+summary: Tenant projects use a versioned tenant SQLite registry; product main path is passive archival by Git remote (ADR-0003), while current APIs are still explicit create/attach with durable idempotency and separately authorized execution.
 ---
 
 # Tenant projects
+
+Product decision ([ADR-0003](../adr/0003-explicit-tenant-project-registry.md)): locations discovered on Nodes that share the same Git remote should passively join one Project; explicit create/attach is for missing and no-remote cases.
+
+**2026-11-29 interim:** Node discovery + WSS mirror + Web grouping/Add-attach ship first. Server-side automatic registry writes from discovery remain deferred; the store and HTTP/CLI below stay explicit create/attach until that lands.
 
 Each tenant owns its logical projects and host-qualified locations in its own SQLite database. A project has a server-generated stable ID and name. A location consists of a host ID and an absolute POSIX path. The same project may have several paths on one host and locations on different hosts. Within one tenant, a host and path belong to at most one project. Names do not identify or merge projects.
 

@@ -11,7 +11,7 @@ summary: Pharos 当前架构决策（ADR-0001 至 0024）的目录，按主题�
 | 编号 | 决定 | 状态 |
 | --- | --- | --- |
 | [0001](0001-central-server-tenant-authority.md) | 集中 Server 管理租户内协作状态，Node 保有 Session，跨租户仅经 Channel 邀请 | 已接受，实施待完成 |
-| [0003](0003-explicit-tenant-project-registry.md) | Project 由租户显式登记获得稳定身份，不自动推断或上传本地路径 | 已接受 |
+| [0003](0003-explicit-tenant-project-registry.md) | Project 稳定身份在租户 registry；主路径按 Git 远端被动归档，人手只补 missing / 无远端 | 已接受（2026-11-29 修订） |
 | [0004](0004-local-loopback-server.md) | 单机 Server 可用回环 HTTP 源；远程部署必须 HTTPS | 已接受 |
 
 ## 存储与身份

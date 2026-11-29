@@ -56,7 +56,7 @@ python3 -m unittest Tests.Contracts.test_openapi
 
 认证后端由Rust负责，包括账号、凭据校验、浏览器会话、退出与撤销。Better Auth RS固定revision `23c89f4e51999fe5767804879c82c60249cf9f84`，以optional feature集成；[版本化身份库](identity-store.md)使用官方生成schema并由Pharos负责私有文件、原子初始化及版本/物理约束核验。注册、正确/错误登录、退出/撤销、真实SQLite重开、组织邀请/角色及成员实时撤权已在本机合成环境验证。框架组织成员关系是租户访问的实时权威，TenantAccess仅保存组织到稳定tenant的映射，不根据客户端principal或tenant ID授予权限。现有版本只支持新库初始化与受支持版本重开，未知旧库拒绝，升级迁移尚未实现。独立Server只读契约为 `/api/v1/me`、`/api/v1/tenants`、`/api/v1/tenants/{tenantId}`；[server.json](../../contracts/openapi/server.json)及Web真实cookie消费已验证，tenant业务路由、完整Server装配和部署仍未完成。浏览器可采用opaque session；CLI、Node或服务调用若需要身份桥，须明确issuer、subject、audience、有效期、密钥轮换、退出与撤销生效时限，再评估JWT/JWKS或introspection。自部署须允许本地账号登录，不强制依赖云端身份提供方。Web缓存以server、tenant、principal分区，切换身份或租户不得复用上一范围的数据。
 
-当前业务接线先推进显式租户Project登记，保持旧owner库存和tenant metadata的权威边界；[Project决策](../adr/0003-explicit-tenant-project-registry.md)描述登记与客户端投影范围，具体端口须通过行为验收后标记complete。后续租户Kanban仍须交付完整契约及稳定401/403、错误与并发语义。Session实时界面接线前另验事件鉴权、cursor和断线恢复。现有四个 Channel Kanban 契约描述当前单 owner 路由，样本绑定实际 method、path template、status 和 media type；它们不实现租户隔离，也不能据此生成全站 SDK。
+当前业务接线仍以显式租户 Project 登记 API 为主，产品主路径已改为按 Git 远端被动归档（[ADR-0003](../adr/0003-explicit-tenant-project-registry.md)）；保持旧 owner 库存和 tenant metadata 的权威边界，具体端口须通过行为验收后标记 complete。后续租户Kanban仍须交付完整契约及稳定401/403、错误与并发语义。Session实时界面接线前另验事件鉴权、cursor和断线恢复。现有四个 Channel Kanban 契约描述当前单 owner 路由，样本绑定实际 method、path template、status 和 media type；它们不实现租户隔离，也不能据此生成全站 SDK。
 
 ## 演进规则
 
