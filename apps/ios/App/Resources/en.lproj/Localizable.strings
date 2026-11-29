@@ -3,6 +3,39 @@
 "tab.approvals" = "Approvals";
 "tab.settings" = "Settings";
 
+"nav.section" = "Section";
+"nav.sessions" = "Sessions";
+"nav.channels" = "Channels";
+"nav.machines" = "Machines";
+"nav.toggleLeft" = "Toggle navigation";
+"nav.toggleRight" = "Toggle detail";
+
+"channel.kanban" = "Kanban";
+"channel.files" = "Files";
+
+"sessions.empty" = "No sessions";
+"machines.empty" = "No machines";
+"machine.reachable" = "Reachable";
+"machine.unreachable" = "Unreachable";
+"machine.openDetail" = "Open detail";
+"machine.name" = "Name";
+"machine.id" = "Host ID";
+"machine.hostname" = "Hostname";
+"machine.platform" = "Platform";
+"machine.detail" = "Machine";
+
+"session.mainHint" = "Open the right panel for status, context, and tool activity.";
+"session.openDetail" = "Open detail";
+"session.detail" = "Session";
+"session.task" = "Current task";
+"session.tools" = "Tool calls";
+"session.tools.placeholder" = "Live tool stream when Node events are connected.";
+
+"approvals.banner" = "%d pending approvals";
+
+"right.empty" = "Detail";
+"right.empty.hint" = "Open a Thread, Super Agent, Kanban, Files, or item detail.";
+
 "signIn.title" = "Pharos";
 "signIn.server" = "Server";
 "signIn.server.placeholder" = "https://server.example or http://127.0.0.1:8788";

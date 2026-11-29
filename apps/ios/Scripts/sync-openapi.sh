@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
 # Copy committed OpenAPI specs into the PharosAPI package inputs.
 # Never hand-edit the destination files; re-run this after contracts change.
-#
-# Also applies a minimal Swift OpenAPI Generator compatibility sanitize:
-# strip `not` keywords that cause the generator to drop path/header params
-# (then emit Client code that still references them). See docs/ios/api-requests.md.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 PKG="$ROOT/apps/ios/Packages/PharosAPI/Sources"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 SERVER_SRC="$ROOT/contracts/openapi/server.json"
 NODE_SRC="$ROOT/contracts/openapi/current.json"
@@ -32,24 +27,27 @@ import json
 import sys
 from pathlib import Path
 
-def strip_not(node):
-    """Remove OpenAPI `not` keywords that swift-openapi-generator mishandles."""
+def count_not(node) -> int:
     if isinstance(node, dict):
-        node.pop("not", None)
-        for value in list(node.values()):
-            strip_not(value)
-    elif isinstance(node, list):
-        for item in node:
-            strip_not(item)
+        n = 1 if "not" in node else 0
+        return n + sum(count_not(v) for v in node.values())
+    if isinstance(node, list):
+        return sum(count_not(v) for v in node)
+    return 0
 
 def sync(src: str, dst: str) -> None:
     data = json.loads(Path(src).read_text())
-    strip_not(data)
+    not_count = count_not(data)
+    if not_count:
+        raise SystemExit(
+            f"error: {src} still contains {not_count} JSON Schema `not` node(s); "
+            "swift-openapi-generator cannot consume these. Ask the OpenAPI exporter to remove them."
+        )
     # Ensure a server URL exists so Client init examples compile cleanly.
     if not data.get("servers"):
         data["servers"] = [{"url": "/"}]
     Path(dst).write_text(json.dumps(data, indent=2) + "\n")
-    print(f"synced+sanitized: {src} -> {dst}")
+    print(f"synced: {src} -> {dst}")
 
 sync(sys.argv[1], sys.argv[2])
 sync(sys.argv[3], sys.argv[4])

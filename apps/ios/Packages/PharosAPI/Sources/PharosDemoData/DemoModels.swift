@@ -115,6 +115,28 @@ public struct DemoMember: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+public struct DemoMachine: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var displayName: String
+    public var reachable: Bool
+    public var platform: String?
+    public var hostname: String?
+
+    public init(
+        id: String,
+        displayName: String,
+        reachable: Bool = true,
+        platform: String? = nil,
+        hostname: String? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.reachable = reachable
+        self.platform = platform
+        self.hostname = hostname
+    }
+}
+
 public struct DemoApproval: Identifiable, Sendable, Equatable, Hashable {
     public var id: String
     public var sessionId: String

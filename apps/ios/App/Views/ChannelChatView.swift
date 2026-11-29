@@ -6,11 +6,7 @@ struct ChannelChatView: View {
     let channel: DemoChannel
 
     @State private var messages: [DemoChatMessage] = []
-    @State private var threads: [DemoThread] = []
     @State private var draft: String = ""
-    @State private var showThreads = false
-    @State private var showSuperAgent = false
-    @State private var selectedMember: DemoMember?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,52 +14,42 @@ struct ChannelChatView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(messages) { message in
                         MessageBubble(message: message)
+                            .onTapGesture {
+                                if !message.isFromCurrentUser {
+                                    appModel.openRight(.member(id: "mem_sa"))
+                                }
+                            }
                     }
                 }
                 .padding()
             }
             ComposerView(text: $draft, onSend: send)
         }
-        .background(Color.phBackgroundPrimary)
-        .navigationTitle(channel.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .background(Color(uiColor: .systemBackground))
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    showSuperAgent = true
+                    appModel.openRight(.superAgent(channelId: channel.id))
                 } label: {
                     Image(systemName: "sparkles")
                 }
                 .accessibilityLabel(String(localized: "channel.superAgent"))
 
                 Button {
-                    showThreads = true
+                    if let thread = appModel.threads.first {
+                        appModel.openRight(.thread(id: thread.id))
+                    }
                 } label: {
                     Image(systemName: "text.bubble")
                 }
                 .accessibilityLabel(String(localized: "channel.threads"))
             }
         }
-        .sheet(isPresented: $showThreads) {
-            NavigationStack {
-                ThreadsListView(channel: channel, threads: threads)
-            }
-            .presentationDetents([.medium, .large])
-        }
-        .sheet(isPresented: $showSuperAgent) {
-            NavigationStack {
-                SuperAgentChatView(channelId: channel.id)
-            }
-        }
-        .sheet(item: $selectedMember) { member in
-            MemberDetailView(member: member)
-        }
         .task { await reload() }
     }
 
     private func reload() async {
         messages = (try? await appModel.data.listMessages(conversationId: channel.id)) ?? []
-        threads = (try? await appModel.data.listThreads(channelId: channel.id)) ?? []
     }
 
     private func send() {

@@ -15,6 +15,8 @@ enum PharosAPISmoke {
             let sessions = try await repo.listSessions()
             precondition(sessions.count == 2, "expected 2 sessions")
             precondition(abs(sessions[0].contextFill - 0.42) < 0.001, "context fill")
+            let machines = try await repo.listMachines()
+            precondition(machines.count == 2, "expected 2 machines")
             let before = try await repo.listApprovals()
             precondition(before.count == 1, "expected one approval")
             try await repo.decideApproval(id: before[0].id, approve: true)

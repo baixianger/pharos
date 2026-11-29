@@ -2,48 +2,60 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         Group {
             if appModel.isSignedIn {
-                MainTabView()
+                WorkspaceRootView()
             } else {
                 SignInView()
             }
         }
-        .background(Color.phBackgroundPrimary.ignoresSafeArea())
-    }
-}
-
-struct MainTabView: View {
-    var body: some View {
-        TabView {
-            NavigationStack {
-                ChannelsListView()
-            }
-            .tabItem { Label(String(localized: "tab.channels"), systemImage: "bubble.left.and.bubble.right") }
-
-            NavigationStack {
-                SessionsListView()
-            }
-            .tabItem { Label(String(localized: "tab.sessions"), systemImage: "terminal") }
-
-            NavigationStack {
-                ApprovalsListView()
-            }
-            .tabItem { Label(String(localized: "tab.approvals"), systemImage: "checkmark.shield") }
-
+        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+        .sheet(isPresented: Binding(
+            get: { appModel.showSettings },
+            set: { appModel.showSettings = $0 }
+        )) {
             NavigationStack {
                 SettingsPlaceholderView()
             }
-            .tabItem { Label(String(localized: "tab.settings"), systemImage: "gearshape") }
         }
-        .tint(.phAccentBlue)
+    }
+}
+
+struct WorkspaceRootView: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var shouldPinLeft: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass == .regular
+    }
+
+    var body: some View {
+        @Bindable var model = appModel
+        DualDrawerShell(
+            leftOpen: $model.leftOpen,
+            rightOpen: $model.rightOpen,
+            leftPinned: shouldPinLeft,
+            rightPinned: false
+        ) {
+            LeftNavView()
+        } main: {
+            MainWorkspaceView()
+        } right: {
+            RightDetailPanel()
+        }
+        .task {
+            await appModel.reloadAll()
+        }
     }
 }
 
 struct SettingsPlaceholderView: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         List {
@@ -55,6 +67,7 @@ struct SettingsPlaceholderView: View {
             }
             Section {
                 Button(String(localized: "settings.signOut"), role: .destructive) {
+                    dismiss()
                     appModel.signOut()
                 }
             }
@@ -65,5 +78,10 @@ struct SettingsPlaceholderView: View {
             }
         }
         .navigationTitle(String(localized: "tab.settings"))
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(String(localized: "common.close")) { dismiss() }
+            }
+        }
     }
 }

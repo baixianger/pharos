@@ -8,31 +8,13 @@ Format per request: endpoint, why, expected request/response, priority.
 
 ## P0 — Node typed responses for v1 Sessions / Approvals
 
-### 1. `GET /api/v1/sessions` — `listSessions`
+**Status (2026-11-29):** Fulfilled in contracts (typed through `5e599d64` lineage / exporter work). iOS maps via `NodeTypedMapping` + regenerated clients. Live Node still optional — UI may use DemoData until a host is declared.
 
-- **Why:** Sessions list screen (status dot + context ring).
-- **Expected response (sketch):** `{ "sessions": [ { "id", "title?", "agentId?", "status", "contextPercent?", "updatedAt?", … } ] }` with a named schema (e.g. `SessionSummary`).
-- **Priority:** P0
-- **Current:** operation exists in `contracts/openapi/current.json` but response schema is untyped / empty.
-
-### 2. `GET /api/v1/sessions/{sessionId}` — `getSession`
-
-- **Why:** Session / member detail sheet.
-- **Expected:** typed `SessionDetail` (config, workspace path, model, status, context usage).
-- **Priority:** P0
-
-### 3. `GET /api/v1/approvals` — `listPendingApprovals`
-
-- **Why:** Approvals inbox (approve/reject).
-- **Expected:** `{ "approvals": [ { "approvalId", "sessionId", "kind", "summary?", "createdAt?" } ] }`
-- **Priority:** P0
-
-### 4. `POST /api/v1/sessions/{sessionId}/approval` — `resolveApproval`
-
-- **Why:** Approve/reject actions from Approvals UI.
-- **Expected request:** `{ "approvalId", "decision": "allow"|"deny"|… }`  
-  **Expected response:** typed receipt / empty object with documented status codes.
-- **Priority:** P0
+### 1. `GET /api/v1/sessions` — `listSessions` — **done** (`SessionSummary[]`)
+### 2. `GET /api/v1/sessions/{sessionId}` — `getSession` — **done** (`SessionSummary`)
+### 3. `GET /api/v1/approvals` — `listPendingApprovals` — **done** (`PendingApprovalListResponse`)
+### 4. `POST /api/v1/sessions/{sessionId}/approval` — `resolveApproval` — **done** (typed)
+### 5b. `GET /api/v1/hosts` — `listHosts` / `getHost` — **done** (`HostListResponse` / `HostDescriptor`)
 
 ### 5. Channel/thread message list+send on Node (if iOS ever talks to Node collaboration surface)
 
@@ -40,12 +22,6 @@ Ops such as `getApiV1Channels`, `getApiV1ChannelsByChannelIdMessages`, thread me
 v1 prefers **Server** (`listHostedChannels`, `listServerChannelMainMessages`, …) which are typed. Still request Node parity for offline/local-only demos.
 
 - **Priority:** P1 (not blocking if Server path is the mobile authority)
-
-### 5b. `GET /api/v1/hosts` — `listHosts` (+ `getHost`, machine sessions/usage)
-
-- **Why:** Owner navigation adds a **Machines** section in the left navigator (web parity).
-- **Expected:** typed host/machine summaries (id, name, online, session counts, …).
-- **Priority:** P0 for Machines UI; DemoData until typed.
 
 ---
 
@@ -86,12 +62,9 @@ Not in committed specs yet (ADR proposed). When implementing Server:
 
 ## P0 — Generator-breaking schema quirks (Server)
 
-### 10. Avoid `not` alongside `type` on path/header params
+### 10. Avoid `not` alongside `type` on path/header params — **cleared in contracts (0 `not` nodes)**
 
-- **Why:** apple/swift-openapi-generator 1.14.x treats schemas that include `not` as unsupported (`Schema "not ()" is not supported`) and **drops** the parameter, then still emits `Client.swift` references (e.g. `input.path.requestId`) → **compile failure**. Seen on `getServerChannelMainRequest` / `getServerSuperAgentRequest` path `requestId` and many `Idempotency-Key` headers using `not: { enum: [".",".."] }` plus `type: string`.
-- **Expected:** express exclusions with `pattern` only (already present), or document constraints outside JSON Schema `not`, so generators keep the string parameter.
-- **Priority:** P0 (blocks generated Server client without a client-side sanitize)
-- **iOS workaround:** `apps/ios/Scripts/sync-openapi.sh` strips all `not` keys when copying specs into the package. Prefer fixing the exporter so the sanitize can be removed.
+- Keep exporter free of JSON Schema `not` (swift-openapi-generator drops params then breaks Client). iOS sync script now **fails** if `not` reappears; strip workaround removed.
 
 ---
 

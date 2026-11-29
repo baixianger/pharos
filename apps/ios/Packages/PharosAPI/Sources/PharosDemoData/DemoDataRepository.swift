@@ -7,6 +7,7 @@ public actor DemoDataRepository: PharosDataProviding {
     private var threads: [DemoThread]
     private var messages: [String: [DemoChatMessage]]
     private var sessions: [DemoSession]
+    private var machines: [DemoMachine]
     private var members: [DemoMember]
     private var approvals: [DemoApproval]
     private var superAgents: [String: DemoSuperAgentState]
@@ -58,6 +59,22 @@ public actor DemoDataRepository: PharosDataProviding {
                     agentName: "claude",
                     status: .needsHuman,
                     contextFill: 0.78
+                ),
+            ]
+            self.machines = [
+                DemoMachine(
+                    id: "host_local",
+                    displayName: "This Mac",
+                    reachable: true,
+                    platform: "macos",
+                    hostname: "localhost"
+                ),
+                DemoMachine(
+                    id: "host_air",
+                    displayName: "MacBook Air",
+                    reachable: false,
+                    platform: "macos",
+                    hostname: "mac-air"
                 ),
             ]
             self.members = [
@@ -115,6 +132,7 @@ public actor DemoDataRepository: PharosDataProviding {
             self.threads = []
             self.messages = [:]
             self.sessions = []
+            self.machines = []
             self.members = []
             self.approvals = []
             self.superAgents = [:]
@@ -144,6 +162,8 @@ public actor DemoDataRepository: PharosDataProviding {
     }
 
     public func listSessions() async throws -> [DemoSession] { sessions }
+
+    public func listMachines() async throws -> [DemoMachine] { machines }
 
     public func memberDetail(id: String) async throws -> DemoMember {
         if let member = members.first(where: { $0.id == id }) {

@@ -10,6 +10,7 @@ public protocol PharosDataProviding: Sendable {
 
     func listSessions() async throws -> [DemoSession]
     func memberDetail(id: String) async throws -> DemoMember
+    func listMachines() async throws -> [DemoMachine]
 
     func listApprovals() async throws -> [DemoApproval]
     func decideApproval(id: String, approve: Bool) async throws

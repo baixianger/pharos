@@ -3,6 +3,39 @@
 "tab.approvals" = "审批";
 "tab.settings" = "设置";
 
+"nav.section" = "分区";
+"nav.sessions" = "会话";
+"nav.channels" = "频道";
+"nav.machines" = "机器";
+"nav.toggleLeft" = "切换导航";
+"nav.toggleRight" = "切换详情";
+
+"channel.kanban" = "看板";
+"channel.files" = "文件";
+
+"sessions.empty" = "暂无会话";
+"machines.empty" = "暂无机器";
+"machine.reachable" = "在线";
+"machine.unreachable" = "离线";
+"machine.openDetail" = "打开详情";
+"machine.name" = "名称";
+"machine.id" = "主机 ID";
+"machine.hostname" = "主机名";
+"machine.platform" = "平台";
+"machine.detail" = "机器";
+
+"session.mainHint" = "在右侧面板查看状态、上下文与工具活动。";
+"session.openDetail" = "打开详情";
+"session.detail" = "会话";
+"session.task" = "当前任务";
+"session.tools" = "工具调用";
+"session.tools.placeholder" = "连接 Node 事件流后显示实时工具活动。";
+
+"approvals.banner" = "%d 个待审批";
+
+"right.empty" = "详情";
+"right.empty.hint" = "打开主题、超级代理、看板、文件或条目详情。";
+
 "signIn.title" = "Pharos";
 "signIn.server" = "服务器";
 "signIn.server.placeholder" = "https://server.example 或 http://127.0.0.1:8788";

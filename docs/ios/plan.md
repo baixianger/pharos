@@ -175,7 +175,7 @@ namingStrategy: idiomatic
 accessModifier: public
 ```
 
-`Scripts/sync-openapi.sh` copies (never hand-edits upstream contracts) `contracts/openapi/server.json` → `PharosServerAPI/openapi.json` and `contracts/openapi/current.json` → `PharosNodeAPI/openapi.json` before generate/build. It also strips JSON Schema `not` keywords that break swift-openapi-generator 1.14.x (see `api-requests.md` §10) and injects a default `servers: [{url: "/"}]` when missing.
+`Scripts/sync-openapi.sh` copies (never hand-edits upstream contracts) `contracts/openapi/server.json` → `PharosServerAPI/openapi.json` and `contracts/openapi/current.json` → `PharosNodeAPI/openapi.json` before generate/build. Injects `servers: [{url: "/"}]` when missing. **Fails** if any JSON Schema `not` remains (exporter must keep specs generator-clean; the old strip workaround was removed after Node/Server P0 cleanup).
 
 ## Screens ↔ API mapping (v1)
 
@@ -243,13 +243,13 @@ Never use `~/personal/pharos` on the Air. Screenshots only from the real simulat
 
 1. **Plan docs** — `docs/ios/plan.md` (+ status / api-requests / attribution). ✓
 2. **Scaffold** — `apps/ios` XcodeGen + PharosAPI OpenAPI package + sync script + empty App shell. ✓
-3. **DualDrawerShell** — port DSH `SessionListView` drawer exactly; mirror for right; size-class branching; replace TabView; segment + last-opened + approvals banner. ← next
-4. **Theme + Sign-in polish** — finish `ph*` token port from DSH `Theme.swift`; Keychain stub
-5. **Sessions + Machines** — left lists; main + right detail; context ring; DemoData then typed Node
-6. **Channels** — main chat; left channel sub-nav; right panel hosts
-7. **Approvals banner + decide UI**
+3. **DualDrawerShell** — port DSH `SessionListView` drawer exactly; mirror for right; size-class branching; replace TabView; segment + last-opened + approvals banner. ✓
+4. **OpenAPI re-sync + typed mapping** — drop `not` sanitize; `NodeTypedMapping` for P0 Node schemas. ✓
+5. **Theme + Sign-in polish** — finish `ph*` token port; Keychain stub ← next
+6. **Live Node/Server repository** — AppModel uses generated clients when host available; DemoData fallback
+7. **Kanban / Files right panels** + richer session tool stream
 8. **Super Agent + Compact** (wire when OpenAPI exports status/compact)
-9. **Wide pin polish + Air simulator build/test + screenshots**
+9. **Wide right-pin polish + Air simulator build/test + screenshots** (simulator waits on human)
 
 ## Open questions
 
