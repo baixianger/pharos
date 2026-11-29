@@ -955,6 +955,7 @@ mod tests {
         );
         signal_tx.send(()).unwrap();
         task.await.unwrap().unwrap();
+        drop(state);
         let reopened = pharos_http::build_node_state(NodeOptions {
             data_dir: root.clone(),
             identity: pharos_mesh::load_or_init_node_control(&root, "fixture").unwrap(),

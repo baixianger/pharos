@@ -1828,12 +1828,16 @@ for line in sys.stdin:
             old.payload["_pharosAcpConnectionId"],
             new.payload["_pharosAcpConnectionId"]
         );
-        adapter
-            .respond_native_question(
+        let delivery = adapter
+            .respond_native_question_delivery(
                 &new,
                 json!({"result":{"outcome":{"outcome":"selected","optionId":"once"}}}),
             )
             .unwrap();
+        assert_eq!(
+            delivery,
+            pharos_agent_session::NativeReplyDelivery::SentUnconfirmed
+        );
         // Ordered barrier proves the mock consumed the response before inspecting its log.
         adapter
             .transport()

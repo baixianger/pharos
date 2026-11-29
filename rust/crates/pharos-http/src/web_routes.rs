@@ -543,17 +543,21 @@ pub async fn delete_member_avatar(
 
 // --- session message send with attachment references ------------------------
 
-pub async fn send_session_message(
-    State(state): State<NodeState>,
-    Path(session_id): Path<String>,
-    Json(body): Json<SendSessionMessageHttpRequest>,
-) -> ApiResult<Json<Value>> {
+async fn send_session_message_inner(
+    state: &NodeState,
+    session_id: &str,
+    body: SendSessionMessageHttpRequest,
+) -> ApiResult<serde_json::Value> {
     let request = SendSessionMessageRequest {
         text: body.text,
         request_id: body.request_id,
     };
-    let turn = if body.attachment_ids.is_empty() {
-        state.sessions.send_message(&session_id, request).await?
+  let turn = if body.attachment_ids.is_empty() {
+        state
+            .sessions
+            .send_message(session_id, request)
+            .await
+            .map_err(ApiError::from_capability_error)?
     } else {
         // Every referenced attachment must exist and belong to this session.
         for attachment_id in &body.attachment_ids {
@@ -577,11 +581,36 @@ pub async fn send_session_message(
         }
         state
             .sessions
-            .send_message_with_attachments(&session_id, request, body.attachment_ids)
+            .send_message_with_attachments(session_id, request, body.attachment_ids)
             .await
             .map_err(ApiError::from_capability_error)?
     };
-    Ok(Json(json!(turn)))
+    Ok(json!(turn))
+}
+
+pub async fn send_session_message_node(
+    State(state): State<NodeState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<SendSessionMessageHttpRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(send_session_message_inner(&state, &session_id, body).await?))
+}
+
+pub async fn send_session_message(
+    State(state): State<crate::AppState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<SendSessionMessageHttpRequest>,
+) -> ApiResult<Json<Value>> {
+    let turn = send_session_message_inner(&state.node_state(), &session_id, body).await?;
+    let replay = state.clone();
+    let sid = session_id.clone();
+    let node = state.node_state();
+    tokio::spawn(async move {
+        crate::services::thread_delivery::replay_pending_wakes_for_session(&replay, &sid, None)
+            .await;
+        crate::services::session_queue_worker::drain_node_if_ready(&node, &sid).await;
+    });
+    Ok(Json(turn))
 }
 
 // --- durable session follow-up queue (G6) -----------------------------------

@@ -631,6 +631,28 @@ impl DshSessionAdapter {
             .find(|t| t.turn_id() == turn_id))
     }
 
+    fn interrupt_with_timeout(&mut self, session_id: &str, timeout: Duration) -> Result<InterruptOutcome, AdapterError> {
+        let vendor = self.vendor_session(session_id)?;
+        let active = self.active_turns.get(session_id).cloned();
+        let Some(turn_id) = active.clone() else {
+            return Ok(InterruptOutcome { session_id: session_id.to_owned(), turn_id: None, turn_status: None });
+        };
+        let cancel = self.transport.cancel_session(&vendor)?;
+        if cancel.get("accepted").and_then(|v| v.as_bool()) == Some(false) {
+            return Err(AdapterError::new("provider rejected cancellation"));
+        }
+        let deadline = Instant::now() + timeout;
+        let turn_status = loop {
+            if let Some(turn) = self.find_turn(&vendor, &turn_id)? && turn.status.is_terminal() {
+                self.active_turns.remove(session_id);
+                break Some(turn.status);
+            }
+            if Instant::now() >= deadline { break None; }
+            thread::sleep(Duration::from_millis(150));
+        };
+        Ok(InterruptOutcome { session_id: session_id.to_owned(), turn_id: active, turn_status })
+    }
+
     fn attach_vendor_session(
         &mut self,
         vendor: String,
@@ -837,47 +859,14 @@ impl SessionAdapter for DshSessionAdapter {
     }
 
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
-        let vendor = self.vendor_session(session_id)?;
-        let active = self.active_turns.get(session_id).cloned();
-        let cancel = self.transport.cancel_session(&vendor)?;
-        let accepted = cancel.get("accepted").and_then(|v| v.as_bool()) != Some(false);
-
-        let mut turn_status = None;
-        if let Some(turn_id) = active.clone() {
-            let deadline = Instant::now() + Duration::from_secs(45);
-            loop {
-                if let Some(turn) = self.find_turn(&vendor, &turn_id)?
-                    && turn.status.is_terminal()
-                {
-                    // Hard rule: interrupt path must never report Completed.
-                    turn_status = Some(if turn.status == TurnStatus::Completed {
-                        TurnStatus::Interrupted
-                    } else {
-                        turn.status
-                    });
-                    break;
-                }
-                if Instant::now() > deadline {
-                    turn_status = Some(TurnStatus::Interrupted);
-                    break;
-                }
-                thread::sleep(Duration::from_millis(150));
-            }
-            self.active_turns.remove(session_id);
-        } else if accepted {
-            turn_status = Some(TurnStatus::Interrupted);
-        }
-
-        if turn_status == Some(TurnStatus::Completed) {
-            turn_status = Some(TurnStatus::Interrupted);
-        }
-
-        Ok(InterruptOutcome {
-            session_id: session_id.to_owned(),
-            turn_id: active,
-            turn_status,
-        })
+        self.interrupt_with_timeout(session_id, Duration::from_secs(45))
     }
+
+    fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        self.active_turns.get(session_id).cloned()
+    }
+    // Gateway session/cancel has no provider-enforced turn identifier.
+    fn supports_correlated_interrupt(&self, _session_id: &str) -> bool { false }
 
     fn wait_turn(
         &mut self,
@@ -996,11 +985,20 @@ impl SessionAdapter for DshSessionAdapter {
             )));
         };
         let body = dsh_event_result_body(&event_id, &client_id, &reply)?;
-        self.transport.rpc("$events/result", body)?;
+        self.transport.rpc_acknowledged("$events/result", body)?;
         if let Some(id) = event_id.as_str() {
             self.live_native.remove(id);
         }
         Ok(())
+    }
+
+    fn respond_native_question_delivery(
+        &mut self,
+        request: &NativeQuestionRequest,
+        reply: Value,
+    ) -> Result<pharos_agent_session::NativeReplyDelivery, AdapterError> {
+        self.respond_native_question(request, reply)?;
+        Ok(pharos_agent_session::NativeReplyDelivery::Acknowledged)
     }
 
     fn take_withdrawn_native(&mut self) -> Vec<String> {
@@ -1283,6 +1281,65 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_racing_completed_turn_preserves_provider_result_for_sender() {
+        let page = r#"{"result":{"ok":true,"value":{"records":[{"type":"event","event":{"type":"turn/start","data":{"turn":1}}},{"type":"event","event":{"type":"assistant/message","data":{"message":{"content":[{"type":"text","text":"done"}]}}}},{"type":"event","event":{"type":"turn/end","data":{"turn":1,"reason":{"kind":"stop"}}}}]}}}"#;
+        let (http_port, http_rx, _http_handle) = crate::test_support::mock_http_host_with_page(Some(page));
+        let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript::default());
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port).unwrap();
+        adapter.sessions.insert("s".into(), "s".into());
+        adapter.active_turns.insert("s".into(), "turn_1".into());
+        let outcome = adapter.interrupt("s").unwrap();
+        assert_eq!(outcome.turn_id.as_deref(), Some("turn_1"));
+        assert_eq!(outcome.turn_status, Some(TurnStatus::Completed));
+        let sender = adapter.wait_turn("s", "turn_1", Duration::from_secs(1)).unwrap();
+        assert_eq!(sender.status, TurnStatus::Completed);
+        assert_eq!(sender.assistant_text, "done");
+        assert!(recv_within(&http_rx, "cancel").contains("/api/session/cancel"));
+    }
+
+    #[test]
+    fn dsh_cancel_wire_is_session_scoped_and_capability_is_disabled() {
+        let (http_port, http_rx, _http_handle) = mock_http_host();
+        let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript::default());
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port).unwrap();
+        assert!(!adapter.supports_correlated_interrupt("fixture-session"));
+        adapter.transport.cancel_session("fixture-session")
+            .unwrap_or_else(|_| panic!("fixture cancellation RPC failed"));
+        let captured = http_rx.recv_timeout(Duration::from_secs(2))
+            .unwrap_or_else(|_| panic!("fixture cancellation not observed"));
+        let (path, body) = captured.split_once(' ').unwrap_or_else(|| panic!("invalid fixture request"));
+        assert!(path == "/api/session/cancel", "unexpected request path");
+        let value: Value = serde_json::from_str(body).unwrap_or_else(|_| panic!("invalid fixture JSON"));
+        assert!(value["method"] == "session/cancel", "unexpected RPC method");
+        assert!(value["payload"]["args"] == json!({"request":{"sessionId":"fixture-session"}}), "unexpected cancel request shape");
+        assert!(http_rx.try_recv().is_err(), "unexpected extra request");
+    }
+
+    #[test]
+    fn cancellation_without_active_turn_does_not_contact_provider() {
+        let (http_port, http_rx, _http_handle) = mock_http_host();
+        let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript::default());
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port).unwrap();
+        adapter.sessions.insert("s".into(), "s".into());
+        assert_eq!(adapter.interrupt("s").unwrap().turn_id, None);
+        assert!(http_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancellation_ack_without_terminal_stays_unknown_and_keeps_turn_active() {
+        let (http_port, http_rx, _http_handle) = mock_http_host();
+        let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript::default());
+        let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port).unwrap();
+        adapter.sessions.insert("s".into(), "s".into());
+        adapter.active_turns.insert("s".into(), "turn_1".into());
+        let outcome = adapter.interrupt_with_timeout("s", Duration::ZERO).unwrap();
+        assert_eq!(outcome.turn_id.as_deref(), Some("turn_1"));
+        assert_eq!(outcome.turn_status, None);
+        assert_eq!(adapter.active_turns.get("s").map(String::as_str), Some("turn_1"));
+        assert!(recv_within(&http_rx, "cancel").contains("/api/session/cancel"));
+    }
+
+    #[test]
     fn event_result_body_matches_the_real_gateway_for_questions_and_approvals() {
         // Question answer: value is the {answers:[{id,selected,custom?}]} batch.
         let answered =
@@ -1450,14 +1507,15 @@ mod tests {
 
         // The answer still goes over HTTP `$events/result`, carrying that same
         // generation clientId + the waterfall eventId.
-        adapter
-            .respond_native_question(
+        let delivery = adapter
+            .respond_native_question_delivery(
                 frame,
                 json!({"result": {"answers": [
                     {"id": "config_format", "selected": ["json (Recommended)"]}
                 ]}}),
             )
             .expect("answer posted on the real $events/result channel");
+        assert_eq!(delivery, pharos_agent_session::NativeReplyDelivery::Acknowledged);
         let captured = recv_within(&http_rx, "$events/result HTTP capture");
         assert!(
             captured.starts_with("/api/$events/result "),
@@ -1474,6 +1532,17 @@ mod tests {
             args["outcome"]["value"]["answers"][0]["id"],
             "config_format"
         );
+    }
+
+    #[test]
+    fn adapter_refuses_uncorrelated_and_malformed_native_ack() {
+        for response in [r#"{}"#, r#"{"type":"server-response","rpcId":"wrong","result":{"ok":true}}"#, "__DROP_ACK__"] {
+            let (http_port, _http_rx, _http_handle) = crate::test_support::mock_http_host_with_reply(None, Some(response));
+            let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript { ready: true, waterfall: true, require_cookie: true, ..MockMuxScript::default() });
+            let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port).expect("mock host");
+            let frames = wait_for_native_frames(&mut adapter);
+            assert!(adapter.respond_native_question_delivery(&frames[0], json!({"result":{"answers":[]}})).is_err());
+        }
     }
 
     #[test]

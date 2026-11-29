@@ -126,11 +126,21 @@ impl DshHttpTransport {
     }
 
     pub fn rpc(&mut self, method: &str, args: Value) -> Result<Value, AdapterError> {
+        self.rpc_inner(method, args, false)
+    }
+
+    /// For native replies, only an explicit successful RPC envelope is an ACK.
+    pub fn rpc_acknowledged(&mut self, method: &str, args: Value) -> Result<Value, AdapterError> {
+        self.rpc_inner(method, args, true)
+    }
+
+    fn rpc_inner(&mut self, method: &str, args: Value, require_ack: bool) -> Result<Value, AdapterError> {
         let cookie = self.ensure_cookie()?;
         let url = format!("http://127.0.0.1:{}/api/{method}", self.port);
+        let rpc_id = Uuid::new_v4().to_string();
         let body = json!({
             "type": "client-request",
-            "rpcId": Uuid::new_v4().to_string(),
+            "rpcId": rpc_id,
             "method": method,
             "payload": { "args": args },
         });
@@ -154,6 +164,9 @@ impl DshHttpTransport {
                 .json()
                 .map_err(|e| AdapterError::new(format!("dsh HTTP {method_name} decode: {e}")))
         })?;
+        if require_ack && (json.get("type").and_then(Value::as_str) != Some("server-response") || json.get("rpcId").and_then(Value::as_str) != Some(rpc_id.as_str())) {
+            return Err(AdapterError::new(format!("dsh RPC {method} returned an uncorrelated response")));
+        }
         if let Some(result) = json.get("result") {
             if result.get("ok").and_then(Value::as_bool) == Some(true) {
                 return Ok(result.get("value").cloned().unwrap_or(json!({})));
@@ -204,6 +217,9 @@ impl DshHttpTransport {
                 }
                 return Err(err);
             }
+        }
+        if require_ack {
+            return Err(AdapterError::new(format!("dsh RPC {method} did not return a successful result envelope")));
         }
         Ok(json)
     }

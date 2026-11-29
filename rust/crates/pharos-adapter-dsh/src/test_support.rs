@@ -88,6 +88,14 @@ pub(crate) fn question_item(stream_id: &str) -> Value {
 /// records every other request as `"<path> <body>"` on the returned channel.
 /// `/api/*` requests get the real Gateway RPC success envelope.
 pub(crate) fn mock_http_host() -> (u16, Receiver<String>, JoinHandle<()>) {
+    mock_http_host_with_page(None)
+}
+
+pub(crate) fn mock_http_host_with_page(page: Option<&'static str>) -> (u16, Receiver<String>, JoinHandle<()>) {
+    mock_http_host_with_reply(page, None)
+}
+
+pub(crate) fn mock_http_host_with_reply(page: Option<&'static str>, event_reply: Option<&'static str>) -> (u16, Receiver<String>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock http host");
     let port = listener.local_addr().expect("mock http addr").port();
     let (tx, rx) = mpsc::channel();
@@ -144,10 +152,18 @@ pub(crate) fn mock_http_host() -> (u16, Receiver<String>, JoinHandle<()>) {
                     "{request_path} {}",
                     String::from_utf8_lossy(&body[..body.len().min(content_length)])
                 ));
-                let payload = if request_path == "/api/session/prompt" {
-                    r#"{"result":{"ok":true,"value":{"accepted":true}}}"#
+                if request_path == "/api/$events/result" && event_reply == Some("__DROP_ACK__") {
+                    return;
+                }
+                let rpc_id = serde_json::from_slice::<serde_json::Value>(&body[..body.len().min(content_length)]).ok().and_then(|value| value.get("rpcId").cloned()).unwrap_or(serde_json::Value::Null);
+                let payload = if request_path == "/api/$events/result" && event_reply.is_some() {
+                    event_reply.unwrap().to_owned()
+                } else if request_path == "/api/session/prompt" {
+                    serde_json::json!({"type":"server-response","rpcId":rpc_id,"result":{"ok":true,"value":{"accepted":true}}}).to_string()
+                } else if request_path == "/api/session/page" && page.is_some() {
+                    page.unwrap().to_owned()
                 } else {
-                    r#"{"result":{"ok":true,"value":{}}}"#
+                    serde_json::json!({"type":"server-response","rpcId":rpc_id,"result":{"ok":true,"value":{}}}).to_string()
                 };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\

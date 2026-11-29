@@ -40,7 +40,7 @@ pub fn node_router(state: NodeState) -> Router {
         .route("/api/v1/sessions/{id}/history", get(session_history))
         .route(
             "/api/v1/sessions/{id}/messages",
-            post(web_routes::send_session_message),
+            post(web_routes::send_session_message_node),
         )
         .route("/api/v1/sessions/{id}/steer", post(steer_session))
         .route(
@@ -997,6 +997,21 @@ pub(crate) async fn apply_scoped_provider_hook_report(
         r.application_state = if result.is_ok() { "applied" } else { "failed" }.into();
     }
     let response = result.map_err(ApiError::from_capability_error)?;
+    if matches!(
+        response.status,
+        pharos_api::SessionActivityStatus::Idle | pharos_api::SessionActivityStatus::Stopped
+    ) {
+        let replay = state.clone();
+        let session_id = id.to_owned();
+        tokio::spawn(async move {
+            crate::services::thread_delivery::replay_pending_wakes_for_session(
+                &replay,
+                &session_id,
+                None,
+            )
+            .await;
+        });
+    }
     let mut value = serde_json::to_value(response).expect("serialize");
     if let Some(receipt) = receipt {
         value["hookReceipt"] = serde_json::to_value(receipt).expect("serialize");
