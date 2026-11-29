@@ -127,11 +127,12 @@ function stepGroups(parts) {
 }
 
 /** Convert one Pharos turn into ordered dsh SessionEvent records. */
-function turnEvents(log, turn) {
+function turnEvents(log, turn, rpcId = null) {
   const turnNumber = Number(turn.turnNumber) || 1
   const startTime = epochMs(turn.createdAt)
   const endTime = turn.completedAt ? epochMs(turn.completedAt) : startTime
   const events = []
+  let correlatedUser = false
   events.push(event(log, 'turn/start', startTime, { turn: turnNumber }))
 
   const parts = partsOf(turn)
@@ -192,11 +193,12 @@ function turnEvents(log, turn) {
             id: `pharos-user-${turnNumber}-${group.step}`,
             role: 'user',
             content: [{ type: 'text', text: userText }],
-            source: { kind: 'user' },
+            source: rpcId === null || correlatedUser ? { kind: 'user' } : { kind: 'user', rpcId },
           },
           true,
         ),
       )
+      if (rpcId !== null) correlatedUser = true
     }
     if (assistantBlocks.length > 0) {
       const data = {
@@ -437,9 +439,8 @@ export function controlBaseline(entries) {
   const projections = {}
   for (const entry of entries) {
     const turns = entry.turns ?? []
-    const parts = turns.flatMap((turn) => partsOf(turn))
-    let asOfSeq = entry.baseSeq ?? 0
-    asOfSeq += parts.length * 2 + turns.length * 4
+    // This watermark shares the exact synthetic journal sequence used by follow.
+    const asOfSeq = followSnapshot({ session: entry.session, turns, progress: entry.progress, config: entry.config }).cursor
     projections[entry.session.sessionId] = {
       asOfSeq,
       values: projectionValues(entry.session, turns, entry.progress, entry.config),
@@ -456,7 +457,7 @@ export function controlBaseline(entries) {
  * stream; `assistantStream` is the opted-in empty baseline (real dsh Hosts send
  * one too, and the stock client requires it when `assistantStream: true`).
  */
-export function followSnapshot({ session, turns, progress, config }) {
+export function followSnapshot({ session, turns, progress, config, rpcIdForTurn = () => null }) {
   const log = new EventLog(0)
   const records = []
   // Real dsh sessions open with the permission/sandbox/approval-policy events
@@ -468,7 +469,7 @@ export function followSnapshot({ session, turns, progress, config }) {
   records.push(event(log, 'approval/policy', createdAt, { policy: config?.mode === 'yolo' ? 'never' : 'ask' }))
   let openTurn = null
   for (const turn of turns) {
-    const result = turnEvents(log, turn)
+    const result = turnEvents(log, turn, rpcIdForTurn(turn))
     records.push(...result.events)
     if (result.open) openTurn = result.turn
     // Keep the outline projection's anchor seq deterministic: the dsh
@@ -503,9 +504,9 @@ export function followSnapshot({ session, turns, progress, config }) {
  * Convert one Pharos history response into dsh `session/follow` live entries
  * for turns committed after the opening snapshot (used by the events bridge).
  */
-export function appendedTurnEntries(startSeq, turn) {
+export function appendedTurnEntries(startSeq, turn, rpcId = null) {
   const log = new EventLog(startSeq)
-  const result = turnEvents(log, turn)
+  const result = turnEvents(log, turn, rpcId)
   return {
     cursor: log.seq - 1,
     entries: result.events.map((record) => ({ type: 'event', event: record })),

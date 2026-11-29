@@ -1,0 +1,8 @@
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+body.pharos-dsh-sessions #dsh-panes { position: fixed; inset: 0; width: 100%; height: 100%; display: flex; }
+/* The stock guide and dock controls create PTYs; this host only attaches retained output. */
+#dsh-panes [data-sidebar-right-guide-entry="terminal"],
+#dsh-panes [data-sidebar-right-panel] [data-dockkit-add-tab],
+#dsh-panes [data-sidebar-right-panel] [data-dockkit-split-control],
+#dsh-panes [data-sidebar-right-panel] [role="status"] button,
+#dsh-panes [data-sidebar-right-panel] [role="alert"] + button { display: none; }

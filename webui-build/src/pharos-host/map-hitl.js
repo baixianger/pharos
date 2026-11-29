@@ -37,11 +37,13 @@ export function approvalCallId(approval) {
 }
 
 /** dsh `approval/request` presentation request for one Pharos approval record. */
-export function approvalRequest(approval) {
+export function approvalRequest(approval, { includeParams = false } = {}) {
   const kind = approval?.kind
   const toolName = isRecord(kind) && typeof kind.toolName === 'string' ? kind.toolName : 'tool'
   const callId = approvalCallId(approval)
-  const reason = approvalReason(approval)
+  const explanation = approvalReason(approval)
+  const params = includeParams && isRecord(kind) && isRecord(kind.params) ? JSON.stringify(kind.params, null, 2) : undefined
+  const reason = [explanation, params].filter(Boolean).join('\n\n') || undefined
   return {
     toolName,
     ...(callId === undefined ? {} : { callId }),

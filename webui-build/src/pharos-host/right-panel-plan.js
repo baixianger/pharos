@@ -247,7 +247,7 @@ export function rightPanelDisabled(search) {
   return query.get('pharos-right-panel') === 'closed'
 }
 
-function kindOf(tab) {
+export function kindOf(tab) {
   if (typeof tab === 'string') return tab
   if (isRecord(tab) && typeof tab.kind === 'string') return tab.kind
   return null

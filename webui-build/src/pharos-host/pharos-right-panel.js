@@ -38,6 +38,7 @@ import {
   hasText,
   hiddenSections,
   isRecord,
+  kindOf,
   rightPanelDisabled,
   rightPanelStateAttribute,
   sectionsContract,
