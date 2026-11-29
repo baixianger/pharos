@@ -53,7 +53,7 @@ struct SuperAgentChatView: View {
                         }
                     }
 
-                    ComposerView(text: $draft, style: .chatGPT, onSend: send)
+                    ComposerView(text: $draft, configuration: .superAgent(), onSend: send)
                 }
             } else {
                 ProgressView()

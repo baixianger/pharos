@@ -1,160 +1,126 @@
 import SwiftUI
 
-/// Shared composers: ChatGPT pill, Slack channel bar, dsh-ios session card, plain.
-enum ComposerStyle: Equatable {
-    /// Floating rounded bar: + · field · mic · voice (Super Agent).
-    case chatGPT
-    /// Slack: “Message #channel” + toolbar icons + Send (Channel only).
-    case slack(channelTitle: String)
-    /// DeepSeek Harness session composer (material card, model chip, send/stop).
-    case session(modelLabel: String, isRunning: Bool)
-    /// Minimal fallback (threads).
-    case plain
+/// Shared floating capsule composer (Liquid Glass) for Super Agent, Channel, and Session.
+/// Channel list stays Slack; Channel tools live in the `+` menu and an accessory row while typing.
+struct ComposerConfiguration: Equatable {
+    var placeholder: String
+    /// When set, shows a bolt + model chip (Session / Super Agent).
+    var modelLabel: String? = nil
+    var isRunning: Bool = false
+    /// Channel: @mention, attach, slash, format in `+` menu + typing accessory.
+    var showsChannelTools: Bool = false
+    /// When idle and empty, primary control can show a voice affordance (Super Agent).
+    var showsVoiceWhenEmpty: Bool = false
+
+    static func superAgent(placeholder: String = String(localized: "composer.askPlaceholder")) -> ComposerConfiguration {
+        ComposerConfiguration(
+            placeholder: placeholder,
+            modelLabel: nil,
+            isRunning: false,
+            showsChannelTools: false,
+            showsVoiceWhenEmpty: true
+        )
+    }
+
+    static func channel(title: String) -> ComposerConfiguration {
+        ComposerConfiguration(
+            placeholder: String(format: String(localized: "composer.messageChannel"), title),
+            modelLabel: nil,
+            isRunning: false,
+            showsChannelTools: true,
+            showsVoiceWhenEmpty: false
+        )
+    }
+
+    static func session(modelLabel: String, isRunning: Bool) -> ComposerConfiguration {
+        ComposerConfiguration(
+            placeholder: String(localized: "composer.sessionPlaceholder"),
+            modelLabel: modelLabel,
+            isRunning: isRunning,
+            showsChannelTools: false,
+            showsVoiceWhenEmpty: false
+        )
+    }
+
+    static var plain: ComposerConfiguration {
+        ComposerConfiguration(
+            placeholder: String(localized: "composer.placeholder"),
+            modelLabel: nil,
+            isRunning: false,
+            showsChannelTools: false,
+            showsVoiceWhenEmpty: false
+        )
+    }
 }
 
 struct ComposerView: View {
     @Binding var text: String
-    var style: ComposerStyle = .plain
+    var configuration: ComposerConfiguration = .plain
     var onSend: () -> Void
     var onStop: (() -> Void)? = nil
+
+    @FocusState private var focused: Bool
+    @State private var stubTitle: String?
+    @State private var showStub = false
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var isTyping: Bool {
+        focused || canSend
+    }
+
+    private var showsAccessory: Bool {
+        configuration.showsChannelTools && isTyping
+    }
+
     var body: some View {
-        switch style {
-        case .chatGPT:
-            chatGPTBar
-        case .slack(let title):
-            slackBar(channelTitle: title)
-        case .session(let modelLabel, let isRunning):
-            sessionDSHBar(modelLabel: modelLabel, isRunning: isRunning)
-        case .plain:
-            plainBar
-        }
-    }
-
-    private var plainBar: some View {
-        HStack(spacing: 10) {
-            TextField(String(localized: "composer.placeholder"), text: $text, axis: .vertical)
-                .lineLimit(1...6)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(.quaternary.opacity(0.5), in: Capsule())
-
-            Button(action: onSend) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.title)
-                    .symbolRenderingMode(.hierarchical)
-                    .frame(minWidth: 44, minHeight: 44)
+        VStack(spacing: 8) {
+            if showsAccessory {
+                channelAccessoryRow
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .disabled(!canSend)
-            .accessibilityLabel(String(localized: "composer.send"))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.bar)
-    }
 
-    private var chatGPTBar: some View {
-        HStack(spacing: 10) {
-            Button {} label: {
-                Image(systemName: "plus")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 36, height: 36)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "composer.attach"))
-
-            TextField(String(localized: "composer.askPlaceholder"), text: $text, axis: .vertical)
-                .lineLimit(1...5)
-                .font(.body)
-
-            Button {} label: {
-                Image(systemName: "mic.fill")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 36, minHeight: 36)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "composer.mic"))
-
-            Button(action: onSend) {
-                Image(systemName: canSend ? "arrow.up.circle.fill" : "waveform")
-                    .font(.title2)
-                    .foregroundStyle(canSend ? Color.accentColor : Color.primary)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        canSend ? Color.clear : Color.primary.opacity(0.08),
-                        in: Circle()
-                    )
-            }
-            .accessibilityLabel(
-                canSend
-                    ? String(localized: "composer.send")
-                    : String(localized: "composer.voice")
-            )
+            capsule
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
-        )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color.clear)
+        .animation(.easeInOut(duration: 0.18), value: showsAccessory)
+        .alert(stubTitle ?? "", isPresented: $showStub) {
+            Button(String(localized: "common.ok"), role: .cancel) {}
+        } message: {
+            Text(String(localized: "composer.toolStub"))
+        }
     }
 
-    /// Mirrors dsh-ios `ComposerView` chrome: material rounded card, +, model, mic, send/stop.
-    private func sessionDSHBar(modelLabel: String, isRunning: Bool) -> some View {
+    private func presentStub(_ title: String) {
+        stubTitle = title
+        showStub = true
+    }
+
+    private var capsule: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField(String(localized: "composer.sessionPlaceholder"), text: $text, axis: .vertical)
+            TextField(configuration.placeholder, text: $text, axis: .vertical)
+                .focused($focused)
                 .lineLimit(1...6)
                 .font(.body)
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
 
             HStack(spacing: 4) {
-                Button {} label: {
-                    Image(systemName: "plus")
-                        .font(.title3)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
+                plusControl
+
+                if let model = configuration.modelLabel, !model.isEmpty {
+                    Spacer(minLength: 4)
+                    modelChip(model)
+                } else {
+                    Spacer(minLength: 4)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "composer.attach"))
 
-                Button {} label: {
-                    Image(systemName: "lock.shield")
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "composer.permission"))
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 4) {
-                    Image(systemName: "bolt.fill")
-                        .font(.caption)
-                    Text(modelLabel)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 6)
-                .frame(minHeight: 44)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(String(localized: "composer.model"))
-                .accessibilityValue(modelLabel)
-
-                Button {} label: {
+                Button {
+                    presentStub(String(localized: "composer.mic"))
+                } label: {
                     Image(systemName: "mic")
                         .font(.title3)
                         .foregroundStyle(.primary)
@@ -164,99 +130,194 @@ struct ComposerView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(String(localized: "composer.mic"))
 
-                if isRunning {
-                    Button {
-                        onStop?()
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.primary, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(String(localized: "composer.stop"))
-                } else {
-                    Button(action: onSend) {
-                        Image(systemName: "arrow.up")
-                            .font(.body.weight(.bold))
-                            .foregroundStyle(canSend ? Color(uiColor: .systemBackground) : .secondary)
-                            .frame(width: 44, height: 44)
-                            .background(
-                                canSend ? Color.primary : Color.secondary.opacity(0.12),
-                                in: Circle()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .accessibilityLabel(String(localized: "composer.send"))
-                }
+                primaryAction
             }
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.secondary.opacity(0.16), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .modifier(ComposerCapsuleChrome())
     }
 
-    private func slackBar(channelTitle: String) -> some View {
-        let placeholder = String(format: String(localized: "composer.messageChannel"), channelTitle)
-        return VStack(spacing: 8) {
-            TextField(placeholder, text: $text, axis: .vertical)
-                .lineLimit(1...6)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color(uiColor: .separator), lineWidth: 1)
-                )
-
-            HStack(spacing: 4) {
-                slackTool("at", label: String(localized: "composer.mention"))
-                slackTool("textformat", label: String(localized: "composer.format"))
-                slackTool("mic.fill", label: String(localized: "composer.mic"))
-                slackTool("photo", label: String(localized: "composer.photo"))
-                Spacer(minLength: 8)
-                Button(action: onSend) {
-                    Text(String(localized: "composer.send"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(canSend ? Color.white : Color.secondary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(
-                            canSend ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
-                            in: Capsule()
-                        )
-                        .frame(minHeight: 36)
+    @ViewBuilder
+    private var plusControl: some View {
+        if configuration.showsChannelTools {
+            Menu {
+                Button {
+                    insertToken("@")
+                } label: {
+                    Label(String(localized: "composer.mention"), systemImage: "at")
                 }
-                .disabled(!canSend)
-                .accessibilityLabel(String(localized: "composer.send"))
+                Button {
+                    presentStub(String(localized: "composer.attach"))
+                } label: {
+                    Label(String(localized: "composer.attach"), systemImage: "paperclip")
+                }
+                Button {
+                    presentStub(String(localized: "composer.photo"))
+                } label: {
+                    Label(String(localized: "composer.photo"), systemImage: "photo")
+                }
+                Button {
+                    insertToken("/")
+                } label: {
+                    Label(String(localized: "composer.slash"), systemImage: "terminal")
+                }
+                Button {
+                    presentStub(String(localized: "composer.format"))
+                } label: {
+                    Label(String(localized: "composer.format"), systemImage: "textformat")
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
             }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color(uiColor: .systemBackground))
-        .overlay(alignment: .top) {
-            Divider()
+            .accessibilityLabel(String(localized: "composer.more"))
+        } else {
+            Menu {
+                Button {
+                    presentStub(String(localized: "composer.attach"))
+                } label: {
+                    Label(String(localized: "composer.attach"), systemImage: "paperclip")
+                }
+                if configuration.modelLabel != nil {
+                    Button {
+                        presentStub(String(localized: "composer.permission"))
+                    } label: {
+                        Label(String(localized: "composer.permission"), systemImage: "lock.shield")
+                    }
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+            }
+            .accessibilityLabel(String(localized: "composer.attach"))
         }
     }
 
-    private func slackTool(_ systemName: String, label: String) -> some View {
-        Button {} label: {
+    private var channelAccessoryRow: some View {
+        HStack(spacing: 8) {
+            accessoryChip(systemName: "at", label: String(localized: "composer.mention")) {
+                insertToken("@")
+            }
+            accessoryChip(systemName: "textformat", label: String(localized: "composer.format")) {
+                presentStub(String(localized: "composer.format"))
+            }
+            accessoryChip(systemName: "terminal", label: String(localized: "composer.slash")) {
+                insertToken("/")
+            }
+            accessoryChip(systemName: "photo", label: String(localized: "composer.photo")) {
+                presentStub(String(localized: "composer.photo"))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func accessoryChip(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Image(systemName: systemName)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 40, minHeight: 40)
-                .contentShape(Rectangle())
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .frame(minWidth: 40, minHeight: 36)
+                .background(.ultraThinMaterial, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    private func modelChip(_ label: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "bolt.fill")
+                .font(.caption)
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .frame(minHeight: 36)
+        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(String(localized: "composer.model"))
+        .accessibilityValue(label)
+    }
+
+    @ViewBuilder
+    private var primaryAction: some View {
+        if configuration.isRunning {
+            Button {
+                onStop?()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.primary, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "composer.stop"))
+        } else if configuration.showsVoiceWhenEmpty, !canSend {
+            Button {
+                presentStub(String(localized: "composer.voice"))
+            } label: {
+                Image(systemName: "waveform")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "composer.voice"))
+        } else {
+            Button(action: onSend) {
+                Image(systemName: "arrow.up")
+                    .font(.body.weight(.bold))
+                    .foregroundStyle(canSend ? Color(uiColor: .systemBackground) : .secondary)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        canSend ? Color.primary : Color.secondary.opacity(0.12),
+                        in: Circle()
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel(String(localized: "composer.send"))
+        }
+    }
+
+    private func insertToken(_ token: String) {
+        if text.isEmpty || text.hasSuffix(" ") || text.hasSuffix("\n") {
+            text += token
+        } else {
+            text += " " + token
+        }
+        focused = true
+    }
+}
+
+// MARK: - Liquid Glass chrome
+
+private struct ComposerCapsuleChrome: ViewModifier {
+    private let corner: CGFloat = 22
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: shape)
+                .overlay(shape.stroke(Color.secondary.opacity(0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.stroke(Color.secondary.opacity(0.16), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
+        }
     }
 }

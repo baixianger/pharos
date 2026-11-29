@@ -66,6 +66,9 @@
 "composer.mention" = "提及";
 "composer.format" = "格式";
 "composer.photo" = "照片";
+"composer.slash" = "斜杠命令";
+"composer.more" = "更多";
+"composer.toolStub" = "该控件为占位，待接入实时 API。";
 "composer.scrollToBottom" = "滚到底部";
 
 "channel.title" = "#%@";

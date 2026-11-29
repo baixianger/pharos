@@ -30,7 +30,7 @@ struct ChannelChatView: View {
 
             ComposerView(
                 text: $draft,
-                style: .slack(channelTitle: channel.title),
+                configuration: .channel(title: channel.title),
                 onSend: send
             )
         }

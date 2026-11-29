@@ -55,7 +55,7 @@ struct ThreadChatView: View {
                 }
                 .padding()
             }
-            ComposerView(text: $draft, onSend: send)
+            ComposerView(text: $draft, configuration: .plain, onSend: send)
         }
         .navigationTitle(thread.title)
         .navigationBarTitleDisplayMode(.inline)

@@ -66,6 +66,9 @@
 "composer.mention" = "Mention";
 "composer.format" = "Format";
 "composer.photo" = "Photo";
+"composer.slash" = "Slash command";
+"composer.more" = "More";
+"composer.toolStub" = "This control is a placeholder until the live API is wired.";
 "composer.scrollToBottom" = "Scroll to bottom";
 
 "channel.title" = "#%@";

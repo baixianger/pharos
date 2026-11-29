@@ -126,7 +126,7 @@ struct SessionMainView: View {
 
             ComposerView(
                 text: $draft,
-                style: .session(
+                configuration: .session(
                     modelLabel: session.agentName,
                     isRunning: transcript?.isStreaming == true || session.status == .running
                 ),

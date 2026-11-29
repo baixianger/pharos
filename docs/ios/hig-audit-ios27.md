@@ -48,7 +48,8 @@
 | L4 | Unit smoke test is a placeholder | Testing | **Low** | Open — expand API/DemoData tests (package already has some) |
 | L5 | `toolbarMinimizeBehavior` / scroll-edge not adopted | WWDC26 toolbar minimize | **Low** | Open — adopt when chat scroll chrome is polished |
 | L6 | Left drawer rows used heavy grey selection pills/cards (not ChatGPT-clean) | Owner feedback + sidebar restraint; [Lists](https://developer.apple.com/design/human-interface-guidelines/lists-and-tables) | **High** | **Fixed** — icon+text; selected = semibold / accent icon + barely-visible `quaternarySystemFill` rounded wash (no shadow/border/card); non-selected clear; bold headers; thin dividers; tiny unread; plain right/approvals lists |
-| C1 | Three conversation styles needed distinct layouts | Owner feedback + refs | **High** | **Fixed** — Super Agent ChatGPT; Channel Slack only; Session dsh-ios transcript + composer |
+| C1 | Three conversation styles needed distinct layouts | Owner feedback + refs | **High** | **Fixed** — Super Agent ChatGPT; Channel Slack list; Session dsh-ios; **shared** Liquid Glass capsule composer (Channel tools in `+`/accessory) |
+| C2 | Slack full-width composer vs Liquid Glass capsules | Owner decision | **High** | **Fixed** — one `ComposerView` capsule for SA/Channel/Session; no Slack bottom bar |
 | A8 | Slack date-style `Text(_:style:)` failed Dynamic Type audit | Accessibility / Dynamic Type | **Medium** | **Fixed** — `formatted(date:time:)` / relative FormatStyle; reaction SF Symbols |
 | A9 | XCTest still flags Slack nested caption/reaction Text as “Potentially inaccessible text” / “Dynamic Type partially unsupported” despite labeled parents | XCTest `performAccessibilityAudit` heuristics | **Low** (accepted) | **Accepted** — UITest ignores those two compact descriptions; fails on contrast/hit/clip/other |
 
