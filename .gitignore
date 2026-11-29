@@ -57,3 +57,10 @@ npm-debug.log*
 .tmp/
 .agents/
 Tests/Contracts/__pycache__/
+
+# Vendored better-auth trees not required for the Pharos path dependency.
+/rust/third_party/better-auth/tests/
+/rust/third_party/better-auth/compat-tests/
+/rust/third_party/better-auth/docs/
+/rust/third_party/better-auth/examples/
+Scripts/__pycache__/
