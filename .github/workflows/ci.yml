@@ -6,80 +6,464 @@ on:
   pull_request:
 
 jobs:
+  rust-contracts:
+    name: Rust contracts and storage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Contract and storage tests (no live providers)
+        working-directory: rust
+        run: cargo test --locked -p pharos-protocol -p pharos-store-schema -p pharos-replica -p pharos-chat --lib
+      - name: Verify linked SQLite WAL-reset fix
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-store-schema --lib linked_sqlite_contains_wal_reset_fix -- --list > "$RUNNER_TEMP/sqlite-linked-tests.txt"
+          grep -Fx 'tests::linked_sqlite_contains_wal_reset_fix: test' "$RUNNER_TEMP/sqlite-linked-tests.txt"
+          cargo test --locked -p pharos-store-schema --lib tests::linked_sqlite_contains_wal_reset_fix -- --exact --nocapture
+      - name: Tenant catalog tests
+        working-directory: rust
+        run: cargo test --locked -p pharos-server
+      - name: Optional SuperAgent build and deterministic tests
+        working-directory: rust
+        run: |
+          cargo check --locked -p pharos-server --features superagent
+          cargo test --locked -p pharos-server --features superagent-test --test superagent -- --list > "$RUNNER_TEMP/superagent-tests.txt"
+          grep -Fx 'rig_adapter_calls_model_and_replays_paired_tool_result: test' "$RUNNER_TEMP/superagent-tests.txt"
+          cargo test --locked -p pharos-server --features superagent-test --test orchestration_security -- --list > "$RUNNER_TEMP/orchestration-tests.txt"
+          grep -Fx 'signed_webhook_wakes_model_to_create_thread_and_reviewable_task: test' "$RUNNER_TEMP/orchestration-tests.txt"
+          cargo test --locked -p pharos-server --features superagent-test --test agent_registry -- --list > "$RUNNER_TEMP/agent-tests.txt"
+          grep -Fx 'tokens_are_scoped_revocable_and_pinned_to_membership: test' "$RUNNER_TEMP/agent-tests.txt"
+          cargo test --locked -p pharos-server --features superagent-test --test superagent --test orchestration_security --test agent_registry
+      - name: Dependency closure negative controls
+        run: python3 -m unittest discover -s Tests/Deployment -v
+      - name: Default tenant and client-only normal dependency closures
+        working-directory: rust
+        run: |
+          cargo tree --locked -p pharos-server --no-default-features -e normal --prefix none --format '{p}' > "$RUNNER_TEMP/tenant-tree.txt"
+          cargo tree --locked -p pharos-cli --no-default-features -e normal,no-proc-macro --prefix none --format '{p}' > "$RUNNER_TEMP/client-tree.txt"
+          python3 ../Scripts/check_dependency_closure.py tenant "$RUNNER_TEMP/tenant-tree.txt"
+          python3 ../Scripts/check_dependency_closure.py client "$RUNNER_TEMP/client-tree.txt"
+      - name: Independent Node libraries and authority regression
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-http --lib node::tests -- --list | tee "$RUNNER_TEMP/node-library-tests.txt"
+          grep -F 'node::tests::' "$RUNNER_TEMP/node-library-tests.txt"
+          grep -Fx 'node::tests::owner_http_dropped_response_and_reopen_replays_once_and_rejects_changed_body: test' "$RUNNER_TEMP/node-library-tests.txt"
+          cargo test --locked -p pharos-replica --lib node_store::tests -- --list | tee "$RUNNER_TEMP/node-store-tests.txt"
+          grep -F 'node_store::tests::' "$RUNNER_TEMP/node-store-tests.txt"
+          cargo test --locked -p pharos-mesh --test node_control -- --list | tee "$RUNNER_TEMP/node-control-tests.txt"
+          for test in legacy_and_invalid_roots_fail_closed signed_pairing_persists_without_transport_start control_rejects_legacy_runtime_socket_before_opening_files dangling_node_marker_cannot_be_reopened_as_legacy; do
+            grep -Fx "$test: test" "$RUNNER_TEMP/node-control-tests.txt"
+          done
+          cargo test --locked -p pharos-http --lib node::tests
+          cargo test --locked -p pharos-replica --lib node_store::tests
+          cargo test --locked -p pharos-mesh --test wave4_marker_loss_review
+          cargo test --locked -p pharos-mesh --test node_control legacy_and_invalid_roots_fail_closed
+          cargo test --locked -p pharos-mesh --test node_control signed_pairing_persists_without_transport_start
+          cargo test --locked -p pharos-mesh --test node_control control_rejects_legacy_runtime_socket_before_opening_files
+          cargo test --locked -p pharos-mesh --test node_control dangling_node_marker_cannot_be_reopened_as_legacy
+      - name: Node role configuration and authenticated local fixture
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-web --lib node_daemon::tests -- --list | tee "$RUNNER_TEMP/node-daemon-tests.txt"
+          for test in cancelled_control_open_holds_fence_until_close cancelled_startup_runs_provider_cleanup rejects_unsafe_token_files_and_legacy_roots authenticated_node_fixture_keeps_node_database_and_joins; do
+            grep -Fx "node_daemon::tests::$test: test" "$RUNNER_TEMP/node-daemon-tests.txt"
+          done
+          cargo test --locked -p pharos-web --lib daemon::node_role_tests -- --list | tee "$RUNNER_TEMP/node-role-tests.txt"
+          grep -F 'daemon::node_role_tests::' "$RUNNER_TEMP/node-role-tests.txt"
+          cargo test --locked -p pharos-web --lib node_daemon::tests
+          cargo test --locked -p pharos-web --lib daemon::node_role_tests
+          cargo test --locked -p pharos-mesh --test node_configuration_fence
+          cargo test --locked -p pharos-cli --test node_client
+      - name: Node Session composition
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-http --lib services::node_sessions::tests -- --list | tee "$RUNNER_TEMP/node-session-tests.txt"
+          for test in standalone_none_uses_supplied_durable_stores_without_mesh combined_shares_session_and_kanban_durable_store invalid_owner_is_rejected_before_provider_start invalid_live_acp_configuration_fails_build; do
+            grep -F "services::node_sessions::tests::$test: test" "$RUNNER_TEMP/node-session-tests.txt"
+          done
+          cargo test --locked -p pharos-http --lib services::node_sessions::tests
+      - name: OpenAPI generator contract
+        working-directory: rust
+        run: cargo test --locked -p pharos-api --test openapi_contract
+      - name: Collect serialized Kanban DTOs
+        working-directory: rust
+        env:
+          PHAROS_KANBAN_DTO_SAMPLES: ${{ runner.temp }}/kanban-dto.json
+        run: |
+          cargo test --locked -p pharos-api --test kanban_dto_contract
+          test -s "$PHAROS_KANBAN_DTO_SAMPLES"
+      - name: Collect Kanban error and wire samples
+        working-directory: rust
+        env:
+          PHAROS_KANBAN_ERROR_SAMPLES: ${{ runner.temp }}/kanban-errors.json
+        run: |
+          cargo test --locked -p pharos-http --test channel_kanban_error_contract
+          test -s "$PHAROS_KANBAN_ERROR_SAMPLES"
+      - name: HTTP OpenAPI response and route inventory
+        working-directory: rust
+        run: cargo test --locked -p pharos-http --lib router::tests::openapi
+      - name: HTTP runtime lifecycle
+        working-directory: rust
+        run: cargo test --locked -p pharos-http --lib runtime::tests
+      - name: Channel Kanban behavior
+        working-directory: rust
+        run: cargo test --locked -p pharos-http --lib kanban
+      - name: Node lifecycle and goals storage
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-session --lib lifecycle_store::tests
+          cargo test --locked -p pharos-goals --lib
+      - name: Collect real-router Kanban contract samples
+        working-directory: rust
+        env:
+          PHAROS_KANBAN_CONTRACT_SAMPLES: ${{ runner.temp }}/kanban-wire-samples.json
+          PHAROS_KANBAN_BOUNDARY_SAMPLES: ${{ runner.temp }}/kanban-boundary-samples.json
+          PHAROS_KANBAN_HTTP_BINDINGS: ${{ runner.temp }}/kanban-http-bindings.json
+        run: |
+          cargo test --locked -p pharos-http --test channel_kanban_contract
+          test -s "$PHAROS_KANBAN_CONTRACT_SAMPLES"
+          test -s "$PHAROS_KANBAN_BOUNDARY_SAMPLES"
+          test -s "$PHAROS_KANBAN_HTTP_BINDINGS"
+      - name: Collect configured web Kanban authentication samples
+        working-directory: rust
+        env:
+          PHAROS_KANBAN_AUTH_SAMPLES: ${{ runner.temp }}/kanban-auth-samples.json
+          PHAROS_KANBAN_WEB_BINDINGS: ${{ runner.temp }}/kanban-web-bindings.json
+        run: |
+          cargo test --locked -p pharos-web --test kanban_contract_auth
+          test -s "$PHAROS_KANBAN_AUTH_SAMPLES"
+          test -s "$PHAROS_KANBAN_WEB_BINDINGS"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate Kanban samples in a fresh environment
+        env:
+          PHAROS_KANBAN_CONTRACT_SAMPLES: ${{ runner.temp }}/kanban-wire-samples.json
+          PHAROS_KANBAN_BOUNDARY_SAMPLES: ${{ runner.temp }}/kanban-boundary-samples.json
+          PHAROS_KANBAN_AUTH_SAMPLES: ${{ runner.temp }}/kanban-auth-samples.json
+          PHAROS_KANBAN_HTTP_BINDINGS: ${{ runner.temp }}/kanban-http-bindings.json
+          PHAROS_KANBAN_WEB_BINDINGS: ${{ runner.temp }}/kanban-web-bindings.json
+          PHAROS_KANBAN_DTO_SAMPLES: ${{ runner.temp }}/kanban-dto.json
+          PHAROS_KANBAN_ERROR_SAMPLES: ${{ runner.temp }}/kanban-errors.json
+        run: |
+          python -m venv "$RUNNER_TEMP/kanban-venv"
+          "$RUNNER_TEMP/kanban-venv/bin/python" -m pip install -r Tests/Contracts/requirements-kanban.txt
+          "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/validate_kanban.py
+          "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/validate_kanban_wave3.py
+          "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/kanban_response_ref_controls.py
+          "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/validate_kanban_dto.py
+          "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/validate_kanban_errors.py
+          "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/validate_server.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate Kanban Unicode and real Web transport
+        env:
+          PHAROS_KANBAN_CONTRACT_SAMPLES: ${{ runner.temp }}/kanban-wire-samples.json
+          PHAROS_KANBAN_BOUNDARY_SAMPLES: ${{ runner.temp }}/kanban-boundary-samples.json
+        run: node --test Tests/Contracts/kanban_regex.test.mjs Tests/Contracts/kanban_transport.test.mjs
+      - name: Transactional wake and webhook fixture
+        working-directory: rust
+        run: cargo test --locked -p pharos-http --lib router::tests::phase_a_b_transactional_wake_read_ack_approval_replay_and_github_webhook
+      - name: Daemon shutdown with pending HTTP
+        working-directory: rust
+        run: cargo test --locked -p pharos-web --lib tests::signal_cleans_up_despite_pending_http
+      - name: CLI default build flavor
+        working-directory: rust
+        run: cargo test --locked -p pharos-cli --test build_flavor
+      - name: CLI client-only build flavor
+        working-directory: rust
+        run: cargo test --locked -p pharos-cli --no-default-features --test build_flavor
+      - name: CLI client-only unit tests
+        working-directory: rust
+        run: cargo test --locked -p pharos-cli --no-default-features --bin pharos
+      - name: CLI client-only hook failure behavior
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-cli --no-default-features --test hook_fail_open -- --list > "$RUNNER_TEMP/hook-tests.txt"
+          grep -Fx 'failure_silence_legacy_and_private_diagnostics: test' "$RUNNER_TEMP/hook-tests.txt"
+          grep -Fx 'offline_and_stalled_http_are_bounded_even_with_open_stdin: test' "$RUNNER_TEMP/hook-tests.txt"
+          cargo test --locked -p pharos-cli --no-default-features --test hook_fail_open --test node_worker
+      - name: CLI human request response integrity
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-cli --no-default-features --test human_response -- --list > "$RUNNER_TEMP/human-response-tests.txt"
+          grep -Fx 'human_decision_bad_success_response_is_unknown_and_never_retried: test' "$RUNNER_TEMP/human-response-tests.txt"
+          grep -Fx 'human_decision_matching_success_response_is_accepted: test' "$RUNNER_TEMP/human-response-tests.txt"
+          grep -Fx 'human_create_bad_success_response_is_unknown_and_never_retried: test' "$RUNNER_TEMP/human-response-tests.txt"
+          grep -Fx 'human_create_matching_success_response_is_accepted: test' "$RUNNER_TEMP/human-response-tests.txt"
+          cargo test --locked -p pharos-cli --no-default-features --test human_response
+      - name: Build client-only production binary
+        working-directory: rust
+        run: cargo build --locked -p pharos-cli --no-default-features
+      - name: OpenAPI structure and coverage markers
+        run: |
+          chmod +x Scripts/export_openapi.sh Scripts/ci_openapi_gate.sh
+          Scripts/ci_openapi_gate.sh
+
+  web:
+    name: Web test, lint, and production build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Verify optional Server worker configuration
+        run: node ../../Tests/Deployment/verify-worker-compose.mjs
+      - name: Build isolated Session from pinned vendor source
+        run: |
+          node --test ../../Tests/WebCanvas/dsh-vendor.test.mjs
+          node ../../Scripts/verify_dsh_vendor.mjs ../../webui/vendor/dsh
+          cmp ../../webui/vendor/dsh/boot-facade.js ../../webui-build/scripts/templates/boot-facade.js
+          npm ci --prefix ../../webui-build
+          npm run build:isolated --prefix ../../webui-build
+          cp ../../THIRD_PARTY_NOTICES.md public/dsh-session/THIRD_PARTY_NOTICES.md
+          node ../../Scripts/verify_dsh_vendor.mjs public/dsh-session/vendor/dsh
+          test -s public/dsh-session/index.html
+          test -s public/dsh-session/isolated-session.js
+          test -s public/dsh-session/isolated-session.css
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build
+        env:
+          VITE_PHAROS_PROFILE: production
+      - name: Verify published Session assets
+        run: |
+          test -s dist/dsh-session/index.html
+          test -s dist/dsh-session/isolated-session.js
+          test -s dist/dsh-session/isolated-session.css
+          cmp ../../THIRD_PARTY_NOTICES.md dist/dsh-session/THIRD_PARTY_NOTICES.md
+          cmp ../../webui/vendor/dsh/boot-facade.js dist/dsh-session/vendor/dsh/boot-facade.js
+          cmp ../../webui/vendor/dsh/boot-graph.js dist/dsh-session/vendor/dsh/boot-graph.js
+          node ../../Scripts/verify_dsh_vendor.mjs dist/dsh-session/vendor/dsh
+
+  identity-linux:
+    name: Linux identity and server host (ICU 72)
+    runs-on: ubuntu-24.04
+    container: rust:1.95.0-bookworm
+    services:
+      postgres:
+        image: postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env:
+          POSTGRES_USER: pharos_fixture
+          POSTGRES_DB: pharos_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --tmpfs /var/lib/postgresql:rw,nosuid,nodev,size=536870912
+          --health-cmd "pg_isready -U pharos_fixture -d pharos_fixture"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      RUST_ICU_MAJOR_VERSION_NUMBER: 72
+      CARGO_TARGET_DIR: ${{ runner.temp }}/pharos-identity-target
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and verify native dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends pkg-config libicu-dev libclang-dev clang cmake libssl-dev python3 python3-venv sqlite3 postgresql-client
+          test "$(pkg-config --modversion icu-i18n | cut -d. -f1)" = "$RUST_ICU_MAJOR_VERSION_NUMBER"
+      - name: PostgreSQL identity integration
+        working-directory: rust
+        run: |
+          python3 ../Scripts/ci_pg_identity_gate.py
+          python3 ../Tests/Deployment/test_ci_pg_identity_gate.py
+      - name: Identity and host HTTP tests
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-server --features identity -j 1
+          cargo build --locked -p pharos-cli --no-default-features -j 1
+          test -x "$CARGO_TARGET_DIR/debug/pharos"
+          cargo test --locked -p pharos-server-host --test node_worker_loopback -j 1 -- --list > "$RUNNER_TEMP/worker-loopback-tests.txt"
+          grep -Fx 'worker_executes_real_hosted_command_once: test' "$RUNNER_TEMP/worker-loopback-tests.txt"
+          cargo test --locked -p pharos-server-host --test native_human_host -j 1 -- --list > "$RUNNER_TEMP/native-host-tests.txt"
+          grep -Fx 'native_host_real_identity_enrollment_and_shutdown: test' "$RUNNER_TEMP/native-host-tests.txt"
+          cargo test --locked -p pharos-server-host --test maintenance_cli -j 1 -- --list > "$RUNNER_TEMP/maintenance-tests.txt"
+          for test in projects_and_node_migrations_require_exclusive_lease_and_preserve_restorable_backups collaboration_cli_migrates_v2b_to_v4_with_separate_backups native_human_v1_to_v2_is_explicit_fenced_and_restorable native_human_seeded_v1_backup_restores_and_v2_preserves_durable_rows collaboration_cli_v1_two_stage_backup_and_unknown_rejection collaboration_cli_v2a_two_stage_backup_and_unknown_rejection; do
+            grep -Fx "$test: test" "$RUNNER_TEMP/maintenance-tests.txt"
+          done
+          PHAROS_NODE_WORKER_BINARY="$CARGO_TARGET_DIR/debug/pharos" cargo test --locked -p pharos-server-host -j 1
+          cargo test --locked -p pharos-server-host --features worker --lib -j 1 -- --list > "$RUNNER_TEMP/host-worker-tests.txt"
+          grep -Fx 'worker::runtime_tests::scripted_worker_uses_real_identity_and_ready_run: test' "$RUNNER_TEMP/host-worker-tests.txt"
+          grep -Fx 'host_lifecycle::test_control_waits_for_worker_drain_and_closes_listener: test' "$RUNNER_TEMP/host-worker-tests.txt"
+          grep -Fx 'host_lifecycle::cancelled_first_waiter_cannot_drop_workers_or_hide_failure: test' "$RUNNER_TEMP/host-worker-tests.txt"
+          grep -Fx 'feedback::product_feedback_fullchain_test::real_configured_host_feedback_runs_node_and_returns_fix_ready: test' "$RUNNER_TEMP/host-worker-tests.txt"
+          grep -Fx 'feedback::product_feedback_fullchain_test::release_ack_write_failure_retries_in_same_runtime: test' "$RUNNER_TEMP/host-worker-tests.txt"
+          mkdir -m 700 "$RUNNER_TEMP/host-webhook-private"
+          PHAROS_TEST_HOST_WEBHOOK_RECEIPTS="$RUNNER_TEMP/host-webhook-private/receipts.json" PHAROS_NODE_WORKER_BINARY="$CARGO_TARGET_DIR/debug/pharos" PHAROS_EVIDENCE_RECEIPTS="$RUNNER_TEMP/product-feedback-evidence.json" cargo test --locked -p pharos-server-host --features worker --lib -j 1
+          test -s "$RUNNER_TEMP/host-webhook-private/receipts.json"
+          test "$(stat -c '%a' "$RUNNER_TEMP/host-webhook-private/receipts.json")" = 600
+          test -s "$RUNNER_TEMP/product-feedback-evidence.json"
+          cargo test --locked -p pharos-server-host --features worker --test product_feedback_runtime -j 1 -- --list > "$RUNNER_TEMP/product-feedback-runtime-tests.txt"
+          grep -Fx 'private_intake_and_return_run_idempotently_through_real_stores: test' "$RUNNER_TEMP/product-feedback-runtime-tests.txt"
+          grep -Fx 'aborted_runner_keeps_lease_until_blocking_pass_finishes: test' "$RUNNER_TEMP/product-feedback-runtime-tests.txt"
+          cargo test --locked -p pharos-server-host --features worker --test product_feedback_runtime -j 1
+      - name: Native typed Node joint gate
+        run: Scripts/ci_native_typed_gate.sh
+      - name: Prepare fresh Auth contract for identity fixture
+        working-directory: rust
+        run: |
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/auth-contract-private"
+          python3 -m venv "$RUNNER_TEMP/auth-contract-private/venv"
+          "$RUNNER_TEMP/auth-contract-private/venv/bin/python" -m pip install -r ../Tests/Contracts/requirements-kanban.txt
+          cargo run --locked -p pharos-api --example export_openapi -j 1 -- server > "$RUNNER_TEMP/auth-contract-private/server.json"
+          "$RUNNER_TEMP/auth-contract-private/venv/bin/python" - "$RUNNER_TEMP/auth-contract-private/server.json" ../contracts/openapi/server.json <<'PYCODE'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as fresh, open(sys.argv[2], encoding="utf-8") as checked_in:
+              assert json.load(fresh) == json.load(checked_in), "Server OpenAPI snapshot drift"
+          PYCODE
+          "$RUNNER_TEMP/auth-contract-private/venv/bin/python" ../Tests/Contracts/validate_server_auth.py "$RUNNER_TEMP/auth-contract-private/server.json"
+      - name: Actual CLI identity and enrollment recovery
+        working-directory: rust
+        env:
+          PHAROS_AUTH_SCHEMA_DOCUMENT: ${{ runner.temp }}/auth-contract-private/server.json
+          PHAROS_AUTH_SCHEMA_PYTHON: ${{ runner.temp }}/auth-contract-private/venv/bin/python
+          PHAROS_AUTH_SCHEMA_VALIDATOR: ${{ github.workspace }}/Tests/Contracts/validate_server_auth_wire_in_memory.py
+          PHAROS_AUTH_SCHEMA_RECEIPTS: ${{ runner.temp }}/auth-contract-private/receipts.json
+          PHAROS_TEST_DEVICE_NEGATIVES: "1"
+        run: |
+          ../Tests/CLI/run_identity_acceptance.sh "$CARGO_TARGET_DIR/debug/pharos" "$RUNNER_TEMP/pharos-cli-identity-acceptance"
+          test -s "$PHAROS_AUTH_SCHEMA_RECEIPTS"
+          test "$(stat -c '%a' "$RUNNER_TEMP/auth-contract-private")" = 700
+          test "$(stat -c '%a' "$PHAROS_AUTH_SCHEMA_RECEIPTS")" = 600
+      - name: Auth request and response contract gate
+        working-directory: rust
+        env:
+          PHAROS_AUTH_SCHEMA_DOCUMENT: ${{ runner.temp }}/auth-contract-private/server.json
+          PHAROS_AUTH_SCHEMA_PYTHON: ${{ runner.temp }}/auth-contract-private/venv/bin/python
+          PHAROS_AUTH_SCHEMA_VALIDATOR: ${{ github.workspace }}/Tests/Contracts/validate_server_auth_wire_in_memory.py
+          PHAROS_AUTH_REQUEST_VALIDATOR: ${{ github.workspace }}/Tests/Contracts/validate_server_auth_request_in_memory.py
+          PHAROS_ACCEPTANCE_ROOT: ${{ runner.temp }}/auth-contract-private/request-fixture
+          PHAROS_AUTH_SCHEMA_RECEIPTS: ${{ runner.temp }}/auth-contract-private/request-receipts.json
+        run: |
+          umask 077
+          mkdir -m 700 "$PHAROS_ACCEPTANCE_ROOT"
+          "$PHAROS_AUTH_SCHEMA_PYTHON" "$PHAROS_AUTH_REQUEST_VALIDATOR" "$PHAROS_AUTH_SCHEMA_DOCUMENT" --self-test
+          cargo test --locked -p pharos-server-host --test cli_identity_acceptance -j 1 -- --ignored --list > "$PHAROS_ACCEPTANCE_ROOT/discovery.log"
+          grep -Fx 'auth_request_contract_and_negative_cases: test' "$PHAROS_ACCEPTANCE_ROOT/discovery.log"
+          cargo test --locked -p pharos-server-host --test cli_identity_acceptance -j 1 -- --ignored --exact auth_request_contract_and_negative_cases > "$PHAROS_ACCEPTANCE_ROOT/test.log" 2>&1
+          test -s "$PHAROS_AUTH_SCHEMA_RECEIPTS"
+          test "$(stat -c '%a' "$PHAROS_AUTH_SCHEMA_RECEIPTS")" = 600
+      - name: Auth sign-in optional fields wire gate
+        working-directory: rust
+        env:
+          PHAROS_AUTH_SCHEMA_DOCUMENT: ${{ runner.temp }}/auth-contract-private/server.json
+          PHAROS_AUTH_SCHEMA_PYTHON: ${{ runner.temp }}/auth-contract-private/venv/bin/python
+          PHAROS_AUTH_SCHEMA_VALIDATOR: ${{ github.workspace }}/Tests/Contracts/validate_server_auth_wire_in_memory.py
+          PHAROS_AUTH_REQUEST_VALIDATOR: ${{ github.workspace }}/Tests/Contracts/validate_server_auth_request_in_memory.py
+        run: |
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/auth-contract-private/signin-fixture"
+          export PHAROS_ACCEPTANCE_ROOT="$(realpath -e "$RUNNER_TEMP/auth-contract-private/signin-fixture")"
+          cargo test --locked -p pharos-server-host --test cli_identity_acceptance -j 1 -- --ignored --exact auth_signin_optional_fields_wire --list > "$PHAROS_ACCEPTANCE_ROOT/discovery.log"
+          test "$(grep -Fxc 'auth_signin_optional_fields_wire: test' "$PHAROS_ACCEPTANCE_ROOT/discovery.log")" = 1
+          cargo test --locked -p pharos-server-host --test cli_identity_acceptance -j 1 -- --ignored --exact auth_signin_optional_fields_wire > "$PHAROS_ACCEPTANCE_ROOT/test.log" 2>&1
+          "$PHAROS_AUTH_SCHEMA_PYTHON" ../Tests/Contracts/validate_server_auth_signin_receipts.py "$PHAROS_ACCEPTANCE_ROOT"
+      - name: Server worker, Node joint and HTTP contract gates
+        run: Scripts/ci_server_gates.sh
+
   macos:
     name: macOS build, test, and package
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Toolchain
         run: swift --version
 
+      - name: Install ICU for isolated identity fixture
+        run: |
+          brew install icu4c@79 pkg-config
+          icu_prefix=$(brew --prefix icu4c@79)
+          test "$(PKG_CONFIG_PATH="$icu_prefix/lib/pkgconfig" pkg-config --modversion icu-i18n | cut -d. -f1)" = 79
+          printf 'RUST_ICU_MAJOR_VERSION_NUMBER=79\nRUST_ICU_LINK_SEARCH_DIR=%s/lib\n' "$icu_prefix" >> "$GITHUB_ENV"
+
+      - name: Native typed Node joint gate
+        run: |
+          test -x /usr/bin/sqlite3
+          Scripts/ci_native_typed_gate.sh
+
       - name: Provider regression runner contracts
         run: python3 -m unittest discover -s Tests/ProviderRegression -v
 
-      - name: Build
-        run: swift build
-
-      - name: Test
-        run: swift test
-
-      - name: Package ad-hoc app
+      - name: Build and test the same isolated release app
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/pharos-release-target
         run: |
-          Scripts/package_app.sh release
-          test -x Pharos.app/Contents/MacOS/Pharos
-          test -x Pharos.app/Contents/Helpers/pharos
-          test -x Pharos.app/Contents/Helpers/pharos-meshd
-          codesign --verify --deep --strict Pharos.app
-
-  ios:
-    name: iOS simulator build and test
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate project
-        working-directory: ios
-        run: xcodegen generate
-
-      - name: Build
-        run: |
-          xcodebuild -project ios/PharosMobile.xcodeproj \
-            -scheme PharosMobile \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO build
-
-      - name: Test
-        run: |
-          SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          candidates = [d for runtime in devices.values() for d in runtime
-                        if d["isAvailable"] and d["name"].startswith("iPhone")]
-          if not candidates:
-              raise SystemExit("no available iPhone simulator")
-          print(candidates[0]["udid"])
-          ')
-          xcodebuild -project ios/PharosMobile.xcodeproj \
-            -scheme PharosMobile \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            CODE_SIGNING_ALLOWED=NO test
+          mkdir -p "$CARGO_TARGET_DIR"
+          python3 Scripts/ci_release_artifact.py --output "$RUNNER_TEMP/release-installed-identity"
 
   linux:
-    name: Linux Core build and CLI load smoke
-    runs-on: ubuntu-24.04
+    name: Linux release CLI (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-24.04
+            machine: x86_64
+            elf: Advanced Micro Devices X86-64
+          - arch: arm64
+            os: ubuntu-24.04-arm
+            machine: aarch64
+            elf: AArch64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build current headless Core
-        run: Scripts/build_linux_artifacts.sh amd64 dist/linux-amd64
-
-      - name: Inspect and execute the actual ELF artifact
+      - name: Build target-native release artifact
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_MACHINE: ${{ matrix.machine }}
         run: |
-          test -x dist/linux-amd64/pharos
-          file dist/linux-amd64/pharos
-          ldd dist/linux-amd64/pharos
-          dist/linux-amd64/pharos --help
+          test "$(uname -m)" = "$TARGET_MACHINE"
+          git diff --exit-code HEAD -- rust Dockerfile.mesh-linux
+          test -z "$(git ls-files --others --exclude-standard -- rust Dockerfile.mesh-linux)"
+          Scripts/build_linux_artifacts.sh "$TARGET_ARCH" "$RUNNER_TEMP/linux-release-$TARGET_ARCH"
+
+      - name: Verify and run the exact released ELF
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          EXPECTED_ELF: ${{ matrix.elf }}
+        run: |
+          artifact="$RUNNER_TEMP/linux-release-$TARGET_ARCH/pharos"
+          test -x "$artifact"
+          test -f "$RUNNER_TEMP/linux-release-$TARGET_ARCH/source-manifest.json"
+          python3 - "$RUNNER_TEMP/linux-release-$TARGET_ARCH/source-manifest.json" <<'PYCODE'
+          import hashlib, json, pathlib, subprocess, sys
+          m=json.loads(pathlib.Path(sys.argv[1]).read_text())
+          assert m['sourceCommit']==subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          assert m['dockerfileSha256']==hashlib.sha256(pathlib.Path('Dockerfile.mesh-linux').read_bytes()).hexdigest()
+          PYCODE
+          git diff --exit-code HEAD -- rust Dockerfile.mesh-linux
+          test -z "$(git ls-files --others --exclude-standard -- rust Dockerfile.mesh-linux)"
+          readelf -h "$artifact" | grep -F "Machine:" | grep -F "$EXPECTED_ELF"
+          ldd "$artifact" > "$RUNNER_TEMP/linux-cli-ldd.txt"
+          cat "$RUNNER_TEMP/linux-cli-ldd.txt"
+          ! grep -F "not found" "$RUNNER_TEMP/linux-cli-ldd.txt"
+          mkdir -m 700 "$RUNNER_TEMP/linux-cli-home"
+          mkdir -m 700 "$RUNNER_TEMP/linux-cli-home/bin"
+          ln -s "$artifact" "$RUNNER_TEMP/linux-cli-home/bin/pharos"
+          test "$(readlink "$RUNNER_TEMP/linux-cli-home/bin/pharos")" = "$artifact"
+          before=$(sha256sum "$artifact" | cut -d ' ' -f 1)
+          HOME="$RUNNER_TEMP/linux-cli-home" "$RUNNER_TEMP/linux-cli-home/bin/pharos" --version | grep -E '^pharos '
+          HOME="$RUNNER_TEMP/linux-cli-home" "$RUNNER_TEMP/linux-cli-home/bin/pharos" --help > "$RUNNER_TEMP/linux-cli-help.txt" 2>&1
+          grep -F 'identity login' "$RUNNER_TEMP/linux-cli-help.txt"
+          grep -F 'node-worker' "$RUNNER_TEMP/linux-cli-help.txt"
+          grep -F 'human-request' "$RUNNER_TEMP/linux-cli-help.txt"
+          test "$(sha256sum "$RUNNER_TEMP/linux-cli-home/bin/pharos" | cut -d ' ' -f 1)" = "$before"
+          test "$(sha256sum "$artifact" | cut -d ' ' -f 1)" = "$before"

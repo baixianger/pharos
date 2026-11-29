@@ -1,5 +1,10 @@
 STATUS: WS-DONE
 
+> 2026-11-29: Legacy Swift macOS app (`Sources/`), SwiftPM packaging, and old
+> mesh iOS (`ios/`) removed from the tree. See
+> `docs/cleanup/legacy-removal-2026-11-29.md`. This file remains historical
+> notes for web HITL / capabilities work.
+
 > t255u generated CAPABILITIES.md + t256u golden fixtures / opt-in live
 > regression are implemented; live cells stay `no` until the supervisor E2E on
 > the Mac mini.

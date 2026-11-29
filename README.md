@@ -4,9 +4,9 @@ summary: Pharos provides one Rust daemon per machine and a shared CLI/API/Core f
 
 # Pharos
 
-A personal workspace for coding agents across your machines. The Rust Core owns Machines, Sessions, Channels and child Threads. Agents use `pharos`; Web and Swift interfaces are human clients of the same Core.
+A personal workspace for coding agents across your machines. The Rust Core owns Machines, Sessions, Channels and child Threads. Agents use `pharos`; **apps/web** and **apps/ios** are human clients of the same Core (future desktop: Tauri — `docs/desktop/`).
 
-This repository's current backend entry is **`pharos serve`**, with one daemon per host. The first-version Swift Broker/Node roles, direct-store `pharos mesh` commands and separate runtime ownership are retired backend instructions. Historical screenshots and UI designs are not evidence of current CLI/API/Core acceptance; Web, Swift and Widget polish remain separate work.
+This repository's current backend entry is **`pharos serve`** / Server+Node, with one Node daemon per host. The first-version Swift Broker/Node roles, direct-store `pharos mesh` commands, the SwiftPM macOS app (`Sources/`), and the old mesh iOS app (`ios/`) are retired; see `docs/cleanup/legacy-removal-2026-11-29.md`.
 
 ## Start here
 
@@ -55,7 +55,7 @@ Release archives have per-file manifests and checksums; packaging does not insta
 
 ## Human interfaces and historical records
 
-The existing macOS client uses SwiftPM; `swift build` compiles it. Human-interface work and its visual acceptance are outside the current backend scope. [DESIGN.md](DESIGN.md) retains the human-interface design context.
+Current human clients: [apps/web](apps/web), [apps/ios](apps/ios). Desktop (Tauri) is designed in [docs/desktop/design.md](docs/desktop/design.md). Root [DESIGN.md](DESIGN.md) retains older Liquid Glass / Swift UI notes pending cleanup.
 
 Old implementation handoffs, wiring snippets and migration drill reports are retired records. Their entry paths point to current contracts; original text remains in Git history and local archives. ADRs retain decision rationale and explicitly mark superseded backend instructions. Current work records and evidence belong under ignored `internal/`, not the durable setup documents.
 

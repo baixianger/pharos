@@ -1,7 +1,7 @@
 //! RFC-007 Stream S4 — compose HTTP/WS API with static Web UI assets.
 //!
-//! Static root is a copy of `Sources/Pharos/Resources/WebCanvas` into repo
-//! `webui/` (Swift copies are not edited by this stream).
+//! Static root defaults to repo `webui/` (legacy; migration to `apps/web`
+//! dist is tracked in `docs/cleanup/legacy-removal-2026-11-29.md`).
 //!
 //! The `pharos-web` binary serves **real** S1/S2 services by default through
 //! [`real_app_state`] (`pharos_http::services::build_real_app_state`: durable

@@ -5,7 +5,7 @@ New SwiftUI client for Pharos Server + Node. Generated OpenAPI client lives in `
 ## Scope
 
 - Write here and under `docs/ios/` only.
-- Do not extend legacy `ios/PharosMobile` (mesh/SSH).
+- Legacy mesh app `ios/PharosMobile` was removed 2026-11-29; do not reintroduce it.
 - Do not hand-edit generated OpenAPI types; sync specs then rebuild.
 
 ## Sync OpenAPI

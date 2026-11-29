@@ -29,7 +29,7 @@ struct Args {
     #[arg(long, env = "PHAROS_WEB_ADDR", default_value = "127.0.0.1:18790")]
     addr: SocketAddr,
 
-    /// Static Web UI root (copy of WebCanvas). Overrides PHAROS_WEBUI_DIR.
+    /// Static Web UI root (defaults to repo `webui/`). Overrides PHAROS_WEBUI_DIR.
     #[arg(long, env = "PHAROS_WEBUI_DIR")]
     webui_dir: Option<PathBuf>,
 

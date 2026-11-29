@@ -1,28 +1,23 @@
 # CLAUDE.md — Pharos
 
-A **personal** macOS app: a project manager + coding-agent launcher.
+A **personal** workspace for coding agents across machines.
 **Personal project — never put company identity anywhere.**
 
-## Identity & conventions (mirrors hetznerly)
-- Bundle ID prefix `me.pai` → the app is **`me.pai.pharos`**. Never reuse a company/employer bundle prefix.
-- Copyright: **`© 2026 Pai`**. App category: `public.app-category.developer-tools`.
+## Identity & conventions
+- Bundle ID prefix `me.pai` → app ids under **`me.pai.pharos`**. Never reuse a company/employer bundle prefix.
+- Copyright: **`© 2026 Pai`**.
 - Git author: **`Pai <baixianger@gmail.com>`** (set in the repo's local git config).
-- Targets **macOS 26** (Liquid Glass). Swift 6.x.
+
+## Layout (current architecture)
+- `rust/` — Server, Node, CLI, protocol, adapters.
+- `apps/web` — Web UI.
+- `apps/ios` — iOS client (`docs/ios/`).
+- Future desktop: Tauri — `docs/desktop/design.md`, ADR-0023.
+- OpenAPI: `contracts/openapi/` via `Scripts/export_openapi.sh`.
+
+Legacy Swift macOS app / SwiftPM / old `ios/` mesh client removed 2026-11-29
+(`docs/cleanup/legacy-removal-2026-11-29.md`).
 
 ## Build / run
-- Pure **SwiftPM**, no Xcode project.
-- `swift build` — compile-check.
-- `./Scripts/dev.sh` — build the icon, package `Pharos.app` (ad-hoc signed), launch.
-- `./Scripts/package_app.sh release` — just package the `.app`.
-- App icon: `assets/icon-source.png` → `./Scripts/make_icns.sh` → `Icon.icns`.
-
-## Layout
-- `Sources/Pharos/` — SwiftUI app (overview in `README.md`, spec in `DESIGN.md`).
-- Registry persists to `~/Library/Application Support/Pharos/projects.json`.
-
-## Notes
-- Phase 0 pins Swift language mode v5 (in `Package.swift`) to keep the scaffold
-  building; tighten toward full strict concurrency (hetznerly's standard) as the
-  service layer settles.
-- Design language follows Wick: Liquid Glass surfaces, hidden title bar, a
-  watchlist-style sidebar, and minimal ticker-like rows.
+- `cargo build --locked --manifest-path rust/Cargo.toml -p pharos-cli`
+- `cd apps/web && npm ci && npm test && npm run build`
