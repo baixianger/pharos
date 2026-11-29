@@ -8,6 +8,44 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+### 2026-11-29 — Baseline merge (`baseline-2026-11-29`)
+
+- **Tag:** `baseline-2026-11-29` → `09a200c655510e2e4768e5b208eb94740a24e8ea` (annotated).
+- **Local `main`:** fast-forwarded to the same commit **without checkout** (`git branch -f main HEAD`). **No push, no PR.**
+- **Working tree:** clean except iOS Cursor WIP under `apps/ios/` + `docs/ios/` (excluded from this merge).
+
+**Path-limited commits (this baseline batch):**
+- `ac6eab37` docs(adr): ADRs 0001–0015
+- `eed79fc1` docs(architecture): identity/workspace contracts
+- `2dbae794` docs: deployment/runbooks/design notes
+- `83174607` feat(magpie): MagpieReader session readonly
+- `7c4fbb43` chore(ci): server image workflow + Deploy/pharos-server + gates
+- `d4b85a6d` feat(replica): node/authority stores
+- `9806eba8` feat(mesh): pairing + daemon lease fences
+- `35c234be` feat(cli): Node worker / tenant / human commands
+- `f450dcbe` fix(adapters): Cursor/DSH + HTTP routes
+- `4b1b8084` feat(server): pharos-server / host / identity + better-auth vendor (crates only)
+- `94fec52b` feat(web): hosted workspace shell
+- `0cd7cb8c` chore(webui): **KEEP** `webui/` + `webui-build/` + `Tests/WebCanvas` (still required by apps/web CI / dsh-session / pharos-web)
+- `b9b92183` test: CLI/Contracts/Deployment gates
+- `7b204b37` fix(chat): Human nick for default owner membership
+- `2fc59223` docs(research): Connections survey
+- `fa1f416e` / `c8b58a91` chore: gitignore pycache + bulky better-auth trees
+- `4b81624e` / `09a200c6` test: nonblocking accept + approval-lease reopen races
+
+**Tests (green):**
+- `cargo test --locked --workspace --no-fail-fast` → **0 FAILED** (log `/tmp/cargo-ws-DONE.log`)
+- `apps/web`: Vitest **410/410**; `tsc` + production `vite build` green
+- `./Scripts/export_openapi.sh --check` → snapshots match
+
+**Legacy removal:** Swift/legacy apps already removed earlier (`d7b1e8a5`). `webui*` **not** `git rm`'d — live dependency (documented in `docs/cleanup/legacy-removal-2026-11-29.md`).
+
+**Left uncommitted / listed (not discarded):**
+- iOS Cursor WIP: `apps/ios/**`, `docs/ios/**`
+- Intentionally ignored bulky vendor trees: `rust/third_party/better-auth/{tests,compat-tests,docs,examples}/` (path dep uses `crates/` only)
+
+**NEEDS OWNER (follow-ups, not blockers for this tag):** migrate static root off `webui/` so legacy stack can be deleted; whether to vendor better-auth test trees.
+
 ### 2026-11-28 — Claude live ephemeral: real HOME (Keychain)
 
 - Owner correction: Pro Claude is logged in (CLI 2.1.328). Prior “OAuth expired” was from E2E **isolated HOME**; Keychain credentials are not in `~/.claude.json`.
