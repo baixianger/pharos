@@ -43,15 +43,15 @@ class PackageTests(unittest.TestCase):
             'apps/web/src/main.tsx',
             'apps/web/public/icon.svg',
             'apps/web/registry-blocks/block.tsx',
-            'webui-build/package.json',
-            'webui-build/package-lock.json',
-            'webui-build/vite.config.ts',
-            'webui-build/vite.isolated.config.ts',
-            'webui-build/isolated-session.html',
-            'webui-build/scripts/templates/boot-facade.js',
-            'webui-build/src/index.ts',
-            'webui/vendor/dsh/boot-facade.js',
-            'webui/vendor/dsh/boot-graph.js',
+            'apps/web/dsh-session-build/package.json',
+            'apps/web/dsh-session-build/package-lock.json',
+            'apps/web/dsh-session-build/vite.config.ts',
+            'apps/web/dsh-session-build/vite.isolated.config.ts',
+            'apps/web/dsh-session-build/isolated-session.html',
+            'apps/web/dsh-session-build/scripts/templates/boot-facade.js',
+            'apps/web/dsh-session-build/src/index.ts',
+            'apps/web/vendor/dsh/boot-facade.js',
+            'apps/web/vendor/dsh/boot-graph.js',
             'Scripts/verify_dsh_vendor.mjs',
             'THIRD_PARTY_NOTICES.md',
             'Deploy/pharos-server/Dockerfile',
@@ -64,7 +64,7 @@ class PackageTests(unittest.TestCase):
             'Deploy/pharos-server/README.md',
         ):
             put(self.root, name)
-        put(self.root, 'webui/vendor/dsh/MANIFEST.json', json.dumps({'packages': []}))
+        put(self.root, 'apps/web/vendor/dsh/MANIFEST.json', json.dumps({'packages': []}))
         self.patch = mock.patch.object(package, 'ROOT', self.root)
         self.patch.start()
         self.addCleanup(self.patch.stop)

@@ -19,8 +19,8 @@ on:
     paths:
       - 'rust/**'
       - 'apps/web/**'
-      - 'webui-build/**'
-      - 'webui/vendor/dsh/**'
+      - 'apps/web/dsh-session-build/**'
+      - 'apps/web/vendor/dsh/**'
       - 'Deploy/pharos-server/**'
       - '.github/workflows/server-image.yml'
 

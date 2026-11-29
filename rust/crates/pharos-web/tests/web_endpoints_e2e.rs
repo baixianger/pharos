@@ -36,7 +36,7 @@ use pharos_http::services::{
     UploadedAttachment,
 };
 use pharos_web::{
-    AuthToken, persistent_app_state, real_app_state, resolve_webui_dir, serve_ephemeral,
+    AuthToken, persistent_app_state, real_app_state, serve_ephemeral,
     serve_ephemeral_with_token,
 };
 use reqwest::StatusCode;
@@ -47,8 +47,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// SHA-256 of `b"hello world"` (used for deterministic attachment/avatar checks).
 const HELLO_WORLD_SHA256: &str = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
 
-fn webui() -> PathBuf {
-    resolve_webui_dir(None).expect("webui/ must exist at the repo root")
+fn webui() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static")
 }
 
 fn client() -> reqwest::Client {

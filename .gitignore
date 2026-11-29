@@ -42,11 +42,11 @@ human-proxy-webhook.env
 *.log
 /Pharos-*.zip
 
-# Web UI build (webui-build/): npm dependencies, Vite caches, local build output
+# Web / dsh-session build: npm dependencies, Vite caches, generated Session assets
 node_modules/
 **/node_modules/
-webui-build/.vite/
-webui-build/dist/
+apps/web/dsh-session-build/.vite/
+apps/web/dsh-session-build/dist/
 /apps/web/public/dsh-session/
 npm-debug.log*
 .npm/

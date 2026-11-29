@@ -7,6 +7,10 @@ import { hostedFixturePlugin } from './src/dev/hosted-fixture-middleware.ts'
 // Development loopback routing only. No credentials are stored by the proxy.
 export default defineConfig({
   plugins: [hostedFixturePlugin(), react(), tailwindcss()],
+  test: {
+    // Isolated Session harness lives beside apps/web but uses node:test, not vitest.
+    exclude: ['**/node_modules/**', '**/dist/**', 'dsh-session-build/**', 'public/dsh-session/**'],
+  },
   server: { proxy: {
     '^/auth(?:/|\\?|$)': { target: 'http://127.0.0.1:38767' },
     '^/api/v1/tenants/[^/?]+/projects(?:/[^/?]+/locations)?(?:\\?.*)?$': {

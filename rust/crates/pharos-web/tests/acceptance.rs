@@ -9,20 +9,20 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use pharos_http::services::FakeEventBus;
-use pharos_web::{fake_app_state, resolve_webui_dir, serve_ephemeral};
+use pharos_web::{fake_app_state, serve_ephemeral};
 use serde_json::Value;
 use tokio_tungstenite::tungstenite::Message;
 
 fn webui() -> std::path::PathBuf {
-    resolve_webui_dir(None).expect("webui/ must exist at repo root for acceptance")
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static")
 }
 
 #[tokio::test]
 async fn health_openapi_static_and_ws_pump() {
     let webui_dir = webui();
     assert!(webui_dir.join("index.html").is_file());
-    assert!(webui_dir.join("dsh-stream.js").is_file());
-    assert!(webui_dir.join("dsh-stream.css").is_file());
+    assert!(webui_dir.join("fixture.js").is_file());
+    assert!(webui_dir.join("fixture.css").is_file());
 
     let state = fake_app_state();
     let events = state.events.clone();
@@ -68,11 +68,11 @@ async fn health_openapi_static_and_ws_pump() {
         .await
         .expect("index body");
     assert!(
-        index.contains("dsh-stream.css") && index.contains("dsh-stream.js"),
+        index.contains("fixture.css") && index.contains("fixture.js"),
         "index.html must reference css/js"
     );
 
-    let css = reqwest::get(format!("{base}/dsh-stream.css"))
+    let css = reqwest::get(format!("{base}/fixture.css"))
         .await
         .expect("css")
         .error_for_status()
@@ -80,9 +80,9 @@ async fn health_openapi_static_and_ws_pump() {
         .text()
         .await
         .expect("css body");
-    assert!(!css.is_empty(), "dsh-stream.css must be non-empty");
+    assert!(!css.is_empty(), "fixture.css must be non-empty");
 
-    let js = reqwest::get(format!("{base}/dsh-stream.js"))
+    let js = reqwest::get(format!("{base}/fixture.js"))
         .await
         .expect("js")
         .error_for_status()
@@ -90,10 +90,10 @@ async fn health_openapi_static_and_ws_pump() {
         .text()
         .await
         .expect("js body");
-    assert!(!js.is_empty(), "dsh-stream.js must be non-empty");
+    assert!(!js.is_empty(), "fixture.js must be non-empty");
 
     // Headless resolve check: parse asset hrefs/srcs from index and GET each.
-    for needle in ["dsh-stream.css", "dsh-stream.js"] {
+    for needle in ["fixture.css", "fixture.js"] {
         assert!(index.contains(needle));
         let status = reqwest::get(format!("{base}/{needle}"))
             .await

@@ -1,14 +1,19 @@
 use std::path::Path;
 
-/// Historical Swift WebCanvas mirror was removed 2026-11-29. `webui/` remains
-/// the static root for `pharos-web` until migrated to `apps/web` dist
-/// (`docs/cleanup/legacy-removal-2026-11-29.md`).
+/// Legacy root `webui/` was removed. Production static root is `apps/web/dist`
+/// (after Vite build). Integration tests fall back to crate `testdata/static`.
 #[test]
-fn webui_static_root_still_present() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let index = root.join("webui/index.html");
+fn static_roots_available() {
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let testdata = crate_root.join("testdata/static/index.html");
     assert!(
-        index.is_file(),
-        "webui/index.html must exist for pharos-web static hosting"
+        testdata.is_file(),
+        "pharos-web testdata/static/index.html must exist for HTTP e2e without a Vite build"
+    );
+    let resolved = pharos_web::resolve_webui_dir(None).expect("resolve_webui_dir");
+    assert!(
+        resolved.join("index.html").is_file(),
+        "resolve_webui_dir must yield a directory with index.html, got {}",
+        resolved.display()
     );
 }

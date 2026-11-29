@@ -5,7 +5,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { resolve, relative, sep } from 'node:path'
 import assert from 'node:assert/strict'
 
-const root = resolve(process.argv[2] ?? 'webui/vendor/dsh')
+const root = resolve(process.argv[2] ?? 'apps/web/vendor/dsh')
 const load = async (name) => {
   assert.equal(typeof name, 'string')
   const path = resolve(root, name)

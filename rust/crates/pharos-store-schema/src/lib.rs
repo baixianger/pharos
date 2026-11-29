@@ -44,7 +44,8 @@ pub mod paths {
     /// Runtime registry JSON (existing pharos-meshd layout).
     pub const RUNTIME_REGISTRY: &str = "runtime/registry.json";
     /// Static Web UI root served by S4.
-    pub const WEBUI_DIR: &str = "webui";
+    /// Production static root relative to the repo (Vite `apps/web` build output).
+    pub const WEBUI_DIR: &str = "apps/web/dist";
     /// Human-proxy request drop directory (tests use pharos-msg-test mirror).
     pub const HUMAN_REQUESTS_DIR: &str = "human-requests";
     /// Right-panel session-surface store root inside the Host data dir

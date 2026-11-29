@@ -146,7 +146,7 @@ async fn serve(output: &Path, generation: &str) {
         }
     });
     let (addr, server) = serve_ephemeral_with_token(
-        resolve_webui_dir(None).unwrap(),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pharos-web/testdata/static"),
         state,
         Some(AuthToken::new(OWNER).unwrap()),
     )

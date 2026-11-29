@@ -14,15 +14,15 @@ use std::time::Duration;
 
 use pharos_http::AppState;
 use pharos_http::services::{RealOptions, build_real_app_state};
-use pharos_web::{AuthToken, resolve_webui_dir, serve_ephemeral, serve_ephemeral_with_token};
+use pharos_web::{AuthToken, serve_ephemeral, serve_ephemeral_with_token};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 /// Keep every HTTP request bounded so a broken server fails instead of hanging.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn webui() -> PathBuf {
-    resolve_webui_dir(None).expect("webui/ must exist at repo root")
+fn webui() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static")
 }
 
 fn real_state(data_dir: &Path) -> AppState {
@@ -395,10 +395,10 @@ async fn bearer_token_auth_over_real_http() {
     let (status, index) = get_text(&client, format!("{base}/")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        index.contains("dsh-stream.js"),
+        index.contains("fixture.js"),
         "index.html must be served without auth"
     );
-    let (status, js) = get_text(&client, format!("{base}/dsh-stream.js")).await;
+    let (status, js) = get_text(&client, format!("{base}/fixture.js")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!js.is_empty());
 

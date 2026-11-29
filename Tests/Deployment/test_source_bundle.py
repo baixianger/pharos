@@ -17,11 +17,11 @@ class SourceBundleNames(unittest.TestCase):
         self.assertTrue(package_source.reviewed_web_resource(Path('apps/web/public/provider-icons/codex-color.svg')))
 
     def test_only_reviewed_upstream_plugin_name_is_exempt(self):
-        self.assertFalse(package_source.forbidden(Path('webui/vendor/dsh/plugins/dsh-client-ui-secret-mask/client.js')))
-        self.assertFalse(package_source.forbidden(Path('webui/vendor/dsh/LICENSES/dsh-client-ui-secret-mask/LICENSE')))
-        self.assertTrue(package_source.forbidden(Path('webui/vendor/dsh/plugins/dsh-client-ui-secret-mask/credentials.json')))
-        self.assertTrue(package_source.forbidden(Path('webui/vendor/dsh/plugins/dsh-client-ui-secret-mask/private.key')))
-        self.assertTrue(package_source.forbidden(Path('webui/vendor/dsh/plugins/another-secret/client.js')))
+        self.assertFalse(package_source.forbidden(Path('apps/web/vendor/dsh/plugins/dsh-client-ui-secret-mask/client.js')))
+        self.assertFalse(package_source.forbidden(Path('apps/web/vendor/dsh/LICENSES/dsh-client-ui-secret-mask/LICENSE')))
+        self.assertTrue(package_source.forbidden(Path('apps/web/vendor/dsh/plugins/dsh-client-ui-secret-mask/credentials.json')))
+        self.assertTrue(package_source.forbidden(Path('apps/web/vendor/dsh/plugins/dsh-client-ui-secret-mask/private.key')))
+        self.assertTrue(package_source.forbidden(Path('apps/web/vendor/dsh/plugins/another-secret/client.js')))
         self.assertTrue(package_source.forbidden(Path('apps/web/public/dsh-client-ui-secret-mask/client.js')))
 
 if __name__ == '__main__':

@@ -147,11 +147,11 @@ def forbidden(path):
     parts = path.parts
     posix = path.as_posix()
     suffix = path.suffix.lower()
-    exception = (len(parts) >= 5 and parts[:3] == ('webui', 'vendor', 'dsh')
-                 and parts[3] in ('plugins', 'LICENSES')
-                 and parts[4] == 'dsh-client-ui-secret-mask')
+    exception = (len(parts) >= 6 and parts[:4] == ('apps', 'web', 'vendor', 'dsh')
+                 and parts[4] in ('plugins', 'LICENSES')
+                 and parts[5] == 'dsh-client-ui-secret-mask')
     return any(part in DENIED_COMPONENTS or
-               (DENIED_NAME.search(part) and not (exception and i == 4)
+               (DENIED_NAME.search(part) and not (exception and i == 5)
                 and not _better_auth_exception(parts, i, posix, suffix))
                for i, part in enumerate(parts))
 
@@ -240,18 +240,18 @@ def candidate_files():
                 files.append(p)
     # Rebuild the isolated Session UI from locked dependencies and the committed,
     # manifest-verified vendor snapshot, never a locally generated public tree.
-    build = ROOT / 'webui-build'
+    build = ROOT / 'apps/web/dsh-session-build'
     for name in ('package.json', 'package-lock.json', 'vite.config.ts',
                  'vite.isolated.config.ts', 'isolated-session.html', 'scripts/templates/boot-facade.js'):
         files.append(build / name)
     for p in sorted((build / 'src').rglob('*')):
         if p.is_symlink():
-            raise ValueError('symlink in webui build source: ' + str(p.relative_to(ROOT)))
+            raise ValueError('symlink in dsh-session build source: ' + str(p.relative_to(ROOT)))
         if p.is_file() and 'fixtures' not in p.relative_to(build / 'src').parts:
             if p.suffix not in {'.ts', '.js', '.css', '.json'}:
-                raise ValueError('unreviewed webui build source: ' + str(p.relative_to(ROOT)))
+                raise ValueError('unreviewed dsh-session build source: ' + str(p.relative_to(ROOT)))
             files.append(p)
-    vendor = ROOT / 'webui/vendor/dsh'
+    vendor = ROOT / 'apps/web/vendor/dsh'
     manifest = json.loads((vendor / 'MANIFEST.json').read_text(encoding='utf-8'))
     names = {'MANIFEST.json', 'boot-facade.js', 'boot-graph.js'}
     for package in manifest['packages']:

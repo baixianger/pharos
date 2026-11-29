@@ -167,7 +167,7 @@ jobs:
         env:
           PHAROS_KANBAN_CONTRACT_SAMPLES: ${{ runner.temp }}/kanban-wire-samples.json
           PHAROS_KANBAN_BOUNDARY_SAMPLES: ${{ runner.temp }}/kanban-boundary-samples.json
-        run: node --test Tests/Contracts/kanban_regex.test.mjs Tests/Contracts/kanban_transport.test.mjs
+        run: node --test Tests/Contracts/kanban_regex.test.mjs
       - name: Transactional wake and webhook fixture
         working-directory: rust
         run: cargo test --locked -p pharos-http --lib router::tests::phase_a_b_transactional_wake_read_ack_approval_replay_and_github_webhook
@@ -224,11 +224,11 @@ jobs:
         run: node ../../Tests/Deployment/verify-worker-compose.mjs
       - name: Build isolated Session from pinned vendor source
         run: |
-          node --test ../../Tests/WebCanvas/dsh-vendor.test.mjs
-          node ../../Scripts/verify_dsh_vendor.mjs ../../webui/vendor/dsh
-          cmp ../../webui/vendor/dsh/boot-facade.js ../../webui-build/scripts/templates/boot-facade.js
-          npm ci --prefix ../../webui-build
-          npm run build:isolated --prefix ../../webui-build
+          node --test ../../Tests/dsh-session/dsh-vendor.test.mjs
+          node ../../Scripts/verify_dsh_vendor.mjs vendor/dsh
+          cmp vendor/dsh/boot-facade.js dsh-session-build/scripts/templates/boot-facade.js
+          npm ci --prefix dsh-session-build
+          npm run build:isolated --prefix dsh-session-build
           cp ../../THIRD_PARTY_NOTICES.md public/dsh-session/THIRD_PARTY_NOTICES.md
           node ../../Scripts/verify_dsh_vendor.mjs public/dsh-session/vendor/dsh
           test -s public/dsh-session/index.html
@@ -246,8 +246,8 @@ jobs:
           test -s dist/dsh-session/isolated-session.js
           test -s dist/dsh-session/isolated-session.css
           cmp ../../THIRD_PARTY_NOTICES.md dist/dsh-session/THIRD_PARTY_NOTICES.md
-          cmp ../../webui/vendor/dsh/boot-facade.js dist/dsh-session/vendor/dsh/boot-facade.js
-          cmp ../../webui/vendor/dsh/boot-graph.js dist/dsh-session/vendor/dsh/boot-graph.js
+          cmp vendor/dsh/boot-facade.js dist/dsh-session/vendor/dsh/boot-facade.js
+          cmp vendor/dsh/boot-graph.js dist/dsh-session/vendor/dsh/boot-graph.js
           node ../../Scripts/verify_dsh_vendor.mjs dist/dsh-session/vendor/dsh
 
   identity-linux:

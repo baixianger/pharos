@@ -17,7 +17,7 @@ use std::time::Duration;
 use pharos_api::{ApprovalKind, ApprovalRequest, ClientEvent};
 use pharos_http::services::SessionAdapterChoice;
 use pharos_web::{
-    AuthToken, PENDING_APPROVALS_FILE, real_app_state, resolve_webui_dir, serve_ephemeral,
+    AuthToken, PENDING_APPROVALS_FILE, real_app_state, serve_ephemeral,
     serve_with_token,
 };
 use serde_json::{Value, json};
@@ -26,8 +26,8 @@ use tempfile::TempDir;
 const APPROVAL_ID: &str = "integrate-dsh3-real-pending";
 const SESSION_ID: &str = "real-session-1";
 
-fn webui() -> PathBuf {
-    resolve_webui_dir(None).expect("webui/ must exist at repo root")
+fn webui() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static")
 }
 
 fn approval(approval_id: &str) -> ApprovalRequest {

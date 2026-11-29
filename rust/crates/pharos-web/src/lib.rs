@@ -1,7 +1,7 @@
 //! RFC-007 Stream S4 — compose HTTP/WS API with static Web UI assets.
 //!
-//! Static root defaults to repo `webui/` (legacy; migration to `apps/web`
-//! dist is tracked in `docs/cleanup/legacy-removal-2026-11-29.md`).
+//! Static root defaults to repo `apps/web/dist` (Vite production build), with
+//! crate `testdata/static` as the offline/test fallback.
 //!
 //! The `pharos-web` binary serves **real** S1/S2 services by default through
 //! [`real_app_state`] (`pharos_http::services::build_real_app_state`: durable
@@ -53,8 +53,8 @@ pub use auth::{AuthToken, require_bearer, with_bearer_auth};
 ///
 /// Order:
 /// 1. `PHAROS_WEBUI_DIR` env (or explicit override)
-/// 2. `./webui` relative to current working directory
-/// 3. walk up from CWD looking for `webui/index.html` (dev convenience)
+/// 2. `./apps/web/dist` relative to CWD, then walk parents for that path
+/// 3. crate `testdata/static` (integration tests without a Vite build)
 pub fn resolve_webui_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         return validate_webui(path);
@@ -78,8 +78,12 @@ pub fn resolve_webui_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
             None => break,
         }
     }
+    let testdata = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static");
+    if testdata.join("index.html").is_file() {
+        return Ok(testdata);
+    }
     Err(format!(
-        "webui not found (looked for {WEBUI_DIR}/index.html under cwd and parents; set PHAROS_WEBUI_DIR)"
+        "static UI not found (looked for {WEBUI_DIR}/index.html under cwd/parents and pharos-web testdata; set PHAROS_WEBUI_DIR)"
     ))
 }
 
@@ -332,7 +336,7 @@ pub fn app_router_with_token(
     // fallback must not require a token.
     api.route(
         "/",
-        get(|| async { Redirect::temporary("/workspace.html") }),
+        get(|| async { Redirect::temporary("/index.html") }),
     )
     .fallback_service(static_files.fallback(fallback))
 }

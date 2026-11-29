@@ -67,14 +67,14 @@ Node 使用预先授予、范围明确且有有效期的本地授权检查直接
 
 ## 目录整理原则
 
-以职责和依赖为验收标准；不以一次移动多少文件为成绩。Rust workspace 继续在 `rust/`。根目录 SwiftPM / `Sources/Pharos*` / WebKit mac shell 已删除；Apple 客户端仅 `apps/ios`（iOS Cursor 负责）。`webui/` 仍被 dsh-session / CI fixture 使用，是否迁入或退役见 cleanup inventory，勿当作当前人类 Web 客户端（那是 `apps/web`）。
+以职责和依赖为验收标准；不以一次移动多少文件为成绩。Rust workspace 继续在 `rust/`。根目录 SwiftPM / `Sources/Pharos*` / WebKit mac shell / 手写 `webui/` 已删除；Apple 客户端仅 `apps/ios`（iOS Cursor 负责）。人类 Web 是 `apps/web`；嵌入 Session 是 `apps/web/dsh-session-build` + `apps/web/vendor/dsh`。
 
 | 当前路径 | 目标归属 / 建议路径 | 搬迁条件与关联修改 |
 | --- | --- | --- |
 | ~~`Sources/Pharos*` / root Package.swift~~ | **已删除**（旧 Node-local + WKWebView mac 壳） | 勿重建；桌面走 Tauri + `apps/web`。 |
+| ~~`webui/` / `webui-build/`~~ | **已删除 / 迁入** `apps/web` | 见 `docs/cleanup/legacy-removal-2026-11-29.md`。 |
 | `apps/ios` | 移动端（现路径） | 仅 iOS Cursor 修改；见 `docs/ios/`。 |
-| `apps/web` | 人类 Web / 未来 Tauri 壳 | Vite + OpenAPI 客户端。 |
-| `webui-build/` + 手写 `webui/`（+ 已删 WebCanvas 镜像） | dsh-session / 合成 UI fixture；**不是** `apps/web` | 是否退役另开 cleanup 决策；删前核对 `pharos-web`、`Scripts/verify_dsh_vendor.mjs`、CI。 |
+| `apps/web` | 人类 Web / 未来 Tauri 壳 | Vite + OpenAPI；`dsh-session-build` + `vendor/dsh` 产出 `/dsh-session/`。 |
 | `rust/crates/pharos-cli` | CLI 应用入口，保留 Rust workspace 路径 | 纯 client 构建与 daemon feature 分开；normal dependency closure 不含 provider/chat。 |
 | `pharos-api`、`pharos-protocol` | HTTP DTO/OpenAPI 与内部 wire types | OpenAPI 生成器不依赖 provider；ACP/mesh 保持自己协议版本与映射。 |
 | `pharos-http` | HTTP/auth/WS adapters | 移出 provider construction、数据库 construction 和 agent loop；调用注入的 module。 |

@@ -8,7 +8,7 @@ use pharos_chat::{
     SqliteChatStore,
 };
 use pharos_http::{RealOptions, build_real_app_state};
-use pharos_web::{AuthToken, resolve_webui_dir, serve_ephemeral_with_token};
+use pharos_web::{AuthToken, serve_ephemeral_with_token};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -82,7 +82,7 @@ async fn fixture() -> Fixture {
         .unwrap();
     let child_token = store.issue_chat_wake_token(&child, &claim, 600.0).unwrap();
     let (addr, server) = serve_ephemeral_with_token(
-        resolve_webui_dir(None).unwrap(),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static"),
         state.clone(),
         Some(AuthToken::new(OWNER).unwrap()),
     )
@@ -292,7 +292,7 @@ async fn rebind_while_reply_body_is_awaited_rechecks_capability_inside_write() {
     }));
     let app = pharos_web::app_router_with_token(
         f.state.clone(),
-        &resolve_webui_dir(None).unwrap(),
+        &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static"),
         Some(AuthToken::new(OWNER).unwrap()),
     );
     let request = Request::builder()

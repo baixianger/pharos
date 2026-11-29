@@ -10,7 +10,7 @@ Pharos incorporates design patterns, token schemas, color palettes, and procedur
 
 ### blob-avatar (2.2.0)
 
-Pharos renders procedural animated agent, member, and session avatars using `blob-avatar` (`https://github.com/c0le0ni/blob-avatar`), bundled at `webui/blob-avatar.js` (adapted from `blob-avatar@2.2.0`).
+Pharos renders procedural animated agent, member, and session avatars using `blob-avatar` (`https://github.com/c0le0ni/blob-avatar`), bundled at `(historical; removed with root webui/)` (adapted from `blob-avatar@2.2.0`).
 
 ```
 MIT License
@@ -38,7 +38,7 @@ SOFTWARE.
 
 ### DeepSeek Harness and Markdown-it
 
-The Session transcript chrome now reuses the DeepSeek Harness web client directly (see the DeepSeek Harness (dsh) frontend section below). The bundled Markdown-it 15.0.2 browser build carries its MIT license in `markdown-it.LICENSE.txt`. The workspace also uses `webui/pharos-layout.css` for the 3-pane workbench shell.
+The Session transcript chrome now reuses the DeepSeek Harness web client directly (see the DeepSeek Harness (dsh) frontend section below). The bundled Markdown-it 15.0.2 browser build carries its MIT license in `markdown-it.LICENSE.txt`. The workspace also uses `(historical layout CSS; product shell is apps/web)` for the 3-pane workbench shell.
 
 ### DeepSeek Harness (dsh) frontend
 
@@ -47,28 +47,28 @@ DeepSeek Harness web client. The left sidebar is Pharos-native and does **not** 
 
 - **Source Reference**: DeepSeek Harness `0.2.2-rc.1`, https://github.com/deepseek-ai/deepseek-harness
   (MIT; default branch `master`, release commit `c59d10a`). The vendored client bundles under
-  `webui/vendor/dsh/plugins/` are byte-identical copies of the published npm packages
+  `apps/web/vendor/dsh/plugins/` are byte-identical copies of the published npm packages
   `@deepseek-ai/dsh-client-*`, `@deepseek-ai/dsh-api-*` and `@deepseek-ai/dsh-typert-registry` at
   `0.2.2-rc.1` (registry: https://registry.npmjs.org). The platform/shell libraries
   `@deepseek-ai/dsh-client-web`, `-store`, `-ui-slots`, `-ui-primitives`, `-ui-dockkit`,
   `@deepseek-ai/cordis` 4.1.0, `@deepseek-ai/cordis-plugin-{loader,include,group,timer}` and
-  `@deepseek-ai/cosmokit` are consumed as npm dependencies and compiled into `webui/app.js`/`webui/app.css`
-  by `webui-build/vite.config.ts`. Exact per-file package/version/sha256 manifest:
-  `webui/vendor/dsh/MANIFEST.json`; verbatim per-package MIT texts:
-  `webui/vendor/dsh/LICENSES/<package>/LICENSE`.
+  `@deepseek-ai/cosmokit` are consumed as npm dependencies and compiled into `apps/web/dsh-session-build` isolated Session bundles
+  by `apps/web/dsh-session-build/vite.config.ts`. Exact per-file package/version/sha256 manifest:
+  `apps/web/vendor/dsh/MANIFEST.json`; verbatim per-package MIT texts:
+  `apps/web/vendor/dsh/LICENSES/<package>/LICENSE`.
 - **Components Ported / Adapted**:
   - The Sessions center conversation shell (hero/empty state, composer chrome) and — in later phases —
     the transcript/message-part renderers and right panel; drawn by the unmodified dsh React components
     and their CSS Modules.
   - Theme tokens (`--dsw-*` / `--dsh-*`), CSS Modules stylesheets, icons and locale dictionaries.
   - The `window.__ModuleLoader__` lazy-CJS module table, boot graph format, and Cordis client-plugin
-    composition (`webui/vendor/dsh/boot-facade.js`, `boot-graph.js`).
+    composition (`apps/web/vendor/dsh/boot-facade.js`, `boot-graph.js`).
   - **Local modifications** (MIT permits; each is marked in the source):
-    - `webui-build/vite.config.ts` replaces the Cordis Loader's `new Function` YAML-`!!js` evaluator with a
+    - `apps/web/dsh-session-build/vite.config.ts` replaces the Cordis Loader's `new Function` YAML-`!!js` evaluator with a
       throwing stub so the shipped page needs no `'unsafe-eval'` CSP (Pharos never sends `!!js` configs).
-    - `webui-build/src/shims/node-builtins.ts` aliases the Node built-ins that the Loader imports for its
+    - `apps/web/dsh-session-build/src/shims/node-builtins.ts` aliases the Node built-ins that the Loader imports for its
       Node half; the browser half never executes those paths (`loader.internal = modules`).
-    - The boot facade and boot graph are shipped as external classic scripts because `webui/workspace.html`
+    - The boot facade and boot graph are shipped as external classic scripts because `isolated-session` CSP
       keeps a CSP without `'unsafe-inline'`.
 - **Notices**:
   - dsh packages: MIT License, Copyright (c) 2026 DeepSeek. Full text below.
@@ -76,7 +76,7 @@ DeepSeek Harness web client. The left sidebar is Pharos-native and does **not** 
     their `@license` comments): React / React DOM / `use-sync-external-store` (MIT, Meta), Lexical `0.49.0`
     + `@lexical/*` (MIT), `clsx` (MIT), `mime` (MIT), `diff@9.0.0` (BSD-3-Clause), `dompurify@3.4.16`
     (MPL-2.0 OR Apache-2.0, only in `dsh-client-ui-sidebar-documentpreview`).
-  - Shell build dependencies compiled into `webui/app.js`/`app.css` retain their own licenses:
+  - Shell build dependencies compiled into `apps/web` / dsh-session bundles retain their own licenses:
     `shiki`, `katex`, `anser`, `micromark-*`, `mdast-util-*`, `zustand`, `immer` (MIT),
     `simple-icons` (CC0-1.0), `@tanstack/react-virtual` (MIT), `zod` (MIT).
   - Not vendored: `dsh-client-ui-brand-official` (DeepSeek trademark assets are not licensed by MIT) and

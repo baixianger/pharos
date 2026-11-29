@@ -1,14 +1,14 @@
 # Build only the production Web assets; final stage inherits the verified v4 Server.
 FROM node:22-bookworm AS web-build
 WORKDIR /source
-COPY webui-build/package.json webui-build/package-lock.json ./webui-build/
-RUN cd webui-build && npm ci
-COPY webui-build/ ./webui-build/
-COPY webui/vendor/dsh/ ./webui/vendor/dsh/
+COPY apps/web/dsh-session-build/package.json apps/web/dsh-session-build/package-lock.json ./apps/web/dsh-session-build/
+RUN cd apps/web/dsh-session-build && npm ci
+COPY apps/web/dsh-session-build/ ./apps/web/dsh-session-build/
+COPY apps/web/vendor/dsh/ ./apps/web/vendor/dsh/
 COPY Scripts/verify_dsh_vendor.mjs ./Scripts/verify_dsh_vendor.mjs
-RUN node Scripts/verify_dsh_vendor.mjs \
-    && cmp webui/vendor/dsh/boot-facade.js webui-build/scripts/templates/boot-facade.js \
-    && cd webui-build && npm run build:isolated
+RUN node Scripts/verify_dsh_vendor.mjs apps/web/vendor/dsh \
+    && cmp apps/web/vendor/dsh/boot-facade.js apps/web/dsh-session-build/scripts/templates/boot-facade.js \
+    && cd apps/web/dsh-session-build && npm run build:isolated
 COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
 RUN cp THIRD_PARTY_NOTICES.md apps/web/public/dsh-session/THIRD_PARTY_NOTICES.md \
     && node Scripts/verify_dsh_vendor.mjs apps/web/public/dsh-session/vendor/dsh \
@@ -24,8 +24,8 @@ RUN cd apps/web && npm run build \
     && test -s dist/dsh-session/isolated-session.js \
     && test -s dist/dsh-session/isolated-session.css \
     && cmp /source/THIRD_PARTY_NOTICES.md dist/dsh-session/THIRD_PARTY_NOTICES.md \
-    && cmp /source/webui/vendor/dsh/boot-facade.js dist/dsh-session/vendor/dsh/boot-facade.js \
-    && cmp /source/webui/vendor/dsh/boot-graph.js dist/dsh-session/vendor/dsh/boot-graph.js \
+    && cmp /source/apps/web/vendor/dsh/boot-facade.js dist/dsh-session/vendor/dsh/boot-facade.js \
+    && cmp /source/apps/web/vendor/dsh/boot-graph.js dist/dsh-session/vendor/dsh/boot-graph.js \
     && node /source/Scripts/verify_dsh_vendor.mjs dist/dsh-session/vendor/dsh
 
 # The operator must verify this local tag's image ID before invoking the build.

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use pharos_api::{ApprovalKind, ApprovalRequest, ClientEvent};
-use pharos_web::{persistent_app_state, resolve_webui_dir, serve_ephemeral};
+use pharos_web::{persistent_app_state, serve_ephemeral};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -39,7 +39,7 @@ async fn snapshot(base: &str) -> Value {
 
 #[tokio::test]
 async fn pending_approval_survives_restart_and_is_decided_once() {
-    let webui = resolve_webui_dir(None).expect("webui/ must exist for e2e gate");
+    let webui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static");
     let dir = TempDir::new().expect("tempdir");
 
     // --- First process: approval arrives via the WS event bus + approval tap ---
