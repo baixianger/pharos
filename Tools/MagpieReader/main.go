@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,6 +32,10 @@ type request struct {
 	PayloadVersion int `json:"payloadVersion"`
 	Limit          int `json:"limit"`
 }
+
+const v2MaxRows = 100000
+const v2MaxFrame = 256 * 1024
+const v2MaxOutput = 64 * 1024 * 1024
 
 type row struct {
 	Agent      string  `json:"agent"`
@@ -125,11 +130,23 @@ func run() error {
 	if err := os.Setenv("TMPDIR", tmp); err != nil {
 		return err
 	}
-	listed := sessions.PharosReadOnlyList(input.Limit + 1)
+	var listed []sessions.Session
+	if input.PayloadVersion == 2 {
+		listed = sessions.PharosReadOnlySnapshot(input.Limit + 1)
+	} else {
+		listed = sessions.PharosReadOnlyList(input.Limit + 1)
+	}
 	defer sessions.Saved()
 	truncated := len(listed) > input.Limit
 	if truncated {
 		listed = listed[:input.Limit]
+	}
+	if input.PayloadVersion == 2 {
+		rows, capped, err := projectV2(listed)
+		if err != nil {
+			return err
+		}
+		return writeV2(os.Stdout, rows, truncated || capped)
 	}
 	rows, err := project(listed)
 	if err != nil {
@@ -141,6 +158,29 @@ func run() error {
 		"sourceCompleteness": "unknown", "reason": "upstream_listing_does_not_report_provider_health",
 		"truncated": truncated, "sessions": rows,
 	})
+}
+
+// Bound the projected data before holding both upstream and wire metadata in
+// memory. Each row is serialized once to account for JSON escaping.
+func projectV2(listed []sessions.Session) ([]row, bool, error) {
+	rows := make([]row, 0, min(len(listed), v2MaxRows))
+	size := 0
+	for i := range listed {
+		projected, err := project(listed[i : i+1])
+		if err != nil {
+			return nil, false, err
+		}
+		encoded, err := json.Marshal(projected[0])
+		if err != nil {
+			return nil, false, err
+		}
+		if len(encoded) > v2MaxFrame-1024 || size+len(encoded) > v2MaxOutput-1024*1024 {
+			return rows, true, nil
+		}
+		size += len(encoded)
+		rows = append(rows, projected[0])
+	}
+	return rows, false, nil
 }
 
 func decodeRequest(reader io.Reader) (request, error) {
@@ -157,10 +197,88 @@ func decodeRequest(reader io.Reader) (request, error) {
 	if err := decoder.Decode(&input); err != nil {
 		return input, err
 	}
-	if decoder.Decode(new(any)) != io.EOF || input.PayloadVersion != 1 || input.Limit < 1 || input.Limit > 2000 {
+	if decoder.Decode(new(any)) != io.EOF || !((input.PayloadVersion == 1 && input.Limit >= 1 && input.Limit <= 2000) || (input.PayloadVersion == 2 && input.Limit == v2MaxRows)) {
 		return input, errors.New("invalid request")
 	}
 	return input, nil
+}
+
+// Each digest covers the exact serialized page frames including their newline.
+// The snapshot is fully gathered before any frame is emitted.
+func writeV2(output io.Writer, rows []row, truncated bool) error {
+	return writeV2WithLimit(output, rows, truncated, v2MaxOutput)
+}
+
+func writeV2WithLimit(output io.Writer, rows []row, truncated bool, maxOutput int) error {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	id := hex.EncodeToString(nonce[:])
+	write := func(value any) ([]byte, error) {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		return append(data, '\n'), nil
+	}
+	writeFrame := func(frame []byte) error {
+		n, err := output.Write(frame)
+		if err != nil {
+			return err
+		}
+		if n != len(frame) {
+			return io.ErrShortWrite
+		}
+		return nil
+	}
+	header, err := write(map[string]any{"type": "header", "payloadVersion": 2, "upstreamRevision": revision, "snapshotId": id, "sampledAt": time.Now().UTC().Format(time.RFC3339Nano), "agents": agents, "sourceCompleteness": "unknown", "reason": "upstream_listing_does_not_report_provider_health"})
+	if err != nil {
+		return err
+	}
+	if err = writeFrame(header); err != nil {
+		return err
+	}
+	total := len(header)
+	pages := 0
+	sent := 0
+	digest := sha256.New()
+	for sent < len(rows) {
+		end := min(sent+100, len(rows))
+		var frame []byte
+		for {
+			frame, err = write(map[string]any{"type": "page", "snapshotId": id, "sequence": pages, "sessions": rows[sent:end]})
+			if err != nil {
+				return err
+			}
+			if len(frame) <= v2MaxFrame {
+				break
+			}
+			if end == sent+1 {
+				truncated = true
+				end = sent
+				break
+			}
+			end = sent + (end-sent)/2
+		}
+		// Reserve room for the terminal frame so a bounded result is explicit.
+		if end == sent || total+len(frame)+1024 > maxOutput {
+			truncated = true
+			break
+		}
+		if err = writeFrame(frame); err != nil {
+			return err
+		}
+		_, _ = digest.Write(frame)
+		total += len(frame)
+		sent = end
+		pages++
+	}
+	end, err := write(map[string]any{"type": "end", "snapshotId": id, "pages": pages, "count": sent, "sha256": hex.EncodeToString(digest.Sum(nil)), "truncated": truncated})
+	if err != nil {
+		return err
+	}
+	return writeFrame(end)
 }
 
 func project(listed []sessions.Session) ([]row, error) {

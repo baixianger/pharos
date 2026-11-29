@@ -72,3 +72,9 @@ func PharosReadOnlyList(limit int) []Session {
 	// provider names nor account discovery. The existing listing/cache remains.
 	return listSessions(limit)
 }
+
+// PharosReadOnlySnapshot invokes the upstream listing once with the caller's
+// explicit safety ceiling; it does not imply provider health or completeness.
+func PharosReadOnlySnapshot(limit int) []Session {
+	return PharosReadOnlyList(limit)
+}
