@@ -56,3 +56,4 @@ npm-debug.log*
 /.credentials.local/
 .tmp/
 .agents/
+Tests/Contracts/__pycache__/
