@@ -484,9 +484,14 @@ impl SqliteChatStore {
             "INSERT INTO channels VALUES (?1,?2,?3,0)",
             params![id, title, now()],
         )?;
+        let owner_nick: &str = if actor == crate::DEFAULT_HUMAN_MEMBER_ID {
+            crate::DEFAULT_HUMAN_NICK
+        } else {
+            &actor
+        };
         tx.execute(
-            "INSERT INTO channel_memberships VALUES (?1,?2,?3,?3,'human',0)",
-            params![Uuid::new_v4().to_string(), id, actor],
+            "INSERT INTO channel_memberships VALUES (?1,?2,?3,?4,'human',0)",
+            params![Uuid::new_v4().to_string(), id, actor, owner_nick],
         )?;
         for member in members {
             nonempty(member, "member ID")?;
