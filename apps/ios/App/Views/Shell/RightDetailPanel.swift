@@ -126,6 +126,7 @@ struct SessionDetailPanel: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .listStyle(.plain)
         .navigationTitle(String(localized: "session.detail"))
     }
 }
@@ -150,6 +151,7 @@ struct MachineDetailPanel: View {
                     : String(localized: "machine.unreachable")
             )
         }
+        .listStyle(.plain)
         .navigationTitle(String(localized: "machine.detail"))
     }
 }

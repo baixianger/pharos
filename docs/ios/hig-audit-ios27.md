@@ -47,6 +47,7 @@
 | L3 | No `#Preview` coverage on shell views | SwiftUI best practice | **Low** | Open — add previews next pass |
 | L4 | Unit smoke test is a placeholder | Testing | **Low** | Open — expand API/DemoData tests (package already has some) |
 | L5 | `toolbarMinimizeBehavior` / scroll-edge not adopted | WWDC26 toolbar minimize | **Low** | Open — adopt when chat scroll chrome is polished |
+| L6 | Left drawer rows used grey filled selection pills/cards (not ChatGPT-clean) | Owner feedback + sidebar restraint; [Lists](https://developer.apple.com/design/human-interface-guidelines/lists-and-tables) | **High** | **Fixed** — icon+text rows; selection = semibold / accent icon; bold section headers; thin dividers; tiny unread numeral; approvals/right lists plain (no elevated cards) |
 
 ## Verification
 

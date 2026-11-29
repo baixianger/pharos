@@ -8,14 +8,11 @@ struct ApprovalsListView: View {
     var body: some View {
         List {
             ForEach(approvals) { approval in
-                ApprovalCard(
+                ApprovalRow(
                     approval: approval,
                     onApprove: { Task { await decide(approval, approve: true) } },
                     onReject: { Task { await decide(approval, approve: false) } }
                 )
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
@@ -42,15 +39,16 @@ struct ApprovalsListView: View {
     }
 }
 
-struct ApprovalCard: View {
+/// Plain list row — no elevated card / filled pill (matches ChatGPT-style restraint).
+struct ApprovalRow: View {
     let approval: DemoApproval
     var onApprove: () -> Void
     var onReject: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(approval.summary)
-                .font(.headline)
+                .font(.body.weight(.semibold))
             Text(approval.detail)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -62,10 +60,10 @@ struct ApprovalCard: View {
                 Spacer()
                 Button(String(localized: "approvals.approve"), action: onApprove)
                     .buttonStyle(.borderedProminent)
-                    .tint(.phAccentBlue)
             }
+            .padding(.top, 4)
         }
-        .padding(16)
-        .background(Color.phSurfaceElevated, in: RoundedRectangle(cornerRadius: PharosRadius.large, style: .continuous))
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
     }
 }

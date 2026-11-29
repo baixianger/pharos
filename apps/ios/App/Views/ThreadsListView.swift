@@ -10,15 +10,23 @@ struct ThreadsListView: View {
             NavigationLink {
                 ThreadChatView(thread: thread)
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(thread.title)
-                        .font(.body.weight(.semibold))
-                    Text(thread.updatedAt, style: .relative)
-                        .font(.caption)
+                HStack(spacing: 12) {
+                    Image(systemName: "text.bubble")
                         .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(thread.title)
+                            .font(.body)
+                        Text(thread.updatedAt, style: .relative)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(minHeight: 44)
             }
         }
+        .listStyle(.plain)
         .navigationTitle(String(localized: "channel.threads"))
         .overlay {
             if threads.isEmpty {

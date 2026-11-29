@@ -12,22 +12,28 @@ struct SessionsListView: View {
                 Task { await openMember(for: session) }
             } label: {
                 HStack(spacing: 12) {
-                    StatusDot(status: session.status)
-                    VStack(alignment: .leading, spacing: 4) {
+                    Image(systemName: "terminal")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(session.title)
-                            .font(.body.weight(.semibold))
+                            .font(.body)
                             .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
                         Text(session.agentName)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    ContextRing(fill: session.contextFill)
-                        .frame(width: 28, height: 28)
+                    Spacer(minLength: 8)
+                    StatusDot(status: session.status)
                 }
-                .padding(.vertical, 4)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
+        .listStyle(.plain)
         .navigationTitle(String(localized: "tab.sessions"))
         .sheet(item: $selectedMember) { member in
             MemberDetailView(member: member)

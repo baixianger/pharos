@@ -9,16 +9,23 @@ struct ChannelsListView: View {
     var body: some View {
         List(channels) { channel in
             NavigationLink(value: channel) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(channel.title)
-                        .font(.body.weight(.semibold))
-                    Text(channel.updatedAt, style: .relative)
-                        .font(.caption)
+                HStack(spacing: 12) {
+                    Image(systemName: "bubble.left")
                         .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(channel.title)
+                            .font(.body)
+                        Text(channel.updatedAt, style: .relative)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .padding(.vertical, 4)
+                .frame(minHeight: 44)
             }
         }
+        .listStyle(.plain)
         .navigationTitle(String(localized: "tab.channels"))
         .navigationDestination(for: DemoChannel.self) { channel in
             ChannelChatView(channel: channel)
