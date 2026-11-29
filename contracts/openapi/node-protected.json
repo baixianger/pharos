@@ -6028,6 +6028,34 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/machines/{hostId}/projects": {
+      "get": {
+        "description": "Project locations discovered read-only from this machine's session workspaces, grouped by Git worktree root with credential-free normalized remotes (ADR-0003). Local owner only; does not register tenant Projects.",
+        "operationId": "listMachineProjects",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "hostId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "MachineProjectsSnapshot"
+          },
+          "404": {
+            "description": "hostNotFound"
+          },
+          "502": {
+            "description": "backend source unavailable"
+          }
+        },
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
     "/api/v1/machines/{hostId}/sessions": {
       "get": {
         "description": "Read-only bounded owning-host discovery. Unreadable providers retain stale known inventory; an unconnected owner is not a fresh empty inventory.",
