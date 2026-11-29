@@ -1,0 +1,14 @@
+**/.git
+**/node_modules
+**/dist
+apps/web/public/dsh-session
+**/target
+**/internal
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.sqlite
+**/*.db

@@ -1,0 +1,7 @@
+# Runtime-only override for the independently verified local image ID.
+# Use alongside the frozen compose.yaml and --no-build --pull never.
+services:
+  server:
+    build: !reset null
+    image: sha256:1f02a78993a6135abdf4aba3b296fe9dc159e2708b478a6ad82527a67c36b978
+    pull_policy: never

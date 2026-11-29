@@ -1,0 +1,36 @@
+# Build only the production Web assets; final stage inherits the verified v4 Server.
+FROM node:22-bookworm AS web-build
+WORKDIR /source
+COPY webui-build/package.json webui-build/package-lock.json ./webui-build/
+RUN cd webui-build && npm ci
+COPY webui-build/ ./webui-build/
+COPY webui/vendor/dsh/ ./webui/vendor/dsh/
+COPY Scripts/verify_dsh_vendor.mjs ./Scripts/verify_dsh_vendor.mjs
+RUN node Scripts/verify_dsh_vendor.mjs \
+    && cmp webui/vendor/dsh/boot-facade.js webui-build/scripts/templates/boot-facade.js \
+    && cd webui-build && npm run build:isolated
+COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
+RUN cp THIRD_PARTY_NOTICES.md apps/web/public/dsh-session/THIRD_PARTY_NOTICES.md \
+    && node Scripts/verify_dsh_vendor.mjs apps/web/public/dsh-session/vendor/dsh \
+    && test -s apps/web/public/dsh-session/index.html \
+    && test -s apps/web/public/dsh-session/isolated-session.js \
+    && test -s apps/web/public/dsh-session/isolated-session.css
+COPY apps/web/package.json apps/web/package-lock.json ./apps/web/
+RUN cd apps/web && npm ci
+COPY apps/web/ ./apps/web/
+ENV VITE_PHAROS_PROFILE=production
+RUN cd apps/web && npm run build \
+    && test -s dist/dsh-session/index.html \
+    && test -s dist/dsh-session/isolated-session.js \
+    && test -s dist/dsh-session/isolated-session.css \
+    && cmp /source/THIRD_PARTY_NOTICES.md dist/dsh-session/THIRD_PARTY_NOTICES.md \
+    && cmp /source/webui/vendor/dsh/boot-facade.js dist/dsh-session/vendor/dsh/boot-facade.js \
+    && cmp /source/webui/vendor/dsh/boot-graph.js dist/dsh-session/vendor/dsh/boot-graph.js \
+    && node /source/Scripts/verify_dsh_vendor.mjs dist/dsh-session/vendor/dsh
+
+# The operator must verify this local tag's image ID before invoking the build.
+FROM pharos-server:build-20261123-517f8b5aa53d
+USER 0:0
+RUN rm -rf -- /opt/pharos/web
+COPY --from=web-build /source/apps/web/dist/ /opt/pharos/web/
+USER 10001:10001

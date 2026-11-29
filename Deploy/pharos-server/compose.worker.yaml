@@ -1,0 +1,18 @@
+# Opt in explicitly with -f compose.yaml -f compose.worker.yaml.
+# The host file contains configuration and references, not secret values.
+services:
+  server:
+    command:
+      - serve
+      - /var/lib/pharos/data
+      - /opt/pharos/web
+      - /run/pharos/secret
+      - 127.0.0.1:18791
+      - /run/pharos/worker.json
+    volumes:
+      - type: bind
+        source: ${PHAROS_WORKER_CONFIG_FILE:?Set PHAROS_WORKER_CONFIG_FILE to the absolute private worker configuration path}
+        target: /run/pharos/worker.json
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,182 @@
+name: Server Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_suffix:
+        description: Optional extra tag suffix (e.g. rc1)
+        required: false
+        default: ''
+        type: string
+      push_image:
+        description: Push verified image to GHCR
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'rust/**'
+      - 'apps/web/**'
+      - 'webui-build/**'
+      - 'webui/vendor/dsh/**'
+      - 'Deploy/pharos-server/**'
+      - '.github/workflows/server-image.yml'
+
+permissions:
+  contents: read
+  packages: write
+  attestations: write
+  id-token: write
+
+jobs:
+  build-and-verify:
+    name: Build and verify Server image (linux/amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build frozen source bundle and extract context
+        id: source
+        run: |
+          mkdir -p "$RUNNER_TEMP/source-bundle" "$RUNNER_TEMP/build-context"
+          bundle_json=$(python3 Deploy/pharos-server/package_source.py "$RUNNER_TEMP/source-bundle/pharos-source.tar.gz")
+          echo "$bundle_json" > "$RUNNER_TEMP/source-bundle/package-output.json"
+          tar -xzf "$RUNNER_TEMP/source-bundle/pharos-source.tar.gz" -C "$RUNNER_TEMP/build-context"
+          test -f "$RUNNER_TEMP/build-context/SOURCE-MANIFEST.json"
+          python3 - "$RUNNER_TEMP/source-bundle/package-output.json" "$GITHUB_OUTPUT" <<'PYCODE'
+          import json, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+          with open(sys.argv[2], 'a', encoding='utf-8') as out:
+              out.write(f"archive_sha256={data['sha256']}\n")
+              out.write(f"manifest_sha256={data['manifest_sha256']}\n")
+              out.write(f"file_count={data['files']}\n")
+          PYCODE
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Prepare image metadata
+        id: meta
+        env:
+          INPUT_TAG_SUFFIX: ${{ inputs.tag_suffix }}
+          INPUT_PUSH_IMAGE: ${{ inputs.push_image }}
+        run: |
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${owner}/pharos-server"
+          short_sha=$(git rev-parse --short=12 HEAD)
+
+          should_push="true"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUSH_IMAGE" != "true" ]; then
+            should_push="false"
+          fi
+
+          tags=("${image}:sha-${short_sha}")
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            tags+=("${image}:latest")
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ -n "$GITHUB_REF_NAME" ]; then
+            tags+=("${image}:${GITHUB_REF_NAME}")
+          fi
+          if [ -n "$INPUT_TAG_SUFFIX" ]; then
+            if [[ ! "$INPUT_TAG_SUFFIX" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+              echo "Invalid tag_suffix: must match [A-Za-z0-9_.-]+" >&2
+              exit 1
+            fi
+            tags+=("${image}:sha-${short_sha}-${INPUT_TAG_SUFFIX}")
+            tags+=("${image}:${INPUT_TAG_SUFFIX}")
+          fi
+
+          {
+            echo "image=${image}"
+            echo "short_sha=${short_sha}"
+            echo "should_push=${should_push}"
+            echo "tags<<EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build candidate linux/amd64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/build-context
+          file: ${{ runner.temp }}/build-context/Deploy/pharos-server/Dockerfile
+          platforms: linux/amd64
+          build-args: CARGO_BUILD_JOBS=4
+          load: true
+          push: false
+          tags: pharos-server:ci-candidate
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify candidate image before push
+        id: verify
+        run: |
+          image_id=$(docker image inspect --format '{{.Id}}' pharos-server:ci-candidate)
+          arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id")
+          user=$(docker image inspect --format '{{.Config.User}}' "$image_id")
+          test "$arch" = "linux/amd64"
+          test "$user" = "10001:10001"
+          python3 Scripts/verify_linux_server_image.py \
+            --image-id "$image_id" \
+            --diagnostic-root "$RUNNER_TEMP/verify-linux-server-root" \
+            --port 18799
+          echo "candidate_image_id=${image_id}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: steps.meta.outputs.should_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push verified linux/amd64 image to GHCR
+        id: push
+        if: steps.meta.outputs.should_push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/build-context
+          file: ${{ runner.temp }}/build-context/Deploy/pharos-server/Dockerfile
+          platforms: linux/amd64
+          build-args: CARGO_BUILD_JOBS=4
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+
+      - name: Write workflow summary
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          SHOULD_PUSH: ${{ steps.meta.outputs.should_push }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          CANDIDATE_ID: ${{ steps.verify.outputs.candidate_image_id }}
+          ARCHIVE_SHA256: ${{ steps.source.outputs.archive_sha256 }}
+          MANIFEST_SHA256: ${{ steps.source.outputs.manifest_sha256 }}
+          FILE_COUNT: ${{ steps.source.outputs.file_count }}
+        run: |
+          {
+            echo "## Pharos Server Image (linux/amd64)"
+            echo ""
+            echo "- **Source closure**: \`${FILE_COUNT}\` files (\`archive=${ARCHIVE_SHA256}\`, \`manifest=${MANIFEST_SHA256}\`)"
+            echo "- **Pre-push verification**: \`Scripts/verify_linux_server_image.py\` passed on \`${CANDIDATE_ID}\`"
+            if [ "$SHOULD_PUSH" = "true" ] && [ -n "$DIGEST" ]; then
+              pinned="${IMAGE}@${DIGEST}"
+              echo "- **Immutable digest**: \`${pinned}\`"
+              echo ""
+              echo "### Tags pushed"
+              echo '```text'
+              printf '%s\n' "$TAGS"
+              echo '```'
+              echo ""
+              echo "### Server pull & verify"
+              echo '```sh'
+              echo "docker pull ${pinned}"
+              echo "docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' ${pinned}"
+              echo '```'
+            else
+              echo "- **GHCR push**: skipped (\`push_image=false\`)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
