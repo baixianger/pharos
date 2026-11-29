@@ -94,6 +94,91 @@ pub(super) fn install(doc: &mut Value) {
             "description": "Latest mirrored status; non-offline older than ~2 minutes overlays as unknown. Context fields omitted when unknown."
         }),
     );
+    // Display-only Machine mirrors (usage / inventory / discovered projects). Keep nested
+    // provider/session bodies open while the ops remain x-pharos-schema-status=incomplete.
+    schemas.insert(
+        "MachineObservation".into(),
+        json!({
+            "type": "object",
+            "required": ["status", "source"],
+            "properties": {
+                "status": {"type": "string", "enum": ["available", "partial", "stale", "unavailable"]},
+                "source": {"type": "string"},
+                "sampledAt": {"type": "string"},
+                "reason": {"type": "string"}
+            },
+            "description": "Quality marker for a Machine observation sample."
+        }),
+    );
+    schemas.insert(
+        "DiscoveredProject".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "name", "kind", "sessionCount"],
+            "properties": {
+                "path": {"type": "string", "minLength": 1, "description": "Absolute Git worktree root or session directory"},
+                "name": {"type": "string"},
+                "remoteKey": {"type": "string", "description": "Credential-free host/owner/repo merge key"},
+                "remoteUrl": {"type": "string", "description": "Display remote URL; never carries userinfo"},
+                "branch": {"type": "string"},
+                "kind": {"type": "string", "enum": ["git", "worktree", "folder"]},
+                "sessionCount": {"type": "integer", "minimum": 0},
+                "lastActiveAt": {"type": "string"},
+                "agentTypes": {"type": "array", "items": {"type": "string"}}
+            },
+            "description": "One project location discovered from session workspaces (ADR-0003). Display metadata only."
+        }),
+    );
+    schemas.insert(
+        "MachineProjectsSnapshot".into(),
+        json!({
+            "type": "object",
+            "required": ["machineId", "projects"],
+            "properties": {
+                "observation": {"$ref": "#/components/schemas/MachineObservation"},
+                "machineId": {"type": "string"},
+                "projects": {"type": "array", "items": {"$ref": "#/components/schemas/DiscoveredProject"}}
+            },
+            "description": "Discovered project locations on one Machine. Does not register tenant Projects."
+        }),
+    );
+    schemas.insert(
+        "MachineUsageSnapshot".into(),
+        json!({
+            "type": "object",
+            "required": ["machineId", "displayName", "reachable", "updatedAt", "providers"],
+            "properties": {
+                "observation": {"$ref": "#/components/schemas/MachineObservation"},
+                "machineId": {"type": "string"},
+                "displayName": {"type": "string"},
+                "reachable": {"type": "boolean"},
+                "updatedAt": {"type": "string"},
+                "providers": {"type": "array", "items": {"type": "object"}},
+                "systemMetrics": {"type": "object"}
+            },
+            "description": "Mirrored Machine usage (hardware + provider quotas). Never secrets."
+        }),
+    );
+    schemas.insert(
+        "MachineSessionsResponse".into(),
+        json!({
+            "type": "object",
+            "required": ["machineId", "inventoryStale", "sessions"],
+            "properties": {
+                "observation": {"$ref": "#/components/schemas/MachineObservation"},
+                "machineId": {"type": "string"},
+                "inventoryStale": {"type": "boolean"},
+                "staleProviders": {"type": "array", "items": {"type": "string"}},
+                "sessions": {"type": "array", "items": {"type": "object"}},
+                "snapshotId": {"type": "string"},
+                "asOf": {"type": "string"},
+                "nextCursor": {"type": ["string", "null"]},
+                "sourceComplete": {"type": "boolean"}
+            },
+            "description": "Mirrored local session inventory page. Never prompt/tool payloads."
+        }),
+    );
     schemas.insert(
         "NodeFsListRequest".into(),
         json!({
@@ -216,7 +301,7 @@ pub(super) fn install(doc: &mut Value) {
             "x-pharos-role": "server",
             "x-pharos-schema-status": "incomplete",
             "security": [{"NodeCredential": []}],
-            "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, and machineInventory frames; Server mirrors latest display status / usage / inventory for the enrolling principal.",
+            "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, machineInventory, and machineProjects frames; Server mirrors latest display status / usage / inventory / discovered projects for the enrolling principal.",
             "parameters": [
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}}
             ],
@@ -301,7 +386,7 @@ pub(super) fn install(doc: &mut Value) {
             "operationId": "getHostedMachineInventory",
             "x-pharos-role": "server",
             "x-pharos-schema-status": "incomplete",
-            "security": user_sec,
+            "security": user_sec.clone(),
             "description": "Read the latest local session inventory mirrored from the enrolled Node over WSS. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
             "parameters": [
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
@@ -309,6 +394,27 @@ pub(super) fn install(doc: &mut Value) {
             ],
             "responses": {
                 "200": {"description": "Mirrored MachineSessionsResponse", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MachineSessionsResponse"}}}},
+                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden (not the enrolling principal)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "404": {"description": "Node not enrolled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/discovered-projects"] = json!({
+        "get": {
+            "operationId": "getHostedMachineDiscoveredProjects",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "incomplete",
+            "security": user_sec,
+            "description": "Read the latest project locations discovered on the enrolled Node (session workspaces grouped by Git worktree root, credential-free normalized remotes; ADR-0003), mirrored over WSS. Only the enrolling principal may read. Display metadata only: does not register tenant Projects. Missing reports return an empty projects list with observation.status=unavailable.",
+            "parameters": [
+                {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}}
+            ],
+            "responses": {
+                "200": {"description": "Mirrored MachineProjectsSnapshot", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MachineProjectsSnapshot"}}}},
                 "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "403": {"description": "Forbidden (not the enrolling principal)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "404": {"description": "Node not enrolled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},

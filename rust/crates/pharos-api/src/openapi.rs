@@ -448,6 +448,12 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
         }),
     );
     insert(
+        "/api/v1/machines/{hostId}/projects",
+        serde_json::json!({
+            "get": {"operationId": "listMachineProjects", "description":"Project locations discovered read-only from this machine's session workspaces, grouped by Git worktree root with credential-free normalized remotes (ADR-0003). Local owner only; does not register tenant Projects.", "responses": {"200": {"description": "MachineProjectsSnapshot"}, "404": {"description": "hostNotFound"},"502":{"description":"backend source unavailable"}}}
+        }),
+    );
+    insert(
         "/api/v1/sessions/{sessionId}/attachments",
         serde_json::json!({
             "get": {"operationId": "listSessionAttachments", "responses": {"200": {"description": "{attachments: AttachmentMetadata[]}"}, "404": {"description": "sessionNotFound"}}},

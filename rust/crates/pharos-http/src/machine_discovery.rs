@@ -4,7 +4,8 @@
 //! Architecture & safety guarantees:
 //! - Never recursively scans all of `$HOME`; inspects only bounded known agent
 //!   session stores (`~/.codex/sessions`, `~/.claude/projects`, `~/.dsh/sessions`,
-//!   `~/.cursor/sessions`, `~/.gemini/antigravity/conversations`,
+//!   `~/.cursor/{chats,acp-sessions,sessions,projects/*/agent-transcripts}`,
+//!   `~/.gemini/antigravity/conversations`,
 //!   `~/.local/share/opencode/sessions`, or an explicit test `discovery_root`).
 //! - Never modifies, creates, or deletes vendor files (pure read-only `File::open`).
 //! - Uses SQLite `discovered_sessions` `(path, size, mtime)` cache for zero-read
@@ -64,9 +65,16 @@ const DISCOVERY_SPECS: &[DiscoverySourceSpec] = &[
     },
     DiscoverySourceSpec {
         agent: "cursor-acp",
-        rel_dirs: &[".cursor/sessions", ".cursor/chats"],
+        // CLI chats + ACP sessions + IDE transcripts (see docs/research/vendor-integration/cursor.md).
+        // `.cursor/sessions` kept for older layouts; identity often lives in the parent UUID dir name.
+        rel_dirs: &[
+            ".cursor/sessions",
+            ".cursor/chats",
+            ".cursor/acp-sessions",
+            ".cursor/projects",
+        ],
         extensions: &["jsonl", "json"],
-        max_depth: 3,
+        max_depth: 4,
     },
     DiscoverySourceSpec {
         agent: "agy",
@@ -173,6 +181,9 @@ pub fn scan_local_sessions(
             if !collect_files_bounded(&dir, spec.extensions, 0, spec.max_depth, &mut files) {
                 stale_set.insert(spec.agent.to_string());
             }
+        }
+        if spec.agent == "cursor-acp" {
+            files.retain(|path| keep_cursor_discovery_path(path));
         }
 
         for path in files {
@@ -915,16 +926,26 @@ fn parse_session_file(
         }
     }
 
-    let final_native_id = native_id.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "session identity missing from vendor record",
-        )
-    })?;
+    let final_native_id = native_id
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| parent_dir_uuid(path))
+        .or_else(|| uuid_stem(&stem))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "session identity missing from vendor record",
+            )
+        })?;
     let final_title = title
         .map(|s| truncate_chars(s.trim(), MAX_TITLE_CHARS))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("{agent} · {stem}"));
+        .unwrap_or_else(|| {
+            if stem == "meta" {
+                format!("{agent} · {final_native_id}")
+            } else {
+                format!("{agent} · {stem}")
+            }
+        });
     let final_updated = updated_at
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| unix_secs_to_rfc3339(mtime));
@@ -1008,26 +1029,48 @@ fn inspect_json_value(
                 break;
             }
         }
-        if title.is_none()
-            && obj.get("role").and_then(Value::as_str) == Some("user")
-            && let Some(text) = extract_message_text(obj)
-        {
-            *title = Some(text);
+        if title.is_none() {
+            let from_user = obj.get("role").and_then(Value::as_str) == Some("user");
+            // Cursor agent-transcripts nest text under `message.content`; accept that shape too.
+            if (from_user || obj.contains_key("content"))
+                && let Some(text) = extract_message_text(obj)
+            {
+                *title = Some(text);
+            }
         }
     }
 
-    for key in [
-        "updated_at",
-        "updatedAt",
-        "timestamp",
-        "created_at",
-        "createdAt",
-    ] {
-        if let Some(s) = obj.get(key).and_then(Value::as_str)
-            && !s.trim().is_empty()
-        {
-            *updated_at = Some(s.trim().to_string());
-            break;
+    if updated_at.is_none() {
+        for key in [
+            "updated_at",
+            "updatedAt",
+            "timestamp",
+            "created_at",
+            "createdAt",
+        ] {
+            if let Some(s) = obj.get(key).and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                *updated_at = Some(s.trim().to_string());
+                break;
+            }
+        }
+    }
+    if updated_at.is_none() {
+        for key in ["updatedAtMs", "createdAtMs", "updated_at_ms", "created_at_ms"] {
+            if let Some(ms) = obj
+                .get(key)
+                .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))
+            {
+                // Cursor meta uses epoch milliseconds.
+                let secs = if ms > 10_000_000_000 {
+                    ms / 1000
+                } else {
+                    ms
+                };
+                *updated_at = Some(unix_secs_to_rfc3339(secs));
+                break;
+            }
         }
     }
 
@@ -1051,7 +1094,7 @@ fn inspect_json_value(
         *tokens_used = (*tokens_used).max(inp.saturating_add(out));
     }
 
-    for nested_key in ["payload", "usage", "info", "session"] {
+    for nested_key in ["payload", "usage", "info", "session", "message"] {
         if let Some(nested) = obj.get(nested_key) {
             inspect_json_value(
                 nested,
@@ -1095,6 +1138,53 @@ fn normalize_agent(raw: &str) -> &str {
         "opencode" => "opencode",
         _ => raw,
     }
+}
+
+/// Cursor on-disk layout: keep chat/ACP `meta.json` and IDE transcript jsonl; skip subagents.
+fn keep_cursor_discovery_path(path: &Path) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if normalized.contains("/agent-transcripts/") {
+        return !normalized.contains("/subagents/")
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
+    }
+    if file_name.eq_ignore_ascii_case("meta.json") {
+        return normalized.contains("/.cursor/chats/")
+            || normalized.contains("/.cursor/acp-sessions/")
+            || normalized.contains("/.cursor/sessions/");
+    }
+    normalized.contains("/.cursor/sessions/")
+}
+
+fn looks_like_uuid(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.len() < 32 || trimmed.len() > 64 {
+        return false;
+    }
+    let mut hex = 0usize;
+    let mut hyphen = 0usize;
+    for ch in trimmed.chars() {
+        match ch {
+            '0'..='9' | 'a'..='f' | 'A'..='F' => hex += 1,
+            '-' => hyphen += 1,
+            _ => return false,
+        }
+    }
+    hex >= 32 && hyphen <= 4
+}
+
+fn uuid_stem(stem: &str) -> Option<String> {
+    looks_like_uuid(stem).then(|| stem.trim().to_string())
+}
+
+fn parent_dir_uuid(path: &Path) -> Option<String> {
+    path.parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        .and_then(uuid_stem)
 }
 
 fn truncate_chars(input: &str, max_chars: usize) -> String {
@@ -1649,5 +1739,81 @@ Filesystem     1024-blocks      Used Available Capacity iused     ifree %iused  
             resume_command_for(&rec.agent, &rec.native_id).as_deref(),
             Some("agy --conversation 08f47c82-9cb4-4cb6-b60f-bb5cbac0c4a7")
         );
+    }
+
+    #[test]
+    fn cursor_meta_and_transcripts_use_parent_uuid_when_body_lacks_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = dir
+            .path()
+            .join(".cursor/chats/workspacehash/0816c897-9816-49b9-94b7-f4e32c7a9e5f");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::write(
+            chat.join("meta.json"),
+            r#"{"schemaVersion":1,"createdAtMs":1700000000000,"updatedAtMs":1700000060000,"hasConversation":true}"#,
+        )
+        .unwrap();
+        let acp = dir
+            .path()
+            .join(".cursor/acp-sessions/2c24e8c2-09b1-4a82-961e-07b6240f8df6");
+        std::fs::create_dir_all(&acp).unwrap();
+        std::fs::write(
+            acp.join("meta.json"),
+            r#"{"schemaVersion":1,"cwd":"/work/pharos","title":"ACP live"}"#,
+        )
+        .unwrap();
+        let transcript = dir.path().join(
+            ".cursor/projects/Users-test-pharos/agent-transcripts/9db16a28-f9bd-4bd6-bb80-032f453bedab",
+        );
+        std::fs::create_dir_all(&transcript).unwrap();
+        std::fs::write(
+            transcript.join("9db16a28-f9bd-4bd6-bb80-032f453bedab.jsonl"),
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"Fix Cursor discovery"}]}}
+"#,
+        )
+        .unwrap();
+        // Subagent transcript must be ignored.
+        let sub = transcript.join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("deadbeef-0000-4000-8000-000000000001.jsonl"),
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"subagent"}]}}
+"#,
+        )
+        .unwrap();
+
+        let store = LifecycleStore::open_in_memory().unwrap();
+        let scan = scan_local_sessions("local", Some(dir.path()), &store);
+        let cursor: Vec<_> = scan
+            .records
+            .iter()
+            .filter(|r| r.agent == "cursor-acp")
+            .collect();
+        assert_eq!(
+            cursor.len(),
+            3,
+            "expected chat+acp+transcript, got {:?}",
+            cursor
+                .iter()
+                .map(|r| (&r.native_id, &r.title, &r.cwd))
+                .collect::<Vec<_>>()
+        );
+        let chat_rec = cursor
+            .iter()
+            .find(|r| r.native_id == "0816c897-9816-49b9-94b7-f4e32c7a9e5f")
+            .unwrap();
+        assert!(chat_rec.updated_at.starts_with("2023-11-14") || chat_rec.updated_at.starts_with("2023-11-15"));
+        let acp_rec = cursor
+            .iter()
+            .find(|r| r.native_id == "2c24e8c2-09b1-4a82-961e-07b6240f8df6")
+            .unwrap();
+        assert_eq!(acp_rec.title, "ACP live");
+        assert_eq!(acp_rec.cwd, "/work/pharos");
+        let transcript_rec = cursor
+            .iter()
+            .find(|r| r.native_id == "9db16a28-f9bd-4bd6-bb80-032f453bedab")
+            .unwrap();
+        assert!(transcript_rec.title.contains("Fix Cursor discovery"));
+        assert!(!scan.stale_providers.iter().any(|p| p == "cursor-acp"));
     }
 }

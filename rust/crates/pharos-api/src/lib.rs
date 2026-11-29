@@ -56,8 +56,8 @@ pub use pharos_protocol::session_surface::{
 };
 
 pub use pharos_protocol::session_intent::{
-    AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor, HostId,
-    MachineObservation, MachineProviderUsage, MachineSystemMetrics, MachineUsageSnapshot,
+    AgentPresence, DirectoryEntry, DirectoryListing, DiscoveredProject, GitWorktree, HostDescriptor,
+    HostId, MachineObservation, MachineProjectsSnapshot, MachineProviderUsage, MachineSystemMetrics, MachineUsageSnapshot,
     MachineUsageWindow, NewSessionIntent, NewSessionResult, NewSessionTarget,
 };
 pub use pharos_protocol::session_lifecycle::{
@@ -211,6 +211,10 @@ pub mod routes {
     /// `GET /api/v1/machines/{hostId}/sessions` (P10).
     pub fn machine_sessions(host_id: &str) -> String {
         format!("{API_V1_PREFIX}/machines/{host_id}/sessions")
+    }
+    /// `GET /api/v1/machines/{hostId}/projects` (ADR-0003 discovery).
+    pub fn machine_projects(host_id: &str) -> String {
+        format!("{API_V1_PREFIX}/machines/{host_id}/projects")
     }
 }
 

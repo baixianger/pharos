@@ -2,7 +2,7 @@
 use crate::{
     error::{ApiError, ApiResult},
     hosts::{
-        AgentsQuery, MachineReadState, OwnerInventoryQuery, read_machine_sessions,
+        AgentsQuery, MachineReadState, OwnerInventoryQuery, read_machine_projects, read_machine_sessions,
         read_machine_usage, read_owner_inventory_page,
     },
     state::NodeState,
@@ -12,7 +12,9 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use pharos_api::{HostDescriptor, MachineSessionsResponse, MachineUsageSnapshot};
+use pharos_api::{
+    HostDescriptor, MachineProjectsSnapshot, MachineSessionsResponse, MachineUsageSnapshot,
+};
 use serde_json::{Value, json};
 
 pub fn routes() -> Router<NodeState> {
@@ -25,6 +27,10 @@ pub fn routes() -> Router<NodeState> {
             get(list_machine_sessions),
         )
         .route("/api/v1/machines/{hostId}/usage", get(get_machine_usage))
+        .route(
+            "/api/v1/machines/{hostId}/projects",
+            get(get_machine_projects),
+        )
 }
 fn local_owner(state: &NodeState, id: &str) -> ApiResult<HostDescriptor> {
     let owner = state.hosts.get_host(id)?;
@@ -82,6 +88,16 @@ async fn get_machine_usage(
     let refresh = matches!(query.refresh.as_deref(), Some("1" | "true" | "yes"));
     Ok(Json(
         read_machine_usage(machine_state(&state), &owner.host_id, refresh).await?,
+    ))
+}
+
+async fn get_machine_projects(
+    State(state): State<NodeState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<MachineProjectsSnapshot>> {
+    let owner = local_owner(&state, &id)?;
+    Ok(Json(
+        read_machine_projects(machine_state(&state), &owner.host_id).await?,
     ))
 }
 

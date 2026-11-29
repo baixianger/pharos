@@ -26,6 +26,7 @@ pub mod node_hitl_grants;
 pub mod node_directory_mapping;
 pub mod node_routes;
 pub mod peer_chat;
+pub mod project_discovery;
 pub mod questions;
 pub mod router;
 pub mod runtime;

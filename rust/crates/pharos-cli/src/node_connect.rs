@@ -452,8 +452,13 @@ fn run_single_session(
     let mut last_machine_mirror = Instant::now()
         .checked_sub(Duration::from_secs(60))
         .unwrap_or_else(Instant::now);
+    // Force a native quota refresh on connect, then at most every 5 minutes.
+    let mut last_quota_refresh = Instant::now()
+        .checked_sub(Duration::from_secs(600))
+        .unwrap_or_else(Instant::now);
     let policy_poll_interval = Duration::from_millis(heartbeat_ms.min(1_000));
     let machine_mirror_interval = Duration::from_secs(30);
+    let quota_refresh_interval = Duration::from_secs(300);
 
     loop {
         if last_policy_check.elapsed() >= policy_poll_interval {
@@ -478,7 +483,11 @@ fn run_single_session(
             let _ = flush_outbound_agent_status(owner, &mut ws);
             if last_machine_mirror.elapsed() >= machine_mirror_interval {
                 last_machine_mirror = Instant::now();
-                let _ = flush_machine_mirrors(owner, &identity.node_id, &mut ws);
+                let refresh_quota = last_quota_refresh.elapsed() >= quota_refresh_interval;
+                if refresh_quota {
+                    last_quota_refresh = Instant::now();
+                }
+                let _ = flush_machine_mirrors(owner, &identity.node_id, &mut ws, refresh_quota);
             }
         }
 
@@ -1272,20 +1281,26 @@ fn handle_shell_exec(
     ))
 }
 
-/// Sample local machine usage + session inventory and mirror to Server over WSS.
+/// Sample local machine usage, session inventory and discovered projects; mirror to Server over WSS.
 fn flush_machine_mirrors(
     owner: &OwnerEndpoint,
     enrolled_node_id: &str,
     ws: &mut WsClient,
+    refresh_quota: bool,
 ) -> Result<(), String> {
     let observed_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    if let Ok(mut usage) = call_owner_json(
+    if let Ok(mut usage) = call_owner_json_query(
         owner,
         "GET",
         &["api", "v1", "machines", "local", "usage"],
+        if refresh_quota {
+            &[("refresh", "1")]
+        } else {
+            &[]
+        },
         None,
     ) {
         if let Some(obj) = usage.as_object_mut() {
@@ -1319,6 +1334,21 @@ fn flush_machine_mirrors(
         ws.send_json(&NodeStreamClientFrame::MachineInventory {
             observed_at_ms,
             inventory,
+        })?;
+    }
+    // Older owners without project discovery answer 404; skip silently.
+    if let Ok(projects) = call_owner_json(
+        owner,
+        "GET",
+        &["api", "v1", "machines", "local", "projects"],
+        None,
+    ) && let Ok(mut snapshot) =
+        serde_json::from_value::<pharos_protocol::session_intent::MachineProjectsSnapshot>(projects)
+    {
+        snapshot.machine_id = enrolled_node_id.to_owned();
+        ws.send_json(&NodeStreamClientFrame::MachineProjects {
+            observed_at_ms,
+            snapshot,
         })?;
     }
     Ok(())
@@ -1379,6 +1409,16 @@ fn call_owner_json(
     segments: &[&str],
     body: Option<Value>,
 ) -> Result<Value, String> {
+    call_owner_json_query(owner, method, segments, &[], body)
+}
+
+fn call_owner_json_query(
+    owner: &OwnerEndpoint,
+    method: &str,
+    segments: &[&str],
+    query: &[(&str, &str)],
+    body: Option<Value>,
+) -> Result<Value, String> {
     let token_raw = private_read(&owner.token_file, true)?;
     let token = std::str::from_utf8(&token_raw)
         .map_err(|_| "invalid owner token encoding")?
@@ -1391,6 +1431,16 @@ fn call_owner_json(
         .map_err(|_| "invalid owner base URL")?
         .pop_if_empty()
         .extend(segments);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.clear();
+        for (key, value) in query {
+            pairs.append_pair(key, value);
+        }
+    }
+    if query.is_empty() {
+        url.set_query(None);
+    }
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(60))
@@ -1554,7 +1604,15 @@ impl WsClient {
 
         let base_path = base_url.path().trim_end_matches('/');
         let req_path = format!("{base_path}/api/v1/tenants/{tenant}/nodes/me/stream");
-        let host_header = if base_url.port().is_some() {
+        // Loopback HTTP tunnels (Tailscale Serve / local reverse proxy) still need the
+        // public Host; TCP stays on 127.0.0.1 while Host matches PHAROS_PUBLIC_ORIGIN.
+        let host_header = if matches!(host, "127.0.0.1" | "::1" | "localhost") {
+            let public_host = origin.host_str().ok_or("missing host in --origin")?;
+            match origin.port() {
+                Some(p) => format!("{public_host}:{p}"),
+                None => public_host.to_string(),
+            }
+        } else if base_url.port().is_some() {
             format!("{host}:{port}")
         } else {
             host.to_string()

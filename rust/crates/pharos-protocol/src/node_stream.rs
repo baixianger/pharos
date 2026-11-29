@@ -1,6 +1,6 @@
 //! Outbound WSS Execution Node stream & capability policy wire contracts (ADR-0008 / ADR-0009).
 
-use crate::session_intent::MachineUsageSnapshot;
+use crate::session_intent::{MachineProjectsSnapshot, MachineUsageSnapshot};
 use serde::{Deserialize, Serialize};
 
 /// Protocol version carried in `Hello`.
@@ -184,6 +184,12 @@ pub enum NodeStreamClientFrame {
         observed_at_ms: i64,
         inventory: serde_json::Value,
     },
+    /// Display-only discovered project locations (ADR-0003). Paths and credential-free remotes only.
+    #[serde(rename_all = "camelCase")]
+    MachineProjects {
+        observed_at_ms: i64,
+        snapshot: MachineProjectsSnapshot,
+    },
 }
 
 /// Frames sent by the Server to the Execution Node over the outbound WSS stream.
@@ -319,6 +325,24 @@ mod tests {
             NodeStreamClientFrame::MachineInventory {
                 observed_at_ms: 1_700_000_000_000,
                 inventory: json!({"machineId":"n1","inventoryStale":false,"sessions":[]}),
+            },
+            NodeStreamClientFrame::MachineProjects {
+                observed_at_ms: 1_700_000_000_000,
+                snapshot: crate::session_intent::MachineProjectsSnapshot {
+                    observation: None,
+                    machine_id: "n1".into(),
+                    projects: vec![crate::session_intent::DiscoveredProject {
+                        path: "/work/pharos".into(),
+                        name: "pharos".into(),
+                        remote_key: Some("github.com/pai/pharos".into()),
+                        remote_url: Some("https://github.com/pai/pharos.git".into()),
+                        branch: Some("main".into()),
+                        kind: "git".into(),
+                        session_count: 2,
+                        last_active_at: Some("2026-11-29T00:00:00Z".into()),
+                        agent_types: vec!["codex".into()],
+                    }],
+                },
             },
         ];
         for frame in frames {

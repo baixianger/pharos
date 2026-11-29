@@ -377,6 +377,10 @@ pub fn api_router_without_webhook(state: AppState) -> Router {
             "/api/v1/machines/{hostId}/sessions",
             get(crate::hosts::list_machine_sessions),
         )
+        .route(
+            "/api/v1/machines/{hostId}/projects",
+            get(crate::hosts::get_machine_projects),
+        )
         // Base64 JSON uploads need headroom over the 2 MiB axum default; the
         // handlers enforce the real decoded limits (10 MiB attachment / 512 KiB
         // avatar) and answer 400, not the extractor's opaque 413.
@@ -1339,6 +1343,7 @@ mod tests {
             ("/api/v1/hosts/{hostId}/worktrees", "get"),
             ("/api/v1/machines/{hostId}/usage", "get"),
             ("/api/v1/machines/{hostId}/sessions", "get"),
+            ("/api/v1/machines/{hostId}/projects", "get"),
         ];
         for (path, method) in expected {
             let documented = json["paths"]
@@ -2400,6 +2405,59 @@ mod tests {
             .filter_map(|m| m["memberId"].as_str())
             .collect();
         assert_eq!(member_ids, vec!["codex@mini", "human", "reviewer@air"]);
+    }
+
+    #[tokio::test]
+    async fn machine_projects_endpoint_groups_discovered_workspaces_by_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo = root.join("work/pharos");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("apps/web")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            repo.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://x-access-token:secret@github.com/Pai/Pharos.git\n",
+        )
+        .unwrap();
+        let codex_dir = root.join(".codex/sessions/2026/11");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        for (file, id, cwd) in [
+            ("rollout-a.jsonl", "codex-a", repo.display().to_string()),
+            ("rollout-b.jsonl", "codex-b", repo.join("apps/web").display().to_string()),
+        ] {
+            std::fs::write(
+                codex_dir.join(file),
+                format!(r#"{{"session_id":"{id}","cwd":"{cwd}","title":"t"}}"#),
+            )
+            .unwrap();
+        }
+        let events = EventBus::new(16);
+        let threads: Arc<SqliteChatStore> =
+            Arc::new(SqliteChatStore::open_in_memory().expect("owned chat store"));
+        let sessions: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events.clone()));
+        let hosts = Arc::new(crate::hosts::HostRegistry::with_local_host());
+        hosts.set_discovery_root(&root);
+        hosts.set_agent_override("local", vec![]);
+        let app = api_router(AppState::new(threads, sessions, events).with_hosts(hosts));
+
+        let (status, body) = get(&app, "/api/v1/machines/local/projects").await;
+        assert_eq!(status, StatusCode::OK, "got {body}");
+        assert_eq!(body["machineId"], "local");
+        assert_eq!(body["observation"]["source"], "session_workspaces");
+        let projects = body["projects"].as_array().unwrap();
+        let found = projects
+            .iter()
+            .find(|p| p["path"] == repo.display().to_string())
+            .unwrap_or_else(|| panic!("repo not discovered: {body}"));
+        assert_eq!(found["kind"], "git");
+        assert_eq!(found["sessionCount"], 2);
+        assert_eq!(found["branch"], "main");
+        assert_eq!(found["remoteKey"], "github.com/pai/pharos");
+        assert!(!body.to_string().contains("secret"), "credentials leaked: {body}");
+
+        let (missing, _) = get(&app, "/api/v1/machines/nope/projects").await;
+        assert_eq!(missing, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

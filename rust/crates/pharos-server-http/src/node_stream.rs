@@ -23,7 +23,7 @@ use pharos_api::{CONTRACTS_VERSION, MachineSessionsResponse};
 use pharos_protocol::node_stream::{
     NodeCapabilityPolicySummary, NodeStreamClientFrame, NodeStreamServerFrame,
 };
-use pharos_protocol::session_intent::MachineUsageSnapshot;
+use pharos_protocol::session_intent::{MachineProjectsSnapshot, MachineUsageSnapshot};
 use pharos_server::{
     nodes::{NodeBinding, NodeError, NodeStore},
     tenant_access::{AccessError, MembershipAuthority},
@@ -41,6 +41,7 @@ pub const STATUS_STALE: Duration = Duration::from_secs(120);
 pub const MACHINE_MIRROR_STALE: Duration = Duration::from_secs(180);
 const MACHINE_USAGE_MAX_BYTES: usize = 256 * 1024;
 const MACHINE_INVENTORY_MAX_BYTES: usize = 512 * 1024;
+const MACHINE_PROJECTS_MAX_BYTES: usize = 256 * 1024;
 use crate::connection_hub::{
     ConnectionHub, DEFAULT_HEARTBEAT_INTERVAL_MS, InboundHandler, InboundNodeFrame,
     MemoryConnectionHub, PresenceEvent, dispatch_pending,
@@ -64,6 +65,12 @@ struct MachineUsageRecord {
 }
 
 #[derive(Debug, Clone)]
+struct MachineProjectsRecord {
+    observed_at_ms: i64,
+    snapshot: MachineProjectsSnapshot,
+}
+
+#[derive(Debug, Clone)]
 struct MachineInventoryRecord {
     observed_at_ms: i64,
     inventory: MachineSessionsResponse,
@@ -81,6 +88,8 @@ struct HubInner {
     machine_usage: HashMap<(String, String), MachineUsageRecord>,
     /// Latest machine inventory: (tenant, node_id) → record.
     machine_inventory: HashMap<(String, String), MachineInventoryRecord>,
+    /// Latest discovered projects: (tenant, node_id) → record.
+    machine_projects: HashMap<(String, String), MachineProjectsRecord>,
 }
 
 /// Shared Server-side mirror for Node stream advisory state + agent display status.
@@ -289,6 +298,66 @@ impl NodeStreamHub {
         Ok(())
     }
 
+    pub fn upsert_machine_projects(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        observed_at_ms: i64,
+        mut snapshot: MachineProjectsSnapshot,
+    ) -> Result<(), ()> {
+        if tenant.is_empty() || node_id.is_empty() || node_id.len() > 512 || observed_at_ms < 0 {
+            return Err(());
+        }
+        snapshot.machine_id = node_id.to_owned();
+        let encoded = serde_json::to_vec(&snapshot).map_err(|_| ())?;
+        if encoded.len() > MACHINE_PROJECTS_MAX_BYTES {
+            return Err(());
+        }
+        // Display metadata only: absolute paths, credential-free remotes.
+        if snapshot.projects.iter().any(|p| {
+            !p.path.starts_with('/')
+                || p.remote_url.as_deref().is_some_and(|u| u.contains('@'))
+        }) {
+            return Err(());
+        }
+        let Ok(mut g) = self.inner.lock() else {
+            return Err(());
+        };
+        let key = (tenant.to_owned(), node_id.to_owned());
+        if let Some(prev) = g.machine_projects.get(&key)
+            && prev.observed_at_ms > observed_at_ms
+        {
+            return Ok(());
+        }
+        g.machine_projects.insert(
+            key,
+            MachineProjectsRecord {
+                observed_at_ms,
+                snapshot,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn get_machine_projects(&self, tenant: &str, node_id: &str) -> Option<serde_json::Value> {
+        let g = self.inner.lock().ok()?;
+        let rec = g
+            .machine_projects
+            .get(&(tenant.to_owned(), node_id.to_owned()))?;
+        let mut snapshot = rec.snapshot.clone();
+        if Self::now_ms().saturating_sub(rec.observed_at_ms) >= MACHINE_MIRROR_STALE.as_millis() as i64 {
+            let mut obs = snapshot.observation.unwrap_or(pharos_protocol::session_intent::MachineObservation {
+                status: "stale".into(),
+                source: "server_mirror".into(),
+                sampled_at: None,
+                reason: None,
+            });
+            obs.status = "stale".into();
+            snapshot.observation = Some(obs);
+        }
+        serde_json::to_value(snapshot).ok()
+    }
+
     pub fn get_machine_usage(&self, tenant: &str, node_id: &str) -> Option<serde_json::Value> {
         let g = self.inner.lock().ok()?;
         let rec = g.machine_usage.get(&(tenant.to_owned(), node_id.to_owned()))?;
@@ -443,6 +512,12 @@ impl NodeStreamHub {
                     inventory,
                 )
                 .is_ok(),
+            NodeStreamClientFrame::MachineProjects {
+                observed_at_ms,
+                snapshot,
+            } => self
+                .upsert_machine_projects(&binding.tenant, &binding.node_id, observed_at_ms, snapshot)
+                .is_ok(),
             NodeStreamClientFrame::Pong { .. }
             | NodeStreamClientFrame::OperationAck { .. }
             | NodeStreamClientFrame::StreamChunk { .. }
@@ -529,8 +604,33 @@ fn origin_allowed(h: &HeaderMap, origins: &HashSet<String>) -> bool {
             .ok()
             .filter(|s| s.is_ascii() && *s != "null")
             .is_some_and(|s| origins.contains(s)),
+        // Same-origin browser GETs often omit Origin; require Host to match an allowed origin.
+        (None, None) => host_matches_allowed_origins(h, origins),
         _ => false,
     }
+}
+
+fn host_matches_allowed_origins(h: &HeaderMap, origins: &HashSet<String>) -> bool {
+    let mut hosts = h.get_all(header::HOST).iter();
+    let (Some(raw), None) = (hosts.next(), hosts.next()) else {
+        return false;
+    };
+    let Ok(host) = raw.to_str() else {
+        return false;
+    };
+    if !host.is_ascii() || host.is_empty() {
+        return false;
+    }
+    origins.iter().any(|origin| {
+        let Some(rest) = origin
+            .strip_prefix("https://")
+            .or_else(|| origin.strip_prefix("http://"))
+        else {
+            return false;
+        };
+        let expected = rest.split('/').next().unwrap_or(rest);
+        expected.eq_ignore_ascii_case(host)
+    })
 }
 
 fn node_bearer(headers: &HeaderMap) -> Result<&str, E> {
@@ -615,6 +715,10 @@ where
         .route(
             "/api/v1/tenants/{tenant}/nodes/{node_id}/inventory",
             get(get_machine_inventory::<S, A>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/nodes/{node_id}/discovered-projects",
+            get(get_machine_projects::<S, A>),
         )
         .with_state(state)
 }
@@ -859,10 +963,99 @@ async fn get_machine_inventory<
     }
 }
 
+/// Owner-only mirror of the Node's discovered project locations (ADR-0003).
+async fn get_machine_projects<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
+    State(state): State<Arc<StreamState<S, A>>>,
+    Path((tenant, node_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match user_principal(&state, &headers, &tenant).await {
+        Ok(p) => p,
+        Err(e) => return error(e),
+    };
+    if !origin_allowed(&headers, &state.origins) {
+        return error(E::Forbidden);
+    }
+    if let Err(e) = require_node_owner(&state, &tenant, &node_id, &principal) {
+        return error(e);
+    }
+    match state.hub.get_machine_projects(&tenant, &node_id) {
+        Some(v) => success(v),
+        None => success(json!({
+            "machineId": node_id,
+            "projects": [],
+            "observation": {
+                "status": "unavailable",
+                "source": "server_mirror",
+                "reason": "no_report"
+            }
+        })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pharos_protocol::node_stream::{NODE_STREAM_PROTOCOL_VERSION, NodeCapability};
+
+    #[test]
+    fn origin_check_accepts_same_origin_get_without_origin_by_host_only() {
+        let origins: HashSet<String> = ["https://mac-pro.example.ts.net".to_string()].into();
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "mac-pro.example.ts.net".parse().unwrap());
+        assert!(origin_allowed(&h, &origins));
+        h.insert(header::HOST, "evil.example".parse().unwrap());
+        assert!(!origin_allowed(&h, &origins));
+        h.insert(header::HOST, "mac-pro.example.ts.net".parse().unwrap());
+        h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert!(!origin_allowed(&h, &origins), "explicit foreign Origin wins over Host");
+        h.insert(header::ORIGIN, "null".parse().unwrap());
+        assert!(!origin_allowed(&h, &origins));
+        assert!(!origin_allowed(&HeaderMap::new(), &origins));
+    }
+
+    #[test]
+    fn machine_projects_mirror_rewrites_id_and_rejects_credentials() {
+        use pharos_protocol::session_intent::{DiscoveredProject, MachineProjectsSnapshot};
+        let hub = NodeStreamHub::new();
+        let project = DiscoveredProject {
+            path: "/work/pharos".into(),
+            name: "pharos".into(),
+            remote_key: Some("github.com/pai/pharos".into()),
+            remote_url: Some("https://github.com/pai/pharos.git".into()),
+            branch: Some("main".into()),
+            kind: "git".into(),
+            session_count: 3,
+            last_active_at: None,
+            agent_types: vec![],
+        };
+        let snapshot = MachineProjectsSnapshot {
+            observation: None,
+            machine_id: "local".into(),
+            projects: vec![project.clone()],
+        };
+        assert!(hub.get_machine_projects("t", "n1").is_none());
+        hub.upsert_machine_projects("t", "n1", NodeStreamHub::now_ms(), snapshot.clone()).unwrap();
+        let read = hub.get_machine_projects("t", "n1").unwrap();
+        assert_eq!(read["machineId"], "n1");
+        assert_eq!(read["projects"][0]["remoteKey"], "github.com/pai/pharos");
+        // Older observation does not replace newer.
+        let mut older = snapshot.clone();
+        older.projects.clear();
+        hub.upsert_machine_projects("t", "n1", 1, older).unwrap();
+        assert_eq!(hub.get_machine_projects("t", "n1").unwrap()["projects"].as_array().unwrap().len(), 1);
+        let mut leaky = snapshot.clone();
+        leaky.projects[0].remote_url = Some("https://u:tok@github.com/pai/pharos.git".into());
+        assert!(hub.upsert_machine_projects("t", "n2", 5, leaky).is_err());
+        let mut relative = snapshot;
+        relative.projects[0].path = "work/pharos".into();
+        assert!(hub.upsert_machine_projects("t", "n2", 5, relative).is_err());
+        assert!(hub.get_machine_projects("t", "n2").is_none());
+        assert!(hub.get_machine_projects("other", "n1").is_none(), "tenant scoped");
+    }
 
     #[test]
     fn stale_non_offline_becomes_unknown() {

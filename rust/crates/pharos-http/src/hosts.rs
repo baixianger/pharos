@@ -19,7 +19,7 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use pharos_api::{
     AdapterKind, AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor,
-    MachineProviderUsage, MachineSessionsResponse, MachineSystemMetrics, MachineUsageSnapshot,
+    MachineObservation, MachineProjectsSnapshot, MachineProviderUsage, MachineSessionsResponse, MachineSystemMetrics, MachineUsageSnapshot,
     OwnerMachineSessionsPage, PharosApiError,
 };
 use pharos_session::{ArchivedFilter, DiscoveredSessionRecord, LifecycleStore};
@@ -379,10 +379,25 @@ impl HostRegistry {
         if custom_root.is_none()
             && let Some(reader) = &self.magpie_sessions
         {
-            return reader.scan(&self.lifecycle);
+            let magpie = reader.scan(&self.lifecycle);
+            let unavailable = magpie
+                .observation
+                .as_ref()
+                .is_some_and(|observation| observation.status == "unavailable");
+            // Magpie owns the happy path; when it cannot produce a live scan,
+            // fall back to the bounded on-disk reader so Cursor/Codex/etc. still
+            // surface instead of only retained cache rows.
+            if !unavailable {
+                return magpie;
+            }
         }
         let mut scan = scan_local_sessions(LOCAL_HOST_ID, custom_root.as_deref(), &self.lifecycle);
         if custom_root.is_none() && self.native_discovery_expected {
+            let reason = if self.magpie_sessions.is_some() {
+                "magpie_session_reader_failed"
+            } else {
+                "magpie_session_reader_not_installed"
+            };
             scan.stale_providers.extend(
                 crate::magpie_sessions::PROVIDERS
                     .iter()
@@ -394,7 +409,7 @@ impl HostRegistry {
                 status: "partial".into(),
                 source: "legacy_bounded_session_scan".into(),
                 sampled_at: Some(rfc3339_now()),
-                reason: Some("magpie_session_reader_not_installed".into()),
+                reason: Some(reason.into()),
             });
         }
         scan
@@ -933,6 +948,52 @@ pub(crate) async fn read_owner_inventory_page(
         inventory_stale: inventory.inventory_stale,
         stale_providers: inventory.stale_providers,
         sessions: inventory.sessions[offset..end].to_vec(),
+    })
+}
+
+/// `GET /api/v1/machines/{hostId}/projects` — project locations discovered from this
+/// machine's session workspaces, grouped by Git worktree root (ADR-0003). Local owner only.
+pub async fn get_machine_projects(
+    State(state): State<AppState>,
+    AxumPath(host_id): AxumPath<String>,
+) -> ApiResult<Json<MachineProjectsSnapshot>> {
+    read_machine_projects(MachineReadState::from(&state), &host_id)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn read_machine_projects(
+    state: MachineReadState,
+    host_id: &str,
+) -> ApiResult<MachineProjectsSnapshot> {
+    let owner = state.hosts.get_host(host_id)?;
+    if !owner.is_this_host {
+        return Err(ApiError::host_not_found(host_id));
+    }
+    let inventory = owner_inventory(&state, &owner, "include").await?;
+    let degraded = inventory.inventory_stale
+        || inventory
+            .observation
+            .as_ref()
+            .is_some_and(|o| o.status != "available");
+    let reason = inventory.observation.as_ref().and_then(|o| o.reason.clone());
+    let machine_id = inventory.machine_id.clone();
+    let sessions = inventory.sessions;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let projects = tokio::task::spawn_blocking(move || {
+        crate::project_discovery::discover_projects(&sessions, home.as_deref())
+    })
+    .await
+    .map_err(|error| ApiError::backend_error(format!("project discovery failed: {error}")))?;
+    Ok(MachineProjectsSnapshot {
+        observation: Some(MachineObservation {
+            status: if degraded { "partial" } else { "available" }.into(),
+            source: "session_workspaces".into(),
+            sampled_at: Some(rfc3339_now()),
+            reason: if degraded { reason } else { None },
+        }),
+        machine_id,
+        projects,
     })
 }
 

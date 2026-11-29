@@ -253,6 +253,45 @@ pub struct MachineUsageSnapshot {
     pub system_metrics: Option<MachineSystemMetrics>,
 }
 
+/// One project location discovered on a Node (ADR-0003: passive archival by Git remote).
+///
+/// Derived only from directories agent sessions already ran in; Node never walks `$HOME`.
+/// `remoteKey` is the credential-free, normalized Git remote (`host/owner/repo`) used to group
+/// locations across machines; `remoteUrl` never carries userinfo. Display-only metadata: it does
+/// not register the location in a tenant, prove ownership or grant execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredProject {
+    /// Absolute path: the Git worktree root, or the session directory when not in a repository.
+    pub path: String,
+    /// Last path component, for display.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// `git` (repository root), `worktree` (linked worktree) or `folder` (no repository).
+    pub kind: String,
+    pub session_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_types: Vec<String>,
+}
+
+/// Discovered projects on one machine (`GET /api/v1/machines/{hostId}/projects`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineProjectsSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<MachineObservation>,
+    pub machine_id: String,
+    #[serde(default)]
+    pub projects: Vec<DiscoveredProject>,
+}
+
 #[cfg(test)]
 mod machine_observation_tests {
     use super::*;
