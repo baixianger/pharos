@@ -2,11 +2,16 @@ import { clearNativeOperations, reconcileNativeOperations } from '@/data/native-
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createRootRoute, createRoute, createRouter, Link, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { QueryClient, QueryClientProvider, useQueries, useQuery } from '@tanstack/react-query'
-import { Bot, FileIcon, FolderKanban, Home, KanbanIcon, Menu, MessagesSquare, Monitor, Settings, Terminal } from 'lucide-react'
+import { Bot, ChevronRight, FileIcon, FolderKanban, Home, KanbanIcon, Menu, MessagesSquare, Monitor, Settings, Terminal } from 'lucide-react'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { ProductionAppSidebar } from '@/components/production-app-sidebar'
+import { ProductionTeamSwitcher } from '@/components/production-team-switcher'
+import { ProductionNavUser } from '@/components/production-nav-user'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -20,7 +25,6 @@ import {
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
-  SidebarHeader,
   SidebarInset,
   SidebarMenu,
   SidebarMenuButton,
@@ -35,6 +39,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { createPharosClient } from '@/data/client'
+import { DEMO_FIXTURE_OPTIONS, type DemoFixtureId } from '@/demo/client'
 import { createHostedClient, HostedError } from '@/data/hosted-collaboration'
 import { createProjectRegistryClient, ProjectRegistryError, type TenantProject } from '@/data/project-registry'
 import { ProjectRegistration, type ProjectRecovery } from '@/features/project-registration'
@@ -52,9 +57,8 @@ import { OpenDirectoryMachine } from '@/features/open-directory-machine'
 import { AgentStatusLabel } from '@/features/agent-status-label'
 import { ChannelAgentDots } from '@/features/channel-agent-dots'
 import { readWorkspaceNavMemory, rememberChannelNav, rememberMachineNav, rememberSessionNav } from '@/data/workspace-nav-memory'
-import type { DirectoryNode, DirectorySession } from '@/data/hosted-directory'
+import { createHostedDirectoryClient, type DirectoryNode, type DirectorySession } from '@/data/hosted-directory'
 import { LoginForm } from '../registry-blocks/login-03/login-form'
-import { AppSidebar } from '../registry-blocks/sidebar-09/app-sidebar'
 import { SettingsDialog } from '../registry-blocks/sidebar-13/settings-dialog'
 
 const sections = [
@@ -83,9 +87,7 @@ function Rail({ close }: { close?: () => void }) {
   const profile = useContext(ProfileContext)
   const openSettings = useContext(OpenProductionSettings)
   function item({ id, label, icon: Icon }: typeof sections[number] | typeof settingsItem | typeof productionProjectItem | typeof productionChannelItem | typeof productionItems[number]) {
-    return <SidebarMenuItem key={id}><Tooltip><TooltipTrigger asChild><SidebarMenuButton asChild isActive={path === `/${id}`} className="size-8 justify-center p-0">
-      <Link to="/$section" params={{ section: id }} search={{}} aria-label={label} aria-current={path === `/${id}` ? "page" : undefined} onClick={close}><Icon /></Link>
-    </SidebarMenuButton></TooltipTrigger><TooltipContent side="right">{label}</TooltipContent></Tooltip></SidebarMenuItem>
+    return <SidebarMenuItem key={id}><Tooltip><TooltipTrigger render={<SidebarMenuButton render={<Link to="/$section" params={{ section: id }} search={{}} aria-label={label} aria-current={path === `/${id}` ? 'page' : undefined} onClick={close} />} isActive={path === `/${id}`} className="size-8 justify-center p-0" />}><Icon /></TooltipTrigger><TooltipContent side="right">{label}</TooltipContent></Tooltip></SidebarMenuItem>
   }
   const account = useContext(IdentityContext)!
   const ownerState = useContext(OwnerContext)
@@ -115,6 +117,7 @@ function Layout() {
 }
 function useWorkspaceSettings() {
   const [mode, setMode] = useState<'demo' | 'real'>('demo')
+  const [demoFixture, setDemoFixtureState] = useState<DemoFixtureId>('populated')
   const [server, setServer] = useState('http://127.0.0.1:5173/owner')
   const [ownerRevision, setOwnerRevision] = useState(0)
   const [tenant, setTenant] = useState('')
@@ -126,8 +129,10 @@ function useWorkspaceSettings() {
   let validServer = false
   try { const url = new URL(server); validServer = ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash } catch { /* Invalid draft */ }
   const useDemo = () => { queryClient.clear(); setOwnerRevision(value => value + 1); setMode('demo') }
+  const setDemoFixture = (fixture: DemoFixtureId) => { setDemoFixtureState(fixture); queryClient.clear(); setOwnerRevision(value => value + 1); setMode('demo') }
   const apply = () => { if (!validServer || !tenant.trim() || !principal.trim()) return; queryClient.clear(); setApplied({ server, tenant, principal, bearerToken }); setOwnerRevision(value => value + 1); setMode('real') }
-  return { mode, useDemo, server, setServer, tenant, setTenant, principal, setPrincipal, bearerToken, setBearerToken, client, scope, ownerRevision, validServer, apply }
+  const demoFixtureLabel = DEMO_FIXTURE_OPTIONS.find(option => option.id === demoFixture)?.label ?? 'Demo data'
+  return { mode, demoFixture, demoFixtureLabel, setDemoFixture, useDemo, server, setServer, tenant, setTenant, principal, setPrincipal, bearerToken, setBearerToken, client, scope, ownerRevision, validServer, apply }
 }
 const identityClient = createIdentityClient()
 const TENANT_SELECTION_KEY = 'pharos.active-tenant.v1'
@@ -248,6 +253,7 @@ const RecoveryContext = createContext<{ items: ProjectRecovery[]; update: (scope
 const IdentityContext = createContext<ReturnType<typeof useIdentityState> | null>(null)
 const registryClient = createProjectRegistryClient()
 const hostedDirectoryClient = createHostedClient()
+const hostedNodesClient = createHostedDirectoryClient()
 type Projection = { enabled: boolean; available: boolean; loading: boolean; projects?: TenantProject[]; error?: string; contextKey: string; setEnabled: (value: boolean) => void; refresh: () => void }
 const ProjectionContext = createContext<Projection | null>(null)
 function ProjectionRoot({ children, contextKey }: { children: React.ReactNode; contextKey: string }) {
@@ -291,7 +297,7 @@ function Account({ display, showProjects = true }: { showProjects?: boolean; dis
   const matchingRecovery = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const projectLocked = lockedFor === lockKey || Boolean(matchingRecovery)
   return <div className="flex flex-col gap-4"><h2>Account</h2>{pending && <p role="status">Checking identity…</p>}{error && <Alert variant="destructive"><AlertTitle>Identity request failed</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
-    {identity ? <><p className="break-all" title={identity.principal.id}>{display ? `Signed in: ${display.name} · ${display.email}` : profile === 'production' ? 'Account details unavailable' : `Signed in: ${identity.principal.id}`}</p>{tenant && showProjects && <Dialog><DialogTrigger asChild><Button variant="outline">Projects</Button></DialogTrigger><DialogContent showCloseButton={!projectLocked} onEscapeKeyDown={event => { if (projectLocked) event.preventDefault() }} onInteractOutside={event => { if (projectLocked) event.preventDefault() }} className="max-h-[85vh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-2xl"><DialogTitle>Tenant projects</DialogTitle><DialogDescription>Manage project locations for the selected tenant.</DialogDescription><ProjectRegistration key={JSON.stringify([lockKey, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} onAccessLost={() => { void refresh(); invalidateNow() }} onProjectsChanged={projection.refresh} recovery={matchingRecovery} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onIntentChange={locked => setLockedFor(locked ? lockKey : null)} /></DialogContent></Dialog>}{identity.tenants.length ? <><h3>Accessible tenants</h3>{identity.tenants.map(item => <Button key={item.tenantId} className="w-full min-w-0 justify-start" title={`${item.tenantId} · ${item.orgId}`} variant={tenant?.tenantId === item.tenantId ? 'secondary' : 'outline'} disabled={pending || Boolean(invites.locked) || (profile === 'production' && projectLocked)} aria-pressed={tenant?.tenantId === item.tenantId} onClick={() => { if (item.tenantId !== tenant?.tenantId) ownerState.setOwner(null); void selectTenant(item.tenantId) }}><span className="truncate">{profile === 'production' ? display?.organizations.find(org => org.id === item.orgId)?.name ?? 'Organization details unavailable' : item.tenantId}</span></Button>)}</> : <p>No accessible tenants.</p>}<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={pending} onClick={() => void refresh()}>Refresh identity</Button><Button variant="outline" disabled={pending} onClick={() => void signOut()}>Sign out</Button></div></> : <>{!pending && <p>{error ? 'Identity could not be verified.' : 'Not signed in.'}</p>}<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link to="/$section" params={{ section: 'login' }}>Sign in</Link></Button>{profile === 'development' && <Button asChild variant="outline"><Link to="/$section" params={{ section: 'signup' }}>Sign up</Link></Button>}<Button variant="outline" disabled={pending} onClick={() => void refresh()}>Refresh identity</Button></div></>}
+    {identity ? <><p className="break-all" title={identity.principal.id}>{display ? `Signed in: ${display.name} · ${display.email}` : profile === 'production' ? 'Account details unavailable' : `Signed in: ${identity.principal.id}`}</p>{tenant && showProjects && <Dialog onOpenChange={(open, details) => { if (!open && projectLocked) details.cancel() }}><DialogTrigger render={<Button variant="outline" />}>Projects</DialogTrigger><DialogContent showCloseButton={!projectLocked} className="max-h-[85vh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-2xl"><DialogTitle>Tenant projects</DialogTitle><DialogDescription>Manage project locations for the selected tenant.</DialogDescription><ProjectRegistration key={JSON.stringify([lockKey, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} onAccessLost={() => { void refresh(); invalidateNow() }} onProjectsChanged={projection.refresh} recovery={matchingRecovery} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onIntentChange={locked => setLockedFor(locked ? lockKey : null)} /></DialogContent></Dialog>}{identity.tenants.length ? <><h3>Accessible tenants</h3>{identity.tenants.map(item => <Button key={item.tenantId} className="w-full min-w-0 justify-start" title={`${item.tenantId} · ${item.orgId}`} variant={tenant?.tenantId === item.tenantId ? 'secondary' : 'outline'} disabled={pending || Boolean(invites.locked) || (profile === 'production' && projectLocked)} aria-pressed={tenant?.tenantId === item.tenantId} onClick={() => { if (item.tenantId !== tenant?.tenantId) ownerState.setOwner(null); void selectTenant(item.tenantId) }}><span className="truncate">{profile === 'production' ? display?.organizations.find(org => org.id === item.orgId)?.name ?? 'Organization details unavailable' : item.tenantId}</span></Button>)}</> : <p>No accessible tenants.</p>}<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={pending} onClick={() => void refresh()}>Refresh identity</Button><Button variant="outline" disabled={pending} onClick={() => void signOut()}>Sign out</Button></div></> : <>{!pending && <p>{error ? 'Identity could not be verified.' : 'Not signed in.'}</p>}<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link to="/$section" params={{ section: 'login' }}>Sign in</Link></Button>{profile === 'development' && <Button asChild variant="outline"><Link to="/$section" params={{ section: 'signup' }}>Sign up</Link></Button>}<Button variant="outline" disabled={pending} onClick={() => void refresh()}>Refresh identity</Button></div></>}
   </div>
 }
 function AuthPage({ kind, userCode }: { kind: 'login' | 'signup'; userCode?: string }) {
@@ -307,7 +313,7 @@ function AuthPage({ kind, userCode }: { kind: 'login' | 'signup'; userCode?: str
     <Field><FieldLabel htmlFor="email">Email</FieldLabel><Input id="email" type="email" autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} /></Field>
     <Field><FieldLabel htmlFor="password">Password</FieldLabel><Input id="password" type="password" autoComplete={kind === 'signup' ? 'new-password' : 'current-password'} required value={password} onChange={event => setPassword(event.target.value)} /></Field>
     {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-    <Button type="submit" disabled={pending}>{pending ? 'Please wait…' : kind === 'login' ? 'Sign in' : 'Create account'}</Button>{profile === 'development' && <Button asChild variant="link"><Link to="/$section" params={{ section: kind === 'login' ? 'signup' : 'login' }} search={userCode ? { user_code: userCode } : {}}>{kind === 'login' ? 'Sign up' : 'Sign in'}</Link></Button>}
+    <Button type="submit" disabled={pending}>{pending ? 'Please wait…' : kind === 'login' ? 'Sign in' : 'Create account'}</Button>{profile === 'development' && <Button variant="link" render={<Link to="/$section" params={{ section: kind === 'login' ? 'signup' : 'login' }} search={userCode ? { user_code: userCode } : {}} />}>{kind === 'login' ? 'Sign up' : 'Sign in'}</Button>}
   </FieldGroup></form></LoginForm></main>
 }
 type DeviceClaim = { user_code: string; status: string; client_id?: string; scope?: string | null }
@@ -358,7 +364,7 @@ function DevicePage({ userCode }: { userCode?: string }) {
   }
   return <main className="flex min-w-0 flex-1 items-center justify-center overflow-auto p-6"><Card className="w-full max-w-md"><CardHeader><CardTitle>Pharos CLI sign in</CardTitle><CardDescription>Check that this code matches the CLI you started.</CardDescription></CardHeader><CardContent><div className="flex flex-col gap-4">
     {!userCode ? <form onSubmit={event => { event.preventDefault(); const code = enteredCode.trim().toUpperCase(); if (/^[A-Z0-9-]{1,32}$/.test(code)) void navigate({ to: '/$section', params: { section: 'device' }, search: { user_code: code } }) }}><FieldGroup><Field><FieldLabel htmlFor="device-code">Code from your CLI</FieldLabel><Input id="device-code" autoComplete="off" required maxLength={32} pattern="[A-Za-z0-9-]+" value={enteredCode} onChange={event => setEnteredCode(event.target.value)} /></Field><Button type="submit">Continue</Button></FieldGroup></form> : <p>Code: <strong>{userCode}</strong></p>}
-    {!initialSettled ? <p role="status">Checking identity…</p> : !identity && userCode ? <Button asChild><Link to="/$section" params={{ section: 'login' }} search={{ user_code: userCode }}>Sign in</Link></Button> : null}
+    {!initialSettled ? <p role="status">Checking identity…</p> : !identity && userCode ? <Button render={<Link to="/$section" params={{ section: 'login' }} search={{ user_code: userCode }} />}>Sign in</Button> : null}
     {identity && <p className="break-all">Sign Pharos CLI in as {identity.principal.id}</p>}
     {identity && userCode && loading && !error && <p role="status">Checking request…</p>}
     {error && <Alert variant="destructive"><AlertTitle>Device request</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
@@ -410,7 +416,7 @@ function ProductionAccount({ onClose, initialSection }: { onClose?: () => void; 
   return <SettingsDialog initialSection={initialSection} owner={<OwnerConnectionSettings />} locked={locked || Boolean(matching)} onClose={onClose ?? (() => void navigate({ to: '/$section', params: { section: 'home' }, search: {} }))} account={<><Account showProjects={false} display={display.error ? undefined : display.data} />{display.error && <Alert><AlertTitle>Account details unavailable</AlertTitle></Alert>}</>} projects={projects} />
 }
 function ProductionWorkspace({ section = 'home', selection }: { section?: 'home' | 'channels' | 'sessions' | 'superagent' | 'machines'; selection?: { channelId?: string; threadId?: string; panel?: ChannelDetailPanel } }) {
-  const { identity, tenant, identityRevision, pending, error, selectTenant, invalidateNow, invalidateTenant, refresh: refreshIdentityForInvitation } = useContext(IdentityContext)!
+  const { identity, tenant, identityRevision, pending, error, selectTenant, signOut, invalidateNow, invalidateTenant, refresh: refreshIdentityForInvitation } = useContext(IdentityContext)!
   const recovery = useContext(RecoveryContext)!
   const navigate = useNavigate()
   const invites = useContext(InvitationContext)
@@ -524,9 +530,9 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
       }
       restoredSections.current.add('machines')
       let cancelled = false
-      void hostedDirectoryClient.nodes(tenant.tenantId).then(nodes => {
+      void hostedNodesClient.nodes(tenant.tenantId, new AbortController().signal).then(nodes => {
         if (cancelled) return
-        const node = nodes.find(item => item.nodeId === memory.machines?.nodeId)
+        const node = nodes.find((item: DirectoryNode) => item.nodeId === memory.machines?.nodeId)
         if (node) setDirectorySelection({ scope: directoryScope, node })
       }, () => { /* Restore is best-effort. */ })
       return () => { cancelled = true }
@@ -543,31 +549,86 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
     { id: 'machines' as const, label: 'Machines', icon: Monitor },
   ]
   const insetTitle = section === 'channels' ? 'Channels' : section === 'sessions' ? 'Sessions' : section === 'machines' ? 'Machines' : section === 'superagent' ? 'Super Agent' : 'Projects'
+  const display = useDisplayMetadata()
+  const homeOpen = section === 'home' || section === 'superagent'
+  const switchLocked = pending || Boolean(invites?.locked) || Boolean(hosted.intent) || Boolean(matchingRecovery)
+  const organizations = (identity?.tenants ?? []).map(item => ({
+    tenantId: item.tenantId,
+    name: display.data?.organizations.find(org => org.id === item.orgId)?.name ?? 'Organization details unavailable',
+  }))
+  const goSection = (id: 'home' | 'sessions' | 'channels' | 'superagent' | 'machines') => {
+    void navigate({ to: '/$section', params: { section: id }, search: {} })
+    setOpen(false)
+  }
+  const shellHeader = (
+    <div className="flex items-center gap-1">
+      <div className="min-w-0 flex-1">
+        <ProductionTeamSwitcher
+          organizations={organizations}
+          activeTenantId={tenant?.tenantId}
+          disabled={switchLocked || !identity}
+          onSelect={tenantId => {
+            if (tenantId !== tenant?.tenantId) ownerState.setOwner(null)
+            void selectTenant(tenantId)
+          }}
+          onOpenSettings={() => { openSettings('account'); setOpen(false) }}
+        />
+      </div>
+      {identity ? (
+        <ProductionNavUser
+          name={display.data?.name ?? ''}
+          email={display.data?.email}
+          onSignOut={() => { void signOut() }}
+        />
+      ) : null}
+    </div>
+  )
   const resources = (
     <>
-      <SidebarHeader className="gap-1 border-b p-2">
-        <SidebarGroup className="p-0">
-          <SidebarGroupLabel>Workspace</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {primaryItems.map(item => (
-                <SidebarMenuItem key={item.id}>
-                  <SidebarMenuButton
-                    size="sm"
-                    isActive={section === item.id}
-                    tooltip={item.label}
-                    onClick={() => { void navigate({ to: '/$section', params: { section: item.id }, search: {} }); setOpen(false) }}
-                  >
-                    <item.icon />
-                    <span>{item.label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-      </SidebarHeader>
-      <SidebarContent>
+      <SidebarGroup className="p-2 pt-1">
+        <SidebarGroupContent>
+          <SidebarMenu>
+            <Collapsible defaultOpen className="group/collapsible">
+              <SidebarMenuItem>
+                <CollapsibleTrigger render={<SidebarMenuButton size="sm" isActive={homeOpen} />}>
+                  <Home />
+                  <span>Home</span>
+                  <ChevronRight className="ml-auto transition-transform group-data-[panel-open]/collapsible:rotate-90" />
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <SidebarMenuSub>
+                    <SidebarMenuSubItem>
+                      <SidebarMenuButton size="sm" isActive={section === 'superagent'} onClick={() => goSection('superagent')}>
+                        <Bot />
+                        <span>SuperAgent</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuSubItem>
+                    <SidebarMenuSubItem>
+                      <SidebarMenuButton size="sm" isActive={section === 'home'} onClick={() => goSection('home')}>
+                        <FolderKanban />
+                        <span>Projects</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuSubItem>
+                  </SidebarMenuSub>
+                </CollapsibleContent>
+              </SidebarMenuItem>
+            </Collapsible>
+            {primaryItems.map(item => (
+              <SidebarMenuItem key={item.id}>
+                <SidebarMenuButton
+                  size="sm"
+                  isActive={section === item.id}
+                  tooltip={item.label}
+                  onClick={() => goSection(item.id)}
+                >
+                  <item.icon />
+                  <span>{item.label}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ))}
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
         {section === 'home' && (
           <SidebarGroup>
             <SidebarGroupLabel>Projects</SidebarGroupLabel>
@@ -604,13 +665,13 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
                       {active && (
                         <SidebarMenuSub>
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && !channelPanel} onClick={() => goChannels({ channelId: channel.id })}>
+                            <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={!selection?.threadId && !channelPanel} onClick={() => goChannels({ channelId: channel.id })}>
                               <MessagesSquare />
                               <span>Chat</span>
                             </SidebarMenuSubButton>
                           </SidebarMenuSubItem>
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && channelPanel === 'superagent'} onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>
+                            <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={!selection?.threadId && channelPanel === 'superagent'} onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>
                               <Bot />
                               <span>Super Agent</span>
                             </SidebarMenuSubButton>
@@ -622,19 +683,19 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
                           {selectedChannelThreads.error && <SidebarMenuSubItem><p className="px-2 text-xs text-destructive">Threads unavailable</p></SidebarMenuSubItem>}
                           {!selectedChannelThreads.error && selectedChannelThreads.data?.map(thread => (
                             <SidebarMenuSubItem key={thread.id}>
-                              <SidebarMenuSubButton size="sm" isActive={selection?.threadId === thread.id} onClick={() => goChannels({ channelId: channel.id, threadId: thread.id })}>
+                              <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={selection?.threadId === thread.id} onClick={() => goChannels({ channelId: channel.id, threadId: thread.id })}>
                                 <span>{thread.title}</span>
                               </SidebarMenuSubButton>
                             </SidebarMenuSubItem>
                           ))}
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && channelPanel === 'kanban'} onClick={() => goChannels({ channelId: channel.id, panel: 'kanban' })}>
+                            <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={!selection?.threadId && channelPanel === 'kanban'} onClick={() => goChannels({ channelId: channel.id, panel: 'kanban' })}>
                               <KanbanIcon />
                               <span>Human Kanban</span>
                             </SidebarMenuSubButton>
                           </SidebarMenuSubItem>
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton size="sm" isActive={!selection?.threadId && channelPanel === 'files'} onClick={() => goChannels({ channelId: channel.id, panel: 'files' })}>
+                            <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={!selection?.threadId && channelPanel === 'files'} onClick={() => goChannels({ channelId: channel.id, panel: 'files' })}>
                               <FileIcon />
                               <span>Files</span>
                             </SidebarMenuSubButton>
@@ -678,7 +739,6 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
             </SidebarGroupContent>
           </SidebarGroup>
         )}
-      </SidebarContent>
     </>
   )
   const mainBody = section === 'superagent' && identity && tenant ? (
@@ -776,27 +836,35 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
         {!pending && !identity?.tenants.length && <Empty><EmptyHeader><EmptyTitle>No accessible organizations</EmptyTitle><EmptyDescription>Your account has no available tenant.</EmptyDescription></EmptyHeader></Empty>}
         {!pending && identity?.tenants.length && !tenant ? <Empty><EmptyHeader><EmptyTitle>Select an organization</EmptyTitle></EmptyHeader></Empty> : null}
         {identity && tenant && <ProjectRegistration showHeading={false} key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} recovery={matchingRecovery} onIntentChange={locked => setIntentLockedFor(locked ? lockKey : null)} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onAccessLost={kind => { setAutoBlocked(true); if (kind === 'unauthorized') invalidateNow(); else { setAccessError('Project access is unavailable for this organization.'); invalidateTenant() } }} onProjectsChanged={() => { void queryClient.invalidateQueries({ queryKey: ['tenant-projects'] }) }} />}
-        {identity && tenant && <Dialog><DialogTrigger asChild><Button size="sm" className="self-start" variant="outline">Manage invitations</Button></DialogTrigger><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogTitle>Manage invitations</DialogTitle><DialogDescription className="sr-only">Manage invitations for this organization.</DialogDescription><Invitations key={JSON.stringify(['invitations', identity.principal.id, tenant.tenantId, identityRevision])} tenantId={tenant.tenantId} uncertain={invites.locked === lockKey} onUncertain={() => invites.setLocked(lockKey)} onSettled={() => invites.setLocked('')} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else { setAccessError('Invitation management is unavailable for this account.'); void refreshIdentityForInvitation() } }} /></DialogContent></Dialog>}
+        {identity && tenant && <Dialog><DialogTrigger render={<Button size="sm" className="self-start" variant="outline" />}>Manage invitations</DialogTrigger><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogTitle>Manage invitations</DialogTitle><DialogDescription className="sr-only">Manage invitations for this organization.</DialogDescription><Invitations key={JSON.stringify(['invitations', identity.principal.id, tenant.tenantId, identityRevision])} tenantId={tenant.tenantId} uncertain={invites.locked === lockKey} onUncertain={() => invites.setLocked(lockKey)} onSettled={() => invites.setLocked('')} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else { setAccessError('Invitation management is unavailable for this account.'); void refreshIdentityForInvitation() } }} /></DialogContent></Dialog>}
       </div>
     </div>
   )
   return (
     <SidebarProvider
       className="min-h-0 min-w-0 flex-1"
-      style={{ '--sidebar-width': '18rem', '--header-height': '2.5rem' } as CSSProperties}
+      style={{ '--sidebar-width': '16rem', '--header-height': '2.5rem' } as CSSProperties}
     >
-      <AppSidebar rail={<Rail close={() => setOpen(false)} />} resources={<div aria-label="Workspace navigation" className="flex min-h-0 min-w-0 flex-1 flex-col">{resources}</div>} />
+      <ProductionAppSidebar header={shellHeader}>
+        <div aria-label="Workspace navigation" className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {resources}
+        </div>
+      </ProductionAppSidebar>
       <SidebarInset className="min-h-0 overflow-hidden">
-        <header className="flex h-10 shrink-0 items-center gap-2 border-b px-2">
+        <header className="flex h-9 shrink-0 items-center gap-2 border-b px-2">
           <SidebarTrigger className="-ms-0.5" />
           <Separator orientation="vertical" className="mr-1 data-vertical:h-4 data-vertical:self-auto" />
           <h1 className="text-sm font-medium">{insetTitle}</h1>
           <div className="ms-auto md:hidden">
             <Sheet open={open} onOpenChange={setOpen}>
-              <SheetTrigger asChild><Button size="sm" variant="outline">Browse</Button></SheetTrigger>
+              <SheetTrigger render={<Button size="sm" variant="outline" />}>Browse</SheetTrigger>
               <SheetContent side="left" className="w-72 p-0">
                 <SheetTitle className="sr-only">Workspace navigation</SheetTitle>
-                <div className="flex h-full flex-col overflow-auto">{resources}{section === 'superagent' && <div ref={setDeskMobileNav} className="p-2" />}</div>
+                <div className="flex h-full flex-col overflow-auto p-2">
+                  {shellHeader}
+                  {resources}
+                  {section === 'superagent' && <div ref={setDeskMobileNav} className="p-2" />}
+                </div>
               </SheetContent>
             </Sheet>
           </div>
@@ -816,13 +884,13 @@ function Page() {
   const profile = useContext(ProfileContext)
   const invites = useContext(InvitationContext)
   const accountContextKey = JSON.stringify([account.identity?.principal.id, account.tenant?.tenantId, account.identityRevision])
-  const { mode, useDemo, server, setServer, tenant, setTenant, principal, setPrincipal, bearerToken, setBearerToken, client, scope, ownerRevision, validServer, apply } = useContext(SettingsContext)!
+  const { mode, demoFixture, demoFixtureLabel, setDemoFixture, useDemo, server, setServer, tenant, setTenant, principal, setPrincipal, bearerToken, setBearerToken, client, scope, ownerRevision, validServer, apply } = useContext(SettingsContext)!
   if (section === 'invite' && (!account.initialSettled || account.pending)) return <main className="p-6" role="status">Checking identity…</main>
   if (section === 'invite' && !account.identity && account.error) return <main className="p-6"><Alert variant="destructive"><AlertTitle>Identity unavailable</AlertTitle><AlertDescription>Verify your identity before accepting this invitation.</AlertDescription></Alert><Button onClick={() => void account.refresh()}>Retry identity</Button></main>
   if (section === 'invite') return <AcceptInvitationPage token={invites.token} signedIn={Boolean(account.identity)} uncertain={invites.acceptUncertain} onUncertain={() => invites.setAcceptUncertain(true)} onSignIn={() => void navigate({ to: '/$section', params: { section: 'login' }, search: {} })} onAccepted={() => { invites.clearToken(); void account.refresh(); void navigate({ to: '/$section', params: { section: 'login' }, search: {} }) }} />
   if (section === 'settings' && profile === 'production') return !account.initialSettled ? <main className="p-6" role="status">Checking identity…</main> : account.identity ? <ProductionAccount /> : <Navigate to="/$section" params={{ section: 'login' }} search={{}} replace />
-  if (section === 'settings') return <main className="min-w-0 flex-1 overflow-auto p-6"><div className="flex max-w-md flex-col gap-4"><h1>Settings</h1><Dialog><DialogTrigger asChild><Button variant="outline">Account</Button></DialogTrigger><DialogContent className="grid-cols-[minmax(0,1fr)] overflow-hidden p-0 sm:max-w-2xl"><DialogTitle className="sr-only">Account settings</DialogTitle><DialogDescription className="sr-only">Identity and accessible tenants</DialogDescription><SidebarProvider className="min-h-0 min-w-0"><div className="hidden w-36 shrink-0 sm:block"><Sidebar collapsible="none" className="w-full"><SidebarContent><SidebarGroup><SidebarGroupContent><SidebarMenu><SidebarMenuItem><SidebarMenuButton isActive>Account</SidebarMenuButton></SidebarMenuItem></SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent></Sidebar></div><div className="min-w-0 flex-1 overflow-auto p-6"><Account /></div></SidebarProvider></DialogContent></Dialog>
-    {profile === 'development' && <><Field orientation="horizontal"><Switch id="tenant-projection" checked={projection.enabled} disabled={!projection.available} onCheckedChange={projection.setEnabled} /><FieldLabel htmlFor="tenant-projection">Group connected sessions by tenant projects</FieldLabel></Field><h2>Legacy node access</h2><p>Demo and legacy node data are separate from account tenants. Tenant workspace is unavailable.</p><FieldGroup><Field><FieldLabel htmlFor="server">Legacy server URL</FieldLabel><Input id="server" value={server} onChange={e => setServer(e.target.value)} /></Field><Field><FieldLabel htmlFor="tenant">Legacy tenant scope (unverified)</FieldLabel><Input id="tenant" value={tenant} onChange={e => setTenant(e.target.value)} /></Field><Field><FieldLabel htmlFor="principal">Legacy principal scope (unverified)</FieldLabel><Input id="principal" value={principal} onChange={e => setPrincipal(e.target.value)} /></Field><Field><FieldLabel htmlFor="token">Legacy bearer token (memory only)</FieldLabel><Input id="token" type="password" autoComplete="off" value={bearerToken} onChange={e => setBearerToken(e.target.value)} /></Field></FieldGroup><p>Current source: {mode === 'demo' ? 'Demo data' : 'Legacy owner server (read-only)'}</p><div className="flex gap-2"><Button variant={mode === 'demo' ? 'default' : 'outline'} onClick={useDemo}>Demo data</Button><Button variant={mode === 'real' ? 'default' : 'outline'} disabled={!validServer || !tenant.trim() || !principal.trim()} onClick={apply}>Apply legacy server</Button></div></>}</div></main>
+  if (section === 'settings') return <main className="min-w-0 flex-1 overflow-auto p-6"><div className="flex max-w-md flex-col gap-4"><h1>Settings</h1><Dialog><DialogTrigger render={<Button variant="outline" />}>Account</DialogTrigger><DialogContent className="grid-cols-[minmax(0,1fr)] overflow-hidden p-0 sm:max-w-2xl"><DialogTitle className="sr-only">Account settings</DialogTitle><DialogDescription className="sr-only">Identity and accessible tenants</DialogDescription><SidebarProvider className="min-h-0 min-w-0"><div className="hidden w-36 shrink-0 sm:block"><Sidebar collapsible="none" className="w-full"><SidebarContent><SidebarGroup><SidebarGroupContent><SidebarMenu><SidebarMenuItem><SidebarMenuButton isActive>Account</SidebarMenuButton></SidebarMenuItem></SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent></Sidebar></div><div className="min-w-0 flex-1 overflow-auto p-6"><Account /></div></SidebarProvider></DialogContent></Dialog>
+    {profile === 'development' && <><Field orientation="horizontal"><Switch id="tenant-projection" checked={projection.enabled} disabled={!projection.available} onCheckedChange={projection.setEnabled} /><FieldLabel htmlFor="tenant-projection">Group connected sessions by tenant projects</FieldLabel></Field><h2>Legacy node access</h2><p>Demo and legacy node data are separate from account tenants. Tenant workspace is unavailable.</p><FieldGroup><Field><FieldLabel htmlFor="server">Legacy server URL</FieldLabel><Input id="server" value={server} onChange={e => setServer(e.target.value)} /></Field><Field><FieldLabel htmlFor="tenant">Legacy tenant scope (unverified)</FieldLabel><Input id="tenant" value={tenant} onChange={e => setTenant(e.target.value)} /></Field><Field><FieldLabel htmlFor="principal">Legacy principal scope (unverified)</FieldLabel><Input id="principal" value={principal} onChange={e => setPrincipal(e.target.value)} /></Field><Field><FieldLabel htmlFor="token">Legacy bearer token (memory only)</FieldLabel><Input id="token" type="password" autoComplete="off" value={bearerToken} onChange={e => setBearerToken(e.target.value)} /></Field></FieldGroup><p>Current source: {mode === 'demo' ? `Demo · ${demoFixtureLabel}` : 'Legacy owner server (read-only)'}</p><div className="flex gap-2"><Button variant={mode === 'demo' ? 'default' : 'outline'} onClick={useDemo}>Demo data</Button><Button variant={mode === 'real' ? 'default' : 'outline'} disabled={!validServer || !tenant.trim() || !principal.trim()} onClick={apply} type="submit">Apply legacy server</Button></div><Field><FieldLabel>Demo fixture</FieldLabel><ToggleGroup type="single" value={demoFixture} onValueChange={value => { if (value === 'empty' || value === 'populated') setDemoFixture(value) }} aria-label="Demo fixture"><ToggleGroupItem value="empty" aria-label={DEMO_FIXTURE_OPTIONS[0].label}>{DEMO_FIXTURE_OPTIONS[0].label}</ToggleGroupItem><ToggleGroupItem value="populated" aria-label={DEMO_FIXTURE_OPTIONS[1].label}>{DEMO_FIXTURE_OPTIONS[1].label}</ToggleGroupItem></ToggleGroup></Field></>}</div></main>
   if (section === 'signup' && profile === 'production') return <Navigate to="/$section" params={{ section: 'login' }} search={selection.user_code ? { user_code: selection.user_code } : {}} replace />
   if (section === 'login' || section === 'signup') return <AuthPage key={section} kind={section} userCode={selection.user_code} />
   if (section === 'device') return <DevicePage key={JSON.stringify([selection.user_code, account.identity?.principal.id, account.identityRevision])} userCode={selection.user_code} />
@@ -832,7 +900,7 @@ function Page() {
   const trustedSelection = navigationState.pharosSelectionKey === selectionKey || (!navigationState.pharosSelectionKey && account.identityRevision === 0 && ownerRevision === 0) ? selection : {}
   const selected = sections.find(item => item.id === section)
   if (!selected) return <main className="p-6">Workspace not found.</main>
-  return <><div className="shrink-0 border-b px-4 py-2">{mode === 'demo' ? 'Demo data' : 'Legacy node server · read-only'}</div><WorkspaceView accountContextKey={accountContextKey} onContextChange={() => { void navigate({ to: '/$section', params: { section }, search: {}, replace: true }) }} section={selected.id as WorkspaceSection} mode={mode} client={client} scope={scope} selection={trustedSelection} {...(projection.enabled && projection.available ? { projectProjection: { contextKey: projection.contextKey, projects: projection.projects, loading: projection.loading, error: projection.error } } : {})}
+  return <><div className="shrink-0 border-b px-4 py-2">{mode === 'demo' ? `Demo · ${demoFixtureLabel}` : 'Legacy node server · read-only'}</div><WorkspaceView accountContextKey={accountContextKey} onContextChange={() => { void navigate({ to: '/$section', params: { section }, search: {}, replace: true }) }} section={selected.id as WorkspaceSection} mode={mode} demoFixture={demoFixture} client={client} scope={scope} selection={trustedSelection} {...(projection.enabled && projection.available ? { projectProjection: { contextKey: projection.contextKey, projects: projection.projects, loading: projection.loading, error: projection.error } } : {})}
     onOpenSession={(machineId, sessionId) => { void navigate({ to: '/$section', params: { section: 'sessions' }, search: { machineId, sessionId }, state: previous => ({ ...previous, pharosSelectionKey: selectionKey }) }) }}
     onOpenChannel={(channelId, tab) => { void navigate({ to: '/$section', params: { section: 'channels' }, search: { channelId, tab }, state: previous => ({ ...previous, pharosSelectionKey: selectionKey }) }) }} /></>
 }

@@ -12,6 +12,8 @@ Owner Sessions use a separate read-only source. With an owner source applied and
 
 For local development, Vite proxies identity and tenant Project requests to `127.0.0.1:38767`; the identity host must trust `http://127.0.0.1:5173`. The `/owner` development proxy forwards only selected GET endpoints to `127.0.0.1:18790`, removes cookies in both directions, and forwards Authorization only when the browser supplies it. The loopback proxies are not production configuration. Original upstream UI blocks are in `registry-blocks/`.
 
+To develop the production HostedWorkspace UI without a live identity host, set `VITE_PHAROS_HOSTED_FIXTURE` to `empty` (signed in, empty lists) or `populated` (Ada / Personal / engineering channel, threads, messages, sessions). Example: `VITE_PHAROS_PROFILE=production VITE_PHAROS_HOSTED_FIXTURE=populated npm run dev -- --port 5179`. DEV-only JSON fixtures; they do not prove real Server behavior. Agentation still mounts in Vite DEV with a production profile (`import.meta.env.DEV`); use Copy notes for handoff (see `docs/handoff.md` Phase 0). Production builds omit Agentation.
+
 For a production frontend build set `VITE_PHAROS_PROFILE=production` at build time. This non-secret flag makes sign-in the default and hides public signup. The hosted interface uses same-origin cookie authentication; no demo data is substituted for failed requests.
 
 | Surface | Implemented interface | Validation boundary |

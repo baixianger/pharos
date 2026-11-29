@@ -2,10 +2,11 @@ import { resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { hostedFixturePlugin } from './src/dev/hosted-fixture-middleware.ts'
 
 // Development loopback routing only. No credentials are stored by the proxy.
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [hostedFixturePlugin(), react(), tailwindcss()],
   server: { proxy: {
     '^/auth(?:/|\\?|$)': { target: 'http://127.0.0.1:38767' },
     '^/api/v1/tenants/[^/?]+/projects(?:/[^/?]+/locations)?(?:\\?.*)?$': {

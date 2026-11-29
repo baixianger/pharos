@@ -50,6 +50,18 @@ describe('workspace ownership', () => {
     expect(within(screen.getByRole('main')).queryByText('Thread in Channel One')).toBeNull()
     expect(api.listMessages).not.toHaveBeenCalledWith({ channelId: 'two', threadId: 'same-thread' }, expect.anything())
   })
+  it('empty demo fixture shows the Home sessions empty state', async () => {
+    mount(<WorkspaceView scope={scope} section="home" mode="demo" demoFixture="empty" client={typed(client())} />)
+    const title = await screen.findByText('No sessions reported.')
+    expect(title.closest('[data-slot="empty"]')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Demo Mac mini/ })).toBeNull()
+  })
+
+  it('populated demo fixture still shows demo machines', async () => {
+    mount(<WorkspaceView scope={scope} section="machines" mode="demo" demoFixture="populated" client={typed(client())} />)
+    expect(await screen.findByRole('button', { name: /Demo Mac mini/ })).toBeTruthy()
+  })
+
   it('uses only synthetic data in Demo mode and exposes real errors without fallback', async () => {
     const api = client()
     api.listHosts.mockRejectedValueOnce(new Error('permission denied'))

@@ -1,9 +1,9 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { ApiError, queryKeys } from '@/data/client'
 import type { createPharosClient, ErrorKind, Scope, Host, Session, Channel, Thread, Message, Board, MachineSessions } from '@/data/client'
-import { demoAttention, demoClient } from '@/demo/client'
+import { createDemoClient, demoAttentionFor, type DemoFixtureId } from '@/demo/client'
 import { assignmentKey, assignmentLabel, sessionEntries } from './session-tree'
 import type { ProjectMetadata, SessionEntry } from './session-tree'
 import { Button } from '@/components/ui/button'
@@ -29,7 +29,7 @@ export type ChannelTab = 'discussion' | 'tasks' | 'superagent'
 export type WorkspaceSelection = { machineId?: string; sessionId?: string; channelId?: string; threadId?: string; tab?: ChannelTab }
 export type ProjectProjection = { contextKey: string; projects?: Array<ProjectMetadata & { projectId: string }>; loading: boolean; error?: string }
 type Client = ReturnType<typeof createPharosClient>
-export type WorkspaceViewProps = { section: WorkspaceSection; mode: 'demo' | 'real'; client: Client; scope: Scope; accountContextKey?: string; onContextChange?: () => void; projectProjection?: ProjectProjection; selection?: WorkspaceSelection; onOpenSession?: (machineId: string, sessionId: string) => void; onOpenChannel?: (channelId: string, tab?: ChannelTab) => void }
+export type WorkspaceViewProps = { section: WorkspaceSection; mode: 'demo' | 'real'; client: Client; scope: Scope; demoFixture?: DemoFixtureId; accountContextKey?: string; onContextChange?: () => void; projectProjection?: ProjectProjection; selection?: WorkspaceSelection; onOpenSession?: (machineId: string, sessionId: string) => void; onOpenChannel?: (channelId: string, tab?: ChannelTab) => void }
 type Result<T> = { data?: T; error?: string; errorKind?: ErrorKind; loading: boolean }
 function useLoad<T>(key: readonly unknown[], enabled: boolean, load: (signal: AbortSignal) => Promise<T>): Result<T> {
   const query = useQuery({ queryKey: key, enabled, queryFn: ({ signal }) => load(signal), retry: false })
@@ -47,7 +47,7 @@ function Pane({ children }: { children: ReactNode }) { return <main className="m
 const CloseContext = createContext<() => void>(() => {})
 function Context({ title, children }: { title: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
-  return <><aside aria-label={`${title} navigation`} className="hidden w-64 shrink-0 overflow-auto border-r p-3 md:block"><div className="flex flex-col gap-2"><h2>{title}</h2>{children}</div></aside><div className="p-3 md:hidden"><Sheet open={open} onOpenChange={setOpen}><SheetTrigger asChild><Button variant="outline">Browse {title.toLowerCase()}</Button></SheetTrigger><SheetContent side="left"><SheetHeader><SheetTitle>{title}</SheetTitle><SheetDescription>Select an item to view its details.</SheetDescription></SheetHeader><div className="flex flex-col gap-2 overflow-auto p-3"><CloseContext.Provider value={() => setOpen(false)}>{children}</CloseContext.Provider></div></SheetContent></Sheet></div></>
+  return <><aside aria-label={`${title} navigation`} className="hidden w-64 shrink-0 overflow-auto border-r p-3 md:block"><div className="flex flex-col gap-2"><h2>{title}</h2>{children}</div></aside><div className="p-3 md:hidden"><Sheet open={open} onOpenChange={setOpen}><SheetTrigger render={<Button variant="outline" />}>Browse {title.toLowerCase()}</SheetTrigger><SheetContent side="left"><SheetHeader><SheetTitle>{title}</SheetTitle><SheetDescription>Select an item to view its details.</SheetDescription></SheetHeader><div className="flex flex-col gap-2 overflow-auto p-3"><CloseContext.Provider value={() => setOpen(false)}>{children}</CloseContext.Provider></div></SheetContent></Sheet></div></>
 }
 function Row({ selected, onClick, children }: { selected: boolean; onClick: () => void; children: ReactNode }) { const close = useContext(CloseContext); return <Button variant={selected ? 'secondary' : 'ghost'} className="w-full justify-start truncate" onClick={() => { onClick(); close() }}>{children}</Button> }
 function Blank({ title, description }: { title: string; description?: string }) { return <Empty><EmptyHeader><EmptyTitle>{title}</EmptyTitle>{description && <EmptyDescription>{description}</EmptyDescription>}</EmptyHeader></Empty> }
@@ -62,8 +62,9 @@ function clientId(client: object) {
 }
 const groupPreferences = new WeakMap<object, Map<string, 'project' | 'machine'>>()
 function preferenceKey(mode: string, scope: Scope, source: string, accountContextKey?: string) { return JSON.stringify([mode, scope.server, scope.tenant, scope.principal, source, accountContextKey ?? null]) }
-export function WorkspaceView({ section, mode, client, scope, selection, accountContextKey, projectProjection, onContextChange, onOpenSession, onOpenChannel }: WorkspaceViewProps) {
-  const api = mode === 'demo' ? demoClient : client
+export function WorkspaceView({ section, mode, client, scope, selection, demoFixture = 'populated', accountContextKey, projectProjection, onContextChange, onOpenSession, onOpenChannel }: WorkspaceViewProps) {
+  const demoApi = useMemo(() => createDemoClient(demoFixture), [demoFixture])
+  const api = mode === 'demo' ? demoApi : client
   const projection = mode === 'real' ? projectProjection : undefined
   const source = projection ? `tenant:${projection.contextKey}` : 'owner'
   const identity = JSON.stringify([mode, clientId(api), scope.server, scope.tenant, scope.principal, source, accountContextKey ?? null])
@@ -84,9 +85,9 @@ export function WorkspaceView({ section, mode, client, scope, selection, account
     effectiveSelection = selection
     setNavigation({ identity, selectionKey, selection })
   }
-  return <Workspace key={JSON.stringify([section, identity, effectiveSelection])} section={section} mode={mode} api={api} scope={scope} selection={effectiveSelection} accountContextKey={accountContextKey} projectProjection={projection} onOpenSession={onOpenSession} onOpenChannel={onOpenChannel} />
+  return <Workspace key={JSON.stringify([section, identity, effectiveSelection])} section={section} mode={mode} api={api} scope={scope} demoFixture={demoFixture} selection={effectiveSelection} accountContextKey={accountContextKey} projectProjection={projection} onOpenSession={onOpenSession} onOpenChannel={onOpenChannel} />
 }
-function Workspace({ section, mode, api, scope, selection, accountContextKey, projectProjection, onOpenSession, onOpenChannel }: Omit<WorkspaceViewProps, 'client'> & { api: Client }) {
+function Workspace({ section, mode, api, scope, selection, demoFixture = 'populated', accountContextKey, projectProjection, onOpenSession, onOpenChannel }: Omit<WorkspaceViewProps, 'client'> & { api: Client }) {
   const keys = queryKeys(scope)
   const scoped = (key: readonly unknown[]) => [mode, clientId(api), ...key]
   const hosts = useLoad(scoped(keys.hosts()), section === 'home' || section === 'sessions' || section === 'machines', signal => api.listHosts(signal))
@@ -110,7 +111,7 @@ function Workspace({ section, mode, api, scope, selection, accountContextKey, pr
   const board = useLoad(scoped(keys.kanban(channelId ?? '')), Boolean(activeChannel) && section === 'channels' && tab === 'tasks', signal => api.getKanban(channelId!, signal))
   const selectedSession = sessions.data?.sessions.find(s => JSON.stringify([s.machineId, s.sessionId]) === sessionKey)
   const filter = (s: string) => s.toLocaleLowerCase().includes(search.toLocaleLowerCase())
-  if (section === 'home') return <Home mode={mode} api={api} scope={scope} hosts={hosts} channels={channels} onOpenSession={onOpenSession} onOpenChannel={onOpenChannel} />
+  if (section === 'home') return <Home mode={mode} api={api} scope={scope} demoFixture={demoFixture} hosts={hosts} channels={channels} onOpenSession={onOpenSession} onOpenChannel={onOpenChannel} />
   if (section === 'machines') return <Pane><h1>Machines</h1><State result={hosts} empty="No machines">{items => items.map(h => <Button key={h.hostId} variant={h.hostId === hostId ? 'secondary' : 'outline'} onClick={() => setHostId(h.hostId)}>{h.displayName} · {h.reachable ? 'Reachable' : 'Unreachable'}</Button>)}</State>{activeHost && <MachineDetail host={activeHost} />}</Pane>
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
     <Context title={section === 'sessions' ? 'Sessions' : 'Channels'}>
@@ -124,12 +125,13 @@ function Workspace({ section, mode, api, scope, selection, accountContextKey, pr
     </Pane>
   </div>
 }
-function Home({ mode, api, scope, hosts, channels, onOpenSession, onOpenChannel }: { mode: 'demo' | 'real'; api: Client; scope: Scope; hosts: Result<Host[]>; channels: Result<Channel[]>; onOpenSession?: WorkspaceViewProps['onOpenSession']; onOpenChannel?: WorkspaceViewProps['onOpenChannel'] }) {
+function Home({ mode, api, scope, demoFixture, hosts, channels, onOpenSession, onOpenChannel }: { mode: 'demo' | 'real'; api: Client; scope: Scope; demoFixture: DemoFixtureId; hosts: Result<Host[]>; channels: Result<Channel[]>; onOpenSession?: WorkspaceViewProps['onOpenSession']; onOpenChannel?: WorkspaceViewProps['onOpenChannel'] }) {
   const keys = queryKeys(scope)
   const inventories = useQueries({ queries: (hosts.data ?? []).map(host => ({ queryKey: [mode, clientId(api), ...keys.sessions(host.hostId)], queryFn: ({ signal }: { signal: AbortSignal }) => api.listMachineSessions(host.hostId, signal), retry: false })) })
   const sessions = inventories.flatMap((result, index) => (result.data?.sessions ?? []).map(session => ({ session, host: hosts.data![index], stale: result.data?.inventoryStale }))).sort((a, b) => { const left = Date.parse(a.session.updatedAt); const right = Date.parse(b.session.updatedAt); return (Number.isFinite(right) ? right : -Infinity) - (Number.isFinite(left) ? left : -Infinity) || 0 }).slice(0, 8)
   const incomplete = inventories.some(q => q.isError || q.data?.inventoryStale || (q.data && (!q.data.observation || q.data.observation.status !== 'available')))
-  return <Pane><h1>Home</h1><Detail title="Needs attention">{mode === 'demo' ? demoAttention.map(item => <p key={item}>{item}</p>) : <Alert><AlertTitle>Unavailable</AlertTitle><AlertDescription>Approvals, questions and blocked tasks are not available as an inbox from the current API.</AlertDescription></Alert>}</Detail><Detail title="Continue work">{hosts.loading || inventories.some(q => q.isLoading) ? <Skeleton className="h-12 w-full" /> : hosts.error ? <Alert variant="destructive"><AlertTitle>{errorTitle(hosts.errorKind)}</AlertTitle><AlertDescription>{hosts.error}</AlertDescription></Alert> : <>{incomplete && <Alert><AlertTitle>Incomplete inventory</AlertTitle><AlertDescription>Some machine sessions could not be refreshed or are stale.</AlertDescription></Alert>}{sessions.length ? sessions.map(({ session, host, stale }) => <Button key={JSON.stringify([session.machineId, session.sessionId])} variant="outline" className="justify-start" onClick={() => onOpenSession?.(session.machineId, session.sessionId)}>{session.title || session.sessionId} · {host.displayName}{stale ? ' · stale' : ''}</Button>) : incomplete ? <p>Session inventory is incomplete.</p> : <Empty><EmptyHeader><EmptyTitle>No sessions reported.</EmptyTitle></EmptyHeader></Empty>}</>}</Detail><Detail title="Channels"><State result={channels} empty="No channels">{items => items.slice(0, 8).map(channel => <Button key={channel.channelId} variant="outline" className="justify-start" onClick={() => onOpenChannel?.(channel.channelId, 'discussion')}>{channel.title}</Button>)}</State></Detail></Pane>
+  const attention = mode === 'demo' ? demoAttentionFor(demoFixture) : []
+  return <Pane><h1>Home</h1><Detail title="Needs attention">{mode === 'demo' ? attention.map(item => <p key={item}>{item}</p>) : <Alert><AlertTitle>Unavailable</AlertTitle><AlertDescription>Approvals, questions and blocked tasks are not available as an inbox from the current API.</AlertDescription></Alert>}</Detail><Detail title="Continue work">{hosts.loading || inventories.some(q => q.isLoading) ? <Skeleton className="h-12 w-full" /> : hosts.error ? <Alert variant="destructive"><AlertTitle>{errorTitle(hosts.errorKind)}</AlertTitle><AlertDescription>{hosts.error}</AlertDescription></Alert> : <>{incomplete && <Alert><AlertTitle>Incomplete inventory</AlertTitle><AlertDescription>Some machine sessions could not be refreshed or are stale.</AlertDescription></Alert>}{sessions.length ? sessions.map(({ session, host, stale }) => <Button key={JSON.stringify([session.machineId, session.sessionId])} variant="outline" className="justify-start" onClick={() => onOpenSession?.(session.machineId, session.sessionId)}>{session.title || session.sessionId} · {host.displayName}{stale ? ' · stale' : ''}</Button>) : incomplete ? <p>Session inventory is incomplete.</p> : <Empty><EmptyHeader><EmptyTitle>No sessions reported.</EmptyTitle></EmptyHeader></Empty>}</>}</Detail><Detail title="Channels"><State result={channels} empty="No channels">{items => items.slice(0, 8).map(channel => <Button key={channel.channelId} variant="outline" className="justify-start" onClick={() => onOpenChannel?.(channel.channelId, 'discussion')}>{channel.title}</Button>)}</State></Detail></Pane>
 }
 function SessionTree({ api, scope, mode, hosts, sessionKey, select, groupBy, setGroupBy, filter, setFilter, projectProjection }: { projectProjection?: ProjectProjection; api: Client; scope: Scope; mode: 'demo' | 'real'; hosts: Result<Host[]>; sessionKey?: string; select: (entry: SessionEntry) => void; groupBy: 'project' | 'machine'; setGroupBy: (value: 'project' | 'machine') => void; filter: string; setFilter: (value: string) => void }) {
   const keys = queryKeys(scope)
@@ -166,7 +168,7 @@ function SessionTree({ api, scope, mode, hosts, sessionKey, select, groupBy, set
 function TreeGroup({ label, kind, forceOpen, children }: { label: string; kind: 'project' | 'machine'; forceOpen: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(true)
   const Icon = kind === 'project' ? Folder : Monitor
-  return <SidebarMenuItem><Collapsible className="group/collapsible" open={forceOpen || open} onOpenChange={setOpen}><CollapsibleTrigger asChild><SidebarMenuButton aria-label={`${label} group`} title={label}><ChevronRight data-icon="inline-start" className="group-data-[state=open]/collapsible:rotate-90" /><Icon data-icon="inline-start" /><span>{label}</span></SidebarMenuButton></CollapsibleTrigger><CollapsibleContent><SidebarMenu className="pl-3">{children}</SidebarMenu></CollapsibleContent></Collapsible></SidebarMenuItem>
+  return <SidebarMenuItem><Collapsible className="group/collapsible" open={forceOpen || open} onOpenChange={setOpen}><CollapsibleTrigger render={<SidebarMenuButton aria-label={`${label} group`} title={label} />}><ChevronRight data-icon="inline-start" className="group-data-[state=open]/collapsible:rotate-90" /><Icon data-icon="inline-start" /><span>{label}</span></CollapsibleTrigger><CollapsibleContent><SidebarMenu className="pl-3">{children}</SidebarMenu></CollapsibleContent></Collapsible></SidebarMenuItem>
 }
 function inventoryIncomplete(inventory: MachineSessions) { return inventory.inventoryStale || !inventory.observation || inventory.observation.status !== 'available' }
 function SessionDetail({ session, inventory, host }: { session: Session; inventory?: MachineSessions; host: Host }) { return <Detail title={session.title || session.sessionId} subtitle={`${host.displayName} · ${session.machineId}`}><p>Session: {session.sessionId}</p><p>Provider: {session.agentType}</p><p className="break-words">Workspace path: {session.workspacePath || 'Unavailable'}</p><AgentStatusLabel mode="static" displayState={session.status} /><p>Updated: {session.updatedAt}</p>{inventory && inventoryIncomplete(inventory) && <Alert><AlertTitle>{inventory.inventoryStale ? 'Stale inventory' : 'Incomplete inventory'}</AlertTitle><AlertDescription className="wrap-anywhere">{inventory.observation?.reason === 'upstream_listing_does_not_report_provider_health' ? 'Provider health is unavailable; this list may be outdated.' : 'This inventory may be out of date.'}</AlertDescription></Alert>}</Detail> }
