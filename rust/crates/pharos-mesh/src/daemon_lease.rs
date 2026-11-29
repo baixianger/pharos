@@ -15,7 +15,14 @@ impl HostDaemonLease {
             use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
             // A fixed OS-wide location, deliberately independent of HOME,
             // TMPDIR, PHAROS_DATA_DIR, profile names and listener addresses.
-            let path = std::path::Path::new("/tmp/me.pai.pharos.daemon.lock");
+            // Tests may override via PHAROS_TEST_DAEMON_LOCK so a developer
+            // daemon holding the production lock does not fail the suite.
+            let override_path = std::env::var_os("PHAROS_TEST_DAEMON_LOCK");
+            let path = override_path
+                .as_ref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("/tmp/me.pai.pharos.daemon.lock"));
+            let path = path.as_path();
             let new = OpenOptions::new()
                 .read(true)
                 .write(true)

@@ -2,7 +2,7 @@
 use std::path::Path;
 
 use base64::Engine;
-use pharos_replica::{PairingReceipt, ReplicaStore};
+use pharos_replica::{AuthorityStore, PairingReceipt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -59,7 +59,7 @@ fn publish_with_checkpoint(
     }
     let claim =
         crate::pairing::verified_registration(&identity, &endpoint, invitation, acceptance)?;
-    let store = ReplicaStore::open_mesh_dir(data_dir).map_err(storage)?;
+    let store = AuthorityStore::open_existing(data_dir).map_err(storage)?;
     let old = store
         .pairing_publications(false)
         .map_err(storage)?
@@ -70,7 +70,9 @@ fn publish_with_checkpoint(
         });
     if old.is_some() {
         // Exact completed replay reads the receipt, never restores old files or roles.
-        return crate::redeem_acceptance(&store, &identity, &endpoint, invitation, acceptance);
+        return store
+            .record_pairing(&claim, crate::pairing::now_ms())
+            .map_err(storage);
     }
     let previous_peers = crate::pairing_join::snapshot(data_dir, "peers.json")?;
     let mut peers: Vec<MeshPeerRecord> = previous_peers
@@ -151,11 +153,19 @@ pub(crate) fn recover_locked(data_dir: &Path) -> Result<(), MeshError> {
     if !data_dir
         .join(pharos_store_schema::paths::REPLICA_DB)
         .try_exists()?
+        && !data_dir
+            .join(pharos_replica::NODE_AUTHORITY_DB)
+            .try_exists()?
     {
         return Ok(());
     }
-    let store = ReplicaStore::open_mesh_dir(data_dir).map_err(storage)?;
+    let store = AuthorityStore::open_existing(data_dir).map_err(storage)?;
     let pending = store.pairing_publications(true).map_err(storage)?;
+    if !pending.is_empty() && matches!(store, AuthorityStore::Node(_)) {
+        return Err(invalid(
+            "pending node publication requires explicit recovery with writer fencing",
+        ));
+    }
     if pending.len() > 1 {
         return Err(invalid(
             "multiple pending issuer publications require explicit recovery",
@@ -180,7 +190,7 @@ pub(crate) fn recover_locked(data_dir: &Path) -> Result<(), MeshError> {
 
 fn publish(
     data_dir: &Path,
-    store: &ReplicaStore,
+    store: &AuthorityStore,
     digest: &[u8; 32],
     plan: &PublicationPlan,
     checkpoint: &mut dyn FnMut(&str),
@@ -296,6 +306,7 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pharos_replica::ReplicaStore;
     fn fixture(root: &Path) -> (std::path::PathBuf, TrustInvitation, TrustAcceptance) {
         let issuer = root.join("issuer");
         let (identity, signing) = crate::init_node(&issuer, "Issuer").unwrap();

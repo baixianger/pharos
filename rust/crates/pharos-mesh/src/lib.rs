@@ -102,7 +102,8 @@ pub fn init_node(
     display_name: &str,
 ) -> Result<(MeshNodeIdentity, ed25519_dalek::SigningKey), MeshError> {
     let _lock = lock_identity(data_dir)?;
-    init_node_locked(data_dir, display_name)
+    reject_node_root(data_dir)?;
+    init_node_locked(data_dir, display_name, false)
 }
 
 /// Open the existing mesh identity, or initialize a genuinely new node.
@@ -114,6 +115,14 @@ pub fn load_or_init_node(
     display_name: &str,
 ) -> Result<MeshNodeIdentity, MeshError> {
     let _lock = lock_identity(data_dir)?;
+    reject_node_root(data_dir)?;
+    if pharos_replica::authority_material_exists(&data_dir.join("node-identity.json"))?
+        && !pharos_replica::authority_material_exists(&data_dir.join("replica.sqlite3"))?
+    {
+        return Err(MeshError::Replica(
+            "identity without legacy authority requires explicit recovery".into(),
+        ));
+    }
     pairing_join::recover_locked(data_dir)?;
     pairing_publish::recover_locked(data_dir)?;
     if !data_dir.join("node-identity.json").try_exists()?
@@ -124,7 +133,7 @@ pub fn load_or_init_node(
                 "paired node is missing its identity".into(),
             ));
         }
-        return init_node_locked(data_dir, display_name).map(|(identity, _)| identity);
+        return init_node_locked(data_dir, display_name, false).map(|(identity, _)| identity);
     }
     let identity = load_identity(data_dir)?;
     let signing = load_signing_key(data_dir)?;
@@ -145,7 +154,134 @@ pub fn load_or_init_node(
     Ok(identity)
 }
 
-fn lock_identity(data_dir: &Path) -> Result<std::fs::File, MeshError> {
+fn reject_node_root(data_dir: &Path) -> Result<(), MeshError> {
+    if pharos_replica::authority_material_exists(
+        &data_dir.join(pharos_replica::NODE_CONFIGURATION_FENCE),
+    )? || pharos_replica::authority_material_exists(
+        &data_dir.join(pharos_replica::NODE_AUTHORITY_DB),
+    )? || pharos_replica::authority_material_exists(
+        &data_dir.join(pharos_replica::NODE_MODE_MARKER),
+    )? {
+        return Err(MeshError::Replica(
+            "node authority root cannot be opened in legacy mode".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Open a fresh isolated Node authority; legacy roots require an explicit offline cutover.
+pub fn load_or_init_node_control(
+    data_dir: &Path,
+    display_name: &str,
+) -> Result<MeshNodeIdentity, MeshError> {
+    let _lock = lock_identity(data_dir)?;
+    load_or_init_node_control_locked(data_dir, display_name)
+}
+
+/// Hold Node configuration stable while its control transport is active.
+/// Existing pairing/identity mutations fail busy rather than waiting or
+/// changing authority behind the running endpoint. Read-only access is free.
+pub struct NodeConfigurationFence {
+    _file: std::fs::File,
+}
+
+pub fn load_or_init_node_control_fenced(
+    data_dir: &Path,
+    display_name: &str,
+) -> Result<(MeshNodeIdentity, NodeConfigurationFence), MeshError> {
+    let _identity = lock_identity_unfenced(data_dir)?;
+    // The identity lock prevents writers from entering during the one fresh
+    // initialization, before the persistent fence file is created.
+    if !has_durable_node_material(data_dir)? {
+        let identity = load_or_init_node_control_locked(data_dir, display_name)?;
+        let fence = open_node_configuration_fence(data_dir)?;
+        fence
+            .try_lock()
+            .map_err(|e| MeshError::Replica(format!("Node configuration busy: {e}")))?;
+        return Ok((identity, NodeConfigurationFence { _file: fence }));
+    }
+    if !pharos_replica::authority_material_exists(&data_dir.join(pharos_replica::NODE_MODE_MARKER))?
+        || !pharos_replica::authority_material_exists(
+            &data_dir.join(pharos_replica::NODE_AUTHORITY_DB),
+        )?
+        || pharos_replica::authority_material_exists(&data_dir.join("replica.sqlite3"))?
+        || pharos_replica::authority_material_exists(&data_dir.join("mesh"))?
+    {
+        return Err(MeshError::Replica(
+            "incomplete or legacy authority requires explicit recovery".into(),
+        ));
+    }
+    let fence = open_node_configuration_fence(data_dir)?;
+    fence
+        .try_lock()
+        .map_err(|e| MeshError::Replica(format!("Node configuration busy: {e}")))?;
+    let identity = load_or_init_node_control_locked(data_dir, display_name)?;
+    Ok((identity, NodeConfigurationFence { _file: fence }))
+}
+
+fn load_or_init_node_control_locked(
+    data_dir: &Path,
+    display_name: &str,
+) -> Result<MeshNodeIdentity, MeshError> {
+    let node_path = data_dir.join(pharos_replica::NODE_AUTHORITY_DB);
+    if data_dir.join("replica.sqlite3").try_exists()? || data_dir.join("mesh").try_exists()? {
+        return Err(MeshError::Replica(
+            "legacy mixed root requires explicit offline cutover".into(),
+        ));
+    }
+    if !node_path.try_exists()? {
+        if has_durable_node_material(data_dir)? {
+            return Err(MeshError::Replica(
+                "existing identity without node authority requires explicit recovery".into(),
+            ));
+        }
+        return init_node_locked(data_dir, display_name, true).map(|(identity, _)| identity);
+    }
+    pairing_join::recover_locked(data_dir)?;
+    pairing_publish::recover_locked(data_dir)?;
+    let identity = load_identity(data_dir)?;
+    let signing = load_signing_key(data_dir)?;
+    let key = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        signing.verifying_key().as_bytes(),
+    );
+    if identity.device_id.trim().is_empty()
+        || identity.device_id == "local"
+        || identity.trust_group_id.trim().is_empty()
+        || identity.membership_epoch == 0
+        || identity.signing_public_key_b64 != key
+    {
+        return Err(MeshError::Replica(
+            "invalid or mismatched node identity".into(),
+        ));
+    }
+    let store = pharos_replica::AuthorityStore::open_existing(data_dir)
+        .map_err(|e| MeshError::Replica(e.to_string()))?;
+    let group = store
+        .get_trust_group(&identity.trust_group_id)
+        .map_err(|e| MeshError::Replica(e.to_string()))?
+        .ok_or_else(|| MeshError::Replica("node trust group missing".into()))?;
+    let devices = store
+        .list_device_identities()
+        .map_err(|e| MeshError::Replica(e.to_string()))?;
+    if u64::try_from(group.membership_epoch).ok() != Some(identity.membership_epoch)
+        || !devices
+            .iter()
+            .any(|d| d.device_id == identity.device_id && d.public_key_pem == key)
+    {
+        return Err(MeshError::Replica(
+            "node identity differs from persisted authority".into(),
+        ));
+    }
+    Ok(identity)
+}
+
+struct IdentityGuard {
+    _identity: std::fs::File,
+    _node_configuration: Option<std::fs::File>,
+}
+
+fn lock_identity_unfenced(data_dir: &Path) -> Result<std::fs::File, MeshError> {
     std::fs::create_dir_all(data_dir)?;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -154,6 +290,41 @@ fn lock_identity(data_dir: &Path) -> Result<std::fs::File, MeshError> {
         .open(data_dir.join("identity.lock"))?;
     file.lock()?;
     Ok(file)
+}
+fn open_node_configuration_fence(data_dir: &Path) -> Result<std::fs::File, MeshError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    Ok(options.open(data_dir.join(pharos_replica::NODE_CONFIGURATION_FENCE))?)
+}
+fn lock_identity(data_dir: &Path) -> Result<IdentityGuard, MeshError> {
+    let identity = lock_identity_unfenced(data_dir)?;
+    let node = pharos_replica::authority_material_exists(
+        &data_dir.join(pharos_replica::NODE_MODE_MARKER),
+    )? || pharos_replica::authority_material_exists(
+        &data_dir.join(pharos_replica::NODE_AUTHORITY_DB),
+    )? || pharos_replica::authority_material_exists(
+        &data_dir.join(pharos_replica::NODE_CONFIGURATION_FENCE),
+    )?;
+    let node_configuration = if node {
+        let file = open_node_configuration_fence(data_dir)?;
+        file.try_lock_shared().map_err(|_| {
+            MeshError::Replica(
+                "Node configuration busy; stop Node before changing pairing or identity".into(),
+            )
+        })?;
+        Some(file)
+    } else {
+        None
+    };
+    Ok(IdentityGuard {
+        _identity: identity,
+        _node_configuration: node_configuration,
+    })
 }
 
 fn write_new_identity_file(path: &Path, bytes: &[u8]) -> Result<(), MeshError> {
@@ -173,12 +344,19 @@ fn write_new_identity_file(path: &Path, bytes: &[u8]) -> Result<(), MeshError> {
 fn init_node_locked(
     data_dir: &Path,
     display_name: &str,
+    node_only: bool,
 ) -> Result<(MeshNodeIdentity, ed25519_dalek::SigningKey), MeshError> {
     if has_durable_node_material(data_dir)? {
         return Err(MeshError::Replica(
             "node identity exists or durable node material requires explicit identity recovery"
                 .into(),
         ));
+    }
+    if node_only {
+        write_new_identity_file(
+            &data_dir.join(pharos_replica::NODE_MODE_MARKER),
+            pharos_replica::NODE_MODE_CONTENT,
+        )?;
     }
     let signing = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
     let device_id = uuid::Uuid::new_v4().to_string();
@@ -192,15 +370,28 @@ fn init_node_locked(
             &base64::engine::general_purpose::STANDARD,
             signing.verifying_key().as_bytes(),
         ),
-        roles: vec!["controller".into(), "host".into(), "replica".into()],
+        roles: if node_only {
+            vec!["controller".into(), "host".into()]
+        } else {
+            vec!["controller".into(), "host".into(), "replica".into()]
+        },
+    };
+    let store = if node_only {
+        pharos_replica::AuthorityStore::Node(
+            pharos_replica::NodeStore::open(&data_dir.join(pharos_replica::NODE_AUTHORITY_DB))
+                .map_err(|e| MeshError::Replica(e.to_string()))?,
+        )
+    } else {
+        pharos_replica::AuthorityStore::Legacy(
+            pharos_replica::ReplicaStore::open_mesh_dir(data_dir)
+                .map_err(|e| MeshError::Replica(e.to_string()))?,
+        )
     };
     write_new_identity_file(&data_dir.join("signing.key"), &signing.to_bytes())?;
     write_new_identity_file(
         &data_dir.join("node-identity.json"),
         &serde_json::to_vec_pretty(&identity)?,
     )?;
-    let store = pharos_replica::ReplicaStore::open_mesh_dir(data_dir)
-        .map_err(|e| MeshError::Replica(e.to_string()))?;
     store
         .upsert_trust_group(&trust_group_id, 1, "{}")
         .map_err(|e| MeshError::Replica(e.to_string()))?;
@@ -228,6 +419,9 @@ fn has_durable_node_material(data_dir: &Path) -> Result<bool, std::io::Error> {
         "signing.key",
         "peers.json",
         "iroh-secret.key",
+        pharos_replica::NODE_AUTHORITY_DB,
+        pharos_replica::NODE_MODE_MARKER,
+        pharos_replica::NODE_CONFIGURATION_FENCE,
         "replica.sqlite3",
         "replica.sqlite3-wal",
         "replica.sqlite3-shm",

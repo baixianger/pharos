@@ -2,7 +2,7 @@
 use std::path::Path;
 
 use base64::Engine;
-use pharos_replica::{DeviceIdentityRow, PairingJoinRegistration, ReplicaStore};
+use pharos_replica::{AuthorityStore, DeviceIdentityRow, PairingJoinRegistration};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -84,7 +84,7 @@ fn join_with_checkpoint(
     }
     let endpoint = local_endpoint(data_dir)?;
     let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(invitation)?).into();
-    let store = ReplicaStore::open_mesh_dir(data_dir).map_err(storage)?;
+    let store = AuthorityStore::open_existing(data_dir).map_err(storage)?;
     if let Some(record) = store.pairing_join(&digest).map_err(storage)? {
         let plan: JoinPlan = serde_json::from_str(&record.plan_json)?;
         // Read the old result without restoring files/roles or accepting changed
@@ -196,11 +196,19 @@ pub(crate) fn recover_locked(data_dir: &Path) -> Result<(), MeshError> {
     if !data_dir
         .join(pharos_store_schema::paths::REPLICA_DB)
         .try_exists()?
+        && !data_dir
+            .join(pharos_replica::NODE_AUTHORITY_DB)
+            .try_exists()?
     {
         return Ok(());
     }
-    let store = ReplicaStore::open_mesh_dir(data_dir).map_err(storage)?;
+    let store = AuthorityStore::open_existing(data_dir).map_err(storage)?;
     if let Some(record) = store.pending_pairing_join().map_err(storage)? {
+        if matches!(store, AuthorityStore::Node(_)) {
+            return Err(invalid(
+                "pending node join requires explicit recovery with writer fencing",
+            ));
+        }
         let plan: JoinPlan = serde_json::from_str(&record.plan_json)?;
         if record.local_device_id != plan.acceptance.accepter_device_id {
             return Err(invalid("pending pairing belongs to another local device"));
@@ -218,7 +226,7 @@ pub(crate) fn recover_locked(data_dir: &Path) -> Result<(), MeshError> {
 
 fn publish(
     data_dir: &Path,
-    store: &ReplicaStore,
+    store: &AuthorityStore,
     digest: &[u8; 32],
     plan: &JoinPlan,
     checkpoint: &mut dyn FnMut(&str),
@@ -289,7 +297,7 @@ fn publish(
 }
 
 fn verify_pins(
-    store: &ReplicaStore,
+    store: &AuthorityStore,
     identity: &MeshNodeIdentity,
     plan: &JoinPlan,
     check_roles: bool,
@@ -359,6 +367,7 @@ mod tests {
     use crate::{
         IssueInvitationArgs, init_node, issue_invitation, load_identity, load_or_init_node,
     };
+    use pharos_replica::ReplicaStore;
 
     fn fixture(root: &Path) -> (std::path::PathBuf, TrustInvitation) {
         let issuer = root.join("issuer");

@@ -31,7 +31,7 @@ pub fn issue_node_invitation(
             "invitation identity or endpoint does not match current node".into(),
         ));
     }
-    let store = pharos_replica::ReplicaStore::open_mesh_dir(data_dir)
+    let store = pharos_replica::AuthorityStore::open_existing(data_dir)
         .map_err(|e| MeshError::Replica(e.to_string()))?;
     let group = store
         .get_trust_group(&identity.trust_group_id)
