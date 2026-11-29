@@ -9,6 +9,11 @@
 "nav.machines" = "机器";
 "nav.toggleLeft" = "切换导航";
 "nav.toggleRight" = "切换详情";
+"nav.more" = "更多";
+"nav.showDetail" = "显示详情面板";
+"nav.hideDetail" = "隐藏详情面板";
+"channel.unread" = "%d 条未读";
+"approvals.banner.hint" = "打开待处理审批列表";
 
 "channel.kanban" = "看板";
 "channel.files" = "文件";

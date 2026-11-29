@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Boot a simulator, launch PharosIOS with demo/drawer flags, capture real screenshots.
+# Boot a simulator, launch PharosIOS with demo/drawer flags, capture real screenshots
+# in both light and dark appearances.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=/dev/null
@@ -45,8 +46,10 @@ xcrun simctl uninstall "$UDID" me.pai.pharos.ios 2>/dev/null || true
 xcrun simctl install "$UDID" "$APP"
 
 launch_and_shot() {
-  local shot="$1"
-  shift
+  local appearance="$1"
+  local shot="$2"
+  shift 2
+  xcrun simctl ui "$UDID" appearance "$appearance"
   xcrun simctl terminate "$UDID" me.pai.pharos.ios 2>/dev/null || true
   xcrun simctl launch "$UDID" me.pai.pharos.ios "$@"
   # Allow DemoData reload + first layout before capture.
@@ -54,10 +57,15 @@ launch_and_shot() {
   xcrun simctl io "$UDID" screenshot "$ASSETS/$shot"
 }
 
-launch_and_shot "${OUT_PREFIX}-main.png" -PharosDemoSignedIn
-launch_and_shot "${OUT_PREFIX}-left-drawer.png" -PharosDemoSignedIn -PharosOpenLeftDrawer
-launch_and_shot "${OUT_PREFIX}-right-drawer.png" -PharosDemoSignedIn -PharosOpenRightDrawer
+for appearance in light dark; do
+  launch_and_shot "$appearance" "${OUT_PREFIX}-main-${appearance}.png" -PharosDemoSignedIn
+  launch_and_shot "$appearance" "${OUT_PREFIX}-left-drawer-${appearance}.png" -PharosDemoSignedIn -PharosOpenLeftDrawer
+  launch_and_shot "$appearance" "${OUT_PREFIX}-right-drawer-${appearance}.png" -PharosDemoSignedIn -PharosOpenRightDrawer
+done
 
-echo "Wrote screenshots under $ASSETS (${OUT_PREFIX}-*.png)"
+# Restore light for subsequent interactive use.
+xcrun simctl ui "$UDID" appearance light
+
+echo "Wrote screenshots under $ASSETS (${OUT_PREFIX}-*-{light,dark}.png)"
 ls -la "$ASSETS/${OUT_PREFIX}"*.png
 file "$ASSETS/${OUT_PREFIX}"*.png

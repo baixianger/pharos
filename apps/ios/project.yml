@@ -52,6 +52,8 @@ targets:
     platform: iOS
     sources:
       - path: Tests
+        excludes:
+          - "**/*UITests*"
         optional: true
     dependencies:
       - target: PharosIOS
@@ -61,14 +63,27 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: me.pai.pharos.ios.tests
+  PharosIOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: PharosIOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: me.pai.pharos.ios.uitests
 schemes:
   PharosIOS:
     build:
       targets:
         PharosIOS: all
         PharosIOSTests: [test]
+        PharosIOSUITests: [test]
     test:
       targets:
         - PharosIOSTests
+        - PharosIOSUITests
     run:
       config: Debug

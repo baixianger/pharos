@@ -49,21 +49,8 @@ struct MainWorkspaceView: View {
                     .accessibilityLabel(String(localized: "nav.toggleLeft"))
                     .accessibilityIdentifier("sidebar.toggle")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.9)) {
-                            if appModel.rightOpen {
-                                appModel.closeRight()
-                            } else {
-                                openDefaultRight()
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "sidebar.right")
-                    }
-                    .accessibilityLabel(String(localized: "nav.toggleRight"))
-                }
             }
+            .workspaceOverflowToolbar()
             .navigationTitle(mainTitle)
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showApprovals) {
@@ -80,23 +67,6 @@ struct MainWorkspaceView: View {
         case .channels: appModel.selectedChannel?.title ?? String(localized: "nav.channels")
         case .sessions: appModel.selectedSession?.title ?? String(localized: "nav.sessions")
         case .machines: appModel.selectedMachine?.displayName ?? String(localized: "nav.machines")
-        }
-    }
-
-    private func openDefaultRight() {
-        switch appModel.section {
-        case .channels:
-            if let id = appModel.lastChannelId {
-                appModel.openRight(.superAgent(channelId: id))
-            }
-        case .sessions:
-            if let id = appModel.lastSessionId {
-                appModel.openRight(.sessionDetail(id: id))
-            }
-        case .machines:
-            if let id = appModel.lastMachineId {
-                appModel.openRight(.machineDetail(id: id))
-            }
         }
     }
 
@@ -118,9 +88,13 @@ struct SessionMainView: View {
                 Spacer()
                 ContextRing(fill: session.contextFill)
                     .frame(width: 36, height: 36)
+                    .accessibilityLabel(
+                        String(format: String(localized: "context.fill"), Int(session.contextFill * 100))
+                    )
                 Text("\(Int(session.contextFill * 100))%")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
             Text(session.title)
                 .font(.title2.weight(.semibold))
@@ -130,7 +104,6 @@ struct SessionMainView: View {
                 appModel.openRight(.sessionDetail(id: session.id))
             }
             .buttonStyle(.borderedProminent)
-            .tint(.phAccentBlue)
             Spacer()
         }
         .padding(20)
@@ -148,6 +121,7 @@ struct MachineMainView: View {
                 Circle()
                     .fill(machine.reachable ? Color.phAccentGreen : Color.phDestructive)
                     .frame(width: 10, height: 10)
+                    .accessibilityHidden(true)
                 Text(machine.reachable ? String(localized: "machine.reachable") : String(localized: "machine.unreachable"))
                     .foregroundStyle(.secondary)
             }
@@ -160,7 +134,6 @@ struct MachineMainView: View {
                 appModel.openRight(.machineDetail(id: machine.id))
             }
             .buttonStyle(.borderedProminent)
-            .tint(.phAccentBlue)
             Spacer()
         }
         .padding(20)

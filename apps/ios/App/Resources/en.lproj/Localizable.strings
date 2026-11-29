@@ -9,6 +9,11 @@
 "nav.machines" = "Machines";
 "nav.toggleLeft" = "Toggle navigation";
 "nav.toggleRight" = "Toggle detail";
+"nav.more" = "More";
+"nav.showDetail" = "Show detail panel";
+"nav.hideDetail" = "Hide detail panel";
+"channel.unread" = "%d unread";
+"approvals.banner.hint" = "Opens the pending approvals list";
 
 "channel.kanban" = "Kanban";
 "channel.files" = "Files";

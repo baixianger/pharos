@@ -10,15 +10,18 @@ struct LeftNavView: View {
             HStack {
                 Text("Pharos")
                     .font(.title.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button {
                     model.showSettings = true
                 } label: {
                     Image(systemName: "gearshape")
-                        .frame(width: 44, height: 44)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .accessibilityLabel(String(localized: "tab.settings"))
+                .accessibilityIdentifier("nav.settings")
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
@@ -31,6 +34,7 @@ struct LeftNavView: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
+            .accessibilityLabel(String(localized: "nav.section"))
             .onChange(of: model.section) { _, next in
                 model.selectSection(next)
             }
@@ -73,20 +77,26 @@ struct LeftNavView: View {
                     Text(session.title)
                         .font(.body.weight(selected ? .semibold : .regular))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     Text(session.agentName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 ContextRing(fill: session.contextFill)
                     .frame(width: 22, height: 22)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background(selected ? Color.phSurfaceSelected : Color.clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(session.title)
+        .accessibilityValue(session.agentName)
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }
 
     private func channelRow(_ channel: DemoChannel) -> some View {
@@ -98,22 +108,31 @@ struct LeftNavView: View {
                 Text(channel.title)
                     .font(.body.weight(selected ? .semibold : .regular))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer()
+                    .lineLimit(2)
+                Spacer(minLength: 8)
                 if channel.unreadCount > 0 {
                     Text("\(channel.unreadCount)")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.phAccentBlue, in: Capsule())
+                        .padding(.vertical, 4)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background(selected ? Color.phSurfaceSelected : Color.clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityElement(children: .ignore)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(channel.title)
+        .accessibilityValue(
+            channel.unreadCount > 0
+                ? String(format: String(localized: "channel.unread"), channel.unreadCount)
+                : ""
+        )
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }
 
     private func channelSubNav(channelId: String) -> some View {
@@ -127,9 +146,12 @@ struct LeftNavView: View {
                         .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, 28)
-                        .padding(.vertical, 8)
+                        .padding(.trailing, 12)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(thread.title)
             }
             subLink(String(localized: "channel.superAgent"), systemImage: "sparkles") {
                 appModel.openRight(.superAgent(channelId: channelId))
@@ -151,13 +173,19 @@ struct LeftNavView: View {
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 28)
-                .padding(.vertical, 8)
+                .padding(.trailing, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     private func machineRow(_ machine: DemoMachine) -> some View {
         let selected = machine.id == appModel.lastMachineId
+        let status = machine.reachable
+            ? String(localized: "machine.reachable")
+            : String(localized: "machine.unreachable")
         return Button {
             appModel.selectMachine(machine.id)
         } label: {
@@ -165,20 +193,27 @@ struct LeftNavView: View {
                 Circle()
                     .fill(machine.reachable ? Color.phAccentGreen : Color.phDestructive)
                     .frame(width: 10, height: 10)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(machine.displayName)
                         .font(.body.weight(selected ? .semibold : .regular))
                         .foregroundStyle(.primary)
+                        .lineLimit(2)
                     Text(machine.hostname ?? machine.platform ?? machine.id)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 8)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background(selected ? Color.phSurfaceSelected : Color.clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(machine.displayName)
+        .accessibilityValue(status)
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }
 }

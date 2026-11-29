@@ -26,25 +26,6 @@ struct ChannelChatView: View {
             ComposerView(text: $draft, onSend: send)
         }
         .background(Color(uiColor: .systemBackground))
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    appModel.openRight(.superAgent(channelId: channel.id))
-                } label: {
-                    Image(systemName: "sparkles")
-                }
-                .accessibilityLabel(String(localized: "channel.superAgent"))
-
-                Button {
-                    if let thread = appModel.threads.first {
-                        appModel.openRight(.thread(id: thread.id))
-                    }
-                } label: {
-                    Image(systemName: "text.bubble")
-                }
-                .accessibilityLabel(String(localized: "channel.threads"))
-            }
-        }
         .task { await reload() }
     }
 

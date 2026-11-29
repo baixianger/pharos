@@ -40,14 +40,39 @@ struct RightDetailPanel: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "common.close")) {
+                    Button {
                         withAnimation(.spring(response: 0.42, dampingFraction: 0.9)) {
                             appModel.closeRight()
                         }
+                    } label: {
+                        Image(systemName: "xmark")
                     }
+                    .accessibilityLabel(String(localized: "common.close"))
                 }
             }
+            .navigationTitle(rightTitle)
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private var rightTitle: String {
+        switch appModel.rightContent {
+        case .none:
+            String(localized: "right.empty")
+        case .thread:
+            String(localized: "channel.threads")
+        case .member:
+            String(localized: "member.title")
+        case .superAgent:
+            String(localized: "channel.superAgent")
+        case .kanban:
+            String(localized: "channel.kanban")
+        case .files:
+            String(localized: "channel.files")
+        case .sessionDetail:
+            String(localized: "session.detail")
+        case .machineDetail:
+            String(localized: "machine.detail")
         }
     }
 }

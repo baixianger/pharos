@@ -96,10 +96,12 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
                 ZStack {
                     Color(uiColor: .systemBackground)
 
-                    if !leftPinned {
+                    // Omit fully closed underlays so they aren't in the a11y tree
+                    // (opacity:0 alone still failed XCTest contrast audit).
+                    if !leftPinned, leftProgress > 0.01 {
                         underlayLeft
                     }
-                    if !rightPinned {
+                    if !rightPinned, rightProgress > 0.01 {
                         underlayRight
                     }
 
@@ -125,8 +127,12 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
                 Color(uiColor: .systemBackground)
                     .ignoresSafeArea()
 
-                underlayLeft
-                underlayRight
+                if leftProgress > 0.01 {
+                    underlayLeft
+                }
+                if rightProgress > 0.01 {
+                    underlayRight
+                }
 
                 mainSurface
                     .offset(x: overlayMainOffsetX)
@@ -145,6 +151,7 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(effectiveLeftUnderlayOpacity)
             .allowsHitTesting(leftOpen || leftProgress > 0.05)
+            .accessibilityHidden(effectiveLeftUnderlayOpacity < 0.5)
             .zIndex(0)
     }
 
@@ -155,6 +162,7 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .opacity(effectiveRightUnderlayOpacity)
             .allowsHitTesting(rightOpen || rightProgress > 0.05)
+            .accessibilityHidden(effectiveRightUnderlayOpacity < 0.5)
             .zIndex(0)
     }
 
