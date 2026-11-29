@@ -1715,6 +1715,12 @@
           "machineId": {
             "type": "string"
           },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "nativeId": {
             "type": [
               "string",
@@ -1742,6 +1748,14 @@
           },
           "title": {
             "type": "string"
+          },
+          "tokensUsed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "updatedAt": {
             "description": "RFC3339 timestamp",

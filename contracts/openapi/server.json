@@ -1182,6 +1182,29 @@
         ],
         "type": "object"
       },
+      "MachineUsageStreamFrame": {
+        "additionalProperties": false,
+        "description": "Browser usage-stream text frame. Display-only; same snapshot body as GET .../usage.",
+        "properties": {
+          "observedAtMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/MachineUsageSnapshot"
+          },
+          "type": {
+            "const": "machineUsage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "observedAtMs",
+          "snapshot"
+        ],
+        "type": "object"
+      },
       "NodeCapabilitiesResponse": {
         "properties": {
           "nodeId": {
@@ -40576,7 +40599,7 @@
     },
     "/api/v1/tenants/{tenant}/nodes/me/stream": {
       "get": {
-        "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, machineInventory, and machineProjects frames; Server mirrors latest display status / usage / inventory / discovered projects for the enrolling principal.",
+        "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, machineInventory, and machineProjects frames; Server mirrors latest display status / usage / inventory / discovered projects for the enrolling principal. Server sends WatchMachineUsage {intervalMs} while a browser usage stream is open (Node clamps to 2000–5000ms; quota refresh stays slow) and UnwatchMachineUsage when the last browser disconnects.",
         "operationId": "connectNodeStream",
         "parameters": [
           {
@@ -40590,7 +40613,7 @@
         ],
         "responses": {
           "101": {
-            "description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel; client Hello/PolicyUpdate/AgentStatus/…)"
+            "description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel, WatchMachineUsage, UnwatchMachineUsage; client Hello/PolicyUpdate/AgentStatus/machineUsage/…)"
           },
           "401": {
             "content": {
@@ -41982,6 +42005,95 @@
               }
             },
             "description": "Forbidden (not the enrolling principal)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Node not enrolled"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/usage/stream": {
+      "get": {
+        "description": "WebSocket upgrade for live Machine usage. Cookie session, Origin, and the enrolling principal. Text frames are machineUsage {type, observedAtMs, snapshot}. The first frame is the latest snapshot when one exists. The first browser sends WatchMachineUsage {intervalMs:3000} to the Node; the last browser sends UnwatchMachineUsage.",
+        "operationId": "streamHostedMachineUsage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineUsageStreamFrame"
+                }
+              }
+            },
+            "description": "Switching Protocols. Text frames: {\"type\":\"machineUsage\",\"observedAtMs\":int64,\"snapshot\":MachineUsageSnapshot}."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Forbidden (Origin or not the enrolling principal)"
           },
           "404": {
             "content": {
