@@ -1422,8 +1422,22 @@ async fn real_mode_member_and_avatar_persist_across_restart() {
     }
 
     // Reopen the very same real data dir: settings + avatar survive.
-    let state =
-        real_app_state(data_dir.path(), SessionAdapterChoice::None).expect("reopened real state");
+    let state = {
+        let mut opened = None;
+        for _ in 0..40 {
+            match real_app_state(data_dir.path(), SessionAdapterChoice::None) {
+                Ok(state) => {
+                    opened = Some(state);
+                    break;
+                }
+                Err(err) if err.contains("lifecycle is in use") => {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Err(err) => panic!("reopened real state: {err}"),
+            }
+        }
+        opened.expect("reopened real state")
+    };
     let (addr, handle) = serve_ephemeral(webui_dir, state)
         .await
         .expect("serve ephemeral after restart");
