@@ -86,7 +86,8 @@ impl std::fmt::Debug for ReplicaHandleConfig {
 
 /// Process-local replica and shared authorized RPCs over Iroh or paired TLS/TCP.
 pub struct ReplicaHandle {
-    store: Arc<Mutex<ReplicaStore>>,
+    store: Option<Arc<Mutex<ReplicaStore>>>,
+    node_store: Option<Arc<Mutex<crate::NodeStore>>>,
     endpoint: MeshIrohEndpoint,
     tcp: Option<MeshTcpEndpoint>,
     tcp_attempts: AtomicU64,
@@ -115,6 +116,29 @@ pub struct ReplicaTransportStatus {
 
 impl ReplicaHandle {
     pub async fn open(config: ReplicaHandleConfig) -> Result<Arc<Self>, ReplicaRpcError> {
+        Self::open_with_mode(config, false).await
+    }
+
+    /// Control-only transport over the dedicated, already initialized Node authority.
+    pub async fn open_node_control(
+        config: ReplicaHandleConfig,
+    ) -> Result<Arc<Self>, ReplicaRpcError> {
+        Self::open_with_mode(config, true).await
+    }
+
+    async fn open_with_mode(
+        config: ReplicaHandleConfig,
+        node_only: bool,
+    ) -> Result<Arc<Self>, ReplicaRpcError> {
+        if node_only
+            && (config.allowed_peer_endpoint_ids.is_none()
+                || config.host_chat_handler.is_some()
+                || config.runtime_socket.is_some())
+        {
+            return Err(ReplicaRpcError::Invalid(
+                "node control requires an explicit allowlist without chat or a legacy runtime socket".into(),
+            ));
+        }
         let authority = AuthorityState::new(&config)?;
         let tcp_allowed = if config.tcp_bind.is_some() {
             let allowed = config
@@ -133,11 +157,89 @@ impl ReplicaHandle {
         } else {
             None
         };
-        let store = ReplicaStore::open_mesh_dir(&config.data_dir)
-            .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
-        store
-            .upsert_trust_group(&config.trust_group_id, config.membership_epoch as i64, "{}")
-            .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+        let (store, node_store) = if node_only {
+            if !config
+                .data_dir
+                .join(crate::NODE_AUTHORITY_DB)
+                .try_exists()
+                .map_err(|e| ReplicaRpcError::Store(e.to_string()))?
+            {
+                return Err(ReplicaRpcError::Invalid(
+                    "node authority must be initialized before transport".into(),
+                ));
+            }
+            match crate::AuthorityStore::open_existing(&config.data_dir)
+                .map_err(|e| ReplicaRpcError::Store(e.to_string()))?
+            {
+                crate::AuthorityStore::Node(store) => {
+                    let identity: serde_json::Value = serde_json::from_slice(
+                        &std::fs::read(config.data_dir.join("node-identity.json"))
+                            .map_err(|e| ReplicaRpcError::Store(e.to_string()))?,
+                    )
+                    .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+                    let pin = identity
+                        .get("signingPublicKeyB64")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let signing: [u8; 32] = std::fs::read(config.data_dir.join("signing.key"))
+                        .map_err(|e| ReplicaRpcError::Store(e.to_string()))?
+                        .try_into()
+                        .map_err(|_| ReplicaRpcError::Unauthorized("invalid signing key".into()))?;
+                    let public = pharos_iroh::SecretKey::from_bytes(&signing).public();
+                    let expected_pin = base64_public_key(public.as_bytes());
+                    if pin != expected_pin
+                        || identity.get("deviceId").and_then(|v| v.as_str())
+                            != Some(config.device_id.as_str())
+                        || identity.get("trustGroupId").and_then(|v| v.as_str())
+                            != Some(config.trust_group_id.as_str())
+                        || identity.get("membershipEpoch").and_then(|v| v.as_u64())
+                            != Some(config.membership_epoch)
+                        || pin.is_empty()
+                        || store
+                            .pending_pairing_join()
+                            .map_err(|e| ReplicaRpcError::Store(e.to_string()))?
+                            .is_some()
+                        || !store
+                            .pairing_publications(true)
+                            .map_err(|e| ReplicaRpcError::Store(e.to_string()))?
+                            .is_empty()
+                    {
+                        return Err(ReplicaRpcError::Unauthorized(
+                            "node identity or pending pairing requires recovery".into(),
+                        ));
+                    }
+                    let group = store
+                        .get_trust_group(&config.trust_group_id)
+                        .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+                    let devices = store
+                        .list_device_identities()
+                        .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+                    if group.as_ref().map(|g| g.membership_epoch)
+                        != i64::try_from(config.membership_epoch).ok()
+                        || !devices
+                            .iter()
+                            .any(|d| d.device_id == config.device_id && d.public_key_pem == pin)
+                    {
+                        return Err(ReplicaRpcError::Unauthorized(
+                            "node identity does not match persisted authority".into(),
+                        ));
+                    }
+                    (None, Some(Arc::new(Mutex::new(store))))
+                }
+                crate::AuthorityStore::Legacy(_) => {
+                    return Err(ReplicaRpcError::Invalid(
+                        "legacy root cannot open node control".into(),
+                    ));
+                }
+            }
+        } else {
+            let store = ReplicaStore::open_mesh_dir(&config.data_dir)
+                .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+            store
+                .upsert_trust_group(&config.trust_group_id, config.membership_epoch as i64, "{}")
+                .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+            (Some(Arc::new(Mutex::new(store))), None)
+        };
         let actions = ActionDispatcher::open(&config.data_dir, ACTION_REPLAY_CAPACITY)
             .map_err(|error| ReplicaRpcError::Store(error.message().into()))?;
         let endpoint = MeshIrohEndpoint::bind(Some(&config.data_dir), config.relay_disabled)
@@ -163,7 +265,8 @@ impl ReplicaHandle {
             .map(|p| RuntimeClient::new(p.clone()));
         let host_sessions = config.host_session_handler.clone();
         let handle = Arc::new(Self {
-            store: Arc::new(Mutex::new(store)),
+            store,
+            node_store,
             endpoint,
             tcp,
             tcp_attempts: AtomicU64::new(0),
@@ -263,7 +366,11 @@ impl ReplicaHandle {
     }
 
     pub async fn store(&self) -> tokio::sync::MutexGuard<'_, ReplicaStore> {
-        self.store.lock().await
+        self.store
+            .as_ref()
+            .expect("replica store is unavailable on a node control handle")
+            .lock()
+            .await
     }
 
     /// Local host.runtime.hello payload (also served to peers).
@@ -525,7 +632,14 @@ impl ReplicaHandle {
         &self,
         message: SyncedMessage,
     ) -> Result<(), ReplicaRpcError> {
-        let store = self.store.lock().await;
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| {
+                ReplicaRpcError::Invalid("chat replica unavailable on node control".into())
+            })?
+            .lock()
+            .await;
         store
             .upsert_message(&message_row(&message))
             .map_err(|e| ReplicaRpcError::Store(e.to_string()))
@@ -536,6 +650,10 @@ impl ReplicaHandle {
         channel: crate::SyncedChannel,
     ) -> Result<(), ReplicaRpcError> {
         self.store
+            .as_ref()
+            .ok_or_else(|| {
+                ReplicaRpcError::Invalid("chat replica unavailable on node control".into())
+            })?
             .lock()
             .await
             .upsert_channel(&channel)
@@ -828,7 +946,10 @@ impl ReplicaHandle {
                         limit: 256,
                     },
                 };
-                let store = self.store.lock().await;
+                let Some(store) = self.store.as_ref() else {
+                    return Ok(error_exchange(&header, "unsupported-operation"));
+                };
+                let store = store.lock().await;
                 let batch = store
                     .sync_pull(&pull)
                     .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
@@ -836,7 +957,10 @@ impl ReplicaHandle {
             }
             ReplicaRpcOperation::ReplicaSyncPush => {
                 let push: ReplicaSyncPushRequest = decode_required_body(request.body.as_deref())?;
-                let store = self.store.lock().await;
+                let Some(store) = self.store.as_ref() else {
+                    return Ok(error_exchange(&header, "unsupported-operation"));
+                };
+                let store = store.lock().await;
                 let applied = push.messages.len() as u64;
                 let messages: Vec<_> = push.messages.iter().map(message_row).collect();
                 let roots: Vec<_> = push.root_messages.iter().map(message_row).collect();
@@ -1008,6 +1132,30 @@ impl ReplicaHandle {
         };
         info!("host session audit {}", audit.render());
     }
+}
+
+// Standard base64 for the fixed 32-byte Ed25519 public key.
+fn base64_public_key(bytes: &[u8; 32]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(44);
+    for chunk in bytes.chunks(3) {
+        let n = ((chunk[0] as u32) << 16)
+            | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8)
+            | chunk.get(2).copied().unwrap_or(0) as u32;
+        out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 fn ok_exchange<B: Serialize>(

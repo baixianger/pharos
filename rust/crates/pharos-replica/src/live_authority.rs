@@ -123,6 +123,11 @@ impl ReplicaHandle {
     where
         F: FnOnce() -> Result<(), ReplicaRpcError> + Send,
     {
+        if self.node_store.is_some() && state.chat_handler.is_some() {
+            return Err(ReplicaRpcError::Invalid(
+                "chat is unavailable on node control".into(),
+            ));
+        }
         let candidate = LiveAuthority::new(
             &self.config,
             state.trust_group_id,
@@ -147,13 +152,23 @@ impl ReplicaHandle {
         }
         let _writer = self.authority_writer.lock().await;
         {
-            let store = self.store.lock().await;
-            let group = store
-                .get_trust_group(&candidate.trust_group_id)
-                .map_err(|e| ReplicaRpcError::Store(e.to_string()))?
-                .ok_or_else(|| {
-                    ReplicaRpcError::Unauthorized("verified trust group is not persisted".into())
-                })?;
+            let group = if let Some(store) = &self.node_store {
+                store
+                    .lock()
+                    .await
+                    .get_trust_group(&candidate.trust_group_id)
+            } else {
+                self.store
+                    .as_ref()
+                    .expect("legacy store")
+                    .lock()
+                    .await
+                    .get_trust_group(&candidate.trust_group_id)
+            }
+            .map_err(|e| ReplicaRpcError::Store(e.to_string()))?
+            .ok_or_else(|| {
+                ReplicaRpcError::Unauthorized("verified trust group is not persisted".into())
+            })?;
             if group.membership_epoch != candidate.membership_epoch as i64 {
                 return Err(ReplicaRpcError::Unauthorized(
                     "verified membership epoch differs from persistent authority".into(),

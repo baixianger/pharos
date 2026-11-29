@@ -4,20 +4,27 @@
 //! `ReplicaHandle` is the stable interface other streams should depend on.
 
 mod action_receipts;
+mod authority_store;
 mod handle;
 mod host_machine;
 mod host_session;
+mod node_store;
 mod pairing_joins;
 mod pairing_receipts;
 mod rpc;
 mod runtime_client;
 mod store;
 
+pub use authority_store::{
+    AuthorityStore, NODE_AUTHORITY_DB, NODE_CONFIGURATION_FENCE, NODE_MODE_CONTENT,
+    NODE_MODE_MARKER, authority_material_exists,
+};
 pub use handle::{ReplicaHandle, ReplicaHandleConfig, ReplicaTransportStatus, ReplicaTrustState};
 pub use host_machine::{HostMachineFuture, HostMachineHandler, HostMachineService};
 pub use host_session::{
     ActionReplayCache, HostSessionAudit, HostSessionFault, HostSessionHandler, ReplayCheck,
 };
+pub use node_store::NodeStore;
 pub use pairing_joins::{PairingJoinRecord, PairingJoinRegistration};
 pub use pairing_receipts::{PairingPublication, PairingReceipt, PairingRegistration};
 pub use pharos_iroh::{EndpointAddr, EndpointId, PeerDial};

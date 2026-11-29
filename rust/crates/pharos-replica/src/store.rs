@@ -206,6 +206,29 @@ impl ReplicaStore {
     /// Open the replica directly beside the persisted mesh identity/endpoint.
     /// Transport callers already have a mesh directory; do not append it again.
     pub fn open_mesh_dir(mesh_dir: &Path) -> Result<Self, ReplicaStoreError> {
+        if crate::authority_material_exists(&mesh_dir.join(crate::NODE_CONFIGURATION_FENCE))?
+            || crate::authority_material_exists(&mesh_dir.join(crate::NODE_AUTHORITY_DB))?
+            || crate::authority_material_exists(&mesh_dir.join(crate::NODE_MODE_MARKER))?
+        {
+            return Err(ReplicaStoreError::Schema(
+                "node authority root cannot be opened as a legacy replica".into(),
+            ));
+        }
+        if !crate::authority_material_exists(&mesh_dir.join(paths::REPLICA_DB))? {
+            for name in [
+                "node-identity.json",
+                "signing.key",
+                "peers.json",
+                "iroh-secret.key",
+                "action-receipts.sqlite3",
+            ] {
+                if crate::authority_material_exists(&mesh_dir.join(name))? {
+                    return Err(ReplicaStoreError::Schema(
+                        "identity or control material without legacy authority requires explicit recovery".into(),
+                    ));
+                }
+            }
+        }
         let legacy = mesh_dir.join(paths::MESH_DIR).join(paths::REPLICA_DB);
         if legacy.try_exists()? {
             let old =
