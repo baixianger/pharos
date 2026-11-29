@@ -104,8 +104,16 @@
 "channel.reactions.add" = "Add reaction";
 
 "session.streaming" = "Generating…";
+"session.streaming.hint" = "Assistant is still streaming this turn";
 "session.reasoning" = "Reasoning";
+"session.reasoning.card" = "Model plan / chain of thought";
+"session.usage" = "Usage";
 "session.turnError" = "Turn failed";
+"session.you" = "You";
+"session.title" = "#%@";
+"session.search" = "Search";
+"session.searchStub" = "Session search is not wired yet.";
+"session.card.expandHint" = "Shows details";
 "session.tool.input" = "Input";
 "session.tool.output" = "Output";
 "session.tool.error" = "Error";

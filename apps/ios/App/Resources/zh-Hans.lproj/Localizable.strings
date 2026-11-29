@@ -104,8 +104,16 @@
 "channel.reactions.add" = "添加表情";
 
 "session.streaming" = "正在生成…";
+"session.streaming.hint" = "助手仍在流式输出本回合";
 "session.reasoning" = "思考过程";
+"session.reasoning.card" = "模型计划 / 思路";
+"session.usage" = "用量";
 "session.turnError" = "回合失败";
+"session.you" = "你";
+"session.title" = "#%@";
+"session.search" = "搜索";
+"session.searchStub" = "会话搜索尚未接入。";
+"session.card.expandHint" = "显示详情";
 "session.tool.input" = "输入";
 "session.tool.output" = "输出";
 "session.tool.error" = "错误";

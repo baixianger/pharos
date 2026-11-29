@@ -15,7 +15,7 @@ Last updated: 2026-11-29
 - [x] HIG audit → `docs/ios/hig-audit-ios27.md`; high/medium fixes (a11y labels, 44pt targets, Dynamic Type send, UITest `performAccessibilityAudit`)
 - [x] Real simctl screenshots light + dark → `docs/ios/assets/`
 - [x] **ChatGPT-clean left drawer** — icon+text; selected row = subtle `quaternarySystemFill` only (no shadow/card); non-selected clear; bold headers; thin dividers; plain right/approvals lists
-- [x] **Three conversation styles** — Super Agent ChatGPT-style (grey user bubble; agent full-width markdown, floating composer); Channel Slack iOS (square avatar, `#title ▾`, reactions/mentions/cards, Message #channel composer); Session DSH turn parts (`session-stream-protocol.md`); refs in `.tmp/reference/ui/`
+- [x] **Three conversation styles** — Super Agent ChatGPT-style (grey user bubble; agent full-width markdown, floating composer); Channel **and Session** Slack iOS (square avatar, `#title ▾`, Message #name composer); Session renders dsh stream parts as Slack attachment cards (`session-stream-protocol.md`); refs in `.tmp/reference/ui/`
 
 ## In progress
 

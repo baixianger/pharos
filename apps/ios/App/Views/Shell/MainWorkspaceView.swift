@@ -51,8 +51,8 @@ struct MainWorkspaceView: View {
                 }
             }
             .workspaceOverflowToolbar()
-            // Channel supplies its own `#title ▾` principal; other sections use title.
-            .navigationTitle(appModel.section == .channels ? "" : mainTitle)
+            // Channel + Session supply their own `#title ▾` principal.
+            .navigationTitle(usesCustomPrincipal ? "" : mainTitle)
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showApprovals) {
                 NavigationStack {
@@ -60,6 +60,13 @@ struct MainWorkspaceView: View {
                 }
                 .presentationDetents([.medium, .large])
             }
+        }
+    }
+
+    private var usesCustomPrincipal: Bool {
+        switch appModel.section {
+        case .channels, .sessions: true
+        case .machines: false
         }
     }
 
@@ -81,50 +88,78 @@ struct SessionMainView: View {
     let session: DemoSession
     @State private var transcript: DemoSessionTranscript?
     @State private var draft: String = ""
+    @State private var showSearchStub = false
 
     var body: some View {
         VStack(spacing: 0) {
+            // Compact status strip (Slack header stays in nav; context/status here).
             HStack(spacing: 10) {
                 StatusDot(status: session.status)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(session.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Text(session.agentName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(session.agentName)
+                    .font(.caption)
+                    .foregroundStyle(Color.primary.opacity(0.72))
                 Spacer()
                 ContextRing(fill: session.contextFill)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 22, height: 22)
                     .accessibilityLabel(
                         String(format: String(localized: "context.fill"), Int(session.contextFill * 100))
                     )
-                Button {
-                    appModel.openRight(.sessionDetail(id: session.id))
-                } label: {
-                    Image(systemName: "info.circle")
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(String(localized: "session.openDetail"))
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
 
             Divider()
 
             if let transcript {
-                SessionTranscriptView(turns: transcript.turns, isStreaming: transcript.isStreaming)
+                SessionTranscriptView(
+                    session: session,
+                    turns: transcript.turns,
+                    isStreaming: transcript.isStreaming
+                )
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            ComposerView(text: $draft, onSend: {
-                // Live send lands when session stream host is wired; demo is read-only.
-                draft = ""
-            })
+            ComposerView(
+                text: $draft,
+                style: .slack(channelTitle: session.title),
+                onSend: {
+                    // Live send lands when session stream host is wired; demo is read-only.
+                    draft = ""
+                }
+            )
+        }
+        .background(Color(uiColor: .systemBackground))
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Button {} label: {
+                    HStack(spacing: 4) {
+                        Text("#\(session.title)")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(format: String(localized: "session.title"), session.title))
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showSearchStub = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel(String(localized: "session.search"))
+            }
+        }
+        .alert(String(localized: "session.search"), isPresented: $showSearchStub) {
+            Button(String(localized: "common.ok"), role: .cancel) {}
+        } message: {
+            Text(String(localized: "session.searchStub"))
         }
         .task {
             transcript = try? await appModel.data.sessionTranscript(sessionId: session.id)
