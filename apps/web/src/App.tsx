@@ -38,6 +38,7 @@ import { createProjectRegistryClient } from '@/data/project-registry'
 import { ProjectRegistration, type ProjectRecovery } from '@/features/project-registration'
 import { createIdentityClient, IdentityError, type Identity, type Tenant } from '@/data/identity'
 import type { WorkspaceSelection } from '@/data/workspace-selection'
+import { parseMachinePageQuery, type MachinePageQuery } from '@/data/machine-page-query'
 import { Invitations, AcceptInvitationPage } from '@/features/invitations'
 import { SuperAgentDesk } from '@/features/superagent-desk'
 import { HostedWorkspace, type ChannelDetailPanel, type HostedIntent } from '@/features/hosted-workspace'
@@ -749,6 +750,28 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
         tenantId={tenant?.tenantId}
         projects={projects.isSuccess ? projects.data : undefined}
         onProjectsChanged={() => { void queryClient.invalidateQueries({ queryKey: ['tenant-projects'] }) }}
+        pageQuery={parseMachinePageQuery(rawSearch as Record<string, unknown>)}
+        onPageQueryChange={(next: MachinePageQuery) => {
+          void navigate({
+            to: '/$section',
+            params: { section: 'machines' },
+            search: prev => ({
+              ...prev,
+              mtab: next.mtab,
+              magent: next.magent,
+              mproject: next.mproject,
+              mstatus: next.mstatus,
+              mq: next.mq,
+              msort: next.msort,
+              mdir: next.mdir,
+              mcols: next.mcols,
+            }),
+            replace: true,
+          })
+        }}
+        onSelectProject={projectIdHint => {
+          void navigate({ to: '/$section', params: { section: 'home' }, search: { projectId: projectIdHint } })
+        }}
         onSelectSession={(nodeId, sessionId) => {
           rememberSessionNav(navMemoryScope, { nodeId, sessionId })
           void navigate({ to: '/$section', params: { section: 'sessions' }, search: { nodeId, sessionId } })
@@ -907,6 +930,7 @@ const workspace = createRoute({ getParentRoute: () => root, path: '$section', co
     threadId: typeof search.threadId === 'string' ? search.threadId : undefined,
     tab: search.tab === 'discussion' || search.tab === 'tasks' || search.tab === 'superagent' ? search.tab : undefined,
     panel: search.panel === 'superagent' || search.panel === 'files' || search.panel === 'kanban' ? search.panel : undefined,
+    ...parseMachinePageQuery(search),
   }),
 })
 export const router = createRouter({ routeTree: root.addChildren([index, workspace]) })

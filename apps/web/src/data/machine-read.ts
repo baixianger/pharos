@@ -14,7 +14,24 @@ export type SystemMetrics = { observation?: MachineObservation; sampledAt?: stri
 export type UsageWindow = { label: string; group?: string; sharedPool?: string; usedPercent?: number; usedAmount?: number; limitAmount?: number; unit?: string; unlimited?: boolean; balance?: number; display?: string; resetsAt?: string }
 export type ProviderUsage = { id: string; name: string; observation?: MachineObservation; provider?: string; quotaKind?: string; balance?: string; accountLabel?: string; plan?: string; installed: boolean; loggedIn?: boolean; status: string; windows: UsageWindow[]; sessionCount?: number; tokensUsed?: number; error?: string }
 export type MachineUsage = { nodeId: string; displayName: string; reachable: boolean; updatedAt: string; observation?: MachineObservation; providers: ProviderUsage[]; systemMetrics?: SystemMetrics }
-export type LocalSession = { sessionId: string; nodeId: string; title: string; workspacePath?: string; agentType: string; status: string; updatedAt: string; inventoryStale?: boolean; archived?: boolean }
+export type LocalSession = {
+  sessionId: string
+  nodeId: string
+  title: string
+  workspacePath?: string
+  agentType: string
+  status: string
+  updatedAt: string
+  inventoryStale?: boolean
+  archived?: boolean
+  /** First-prompt / latest preview when the inventory already carries it. */
+  latestMessagePreview?: string
+  model?: string
+  tokensUsed?: number
+  nativeId?: string
+  resumeCommand?: string
+  provenance?: string
+}
 export type MachineInventory = { nodeId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean }
 /** Project location discovered on a Node from session workspaces (ADR-0003). Display metadata only. */
 export type DiscoveredProject = { path: string; name: string; remoteKey?: string; remoteUrl?: string; branch?: string; kind: 'git' | 'worktree' | 'folder'; sessionCount: number; lastActiveAt?: string; agentTypes: string[] }
@@ -114,6 +131,8 @@ export function parseMachineInventory(value: unknown, expectedNodeId: string): M
     if (sessionNodeId !== expectedNodeId) return invalid()
     const status = nonblank(s.status)
     if (!['idle', 'working', 'needs_human', 'stopped', 'unknown'].includes(status)) return invalid()
+    const tokensUsed = optionalNumber(s.tokensUsed)
+    if (tokensUsed !== undefined && !Number.isSafeInteger(tokensUsed)) return invalid()
     return {
       sessionId: nonblank(s.sessionId),
       nodeId: sessionNodeId,
@@ -124,6 +143,12 @@ export function parseMachineInventory(value: unknown, expectedNodeId: string): M
       updatedAt: timestamp(s.updatedAt),
       inventoryStale: s.inventoryStale == null ? undefined : boolean(s.inventoryStale),
       archived: s.archived == null ? undefined : boolean(s.archived),
+      latestMessagePreview: optionalString(s.latestMessagePreview),
+      model: optionalString(s.model),
+      tokensUsed,
+      nativeId: optionalString(s.nativeId),
+      resumeCommand: optionalString(s.resumeCommand),
+      provenance: optionalString(s.provenance),
     }
   })
   if (new Set(sessions.map(s => s.sessionId)).size !== sessions.length) return invalid()

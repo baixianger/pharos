@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { createHostedDirectoryClient, type DirectoryNode } from '@/data/hosted-directory'
 import { createHostedMachineReader, type DiscoveredProject } from '@/data/machine-read'
+import type { MachinePageQuery } from '@/data/machine-page-query'
 import { createProjectRegistryClient, ProjectRegistryError, type TenantProject } from '@/data/project-registry'
 import { planRegistration, remoteIndex, type DiscoveredByNode } from '@/data/project-discovery'
 import { MachineDetails } from '@/features/machine-details'
@@ -22,10 +23,24 @@ export type MachinePaneProps = {
   onProjectsChanged?: () => void
   registry?: RegistryClient
   onSelectSession?: (nodeId: string, sessionId: string) => void
+  onSelectProject?: (projectIdHint: string) => void
+  pageQuery?: MachinePageQuery
+  onPageQueryChange?: (next: MachinePageQuery) => void
 }
 
 /** Tenant directory Machine detail; own nodes load Server-mirrored usage/inventory/projects. */
-export function MachinePane({ node, principalId, tenantId, projects, onProjectsChanged, registry, onSelectSession }: MachinePaneProps) {
+export function MachinePane({
+  node,
+  principalId,
+  tenantId,
+  projects,
+  onProjectsChanged,
+  registry,
+  onSelectSession,
+  onSelectProject,
+  pageQuery,
+  onPageQueryChange,
+}: MachinePaneProps) {
   if (!node) {
     return (
       <Empty>
@@ -37,7 +52,20 @@ export function MachinePane({ node, principalId, tenantId, projects, onProjectsC
   }
   const mine = Boolean(principalId && node.ownerPrincipalId === principalId)
   if (mine && tenantId && principalId) {
-    return <OwnedMachinePane node={node} tenantId={tenantId} principalId={principalId} projects={projects} onProjectsChanged={onProjectsChanged} registry={registry ?? defaultRegistry} onSelectSession={onSelectSession} />
+    return (
+      <OwnedMachinePane
+        node={node}
+        tenantId={tenantId}
+        principalId={principalId}
+        projects={projects}
+        onProjectsChanged={onProjectsChanged}
+        registry={registry ?? defaultRegistry}
+        onSelectSession={onSelectSession}
+        onSelectProject={onSelectProject}
+        pageQuery={pageQuery}
+        onPageQueryChange={onPageQueryChange}
+      />
+    )
   }
   return (
     <section className="flex min-w-0 flex-col gap-3" aria-label={node.displayName}>
@@ -54,6 +82,9 @@ function OwnedMachinePane({
   onProjectsChanged,
   registry,
   onSelectSession,
+  onSelectProject,
+  pageQuery,
+  onPageQueryChange,
 }: {
   node: DirectoryNode
   tenantId: string
@@ -62,6 +93,9 @@ function OwnedMachinePane({
   onProjectsChanged?: () => void
   registry: RegistryClient
   onSelectSession?: (nodeId: string, sessionId: string) => void
+  onSelectProject?: (projectIdHint: string) => void
+  pageQuery?: MachinePageQuery
+  onPageQueryChange?: (next: MachinePageQuery) => void
 }) {
   const reader = useMemo(
     () => createHostedMachineReader(tenantId, node.nodeId),
@@ -90,7 +124,12 @@ function OwnedMachinePane({
     <MachineDetails
       reader={reader}
       displayName={node.displayName}
+      presence={node.presence}
+      live={{ tenantId, nodeId: node.nodeId }}
+      pageQuery={pageQuery}
+      onPageQueryChange={onPageQueryChange}
       onSelectSession={(_nodeId, sessionId) => onSelectSession?.(node.nodeId, sessionId)}
+      onSelectProject={onSelectProject}
       projectAction={projects ? project => (
         <ProjectAction
           key={project.path}

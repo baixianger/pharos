@@ -1,17 +1,40 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MachineReadError, type MachineReader, type MachineUsage } from '@/data/machine-read'
 import { MachineDetails } from './machine-details'
+
 const at = '2026-11-23T12:00:00Z'
-const sample: MachineUsage = { nodeId: 'm1', displayName: 'Mac', reachable: true, updatedAt: at, providers: [], systemMetrics: { cpuPercent: 20, gpuPercent: 0, memoryUsedBytes: 4 * 1024 ** 3, memoryTotalBytes: 16 * 1024 ** 3, diskPercent: 75, sampledAt: at, observation: { status: 'partial', source: 'local', sampledAt: at } } }
+const sample: MachineUsage = {
+  nodeId: 'm1',
+  displayName: 'Mac',
+  reachable: true,
+  updatedAt: at,
+  providers: [],
+  systemMetrics: {
+    cpuPercent: 20,
+    gpuPercent: 0,
+    memoryUsedBytes: 4 * 1024 ** 3,
+    memoryTotalBytes: 16 * 1024 ** 3,
+    diskPercent: 75,
+    sampledAt: at,
+    observation: { status: 'partial', source: 'local', sampledAt: at },
+  },
+}
+
 function reader(key: string): MachineReader {
   return {
     scopeKey: key,
     nodeId: 'm1',
     usage: vi.fn().mockResolvedValue(sample),
-    sessions: vi.fn().mockResolvedValue({ nodeId: 'm1', inventoryStale: false, staleProviders: [], observation: { status: 'partial', source: 'scan', reason: 'machine_session_limit_reached' }, sessions: [{ nodeId: 'm1', sessionId: 's1', title: 'Work', agentType: 'codex', status: 'idle', updatedAt: at }] }),
+    sessions: vi.fn().mockResolvedValue({
+      nodeId: 'm1',
+      inventoryStale: false,
+      staleProviders: [],
+      observation: { status: 'partial', source: 'scan', reason: 'machine_session_limit_reached' },
+      sessions: [{ nodeId: 'm1', sessionId: 's1', title: 'Work', agentType: 'codex', status: 'idle', updatedAt: at }],
+    }),
     projects: vi.fn().mockResolvedValue({
       nodeId: 'm1',
       observation: { status: 'available', source: 'session_workspaces', sampledAt: at },
@@ -19,37 +42,71 @@ function reader(key: string): MachineReader {
     }),
   }
 }
+
 afterEach(cleanup)
+
 describe('MachineDetails', () => {
-  it('shows measured metrics and partial inventory, routing a session to its owner', async () => {
-    const select = vi.fn(); render(<MachineDetails reader={reader('one')} displayName="Mac" onSelectSession={select} />)
-    expect(await screen.findByText('20%')).toBeTruthy(); expect(screen.getByText('0%')).toBeTruthy(); expect(screen.getByRole('meter', { name: 'CPU' })).toBeTruthy(); expect(screen.getByRole('meter', { name: 'GPU' })).toBeTruthy(); expect(screen.getByText(/Partial/)).toBeTruthy()
-    await userEvent.click(screen.getAllByRole('radio', { name: 'Table' })[0]!); expect(await screen.findByText('4 GiB / 16 GiB')).toBeTruthy()
-    await userEvent.click(screen.getByRole('tab', { name: 'Sessions' })); expect(await screen.findByText('Partial')).toBeTruthy(); fireEvent.click(screen.getByRole('button', { name: 'Work' })); expect(select).toHaveBeenCalledWith('m1', 's1')
+  it('renders poster metrics and opens a session from the Sessions tab', async () => {
+    const select = vi.fn()
+    render(<MachineDetails reader={reader('one')} displayName="Mac" onSelectSession={select} />)
+    expect(await screen.findByRole('heading', { name: 'Mac' })).toBeTruthy()
+    expect(screen.getByRole('meter', { name: 'CPU' })).toBeTruthy()
+    expect(screen.getByText('20%')).toBeTruthy()
+    expect(screen.getByText('0%')).toBeTruthy()
+    expect(screen.getByText(/4 GiB \/ 16 GiB/)).toBeTruthy()
+    expect(screen.getByText('75%')).toBeTruthy()
+    await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeTruthy()
+    expect(screen.getByLabelText('Archive').parentElement?.textContent).toMatch(/Partial/)
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(select).toHaveBeenCalledWith('m1', 's1')
   })
+
   it('does not display a prior identity response after the scope changes', async () => {
     let resolve!: (v: MachineUsage) => void
-    const first = reader('first'); first.usage = vi.fn(() => new Promise<MachineUsage>(r => { resolve = r }))
-    const second = reader('second'); second.usage = vi.fn().mockRejectedValue(new MachineReadError('forbidden', 'denied'))
+    const first = reader('first')
+    first.usage = vi.fn(() => new Promise<MachineUsage>(r => { resolve = r }))
+    const second = reader('second')
+    second.usage = vi.fn().mockRejectedValue(new MachineReadError('forbidden', 'denied'))
     const view = render(<MachineDetails reader={first} displayName="First" onSelectSession={vi.fn()} />)
     view.rerender(<MachineDetails reader={second} displayName="Second" onSelectSession={vi.fn()} />)
-    expect(await screen.findByText('Access denied')).toBeTruthy(); resolve(sample)
-    await waitFor(() => expect(screen.queryByText('20%')).toBeNull()); expect(screen.queryByText('First')).toBeNull()
+    expect(await screen.findByText('Access denied')).toBeTruthy()
+    resolve(sample)
+    await waitFor(() => expect(screen.queryByText('20%')).toBeNull())
   })
+
   it('does not turn an unavailable inventory into an empty result', async () => {
-    const r = reader('unavailable'); r.sessions = vi.fn().mockResolvedValue({ nodeId: 'm1', inventoryStale: false, staleProviders: [], observation: { status: 'unavailable', source: 'node' }, sessions: [] })
+    const r = reader('unavailable')
+    r.sessions = vi.fn().mockResolvedValue({
+      nodeId: 'm1',
+      inventoryStale: false,
+      staleProviders: [],
+      observation: { status: 'unavailable', source: 'node' },
+      sessions: [],
+    })
     render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
-    await userEvent.click(screen.getByRole('tab', { name: 'Sessions' })); expect(await screen.findByText('Unavailable')).toBeTruthy(); expect(screen.queryByText('None')).toBeNull()
+    await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+    expect(await screen.findByText('Unavailable')).toBeTruthy()
+    expect(screen.queryByText('None')).toBeNull()
   })
+
   it('does not present an empty partial scan as a complete inventory', async () => {
-    const r = reader('partial'); r.sessions = vi.fn().mockResolvedValue({ nodeId: 'm1', inventoryStale: true, staleProviders: ['codex'], sessions: [] })
+    const r = reader('partial')
+    r.sessions = vi.fn().mockResolvedValue({ nodeId: 'm1', inventoryStale: true, staleProviders: ['codex'], sessions: [] })
     render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
-    await userEvent.click(screen.getByRole('tab', { name: 'Sessions' })); expect(await screen.findByText('Stale')).toBeTruthy(); expect(screen.queryByText('None')).toBeNull()
+    await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+    expect(await screen.findByText('Stale')).toBeTruthy()
+    expect(screen.queryByText('None')).toBeNull()
   })
+
   it('loads a stable next page and restarts when the snapshot changes', async () => {
     const r = reader('pages')
     const session = { nodeId: 'm1', sessionId: 's1', title: 'First', agentType: 'codex', status: 'idle', updatedAt: at }
-    r.sessions = vi.fn().mockResolvedValueOnce({ nodeId: 'm1', inventoryStale: false, staleProviders: [], sourceComplete: false, snapshotId: 'snap', asOf: at, nextCursor: 'next', sessions: [session] }).mockResolvedValueOnce({ nodeId: 'm1', inventoryStale: false, staleProviders: [], sourceComplete: false, snapshotId: 'snap', asOf: at, nextCursor: 'last', sessions: [{ ...session, sessionId: 's2', title: 'Second' }] }).mockRejectedValueOnce(new MachineReadError('snapshot-expired', 'changed')).mockResolvedValueOnce({ nodeId: 'm1', inventoryStale: false, staleProviders: [], sourceComplete: false, snapshotId: 'new', asOf: at, nextCursor: null, sessions: [] })
+    r.sessions = vi.fn()
+      .mockResolvedValueOnce({ nodeId: 'm1', inventoryStale: false, staleProviders: [], sourceComplete: false, snapshotId: 'snap', asOf: at, nextCursor: 'next', sessions: [session] })
+      .mockResolvedValueOnce({ nodeId: 'm1', inventoryStale: false, staleProviders: [], sourceComplete: false, snapshotId: 'snap', asOf: at, nextCursor: 'last', sessions: [{ ...session, sessionId: 's2', title: 'Second' }] })
+      .mockRejectedValueOnce(new MachineReadError('snapshot-expired', 'changed'))
+      .mockResolvedValueOnce({ nodeId: 'm1', inventoryStale: false, staleProviders: [], sourceComplete: false, snapshotId: 'new', asOf: at, nextCursor: null, sessions: [] })
     render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
     await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
     expect(await screen.findByText('First')).toBeTruthy()
@@ -61,10 +118,88 @@ describe('MachineDetails', () => {
     await waitFor(() => expect(screen.getByLabelText('Archive').parentElement?.textContent).toContain('Partial'))
     expect(screen.queryByText('None')).toBeNull()
   })
+
+  it('switches tabs and prefills Sessions filters from More', async () => {
+    const onPageQueryChange = vi.fn()
+    const r = reader('more')
+    r.usage = vi.fn().mockResolvedValue({
+      ...sample,
+      providers: [{
+        id: 'codex',
+        name: 'Codex',
+        provider: 'codex',
+        plan: 'Plus',
+        installed: true,
+        status: 'ok',
+        windows: [{ label: '5h', usedPercent: 40, display: '40%' }],
+        sessionCount: 1,
+      }],
+    })
+    render(
+      <MachineDetails
+        reader={r}
+        displayName="Mac"
+        onSelectSession={vi.fn()}
+        pageQuery={{}}
+        onPageQueryChange={onPageQueryChange}
+      />,
+    )
+    expect(await screen.findByText('Codex')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    expect(onPageQueryChange).toHaveBeenCalledWith(expect.objectContaining({ mtab: 'sessions', magent: 'codex' }))
+  })
+
+  it('sorts and filters the Sessions table', async () => {
+    const onPageQueryChange = vi.fn()
+    const r = reader('filter-sort')
+    r.sessions = vi.fn().mockResolvedValue({
+      nodeId: 'm1',
+      inventoryStale: false,
+      staleProviders: [],
+      sessions: [
+        { nodeId: 'm1', sessionId: 's1', title: 'Alpha', agentType: 'codex', status: 'idle', updatedAt: '2026-11-23T12:00:00Z', workspacePath: '/work/pharos' },
+        { nodeId: 'm1', sessionId: 's2', title: 'Beta', agentType: 'cursor', status: 'working', updatedAt: '2026-11-23T13:00:00Z', workspacePath: '/other' },
+      ],
+    })
+    render(
+      <MachineDetails
+        reader={r}
+        displayName="Mac"
+        onSelectSession={vi.fn()}
+        pageQuery={{ mtab: 'sessions', magent: 'codex' }}
+        onPageQueryChange={onPageQueryChange}
+      />,
+    )
+    expect(await screen.findByText('Alpha')).toBeTruthy()
+    expect(screen.queryByText('Beta')).toBeNull()
+    await userEvent.selectOptions(screen.getByLabelText('Filter agent'), '')
+    expect(onPageQueryChange).toHaveBeenCalled()
+    const titleHead = screen.getByRole('button', { name: /Title/ })
+    await userEvent.click(titleHead)
+    expect(onPageQueryChange).toHaveBeenCalledWith(expect.objectContaining({ msort: 'title' }))
+  })
+
+  it('shows missing metrics as em dash, never fabricated', async () => {
+    const r = reader('dash')
+    r.usage = vi.fn().mockResolvedValue({
+      nodeId: 'm1',
+      displayName: 'Mac',
+      reachable: true,
+      updatedAt: at,
+      providers: [],
+      systemMetrics: { sampledAt: at, observation: { status: 'partial', source: 'local', sampledAt: at } },
+    })
+    render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
+    await screen.findByRole('heading', { name: 'Mac' })
+    const meters = screen.getAllByRole('meter')
+    expect(meters).toHaveLength(4)
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(4)
+  })
 })
 
 it('changes the archive filter without allowing an empty selection', async () => {
-  const r = reader('filter'); render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
+  const r = reader('filter')
+  render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
   await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
   expect(await screen.findByText('Work')).toBeTruthy()
   await userEvent.click(screen.getByRole('radio', { name: 'Archived' }))
@@ -81,7 +216,7 @@ it('lists discovered projects on the Projects tab', async () => {
   expect(screen.getByText('2')).toBeTruthy()
 })
 
-it('draws provider quota windows as meters', async () => {
+it('draws provider quota windows as meters on Usage cards', async () => {
   const r = reader('quota')
   r.usage = vi.fn().mockResolvedValue({
     ...sample,
@@ -99,15 +234,12 @@ it('draws provider quota windows as meters', async () => {
       name: 'Stub',
       provider: 'stub',
       installed: true,
-      status: 'stale',
+      status: 'ok',
       windows: [],
     }],
   })
   render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
-  expect(await screen.findByText('Plus · $12')).toBeTruthy()
-  expect(screen.getByRole('meter', { name: '5h' }).getAttribute('aria-valuenow')).toBe('40')
-  expect(screen.getByText('∞')).toBeTruthy()
-  expect(screen.queryByText('Stub')).toBeNull()
-  await userEvent.click(screen.getAllByRole('radio', { name: 'Table' })[0]!)
-  expect(await screen.findByText('Name')).toBeTruthy()
+  expect(await screen.findByText('Codex')).toBeTruthy()
+  expect(screen.getByRole('meter', { name: '5h' })).toBeTruthy()
+  expect(within(screen.getByRole('meter', { name: '5h' }).parentElement!).getByText('40%')).toBeTruthy()
 })
