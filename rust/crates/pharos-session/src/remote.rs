@@ -177,6 +177,8 @@ pub fn session_summary_from_wire(
         provenance: summary.provenance,
         native_id: summary.native_id,
         resume_command: summary.resume_command,
+        model: None,
+        tokens_used: None,
     }
 }
 

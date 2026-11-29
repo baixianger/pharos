@@ -374,8 +374,10 @@ fn discovered_resume_command(record: &DiscoveredSessionRecord) -> Option<String>
 }
 
 /// Union-merge live sessions and discovered sessions for `machine_id`, computing
-/// `provenance` (`live | discovered | both`), `native_id`, `resume_command`, and
-/// `inventory_stale`.
+/// `provenance` (`live | discovered | both`), `native_id`, `resume_command`,
+/// `model`, `tokens_used`, and `inventory_stale`.
+/// Live rows keep a model or token count they already carry, and take those
+/// fields from a matched discovered record only when the live row does not know them.
 pub fn merge_machine_sessions(
     machine_id: &str,
     live_sessions: Vec<SessionSummary>,
@@ -437,6 +439,12 @@ fn merge_machine_sessions_with_limit(
             if live.resume_command.is_none() {
                 live.resume_command = discovered_resume_command(rec);
             }
+            if live.model.is_none() {
+                live.model = rec.model.clone();
+            }
+            if live.tokens_used.is_none() && rec.tokens_used > 0 {
+                live.tokens_used = Some(rec.tokens_used);
+            }
             if live.workspace_path.is_empty() && !rec.cwd.is_empty() {
                 live.workspace_path = rec.cwd.clone();
             }
@@ -490,6 +498,8 @@ fn merge_machine_sessions_with_limit(
             provenance: Some("discovered".to_string()),
             native_id: Some(rec.native_id.clone()),
             resume_command,
+            model: rec.model.clone(),
+            tokens_used: (rec.tokens_used > 0).then_some(rec.tokens_used),
         });
     }
 

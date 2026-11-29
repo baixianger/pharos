@@ -1975,6 +1975,8 @@ impl SessionService for RealSessionService {
                     provenance: None,
                     native_id: meta.native_id,
                     resume_command: None,
+                    model: meta.model,
+                    tokens_used: None,
                 }
             } else {
                 let discovered = store
@@ -2011,6 +2013,8 @@ impl SessionService for RealSessionService {
                     provenance: None,
                     native_id: Some(discovered.native_id),
                     resume_command: None,
+                    model: discovered.model,
+                    tokens_used: (discovered.tokens_used > 0).then_some(discovered.tokens_used),
                 }
             };
             self.events.publish(ClientEvent::SessionUpdated {

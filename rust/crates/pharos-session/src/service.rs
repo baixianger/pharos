@@ -581,6 +581,8 @@ impl AdapterSessionService {
                     provenance: None,
                     native_id: final_native_id.clone(),
                     resume_command: None,
+                    model: model.clone(),
+                    tokens_used: None,
                 };
                 sessions.insert(
                     session_id.to_owned(),
@@ -878,6 +880,8 @@ impl AdapterSessionService {
                 provenance: None,
                 native_id: meta.native_id,
                 resume_command: None,
+                model: meta.model,
+                tokens_used: None,
             }
         } else {
             let discovered = self
@@ -910,6 +914,8 @@ impl AdapterSessionService {
                 provenance: None,
                 native_id: Some(discovered.native_id),
                 resume_command: None,
+                model: discovered.model,
+                tokens_used: (discovered.tokens_used > 0).then_some(discovered.tokens_used),
             }
         };
 
@@ -1048,6 +1054,8 @@ fn summary_from_metadata(meta: SessionMetadataRecord) -> SessionSummary {
         provenance: None,
         native_id: meta.native_id,
         resume_command: None,
+        model: meta.model,
+        tokens_used: None,
     }
 }
 
@@ -1125,6 +1133,8 @@ impl AdapterSessionService {
             provenance: None,
             native_id: adapter_native_id.clone(),
             resume_command: None,
+            model: model.map(str::to_owned),
+            tokens_used: None,
         };
         {
             let mut sessions = self
@@ -1149,7 +1159,7 @@ impl AdapterSessionService {
                 workspace_path: workspace_path.to_owned(),
                 native_id: adapter_native_id,
                 mode: mode.map(str::to_owned),
-                model: model.map(str::to_owned),
+                model: summary.model.clone(),
                 title,
                 created_at_ms: ts_ms,
                 updated_at_ms: ts_ms,

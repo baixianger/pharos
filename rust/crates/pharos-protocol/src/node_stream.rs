@@ -209,6 +209,13 @@ pub enum NodeStreamServerFrame {
     Cancel { operation_id: String },
     #[serde(rename_all = "camelCase")]
     Ping { ts: i64 },
+    /// Ask the Node to push hardware usage on a fast cadence while browsers watch.
+    /// `interval_ms` is a hint; Node clamps to ~2–5s. Quota refresh stays slow.
+    #[serde(rename_all = "camelCase")]
+    WatchMachineUsage { interval_ms: u64 },
+    /// Drop back to the slow full-mirror cadence when no browser is watching.
+    #[serde(rename_all = "camelCase")]
+    UnwatchMachineUsage {},
 }
 
 #[cfg(test)]
@@ -415,12 +422,24 @@ mod tests {
                 operation_id: "op-42".into(),
             },
             NodeStreamServerFrame::Ping { ts: 999 },
+            NodeStreamServerFrame::WatchMachineUsage {
+                interval_ms: 3_000,
+            },
+            NodeStreamServerFrame::UnwatchMachineUsage {},
         ];
         for frame in frames {
             let encoded = serde_json::to_string(&frame).unwrap();
             let decoded: NodeStreamServerFrame = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded, frame);
         }
+        assert_eq!(
+            serde_json::to_value(&NodeStreamServerFrame::WatchMachineUsage { interval_ms: 2500 }).unwrap(),
+            json!({"type": "watchMachineUsage", "intervalMs": 2500})
+        );
+        assert_eq!(
+            serde_json::to_value(&NodeStreamServerFrame::UnwatchMachineUsage {}).unwrap(),
+            json!({"type": "unwatchMachineUsage"})
+        );
 
         let bad = json!({
             "type": "dispatch",

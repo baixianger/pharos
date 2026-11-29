@@ -292,6 +292,8 @@ mod tests {
                 provenance: None,
                 native_id: None,
                 resume_command: None,
+                model: None,
+                tokens_used: None,
             };
             let mut sessions = HashMap::new();
             sessions.insert("s1".to_string(), summary);

@@ -304,6 +304,12 @@ pub struct SessionSummary {
     /// CLI command that resumes a discovered session (`codex resume ...`, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_command: Option<String>,
+    /// Provider model id when discovery or session metadata already knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Tokens observed for a discovered session. Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_used: Option<u64>,
 }
 
 /// Combined live + discovered session listing for a single machine (`GET /api/v1/machines/{id}/sessions`).

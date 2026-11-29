@@ -60,7 +60,9 @@ pub(super) fn install(doc: &mut Value) {
                 "archivedAt": {"type": ["string", "null"]},
                 "provenance": {"type": ["string", "null"], "description": "live | discovered | both"},
                 "nativeId": {"type": ["string", "null"]},
-                "resumeCommand": {"type": ["string", "null"]}
+                "resumeCommand": {"type": ["string", "null"]},
+                "model": {"type": ["string", "null"]},
+                "tokensUsed": {"type": ["integer", "null"], "format": "int64", "minimum": 0}
             },
             "description": "Wire SessionSummary. Context fill percent is not on this object; use GET /api/v1/sessions/status?sessionId=… (AgentStatusResponse.contextPercent)."
         }),

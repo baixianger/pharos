@@ -459,6 +459,11 @@ fn run_single_session(
     let policy_poll_interval = Duration::from_millis(heartbeat_ms.min(1_000));
     let machine_mirror_interval = Duration::from_secs(30);
     let quota_refresh_interval = Duration::from_secs(300);
+    // Set by WatchMachineUsage / cleared by UnwatchMachineUsage. None keeps the 30s full mirror.
+    let mut watch_usage_interval: Option<Duration> = None;
+    let mut last_usage_flush = Instant::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
 
     loop {
         if last_policy_check.elapsed() >= policy_poll_interval {
@@ -481,9 +486,23 @@ fn run_single_session(
         // Drain Node-accepted display status and sync to Server (ADR-0016).
         if let Some(owner) = owner {
             let _ = flush_outbound_agent_status(owner, &mut ws);
-            if last_machine_mirror.elapsed() >= machine_mirror_interval {
+            let refresh_quota = last_quota_refresh.elapsed() >= quota_refresh_interval;
+            let slow_due = last_machine_mirror.elapsed() >= machine_mirror_interval;
+            if let Some(interval) = watch_usage_interval {
+                if last_usage_flush.elapsed() >= interval {
+                    last_usage_flush = Instant::now();
+                    if refresh_quota {
+                        last_quota_refresh = Instant::now();
+                    }
+                    let _ = flush_machine_usage(owner, &identity.node_id, &mut ws, refresh_quota);
+                }
+                // Inventory and projects stay on the slow mirror; usage is the fast path above.
+                if slow_due {
+                    last_machine_mirror = Instant::now();
+                    let _ = flush_machine_inventory_and_projects(owner, &identity.node_id, &mut ws);
+                }
+            } else if slow_due {
                 last_machine_mirror = Instant::now();
-                let refresh_quota = last_quota_refresh.elapsed() >= quota_refresh_interval;
                 if refresh_quota {
                     last_quota_refresh = Instant::now();
                 }
@@ -501,6 +520,17 @@ fn run_single_session(
                     NodeStreamServerFrame::Welcome { .. } => {}
                     NodeStreamServerFrame::Ping { ts } => {
                         ws.send_json(&NodeStreamClientFrame::Pong { ts })?;
+                    }
+                    NodeStreamServerFrame::WatchMachineUsage { interval_ms } => {
+                        let interval = Duration::from_millis(interval_ms.clamp(2_000, 5_000));
+                        watch_usage_interval = Some(interval);
+                        // First sample on the next loop turn, then every clamped interval.
+                        last_usage_flush = Instant::now()
+                            .checked_sub(interval)
+                            .unwrap_or_else(Instant::now);
+                    }
+                    NodeStreamServerFrame::UnwatchMachineUsage {} => {
+                        watch_usage_interval = None;
                     }
                     NodeStreamServerFrame::Cancel { .. } => {}
                     NodeStreamServerFrame::Dispatch {
@@ -1281,17 +1311,22 @@ fn handle_shell_exec(
     ))
 }
 
-/// Sample local machine usage, session inventory and discovered projects; mirror to Server over WSS.
-fn flush_machine_mirrors(
+fn mirror_observed_at_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Sample local machine usage and mirror it to Server over WSS.
+/// `refresh_quota` asks the owner for a native quota resample; hardware metrics do not need it.
+fn flush_machine_usage(
     owner: &OwnerEndpoint,
     enrolled_node_id: &str,
     ws: &mut WsClient,
     refresh_quota: bool,
 ) -> Result<(), String> {
-    let observed_at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let observed_at_ms = mirror_observed_at_ms();
     if let Ok(mut usage) = call_owner_json_query(
         owner,
         "GET",
@@ -1315,6 +1350,16 @@ fn flush_machine_mirrors(
             })?;
         }
     }
+    Ok(())
+}
+
+/// Session inventory and discovered projects. Slow path only — not the live usage watch.
+fn flush_machine_inventory_and_projects(
+    owner: &OwnerEndpoint,
+    enrolled_node_id: &str,
+    ws: &mut WsClient,
+) -> Result<(), String> {
+    let observed_at_ms = mirror_observed_at_ms();
     if let Ok(mut inventory) = call_owner_json(
         owner,
         "GET",
@@ -1352,6 +1397,17 @@ fn flush_machine_mirrors(
         })?;
     }
     Ok(())
+}
+
+/// Sample local machine usage, session inventory and discovered projects; mirror to Server over WSS.
+fn flush_machine_mirrors(
+    owner: &OwnerEndpoint,
+    enrolled_node_id: &str,
+    ws: &mut WsClient,
+    refresh_quota: bool,
+) -> Result<(), String> {
+    flush_machine_usage(owner, enrolled_node_id, ws, refresh_quota)?;
+    flush_machine_inventory_and_projects(owner, enrolled_node_id, ws)
 }
 
 /// Pull accepted Node display-status observations and emit `agentStatus` frames.

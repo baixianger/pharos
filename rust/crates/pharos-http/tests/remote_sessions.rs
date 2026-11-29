@@ -65,6 +65,8 @@ impl FakeRemoteHost {
             provenance: None,
             native_id: None,
             resume_command: None,
+            model: None,
+            tokens_used: None,
         };
         let mut sessions = HashMap::new();
         sessions.insert(REMOTE_SESSION.to_string(), summary);

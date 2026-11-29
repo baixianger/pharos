@@ -23,7 +23,9 @@ use pharos_api::{CONTRACTS_VERSION, MachineSessionsResponse};
 use pharos_protocol::node_stream::{
     NodeCapabilityPolicySummary, NodeStreamClientFrame, NodeStreamServerFrame,
 };
-use pharos_protocol::session_intent::{MachineProjectsSnapshot, MachineUsageSnapshot};
+use pharos_protocol::session_intent::{
+    MachineProjectsSnapshot, MachineSystemMetrics, MachineUsageSnapshot,
+};
 use pharos_server::{
     nodes::{NodeBinding, NodeError, NodeStore},
     tenant_access::{AccessError, MembershipAuthority},
@@ -31,15 +33,20 @@ use pharos_server::{
 };
 use serde_json::json;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::broadcast;
 
 pub const STATUS_STALE: Duration = Duration::from_secs(120);
 /// Mirrored machine usage older than this is served with observation.status=stale.
 pub const MACHINE_MIRROR_STALE: Duration = Duration::from_secs(180);
 const MACHINE_USAGE_MAX_BYTES: usize = 256 * 1024;
+const USAGE_RING_CAP: usize = 32;
+const USAGE_BROADCAST_CAP: usize = 16;
+/// Cadence advertised to the Node while at least one browser watches usage.
+const USAGE_WATCH_INTERVAL_MS: u64 = 3_000;
 const MACHINE_INVENTORY_MAX_BYTES: usize = 512 * 1024;
 const MACHINE_PROJECTS_MAX_BYTES: usize = 256 * 1024;
 use crate::connection_hub::{
@@ -62,6 +69,8 @@ struct StatusRecord {
 struct MachineUsageRecord {
     observed_at_ms: i64,
     snapshot: MachineUsageSnapshot,
+    /// Recent hardware samples, oldest first. Capped at [`USAGE_RING_CAP`].
+    ring: VecDeque<(i64, MachineSystemMetrics)>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,12 +99,18 @@ struct HubInner {
     machine_inventory: HashMap<(String, String), MachineInventoryRecord>,
     /// Latest discovered projects: (tenant, node_id) → record.
     machine_projects: HashMap<(String, String), MachineProjectsRecord>,
+    /// Live browser fan-out for machine usage. Capacity [`USAGE_BROADCAST_CAP`].
+    usage_watchers: HashMap<(String, String), broadcast::Sender<serde_json::Value>>,
+    /// Browser sockets currently subscribed to usage for (tenant, node_id).
+    watch_refcount: HashMap<(String, String), u32>,
 }
 
 /// Shared Server-side mirror for Node stream advisory state + agent display status.
 #[derive(Clone, Default)]
 pub struct NodeStreamHub {
     inner: Arc<Mutex<HubInner>>,
+    /// Serializes Watch/Unwatch so a departing browser cannot Unwatch after a new one Watch'd.
+    usage_fanout: Arc<Mutex<()>>,
 }
 
 impl NodeStreamHub {
@@ -245,19 +260,73 @@ impl NodeStreamHub {
             return Err(());
         };
         let key = (tenant.to_owned(), node_id.to_owned());
-        if let Some(prev) = g.machine_usage.get(&key)
-            && prev.observed_at_ms > observed_at_ms
-        {
-            return Ok(());
+        let mut ring = VecDeque::new();
+        if let Some(prev) = g.machine_usage.get(&key) {
+            if prev.observed_at_ms > observed_at_ms {
+                return Ok(());
+            }
+            ring = prev.ring.clone();
         }
+        if let Some(metrics) = snapshot.system_metrics.clone() {
+            ring.push_back((observed_at_ms, metrics));
+            while ring.len() > USAGE_RING_CAP {
+                ring.pop_front();
+            }
+        }
+        let frame = machine_usage_frame(observed_at_ms, &snapshot);
         g.machine_usage.insert(
-            key,
+            key.clone(),
             MachineUsageRecord {
                 observed_at_ms,
                 snapshot,
+                ring,
             },
         );
+        if let Some(sender) = g.usage_watchers.get(&key) {
+            let _ = sender.send(frame);
+        }
         Ok(())
+    }
+
+    /// Subscribe a browser to live usage. `started` is true on the 0→1 refcount edge.
+    pub fn subscribe_machine_usage(
+        &self,
+        tenant: &str,
+        node_id: &str,
+    ) -> (broadcast::Receiver<serde_json::Value>, bool) {
+        let Ok(mut g) = self.inner.lock() else {
+            return (broadcast::channel(1).1, false);
+        };
+        let key = (tenant.to_owned(), node_id.to_owned());
+        let count = g.watch_refcount.entry(key.clone()).or_insert(0);
+        let started = *count == 0;
+        *count = count.saturating_add(1);
+        let sender = g
+            .usage_watchers
+            .entry(key)
+            .or_insert_with(|| broadcast::channel(USAGE_BROADCAST_CAP).0)
+            .clone();
+        (sender.subscribe(), started)
+    }
+
+    /// Drop one browser subscription. `true` when the refcount falls 1→0.
+    pub fn unsubscribe_machine_usage(&self, tenant: &str, node_id: &str) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        let key = (tenant.to_owned(), node_id.to_owned());
+        let stopped = {
+            let Some(count) = g.watch_refcount.get_mut(&key) else {
+                return false;
+            };
+            *count = count.saturating_sub(1);
+            *count == 0
+        };
+        if stopped {
+            g.watch_refcount.remove(&key);
+            g.usage_watchers.remove(&key);
+        }
+        stopped
     }
 
     pub fn upsert_machine_inventory(
@@ -361,22 +430,22 @@ impl NodeStreamHub {
     pub fn get_machine_usage(&self, tenant: &str, node_id: &str) -> Option<serde_json::Value> {
         let g = self.inner.lock().ok()?;
         let rec = g.machine_usage.get(&(tenant.to_owned(), node_id.to_owned()))?;
-        let now = Self::now_ms();
-        let mut snapshot = rec.snapshot.clone();
-        if now.saturating_sub(rec.observed_at_ms) >= MACHINE_MIRROR_STALE.as_millis() as i64 {
-            let mut obs = snapshot.observation.unwrap_or(pharos_protocol::session_intent::MachineObservation {
-                status: "stale".into(),
-                source: "server_mirror".into(),
-                sampled_at: None,
-                reason: None,
-            });
-            obs.status = "stale".into();
-            if obs.source.is_empty() {
-                obs.source = "server_mirror".into();
-            }
-            snapshot.observation = Some(obs);
-        }
+        let snapshot = staleness_adjusted_usage(rec.observed_at_ms, rec.snapshot.clone());
         serde_json::to_value(snapshot).ok()
+    }
+
+    /// Latest usage as a browser stream frame, if the Node has reported one.
+    pub fn latest_machine_usage_frame(
+        &self,
+        tenant: &str,
+        node_id: &str,
+    ) -> Option<serde_json::Value> {
+        let g = self.inner.lock().ok()?;
+        let rec = g
+            .machine_usage
+            .get(&(tenant.to_owned(), node_id.to_owned()))?;
+        let snapshot = staleness_adjusted_usage(rec.observed_at_ms, rec.snapshot.clone());
+        Some(machine_usage_frame(rec.observed_at_ms, &snapshot))
     }
 
     pub fn get_machine_inventory(&self, tenant: &str, node_id: &str) -> Option<serde_json::Value> {
@@ -546,6 +615,35 @@ impl InboundHandler for NodeStreamHub {
     }
 }
 
+fn machine_usage_frame(observed_at_ms: i64, snapshot: &MachineUsageSnapshot) -> serde_json::Value {
+    json!({
+        "type": "machineUsage",
+        "observedAtMs": observed_at_ms,
+        "snapshot": snapshot,
+    })
+}
+
+fn staleness_adjusted_usage(
+    observed_at_ms: i64,
+    mut snapshot: MachineUsageSnapshot,
+) -> MachineUsageSnapshot {
+    if NodeStreamHub::now_ms().saturating_sub(observed_at_ms) >= MACHINE_MIRROR_STALE.as_millis() as i64
+    {
+        let mut obs = snapshot.observation.unwrap_or(pharos_protocol::session_intent::MachineObservation {
+            status: "stale".into(),
+            source: "server_mirror".into(),
+            sampled_at: None,
+            reason: None,
+        });
+        obs.status = "stale".into();
+        if obs.source.is_empty() {
+            obs.source = "server_mirror".into();
+        }
+        snapshot.observation = Some(obs);
+    }
+    snapshot
+}
+
 struct StreamState<S, A> {
     bridge: Arc<IdentityTenantBridge<S, A>>,
     nodes: NodeStore,
@@ -711,6 +809,10 @@ where
         .route(
             "/api/v1/tenants/{tenant}/nodes/{node_id}/usage",
             get(get_machine_usage::<S, A>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/nodes/{node_id}/usage/stream",
+            get(stream_machine_usage::<S, A>),
         )
         .route(
             "/api/v1/tenants/{tenant}/nodes/{node_id}/inventory",
@@ -929,6 +1031,124 @@ async fn get_machine_usage<S: SessionAuthenticator, A: MembershipAuthority + Sen
     }
 }
 
+struct UsageWatchGuard {
+    hub: NodeStreamHub,
+    connections: Arc<MemoryConnectionHub>,
+    tenant: String,
+    node_id: String,
+}
+
+impl Drop for UsageWatchGuard {
+    fn drop(&mut self) {
+        let _fanout = self
+            .hub
+            .usage_fanout
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if self
+            .hub
+            .unsubscribe_machine_usage(&self.tenant, &self.node_id)
+        {
+            let _ = self.connections.send_to_node(
+                &self.tenant,
+                &self.node_id,
+                NodeStreamServerFrame::UnwatchMachineUsage {},
+            );
+        }
+    }
+}
+
+/// Browser WebSocket: cookie session, Origin, and the enrolling principal.
+async fn stream_machine_usage<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
+    State(state): State<Arc<StreamState<S, A>>>,
+    Path((tenant, node_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let principal = match user_principal(&state, &headers, &tenant).await {
+        Ok(p) => p,
+        Err(e) => return error(e),
+    };
+    if !origin_allowed(&headers, &state.origins) {
+        return error(E::Forbidden);
+    }
+    if let Err(e) = require_node_owner(&state, &tenant, &node_id, &principal) {
+        return error(e);
+    }
+    let hub = state.hub.clone();
+    let connections = state.connections.clone();
+    ws.on_upgrade(move |socket| handle_usage_stream(socket, hub, connections, tenant, node_id))
+}
+
+async fn handle_usage_stream(
+    mut socket: WebSocket,
+    hub: NodeStreamHub,
+    connections: Arc<MemoryConnectionHub>,
+    tenant: String,
+    node_id: String,
+) {
+    let mut rx = {
+        let _fanout = hub
+            .usage_fanout
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let (rx, started) = hub.subscribe_machine_usage(&tenant, &node_id);
+        if started {
+            let _ = connections.send_to_node(
+                &tenant,
+                &node_id,
+                NodeStreamServerFrame::WatchMachineUsage {
+                    interval_ms: USAGE_WATCH_INTERVAL_MS,
+                },
+            );
+        }
+        rx
+    };
+    let _guard = UsageWatchGuard {
+        hub: hub.clone(),
+        connections,
+        tenant: tenant.clone(),
+        node_id: node_id.clone(),
+    };
+    if let Some(frame) = hub.latest_machine_usage_frame(&tenant, &node_id)
+        && let Ok(text) = serde_json::to_string(&frame)
+        && socket.send(Message::Text(text.into())).await.is_err()
+    {
+        return;
+    }
+    loop {
+        tokio::select! {
+            biased;
+            inbound = socket.recv() => {
+                match inbound {
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Pong(_))) => {}
+                }
+            }
+            event = rx.recv() => {
+                match event {
+                    Ok(frame) => {
+                        let Ok(text) = serde_json::to_string(&frame) else { continue };
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+}
+
 async fn get_machine_inventory<
     S: SessionAuthenticator,
     A: MembershipAuthority + Send + Sync + 'static,
@@ -1101,6 +1321,99 @@ mod tests {
         );
         let inventory = hub.get_machine_inventory("t", "n1").unwrap();
         assert_eq!(inventory["machineId"], "n1");
+    }
+
+    fn usage_with_cpu(cpu: f64) -> MachineUsageSnapshot {
+        MachineUsageSnapshot {
+            observation: None,
+            machine_id: "local".into(),
+            display_name: "Desk".into(),
+            reachable: true,
+            updated_at: "2026-11-29T00:00:00Z".into(),
+            providers: vec![],
+            system_metrics: Some(MachineSystemMetrics {
+                cpu_percent: Some(cpu),
+                ..MachineSystemMetrics::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn upsert_and_read_machine_usage_ring_caps_at_32() {
+        let hub = NodeStreamHub::new();
+        for i in 0..40 {
+            hub.upsert_machine_usage("t", "n1", i, usage_with_cpu(i as f64))
+                .unwrap();
+        }
+        let guard = hub.inner.lock().unwrap();
+        let rec = guard
+            .machine_usage
+            .get(&("t".into(), "n1".into()))
+            .unwrap();
+        assert_eq!(rec.ring.len(), USAGE_RING_CAP);
+        assert_eq!(rec.ring.front().unwrap().0, 8);
+        assert_eq!(rec.ring.back().unwrap().0, 39);
+        assert_eq!(rec.ring.front().unwrap().1.cpu_percent, Some(8.0));
+        drop(guard);
+
+        let (mut rx, started) = hub.subscribe_machine_usage("t", "n1");
+        assert!(started);
+        hub.upsert_machine_usage("t", "n1", 40, usage_with_cpu(1.0))
+            .unwrap();
+        let frame = rx.try_recv().unwrap();
+        assert_eq!(frame["type"], "machineUsage");
+        assert_eq!(frame["observedAtMs"], 40);
+        assert_eq!(frame["snapshot"]["machineId"], "n1");
+        assert_eq!(frame["snapshot"]["systemMetrics"]["cpuPercent"], 1.0);
+        let guard = hub.inner.lock().unwrap();
+        let rec = guard
+            .machine_usage
+            .get(&("t".into(), "n1".into()))
+            .unwrap();
+        assert_eq!(rec.ring.len(), USAGE_RING_CAP);
+        assert_eq!(rec.ring.front().unwrap().0, 9);
+        assert_eq!(rec.ring.back().unwrap().0, 40);
+    }
+
+    #[test]
+    fn upsert_and_read_machine_usage_watch_refcount_flips() {
+        let hub = NodeStreamHub::new();
+        let (rx_a, started) = hub.subscribe_machine_usage("t", "n1");
+        assert!(started);
+        let (rx_b, started) = hub.subscribe_machine_usage("t", "n1");
+        assert!(!started);
+        assert_eq!(
+            *hub.inner
+                .lock()
+                .unwrap()
+                .watch_refcount
+                .get(&("t".into(), "n1".into()))
+                .unwrap(),
+            2
+        );
+        assert!(!hub.unsubscribe_machine_usage("t", "n1"));
+        assert!(hub.unsubscribe_machine_usage("t", "n1"));
+        assert!(
+            hub.inner
+                .lock()
+                .unwrap()
+                .watch_refcount
+                .get(&("t".into(), "n1".into()))
+                .is_none()
+        );
+        assert!(
+            hub.inner
+                .lock()
+                .unwrap()
+                .usage_watchers
+                .get(&("t".into(), "n1".into()))
+                .is_none()
+        );
+        drop(rx_a);
+        drop(rx_b);
+        let (_rx_c, started) = hub.subscribe_machine_usage("t", "n1");
+        assert!(started);
+        assert!(!hub.unsubscribe_machine_usage("t", "other"));
     }
 
     #[test]

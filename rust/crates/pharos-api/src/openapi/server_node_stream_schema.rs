@@ -161,6 +161,20 @@ pub(super) fn install(doc: &mut Value) {
         }),
     );
     schemas.insert(
+        "MachineUsageStreamFrame".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "observedAtMs", "snapshot"],
+            "properties": {
+                "type": {"type": "string", "const": "machineUsage"},
+                "observedAtMs": {"type": "integer", "format": "int64"},
+                "snapshot": {"$ref": "#/components/schemas/MachineUsageSnapshot"}
+            },
+            "description": "Browser usage-stream text frame. Display-only; same snapshot body as GET .../usage."
+        }),
+    );
+    schemas.insert(
         "MachineSessionsResponse".into(),
         json!({
             "type": "object",
@@ -301,12 +315,12 @@ pub(super) fn install(doc: &mut Value) {
             "x-pharos-role": "server",
             "x-pharos-schema-status": "incomplete",
             "security": [{"NodeCredential": []}],
-            "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, machineInventory, and machineProjects frames; Server mirrors latest display status / usage / inventory / discovered projects for the enrolling principal.",
+            "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, machineInventory, and machineProjects frames; Server mirrors latest display status / usage / inventory / discovered projects for the enrolling principal. Server sends WatchMachineUsage {intervalMs} while a browser usage stream is open (Node clamps to 2000–5000ms; quota refresh stays slow) and UnwatchMachineUsage when the last browser disconnects.",
             "parameters": [
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}}
             ],
             "responses": {
-                "101": {"description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel; client Hello/PolicyUpdate/AgentStatus/…)"},
+                "101": {"description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel, WatchMachineUsage, UnwatchMachineUsage; client Hello/PolicyUpdate/AgentStatus/machineUsage/…)"},
                 "401": {"description": "Unauthenticated or Cookie present", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "403": {"description": "Tenant mismatch or membership revoked", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
@@ -375,6 +389,27 @@ pub(super) fn install(doc: &mut Value) {
                 "200": {"description": "Mirrored MachineUsageSnapshot", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MachineUsageSnapshot"}}}},
                 "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "403": {"description": "Forbidden (not the enrolling principal)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "404": {"description": "Node not enrolled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/usage/stream"] = json!({
+        "get": {
+            "operationId": "streamHostedMachineUsage",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "incomplete",
+            "security": user_sec.clone(),
+            "description": "WebSocket upgrade for live Machine usage. Cookie session, Origin, and the enrolling principal. Text frames are machineUsage {type, observedAtMs, snapshot}. The first frame is the latest snapshot when one exists. The first browser sends WatchMachineUsage {intervalMs:3000} to the Node; the last browser sends UnwatchMachineUsage.",
+            "parameters": [
+                {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}}
+            ],
+            "responses": {
+                "101": {"description": "Switching Protocols. Text frames: {\"type\":\"machineUsage\",\"observedAtMs\":int64,\"snapshot\":MachineUsageSnapshot}.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MachineUsageStreamFrame"}}}},
+                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden (Origin or not the enrolling principal)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "404": {"description": "Node not enrolled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
             }

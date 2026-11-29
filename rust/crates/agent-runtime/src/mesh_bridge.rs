@@ -187,6 +187,8 @@ mod tests {
                     provenance: None,
                     native_id: None,
                     resume_command: None,
+                    model: None,
+                    tokens_used: None,
                 },
             }
         }
