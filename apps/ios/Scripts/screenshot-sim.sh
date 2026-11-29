@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Boot a simulator, launch PharosIOS with demo/drawer flags, capture real screenshots.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=/dev/null
+source "$ROOT/Scripts/env.sh"
+
+DEVICE_NAME="${1:?device name e.g. iPhone 18 Pro}"
+OUT_PREFIX="${2:?output prefix under docs/ios/assets}"
+ASSETS="$(cd "$ROOT/../.." && pwd)/docs/ios/assets"
+mkdir -p "$ASSETS"
+
+xcrun simctl list devices available -j > /tmp/pharos-sims.json
+UDID=$(python3 - "$DEVICE_NAME" <<'PY'
+import json,sys
+want=sys.argv[1]
+data=json.load(open("/tmp/pharos-sims.json"))
+for runtime, devices in data.get("devices", {}).items():
+    if "iOS-27-2" not in runtime or "iPhone19" in runtime:
+        continue
+    for d in devices:
+        if d.get("name")==want and d.get("isAvailable"):
+            print(d["udid"])
+            raise SystemExit
+for runtime, devices in data.get("devices", {}).items():
+    for d in devices:
+        if d.get("name")==want and d.get("isAvailable"):
+            print(d["udid"])
+            raise SystemExit
+raise SystemExit(f"no available simulator named {want!r}")
+PY
+)
+
+echo "Using $DEVICE_NAME ($UDID)"
+xcrun simctl boot "$UDID" 2>/dev/null || true
+xcrun simctl bootstatus "$UDID" -b
+
+APP="$ROOT/DerivedData/Build/Products/Debug-iphonesimulator/PharosIOS.app"
+if [[ ! -d "$APP" ]]; then
+  echo "error: missing $APP — build for simulator first" >&2
+  exit 1
+fi
+
+xcrun simctl uninstall "$UDID" me.pai.pharos.ios 2>/dev/null || true
+xcrun simctl install "$UDID" "$APP"
+
+launch_and_shot() {
+  local shot="$1"
+  shift
+  xcrun simctl terminate "$UDID" me.pai.pharos.ios 2>/dev/null || true
+  xcrun simctl launch "$UDID" me.pai.pharos.ios "$@"
+  # Allow DemoData reload + first layout before capture.
+  sleep 6
+  xcrun simctl io "$UDID" screenshot "$ASSETS/$shot"
+}
+
+launch_and_shot "${OUT_PREFIX}-main.png" -PharosDemoSignedIn
+launch_and_shot "${OUT_PREFIX}-left-drawer.png" -PharosDemoSignedIn -PharosOpenLeftDrawer
+launch_and_shot "${OUT_PREFIX}-right-drawer.png" -PharosDemoSignedIn -PharosOpenRightDrawer
+
+echo "Wrote screenshots under $ASSETS (${OUT_PREFIX}-*.png)"
+ls -la "$ASSETS/${OUT_PREFIX}"*.png
+file "$ASSETS/${OUT_PREFIX}"*.png

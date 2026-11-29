@@ -6,12 +6,13 @@ Last updated: 2026-11-29
 
 - [x] Plan / API requests / attribution docs
 - [x] Scaffold `apps/ios/` + PharosAPI OpenAPI package
-- [x] `swift build` + `PharosAPISmoke` on this Mac (CLT)
-- [x] **DualDrawerShell** — DSH `SessionListView` math, mirrored right drawer, size-class pin for left on regular iPad; replaced root TabView
+- [x] **DualDrawerShell** — DSH `SessionListView` math, mirrored right drawer, size-class pin for left on regular iPad; inactive underlay hidden so sides don’t flash through; iPad pinned-left still overlays right
 - [x] Left nav: Sessions / Channels / Machines + channel sub-nav; main workspace; right detail panel; approvals banner
 - [x] Re-synced OpenAPI after Node P0 typed schemas; **removed `not` sanitize** (specs now clean; sync fails if `not` returns)
 - [x] `NodeTypedMapping` bridges generated Node types → UI models (sessions / hosts / approvals / context %)
-- [x] Air **generic/platform=iOS** build (prior + re-verify this round)
+- [x] **MacBook Pro** local loop: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` (do **not** `sudo xcode-select`); XcodeGen under `apps/ios/tools/xcodegen`; `Scripts/build-local.sh` + `Scripts/screenshot-sim.sh`
+- [x] `xcodebuild build` + `test` on **iPhone 18 Pro (iOS 27.2)** and **iPad Pro 13-inch (M5) (iOS 27.2)**
+- [x] Real simulator screenshots (`xcrun simctl io … screenshot`) → `docs/ios/assets/` (`iphone18pro-*.png`, `ipadpro13-*.png`)
 
 ## In progress
 
@@ -24,16 +25,15 @@ Last updated: 2026-11-29
 
 | Need | Why | Priority |
 | --- | --- | --- |
-| **Human: Air CoreSimulator update** | Simulator still blocked (`1174.9.2` < Xcode `1174.21.0`); no `simctl` / screenshots — do not work around | P0 human |
 | Confirm live local Server/Node base URL | Live testing policy; DemoData until then | P1 |
 | Super Agent compact in OpenAPI export | UI stub remains | P2 |
 
-## MacBook Air notes
+## MacBook Pro notes
 
-- XcodeGen under `~/personal/pharos-ios-build/tools/xcodegen`
-- Plugin fingerprint skip enabled for non-interactive OpenAPIGenerator
-- **Do not** chase simulator workarounds; wait for human CoreSimulator fix
-- Build path: `apps/ios/Scripts/build-on-air.sh` (generic iOS)
+- Full **Xcode 27.2** + iOS 27.x simulators on this machine; default `xcode-select` may still point at CommandLineTools — always export `DEVELOPER_DIR` (see `apps/ios/Scripts/env.sh`). Never `sudo xcode-select` for this workflow.
+- Local XcodeGen: `apps/ios/Scripts/ensure-xcodegen.sh` → `apps/ios/tools/xcodegen` (no sudo).
+- Plugin fingerprint skip enabled for non-interactive OpenAPIGenerator.
+- **Air is retired for iOS** — do all iOS build/test/screenshot work here.
 
 ## Need from other Cursor
 

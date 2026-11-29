@@ -5,6 +5,7 @@ DerivedData/
 *.xcworkspace/
 xcuserdata/
 .swiftpm/
+tools/xcodegen/
 
 # Synced OpenAPI inputs are committed so CI/Air builds don't require repo-root contracts path;
 # re-run Scripts/sync-openapi.sh after contracts change.

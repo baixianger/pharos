@@ -57,6 +57,26 @@ final class AppModel {
 
     init(data: (any PharosDataProviding)? = nil) {
         self.data = data ?? DemoDataRepository()
+        applyLaunchArguments(ProcessInfo.processInfo.arguments)
+    }
+
+    /// Simulator screenshot / UI-test launch flags (no secrets).
+    func applyLaunchArguments(_ arguments: [String]) {
+        if arguments.contains("-PharosDemoSignedIn") {
+            usesDemoData = true
+            isSignedIn = true
+        }
+        if arguments.contains("-PharosOpenLeftDrawer") {
+            leftOpen = true
+            rightOpen = false
+        }
+        if arguments.contains("-PharosOpenRightDrawer") {
+            rightOpen = true
+            leftOpen = false
+            if case .none = rightContent {
+                rightContent = .superAgent(channelId: lastChannelId ?? "ch_demo")
+            }
+        }
     }
 
     var selectedChannel: DemoChannel? {

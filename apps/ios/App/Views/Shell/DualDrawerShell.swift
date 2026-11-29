@@ -39,19 +39,39 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
     }
 
     private var mainCornerRadius: CGFloat {
-        expandedCornerRadius * max(leftProgress, rightProgress)
+        // Pinned left already uses a persistent column; only grow radius for overlay motion.
+        let overlayProgress: CGFloat = {
+            if leftPinned && rightPinned { return 0 }
+            if leftPinned { return rightProgress }
+            if rightPinned { return leftProgress }
+            return max(leftProgress, rightProgress)
+        }()
+        return expandedCornerRadius * overlayProgress
     }
 
     private var overlayMainOffsetX: CGFloat {
-        drawerWidth * leftProgress - drawerWidth * rightProgress
+        let leftContribution: CGFloat = leftPinned ? 0 : drawerWidth * leftProgress
+        let rightContribution: CGFloat = rightPinned ? 0 : drawerWidth * rightProgress
+        return leftContribution - rightContribution
     }
 
     private var shadowOpacity: Double {
-        0.2 * Double(max(leftProgress, rightProgress))
+        let progress: CGFloat = {
+            if leftPinned { return rightProgress }
+            if rightPinned { return leftProgress }
+            return max(leftProgress, rightProgress)
+        }()
+        return 0.2 * Double(progress)
     }
 
     private var shadowX: CGFloat {
-        leftProgress >= rightProgress ? -10 * leftProgress : 10 * rightProgress
+        if leftPinned {
+            return 10 * rightProgress
+        }
+        if rightPinned {
+            return -10 * leftProgress
+        }
+        return leftProgress >= rightProgress ? -10 * leftProgress : 10 * rightProgress
     }
 
     var body: some View {
@@ -64,14 +84,33 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
         }
     }
 
+    /// Wide layout: pinned column(s) + overlay reveal for the unpinned side.
     private var pinnedBody: some View {
         HStack(spacing: 0) {
             if leftPinned {
                 leftPanel
                     .frame(width: drawerWidth)
             }
-            mainSurface
-                .frame(maxWidth: .infinity)
+
+            GeometryReader { geo in
+                ZStack {
+                    Color(uiColor: .systemBackground)
+
+                    if !leftPinned {
+                        underlayLeft
+                    }
+                    if !rightPinned {
+                        underlayRight
+                    }
+
+                    mainSurface
+                        .offset(x: overlayMainOffsetX)
+                        .zIndex(1)
+                }
+                .simultaneousGesture(drawerGesture(totalWidth: geo.size.width, leftEdgeActive: !leftPinned))
+            }
+            .frame(maxWidth: .infinity)
+
             if rightPinned {
                 rightPanel
                     .frame(width: drawerWidth)
@@ -86,26 +125,49 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
                 Color(uiColor: .systemBackground)
                     .ignoresSafeArea()
 
-                leftPanel
-                    .frame(width: drawerWidth)
-                    .frame(maxHeight: .infinity)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .allowsHitTesting(leftOpen || leftProgress > 0.05)
-                    .zIndex(0)
-
-                rightPanel
-                    .frame(width: drawerWidth)
-                    .frame(maxHeight: .infinity)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .allowsHitTesting(rightOpen || rightProgress > 0.05)
-                    .zIndex(0)
+                underlayLeft
+                underlayRight
 
                 mainSurface
                     .offset(x: overlayMainOffsetX)
                     .zIndex(1)
             }
-            .simultaneousGesture(drawerGesture(totalWidth: geo.size.width))
+            .simultaneousGesture(drawerGesture(totalWidth: geo.size.width, leftEdgeActive: true))
         }
+    }
+
+    /// Only show the left underlay while that side is revealing — otherwise the
+    /// trailing right underlay would paint over it in the overlap band.
+    private var underlayLeft: some View {
+        leftPanel
+            .frame(width: drawerWidth)
+            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(effectiveLeftUnderlayOpacity)
+            .allowsHitTesting(leftOpen || leftProgress > 0.05)
+            .zIndex(0)
+    }
+
+    private var underlayRight: some View {
+        rightPanel
+            .frame(width: drawerWidth)
+            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .opacity(effectiveRightUnderlayOpacity)
+            .allowsHitTesting(rightOpen || rightProgress > 0.05)
+            .zIndex(0)
+    }
+
+    private var effectiveLeftUnderlayOpacity: Double {
+        // Hide completely when the opposite overlay owns the reveal so ZStack
+        // overlap cannot flash the empty right/left panel through the gap.
+        if rightProgress > 0.01 && leftProgress < 0.01 { return 0 }
+        return leftProgress > 0.01 ? 1 : 0
+    }
+
+    private var effectiveRightUnderlayOpacity: Double {
+        if leftProgress > 0.01 && rightProgress < 0.01 { return 0 }
+        return rightProgress > 0.01 ? 1 : 0
     }
 
     private var leftPanel: some View {
@@ -154,23 +216,23 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
         }
     }
 
-    private func drawerGesture(totalWidth: CGFloat) -> some Gesture {
+    private func drawerGesture(totalWidth: CGFloat, leftEdgeActive: Bool) -> some Gesture {
         DragGesture(minimumDistance: 10, coordinateSpace: .local)
             .onChanged { value in
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
                 let x = value.startLocation.x
 
-                if leftOpen {
+                if leftOpen && !leftPinned {
                     leftDragOffset = max(-drawerWidth, min(0, value.translation.width))
                     return
                 }
-                if rightOpen {
+                if rightOpen && !rightPinned {
                     rightDragOffset = max(0, min(drawerWidth, value.translation.width))
                     return
                 }
-                if x <= edgeActivationWidth {
+                if leftEdgeActive && !leftPinned && x <= edgeActivationWidth {
                     leftDragOffset = min(drawerWidth, max(0, value.translation.width))
-                } else if x >= totalWidth - edgeActivationWidth {
+                } else if !rightPinned && x >= totalWidth - edgeActivationWidth {
                     rightDragOffset = max(-drawerWidth, min(0, value.translation.width))
                 }
             }
@@ -187,17 +249,17 @@ struct DualDrawerShell<Left: View, Main: View, Right: View>: View {
                 let x = value.startLocation.x
 
                 withAnimation(spring) {
-                    if leftOpen {
+                    if leftOpen && !leftPinned {
                         let closing = min(value.translation.width, projected)
                         leftOpen = closing > -drawerWidth * 0.35
-                    } else if rightOpen {
+                    } else if rightOpen && !rightPinned {
                         let closing = max(value.translation.width, projected)
                         rightOpen = closing < drawerWidth * 0.35
-                    } else if x <= edgeActivationWidth {
+                    } else if leftEdgeActive && !leftPinned && x <= edgeActivationWidth {
                         let opening = max(value.translation.width, projected)
                         leftOpen = opening >= drawerWidth * 0.35
                         if leftOpen { rightOpen = false }
-                    } else if x >= totalWidth - edgeActivationWidth {
+                    } else if !rightPinned && x >= totalWidth - edgeActivationWidth {
                         let opening = min(value.translation.width, projected)
                         rightOpen = opening <= -drawerWidth * 0.35
                         if rightOpen { leftOpen = false }

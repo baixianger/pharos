@@ -215,29 +215,32 @@ Re-implement (do not copy DSH networking); **drawer chrome = port of DSH**, not 
 
 ## Build / verify
 
-### This Mac (no Xcode — CLT only)
+### MacBook Pro (owner machine — all iOS work here)
+
+Full **Xcode 27.2** + iOS 27.x simulators. Default `xcode-select` may still point at CommandLineTools — **do not** `sudo xcode-select`; export `DEVELOPER_DIR` instead (`apps/ios/Scripts/env.sh`).
+
+```bash
+# DEVELOPER_DIR set by Scripts/env.sh
+apps/ios/Scripts/build-local.sh \
+  "platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2" test
+apps/ios/Scripts/build-local.sh \
+  "platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.2" test
+apps/ios/Scripts/screenshot-sim.sh "iPhone 18 Pro" iphone18pro
+apps/ios/Scripts/screenshot-sim.sh "iPad Pro 13-inch (M5)" ipadpro13
+```
+
+Local XcodeGen: `apps/ios/Scripts/ensure-xcodegen.sh` (no sudo). Screenshots only via `xcrun simctl io … screenshot` into `docs/ios/assets/`.
+
+### Package-only (optional CLT)
 
 ```bash
 apps/ios/Scripts/sync-openapi.sh
 cd apps/ios/Packages/PharosAPI
 swift build
-swift run PharosAPISmoke   # CLT-friendly checks (no XCTest on this Mac)
-# swift test               # requires full Xcode (use MacBook Air)
+swift run PharosAPISmoke
 ```
 
-Pure Swift packages and smoke checks run here. Do **not** expect `xcodebuild` / XCTest on this CLT-only machine.
-
-### MacBook Air (Xcode 27.2)
-
-```bash
-# helper (rsync + xcodegen under ~/personal/pharos-ios-build/tools)
-apps/ios/Scripts/build-on-air.sh            # generic/platform=iOS compile
-apps/ios/Scripts/build-on-air.sh "iPhone 16"  # simulator (needs healthy CoreSimulator)
-```
-
-Never use `~/personal/pharos` on the Air. Screenshots only from the real simulator.
-
-**Air caveat (2026-11-28):** CoreSimulator is out of date vs Xcode 27.2 (`1174.9.2` < `1174.21.0`), so simulator destinations fail until macOS/Xcode components are authorized. Generic iOS device build works with OpenAPIGenerator after enabling package-plugin fingerprint skip.
+**Air retired (2026-11-29):** do not use the Air for iOS; `build-on-air.sh` is legacy.
 
 ## Implementation steps (one commit each)
 
@@ -245,11 +248,12 @@ Never use `~/personal/pharos` on the Air. Screenshots only from the real simulat
 2. **Scaffold** — `apps/ios` XcodeGen + PharosAPI OpenAPI package + sync script + empty App shell. ✓
 3. **DualDrawerShell** — port DSH `SessionListView` drawer exactly; mirror for right; size-class branching; replace TabView; segment + last-opened + approvals banner. ✓
 4. **OpenAPI re-sync + typed mapping** — drop `not` sanitize; `NodeTypedMapping` for P0 Node schemas. ✓
-5. **Theme + Sign-in polish** — finish `ph*` token port; Keychain stub ← next
-6. **Live Node/Server repository** — AppModel uses generated clients when host available; DemoData fallback
-7. **Kanban / Files right panels** + richer session tool stream
-8. **Super Agent + Compact** (wire when OpenAPI exports status/compact)
-9. **Wide right-pin polish + Air simulator build/test + screenshots** (simulator waits on human)
+5. **Pro simulator build/test + real screenshots** — iPhone 18 Pro + iPad Pro 13; `docs/ios/assets/`. ✓
+6. **Theme + Sign-in polish** — finish `ph*` token port; Keychain stub ← next
+7. **Live Node/Server repository** — AppModel uses generated clients when host available; DemoData fallback
+8. **Kanban / Files right panels** + richer session tool stream
+9. **Super Agent + Compact** (wire when OpenAPI exports status/compact)
+10. **Wide right-pin polish**
 
 ## Open questions
 
