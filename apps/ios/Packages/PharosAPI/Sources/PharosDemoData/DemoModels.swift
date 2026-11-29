@@ -32,6 +32,17 @@ public struct DemoThread: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+public struct DemoReactionSummary: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String { emoji }
+    public var emoji: String
+    public var count: Int
+
+    public init(emoji: String, count: Int) {
+        self.emoji = emoji
+        self.count = count
+    }
+}
+
 public struct DemoChatMessage: Identifiable, Sendable, Equatable, Hashable {
     public var id: String
     public var conversationId: String
@@ -39,6 +50,13 @@ public struct DemoChatMessage: Identifiable, Sendable, Equatable, Hashable {
     public var text: String
     public var isFromCurrentUser: Bool
     public var createdAt: Date
+    /// Optional member id for avatar → right panel.
+    public var senderMemberId: String?
+    /// `human` / `agent` / `superagent` — drives avatar badge.
+    public var senderRole: String?
+    public var replyCount: Int?
+    public var threadId: String?
+    public var reactionSummaries: [DemoReactionSummary]?
 
     public init(
         id: String,
@@ -46,7 +64,12 @@ public struct DemoChatMessage: Identifiable, Sendable, Equatable, Hashable {
         senderName: String,
         text: String,
         isFromCurrentUser: Bool,
-        createdAt: Date = .now
+        createdAt: Date = .now,
+        senderMemberId: String? = nil,
+        senderRole: String? = nil,
+        replyCount: Int? = nil,
+        threadId: String? = nil,
+        reactionSummaries: [DemoReactionSummary]? = nil
     ) {
         self.id = id
         self.conversationId = conversationId
@@ -54,6 +77,93 @@ public struct DemoChatMessage: Identifiable, Sendable, Equatable, Hashable {
         self.text = text
         self.isFromCurrentUser = isFromCurrentUser
         self.createdAt = createdAt
+        self.senderMemberId = senderMemberId
+        self.senderRole = senderRole
+        self.replyCount = replyCount
+        self.threadId = threadId
+        self.reactionSummaries = reactionSummaries
+    }
+}
+
+public enum DemoToolCallStatus: String, Sendable, Equatable, Hashable {
+    case preparing
+    case running
+    case completed
+    case failed
+    case interrupted
+}
+
+public enum DemoTurnPartKind: String, Sendable, Equatable, Hashable {
+    case userText
+    case text
+    case reasoning
+    case toolCall
+    case usage
+    case error
+}
+
+/// Mirrors `NodeReceiptTurnPart` / adapter-dsh `TurnPart` for UI demo + future live mapping.
+public struct DemoTurnPart: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var kind: DemoTurnPartKind
+    public var text: String?
+    public var summary: String?
+    public var toolCallId: String?
+    public var toolName: String?
+    public var toolStatus: DemoToolCallStatus?
+    public var toolInput: String?
+    public var toolOutput: String?
+    public var toolError: String?
+    public var usageLabel: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        kind: DemoTurnPartKind,
+        text: String? = nil,
+        summary: String? = nil,
+        toolCallId: String? = nil,
+        toolName: String? = nil,
+        toolStatus: DemoToolCallStatus? = nil,
+        toolInput: String? = nil,
+        toolOutput: String? = nil,
+        toolError: String? = nil,
+        usageLabel: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.summary = summary
+        self.toolCallId = toolCallId
+        self.toolName = toolName
+        self.toolStatus = toolStatus
+        self.toolInput = toolInput
+        self.toolOutput = toolOutput
+        self.toolError = toolError
+        self.usageLabel = usageLabel
+    }
+}
+
+public struct DemoSessionTurn: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var turnNumber: Int
+    public var parts: [DemoTurnPart]
+
+    public init(id: String, turnNumber: Int, parts: [DemoTurnPart]) {
+        self.id = id
+        self.turnNumber = turnNumber
+        self.parts = parts
+    }
+}
+
+public struct DemoSessionTranscript: Sendable, Equatable, Hashable {
+    public var sessionId: String
+    public var turns: [DemoSessionTurn]
+    public var isStreaming: Bool
+
+    public init(sessionId: String, turns: [DemoSessionTurn], isStreaming: Bool = false) {
+        self.sessionId = sessionId
+        self.turns = turns
+        self.isStreaming = isStreaming
     }
 }
 

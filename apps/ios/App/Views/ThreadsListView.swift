@@ -18,7 +18,7 @@ struct ThreadsListView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(thread.title)
                             .font(.body)
-                        Text(thread.updatedAt, style: .relative)
+                        Text(thread.updatedAt.formatted(.relative(presentation: .named)))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

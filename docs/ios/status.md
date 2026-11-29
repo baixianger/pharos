@@ -15,6 +15,7 @@ Last updated: 2026-11-29
 - [x] HIG audit → `docs/ios/hig-audit-ios27.md`; high/medium fixes (a11y labels, 44pt targets, Dynamic Type send, UITest `performAccessibilityAudit`)
 - [x] Real simctl screenshots light + dark → `docs/ios/assets/`
 - [x] **ChatGPT-clean left drawer** — icon+text; selected row = subtle `quaternarySystemFill` only (no shadow/card); non-selected clear; bold headers; thin dividers; plain right/approvals lists
+- [x] **Three conversation styles** — Super Agent 1:1 bubbles (no captions); Channel Slack rows (avatar/name/time, grouping, replies, reactions stub); Session DSH-style turn parts (reasoning/tool/streaming) aligned to current journal via `session-stream-protocol.md`
 
 ## In progress
 

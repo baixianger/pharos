@@ -2,7 +2,7 @@
 
 ## Pocket Dolphin · DSH iOS (design reference)
 
-The Pharos iOS UI look, navigation patterns, chat bubbles, composer, approval/question cards, sidebar behavior, and semantic color tokens are **re-implemented** after studying the owner's earlier DeepSeek Harness iOS client:
+The Pharos iOS UI look, navigation patterns, chat bubbles, composer, approval/question cards, sidebar behavior, semantic color tokens, and **session transcript blocks** (reasoning disclosure, tool-call cards, activity-style grouping) are **re-implemented** after studying the owner's earlier DeepSeek Harness iOS client:
 
 - **Source copy:** `.tmp/reference/dsh-ios/` (read-only)
 - **Upstream:** `codex/recovered-ios-design` @ `60d2360` (see `SOURCE.txt` in that tree)

@@ -13,6 +13,12 @@ struct PharosIOSApp: App {
                     if appModel.isSignedIn {
                         await appModel.reloadAll()
                         let args = ProcessInfo.processInfo.arguments
+                        if args.contains("-PharosSectionSessions") {
+                            appModel.section = .sessions
+                            if appModel.lastSessionId == nil {
+                                appModel.lastSessionId = appModel.sessions.first?.id
+                            }
+                        }
                         if args.contains("-PharosOpenRightDrawer") {
                             let channelId = appModel.lastChannelId ?? appModel.channels.first?.id ?? "ch_demo"
                             if case .none = appModel.rightContent {

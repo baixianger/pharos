@@ -78,36 +78,56 @@ struct MainWorkspaceView: View {
 struct SessionMainView: View {
     @Environment(AppModel.self) private var appModel
     let session: DemoSession
+    @State private var transcript: DemoSessionTranscript?
+    @State private var draft: String = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
                 StatusDot(status: session.status)
-                Text(session.agentName)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text(session.agentName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 ContextRing(fill: session.contextFill)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 28, height: 28)
                     .accessibilityLabel(
                         String(format: String(localized: "context.fill"), Int(session.contextFill * 100))
                     )
-                Text("\(Int(session.contextFill * 100))%")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+                Button {
+                    appModel.openRight(.sessionDetail(id: session.id))
+                } label: {
+                    Image(systemName: "info.circle")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(String(localized: "session.openDetail"))
             }
-            Text(session.title)
-                .font(.title2.weight(.semibold))
-            Text(String(localized: "session.mainHint"))
-                .foregroundStyle(.secondary)
-            Button(String(localized: "session.openDetail")) {
-                appModel.openRight(.sessionDetail(id: session.id))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            if let transcript {
+                SessionTranscriptView(turns: transcript.turns, isStreaming: transcript.isStreaming)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            Spacer()
+
+            ComposerView(text: $draft, onSend: {
+                // Live send lands when session stream host is wired; demo is read-only.
+                draft = ""
+            })
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task {
+            transcript = try? await appModel.data.sessionTranscript(sessionId: session.id)
+        }
     }
 }
 

@@ -7,6 +7,7 @@ public actor DemoDataRepository: PharosDataProviding {
     private var threads: [DemoThread]
     private var messages: [String: [DemoChatMessage]]
     private var sessions: [DemoSession]
+    private var transcripts: [String: DemoSessionTranscript]
     private var machines: [DemoMachine]
     private var members: [DemoMember]
     private var approvals: [DemoApproval]
@@ -18,6 +19,7 @@ public actor DemoDataRepository: PharosDataProviding {
             let thread = DemoThread(id: "th_demo", channelId: channel.id, title: "Ship iOS client")
             self.channels = [channel]
             self.threads = [thread]
+            let t0 = Date().addingTimeInterval(-3600)
             self.messages = [
                 channel.id: [
                     DemoChatMessage(
@@ -25,14 +27,46 @@ public actor DemoDataRepository: PharosDataProviding {
                         conversationId: channel.id,
                         senderName: "Pai",
                         text: "Let's scaffold the iOS app with a generated OpenAPI client.",
-                        isFromCurrentUser: true
+                        isFromCurrentUser: true,
+                        createdAt: t0,
+                        senderMemberId: "mem_pai",
+                        senderRole: "human",
+                        replyCount: 2,
+                        threadId: thread.id,
+                        reactionSummaries: [DemoReactionSummary(emoji: "👍", count: 1)]
+                    ),
+                    DemoChatMessage(
+                        id: "m1b",
+                        conversationId: channel.id,
+                        senderName: "Pai",
+                        text: "Also keep Super Agent and Sessions visually distinct.",
+                        isFromCurrentUser: true,
+                        createdAt: t0.addingTimeInterval(40),
+                        senderMemberId: "mem_pai",
+                        senderRole: "human"
                     ),
                     DemoChatMessage(
                         id: "m2",
                         conversationId: channel.id,
                         senderName: "Super Agent",
                         text: "Acknowledged. I'll coordinate Sessions on the Node once schemas are typed.",
-                        isFromCurrentUser: false
+                        isFromCurrentUser: false,
+                        createdAt: t0.addingTimeInterval(120),
+                        senderMemberId: "mem_sa",
+                        senderRole: "superagent",
+                        reactionSummaries: [
+                            DemoReactionSummary(emoji: "✅", count: 2),
+                        ]
+                    ),
+                    DemoChatMessage(
+                        id: "m3",
+                        conversationId: channel.id,
+                        senderName: "codex",
+                        text: "OpenAPI sync script is ready; next I'll map Node turn parts.",
+                        isFromCurrentUser: false,
+                        createdAt: t0.addingTimeInterval(300),
+                        senderMemberId: "mem_codex",
+                        senderRole: "agent"
                     ),
                 ],
                 thread.id: [
@@ -41,7 +75,18 @@ public actor DemoDataRepository: PharosDataProviding {
                         conversationId: thread.id,
                         senderName: "Pai",
                         text: "Thread for the iOS v1 checklist.",
-                        isFromCurrentUser: true
+                        isFromCurrentUser: true,
+                        senderMemberId: "mem_pai",
+                        senderRole: "human"
+                    ),
+                    DemoChatMessage(
+                        id: "tm2",
+                        conversationId: thread.id,
+                        senderName: "Super Agent",
+                        text: "Tracking: DualDrawerShell, overflow toolbar, conversation styles.",
+                        isFromCurrentUser: false,
+                        senderMemberId: "mem_sa",
+                        senderRole: "superagent"
                     ),
                 ],
             ]
@@ -61,6 +106,46 @@ public actor DemoDataRepository: PharosDataProviding {
                     contextFill: 0.78
                 ),
             ]
+            self.transcripts = [
+                "sess_1": DemoSessionTranscript(
+                    sessionId: "sess_1",
+                    turns: [
+                        DemoSessionTurn(
+                            id: "turn_1",
+                            turnNumber: 1,
+                            parts: [
+                                DemoTurnPart(kind: .userText, text: "Refactor the OpenAPI sync script for iOS."),
+                                DemoTurnPart(
+                                    kind: .reasoning,
+                                    text: "Need to keep contracts as source of truth, regenerate PharosAPI, and avoid inventing Node types.",
+                                    summary: "Plan"
+                                ),
+                                DemoTurnPart(
+                                    kind: .toolCall,
+                                    toolCallId: "c1",
+                                    toolName: "read_file",
+                                    toolStatus: .completed,
+                                    toolInput: "apps/ios/Scripts/sync-openapi.sh",
+                                    toolOutput: "#!/usr/bin/env bash\n…"
+                                ),
+                                DemoTurnPart(
+                                    kind: .toolCall,
+                                    toolCallId: "c2",
+                                    toolName: "run_terminal_cmd",
+                                    toolStatus: .running,
+                                    toolInput: "xcodegen generate"
+                                ),
+                                DemoTurnPart(
+                                    kind: .text,
+                                    text: "Sync script looks good. Regenerating the client next and mapping `NodeReceiptTurnPart` into the session transcript."
+                                ),
+                                DemoTurnPart(kind: .usage, usageLabel: "1.2k in · 400 out · window 128k"),
+                            ]
+                        ),
+                    ],
+                    isStreaming: true
+                ),
+            ]
             self.machines = [
                 DemoMachine(
                     id: "host_local",
@@ -78,6 +163,12 @@ public actor DemoDataRepository: PharosDataProviding {
                 ),
             ]
             self.members = [
+                DemoMember(
+                    id: "mem_pai",
+                    displayName: "Pai",
+                    role: "human",
+                    status: .idle
+                ),
                 DemoMember(
                     id: "mem_sa",
                     displayName: "Super Agent",
@@ -132,6 +223,7 @@ public actor DemoDataRepository: PharosDataProviding {
             self.threads = []
             self.messages = [:]
             self.sessions = []
+            self.transcripts = [:]
             self.machines = []
             self.members = []
             self.approvals = []
@@ -162,6 +254,13 @@ public actor DemoDataRepository: PharosDataProviding {
     }
 
     public func listSessions() async throws -> [DemoSession] { sessions }
+
+    public func sessionTranscript(sessionId: String) async throws -> DemoSessionTranscript {
+        if let transcript = transcripts[sessionId] {
+            return transcript
+        }
+        return DemoSessionTranscript(sessionId: sessionId, turns: [], isStreaming: false)
+    }
 
     public func listMachines() async throws -> [DemoMachine] { machines }
 

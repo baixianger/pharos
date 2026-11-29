@@ -77,6 +77,12 @@ final class AppModel {
                 rightContent = .superAgent(channelId: lastChannelId ?? "ch_demo")
             }
         }
+        if arguments.contains("-PharosSectionSessions") {
+            section = .sessions
+        }
+        if arguments.contains("-PharosSectionChannels") {
+            section = .channels
+        }
     }
 
     var selectedChannel: DemoChannel? {

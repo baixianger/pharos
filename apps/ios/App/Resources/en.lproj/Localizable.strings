@@ -82,4 +82,22 @@
 
 "common.close" = "Close";
 "common.ok" = "OK";
+"common.expanded" = "Expanded";
+"common.collapsed" = "Collapsed";
 "error.loadFailed" = "Could not load data.";
+
+"channel.replies" = "%d replies";
+"channel.replies.hint" = "Opens the thread in the detail panel";
+"channel.reactions.add" = "Add reaction";
+
+"session.streaming" = "Generating…";
+"session.reasoning" = "Reasoning";
+"session.turnError" = "Turn failed";
+"session.tool.input" = "Input";
+"session.tool.output" = "Output";
+"session.tool.error" = "Error";
+"session.tool.preparing" = "Preparing";
+"session.tool.running" = "Running";
+"session.tool.completed" = "Completed";
+"session.tool.failed" = "Failed";
+"session.tool.interrupted" = "Interrupted";

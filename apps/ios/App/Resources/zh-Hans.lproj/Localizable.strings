@@ -82,4 +82,22 @@
 
 "common.close" = "关闭";
 "common.ok" = "好";
+"common.expanded" = "已展开";
+"common.collapsed" = "已折叠";
 "error.loadFailed" = "加载失败。";
+
+"channel.replies" = "%d 条回复";
+"channel.replies.hint" = "在详情面板打开主题";
+"channel.reactions.add" = "添加表情";
+
+"session.streaming" = "正在生成…";
+"session.reasoning" = "思考过程";
+"session.turnError" = "回合失败";
+"session.tool.input" = "输入";
+"session.tool.output" = "输出";
+"session.tool.error" = "错误";
+"session.tool.preparing" = "准备中";
+"session.tool.running" = "运行中";
+"session.tool.completed" = "已完成";
+"session.tool.failed" = "失败";
+"session.tool.interrupted" = "已中断";

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot a simulator, launch PharosIOS with demo/drawer flags, capture real screenshots
-# in both light and dark appearances.
+# in both light and dark appearances (shell + three conversation styles).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=/dev/null
@@ -52,18 +52,21 @@ launch_and_shot() {
   xcrun simctl ui "$UDID" appearance "$appearance"
   xcrun simctl terminate "$UDID" me.pai.pharos.ios 2>/dev/null || true
   xcrun simctl launch "$UDID" me.pai.pharos.ios "$@"
-  # Allow DemoData reload + first layout before capture.
   sleep 6
   xcrun simctl io "$UDID" screenshot "$ASSETS/$shot"
 }
 
 for appearance in light dark; do
-  launch_and_shot "$appearance" "${OUT_PREFIX}-main-${appearance}.png" -PharosDemoSignedIn
+  # Shell / drawers
+  launch_and_shot "$appearance" "${OUT_PREFIX}-main-${appearance}.png" -PharosDemoSignedIn -PharosSectionChannels
   launch_and_shot "$appearance" "${OUT_PREFIX}-left-drawer-${appearance}.png" -PharosDemoSignedIn -PharosOpenLeftDrawer
   launch_and_shot "$appearance" "${OUT_PREFIX}-right-drawer-${appearance}.png" -PharosDemoSignedIn -PharosOpenRightDrawer
+  # Three conversation styles
+  launch_and_shot "$appearance" "${OUT_PREFIX}-channel-${appearance}.png" -PharosDemoSignedIn -PharosSectionChannels
+  launch_and_shot "$appearance" "${OUT_PREFIX}-super-agent-${appearance}.png" -PharosDemoSignedIn -PharosSectionChannels -PharosOpenRightDrawer
+  launch_and_shot "$appearance" "${OUT_PREFIX}-session-${appearance}.png" -PharosDemoSignedIn -PharosSectionSessions
 done
 
-# Restore light for subsequent interactive use.
 xcrun simctl ui "$UDID" appearance light
 
 echo "Wrote screenshots under $ASSETS (${OUT_PREFIX}-*-{light,dark}.png)"

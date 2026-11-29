@@ -17,7 +17,7 @@ struct ChannelsListView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(channel.title)
                             .font(.body)
-                        Text(channel.updatedAt, style: .relative)
+                        Text(channel.updatedAt.formatted(.relative(presentation: .named)))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

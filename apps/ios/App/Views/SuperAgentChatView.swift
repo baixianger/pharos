@@ -28,9 +28,9 @@ struct SuperAgentChatView: View {
                 .padding(.vertical, 8)
 
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(state.messages) { message in
-                            MessageBubble(message: message)
+                            DirectMessageBubble(message: message)
                         }
                     }
                     .padding()

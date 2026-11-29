@@ -11,17 +11,20 @@ struct ChannelChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(messages) { message in
-                        MessageBubble(message: message)
-                            .onTapGesture {
-                                if !message.isFromCurrentUser {
-                                    appModel.openRight(.member(id: "mem_sa"))
-                                }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                        let previous = index > 0 ? messages[index - 1] : nil
+                        SlackMessageRow(
+                            message: message,
+                            showsHeader: SlackMessageGrouping.showsHeader(for: message, previous: previous),
+                            onOpenThread: { threadId in
+                                appModel.openRight(.thread(id: threadId))
                             }
+                        )
                     }
                 }
-                .padding()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
             }
             ComposerView(text: $draft, onSend: send)
         }

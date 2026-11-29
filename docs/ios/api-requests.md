@@ -39,7 +39,17 @@ v1 prefers **Server** (`listHostedChannels`, `listServerChannelMainMessages`, �
 - **Expected:** SSE or WS event schemas for text/tool deltas.
 - **Priority:** P1
 
+### 7b. Session history / turn receipt — streaming deltas + new dsh event kinds (2026-11-29)
+
+- **Why:** iOS session transcript now renders `NodeReceiptTurnPart` (`userText`/`text`/`reasoning`/`toolCall`/`usage`). Live stream still needs OpenAPI components for:
+  - `assistant/chunk` (and any reasoning-delta equivalent) as ephemeral stream frames
+  - Optional projection events iOS may surface later: `tool/code-dispatch*`, `tool-workflow/*`, `compaction/*`
+- **Expected:** document stream frame union + confirm `listSessionTurns` / receipt already expose full `NodeReceiptTurnPart` (including `toolCall.status` and `reasoning.summary`).
+- **Priority:** P1 (UI demo uses DemoData; see `docs/ios/session-stream-protocol.md`)
+- **Related:** Channel reactions / reply-count on Server message list — not in OpenAPI; demo-only until typed.
+
 ---
+
 
 ## P2 — Super Agent context + compaction (ADR-0021)
 

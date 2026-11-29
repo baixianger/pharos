@@ -9,6 +9,7 @@ public protocol PharosDataProviding: Sendable {
     func sendMessage(conversationId: String, text: String) async throws -> DemoChatMessage
 
     func listSessions() async throws -> [DemoSession]
+    func sessionTranscript(sessionId: String) async throws -> DemoSessionTranscript
     func memberDetail(id: String) async throws -> DemoMember
     func listMachines() async throws -> [DemoMachine]
 
