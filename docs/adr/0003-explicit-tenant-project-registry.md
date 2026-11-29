@@ -1,0 +1,11 @@
+---
+summary: 租户Project通过显式位置登记获得稳定身份，允许同host多worktree；旧owner库存只在用户启用后于客户端投影，登记不迁移Session或授执行权。
+---
+
+# 显式的租户Project登记
+
+Project身份由租户registry分配，不按名字、仓库名称或路径相似推断合并。旧owner本地registry与新租户registry分属不同权威，不能静默采用旧表；同tenant的(hostId,path)唯一，同Project可有同host多个worktree。显式登记会将用户提交的位置metadata共享给该租户的成员，但不自动发现或上传本地目录。未登记的本地路径仍私有，后续Node执行端口应使用有权限的引用而非因知道路径就接受执行。
+
+暂未发布tenant Session inventory时，用户可显式启用浏览器内的只读投影，将当前主动连接的owner inventory按精确位置分类到tenant Project；Demo与真实registry不混合，缺位置/不明确主机身份留Unassigned。投影不把Session变成tenant资源、不上传库存、不改变归属或原执行授权。身份、租户或owner连接切换必须清旧投影和选择。这样登记与跨端整理可先闭环，同时保留真实来源和后续权威inventory的边界。
+
+现有owner表只支持同host/project一个位置且依赖自动Session绑定；新tenant表独立实现，同tenant库由v1到v2仅显式operator事务升级，catalog仍v1，请求不触发迁移。旧本地自动关联及owner只读模式继续属于原实现，不将其当新租户登记完成的证据。版本策略与实现验收记录在`internal/plans/2026-11-22_project-registration-delivery.md`；该决定不表示实现已经通过测试或部署。
