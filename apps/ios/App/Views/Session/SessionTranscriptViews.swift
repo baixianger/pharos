@@ -1,273 +1,241 @@
 import PharosDemoData
 import SwiftUI
 
-/// Session transcript as Slack-style rows. Chat text uses `SlackMessageRow`;
-/// dsh stream parts (`reasoning` / `toolCall` / `usage` / `error` / streaming)
-/// render as Slack-like left-accent attachment cards (same visual language as Channel).
+/// Session transcript renderer adapted from dsh-ios `MessageBubble` /
+/// `ActivityGroupCard` / `ReasoningDisclosure` / `ToolCallCard` (MIT © 2026 ImPai)
+/// to Pharos `NodeReceiptTurnPart` shapes — **not** Slack chrome.
 struct SessionTranscriptView: View {
-    let session: DemoSession
     let turns: [DemoSessionTurn]
     var isStreaming: Bool
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 ForEach(turns) { turn in
-                    SessionSlackTurnBlock(session: session, turn: turn)
+                    SessionTurnBlock(turn: turn)
                 }
                 if isStreaming {
-                    SessionStreamStatusRow(
-                        agentName: session.agentName,
-                        title: String(localized: "session.streaming"),
-                        subtitle: String(localized: "session.streaming.hint"),
-                        accentHex: 0x0A84FF,
-                        systemImage: "ellipsis.bubble",
-                        showsProgress: true
-                    )
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(String(localized: "session.streaming"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(String(localized: "session.streaming"))
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(16)
         }
     }
 }
 
-struct SessionSlackTurnBlock: View {
-    let session: DemoSession
+struct SessionTurnBlock: View {
     let turn: DemoSessionTurn
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(turn.parts.enumerated()), id: \.element.id) { index, part in
-                switch part.kind {
-                case .userText:
-                    SlackMessageRow(
-                        message: DemoChatMessage(
-                            id: part.id,
-                            conversationId: turn.id,
-                            senderName: String(localized: "session.you"),
-                            text: part.text ?? "",
-                            isFromCurrentUser: true,
-                            senderRole: "human"
-                        ),
-                        showsHeader: true
-                    )
-                case .text:
-                    SlackMessageRow(
-                        message: DemoChatMessage(
-                            id: part.id,
-                            conversationId: turn.id,
-                            senderName: session.agentName,
-                            text: part.text ?? "",
-                            isFromCurrentUser: false,
-                            senderRole: "agent"
-                        ),
-                        // Header only if no prior agent activity already showed the avatar.
-                        showsHeader: !hasPriorAgentActivity(before: index)
-                    )
-                case .reasoning:
-                    agentActivityRow(at: index) {
-                        SessionStreamCard(
-                            title: part.summary?.isEmpty == false
-                                ? part.summary!
-                                : String(localized: "session.reasoning"),
-                            subtitle: String(localized: "session.reasoning.card"),
-                            accentHex: 0x8E8E93,
-                            systemImage: "brain",
-                            detail: part.text
-                        )
-                    }
-                case .toolCall:
-                    agentActivityRow(at: index) {
-                        SessionToolStreamCard(part: part)
-                    }
-                case .usage:
-                    if let usage = part.usageLabel {
-                        agentActivityRow(at: index) {
-                            SessionStreamCard(
-                                title: String(localized: "session.usage"),
-                                subtitle: usage,
-                                accentHex: 0x636366,
-                                systemImage: "chart.bar",
-                                detail: nil
-                            )
-                        }
-                    }
-                case .error:
-                    agentActivityRow(at: index) {
-                        SessionStreamCard(
-                            title: String(localized: "session.turnError"),
-                            subtitle: part.text,
-                            accentHex: 0xFF453A,
-                            systemImage: "exclamationmark.triangle",
-                            detail: nil
-                        )
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            // Fold consecutive reasoning + toolCall parts into one ActivityGroupCard
+            // (dsh-ios pattern), then render remaining parts in order.
+            let segments = SessionTurnFold.segments(turn.parts)
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case .userText(let part):
+                    SessionUserBubble(text: part.text ?? "")
+                case .assistantText(let part):
+                    SessionAssistantBlock(text: part.text ?? "", isStreaming: false)
+                case .activity(let reasoning, let tools):
+                    ActivityGroupCard(reasoning: reasoning, tools: tools)
+                case .usage(let label):
+                    Text(label)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                case .error(let text):
+                    Text(text)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
             }
         }
-    }
-
-    private func hasPriorAgentActivity(before index: Int) -> Bool {
-        turn.parts.prefix(index).contains { part in
-            switch part.kind {
-            case .text, .reasoning, .toolCall, .usage, .error: true
-            case .userText: false
-            }
-        }
-    }
-
-    /// Stream cards sit under the agent column (avatar + optional name), not under the user.
-    @ViewBuilder
-    private func agentActivityRow<Content: View>(
-        at index: Int,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        let showHeader = !hasPriorAgentActivity(before: index)
-        HStack(alignment: .top, spacing: 10) {
-            if showHeader {
-                MemberAvatar(name: session.agentName, roleHint: "agent")
-                    .accessibilityHidden(true)
-            } else {
-                Color.clear.frame(width: 36, height: 36)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                if showHeader {
-                    Text(session.agentName)
-                        .font(.subheadline)
-                        .fontWeight(.bold)
-                        .foregroundStyle(.primary)
-                }
-                content()
-            }
-        }
-        .padding(.vertical, showHeader ? 8 : 2)
-        .accessibilityElement(children: .contain)
     }
 }
 
-/// Slack-like attachment card for stream metadata (reasoning / usage / error).
-struct SessionStreamCard: View {
-    let title: String
-    var subtitle: String?
-    let accentHex: UInt32
-    let systemImage: String
-    var detail: String?
+private enum SessionTurnSegment {
+    case userText(DemoTurnPart)
+    case assistantText(DemoTurnPart)
+    case activity(reasoning: String?, tools: [DemoTurnPart])
+    case usage(String)
+    case error(String)
+}
+
+private enum SessionTurnFold {
+    static func segments(_ parts: [DemoTurnPart]) -> [SessionTurnSegment] {
+        var result: [SessionTurnSegment] = []
+        var pendingReasoning: String?
+        var pendingTools: [DemoTurnPart] = []
+
+        func flushActivity() {
+            guard pendingReasoning != nil || !pendingTools.isEmpty else { return }
+            result.append(.activity(reasoning: pendingReasoning, tools: pendingTools))
+            pendingReasoning = nil
+            pendingTools = []
+        }
+
+        for part in parts {
+            switch part.kind {
+            case .userText:
+                flushActivity()
+                result.append(.userText(part))
+            case .text:
+                flushActivity()
+                result.append(.assistantText(part))
+            case .reasoning:
+                if pendingReasoning == nil {
+                    pendingReasoning = part.text
+                } else if let text = part.text {
+                    pendingReasoning = (pendingReasoning ?? "") + "\n" + text
+                }
+            case .toolCall:
+                pendingTools.append(part)
+            case .usage:
+                flushActivity()
+                if let label = part.usageLabel {
+                    result.append(.usage(label))
+                }
+            case .error:
+                flushActivity()
+                result.append(.error(part.text ?? String(localized: "session.turnError")))
+            }
+        }
+        flushActivity()
+        return result
+    }
+}
+
+/// dsh-ios user bubble — light surface, right-aligned, no sender caption.
+struct SessionUserBubble: View {
+    let text: String
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 48)
+            Text(text)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    Color.phSurfacePrimary,
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
+                .frame(maxWidth: 300, alignment: .trailing)
+                .accessibilityLabel(text)
+        }
+    }
+}
+
+/// dsh-ios assistant block — full-width plain/markdown text, no bubble.
+struct SessionAssistantBlock: View {
+    let text: String
+    var isStreaming: Bool
+
+    var body: some View {
+        Group {
+            if text.isEmpty, isStreaming {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(String(localized: "session.streaming"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if isStreaming {
+                Text(text)
+                    .font(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                MarkdownContentView(markdown: text)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel(text.isEmpty ? String(localized: "session.streaming") : text)
+    }
+}
+
+/// Collapsible reasoning — mirrors dsh-ios `ReasoningDisclosure`.
+struct ReasoningDisclosure: View {
+    let text: String
+    var summary: String?
     @State private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                if detail?.isEmpty == false {
-                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
-                }
+                withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
             } label: {
-                HStack(alignment: .top, spacing: 0) {
-                    Rectangle()
-                        .fill(Color(hex: accentHex))
-                        .frame(width: 4)
-
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: systemImage)
-                            .font(.title3)
-                            .foregroundStyle(Color(hex: accentHex))
-                            .frame(width: 28)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                            if let subtitle, !subtitle.isEmpty {
-                                Text(subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(Color.primary.opacity(0.72))
-                                    .multilineTextAlignment(.leading)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        if detail?.isEmpty == false {
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .rotationEffect(.degrees(expanded ? 90 : 0))
-                        }
-                    }
-                    .padding(10)
+                HStack(spacing: 6) {
+                    Image(systemName: "brain")
+                        .font(.subheadline)
+                        .frame(width: 18)
+                    Text(summary?.isEmpty == false ? summary! : String(localized: "session.reasoning"))
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 30)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "session.reasoning"))
+            .accessibilityValue(expanded ? String(localized: "common.expanded") : String(localized: "common.collapsed"))
 
-            if expanded, let detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.footnote)
+            if expanded {
+                Text(text)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
+                    .padding(.leading, 24)
+                    .padding(.bottom, 8)
                     .transition(.opacity)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5)
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title). \(subtitle ?? "")")
-        .accessibilityHint(detail?.isEmpty == false ? String(localized: "session.card.expandHint") : "")
     }
 }
 
-struct SessionToolStreamCard: View {
+struct ToolCallCard: View {
     let part: DemoTurnPart
     @State private var expanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                withAnimation { expanded.toggle() }
             } label: {
-                HStack(alignment: .top, spacing: 0) {
-                    Rectangle()
-                        .fill(accent)
-                        .frame(width: 4)
-
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: toolIcon)
-                            .font(.title3)
-                            .foregroundStyle(accent)
-                            .frame(width: 28)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(part.toolName ?? "tool")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text(statusLabel)
-                                .font(.caption)
-                                .foregroundStyle(Color.primary.opacity(0.72))
-                            if let input = part.toolInput, !input.isEmpty, !expanded {
-                                Text(input)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                    }
-                    .padding(10)
+                HStack(spacing: 6) {
+                    Image(systemName: toolIcon)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    Text(part.toolName ?? "tool")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text(statusLabel)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(part.toolName ?? "tool"). \(statusLabel)")
+            .accessibilityValue(expanded ? String(localized: "common.expanded") : String(localized: "common.collapsed"))
 
             if expanded {
                 VStack(alignment: .leading, spacing: 8) {
@@ -282,35 +250,17 @@ struct SessionToolStreamCard: View {
                             .foregroundStyle(.red)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 10)
-                .transition(.opacity)
+                .padding(.leading, 22)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5)
-        )
-    }
-
-    private var accent: Color {
-        switch part.toolStatus {
-        case .running, .preparing: Color.phAccentBlue
-        case .completed: Color.phAccentGreen
-        case .failed: Color.phDestructive
-        case .interrupted: Color.phWarning
-        case .none: Color(hex: 0x1264A3)
-        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
     }
 
     private var toolIcon: String {
         let name = (part.toolName ?? "").lowercased()
-        if name.contains("read") { return "doc.text" }
-        if name.contains("edit") || name.contains("write") || name.contains("patch") { return "pencil" }
+        if name.contains("read") { return "book" }
+        if name.contains("edit") || name.contains("write") || name.contains("patch") { return "doc.badge.gearshape" }
         if name.contains("search") || name.contains("grep") { return "magnifyingglass" }
         if name.contains("shell") || name.contains("exec") || name.contains("bash") || name.contains("terminal") {
             return "terminal"
@@ -332,45 +282,90 @@ struct SessionToolStreamCard: View {
     private func labeledBlock(_ title: String, _ body: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.caption.weight(.semibold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
             Text(body)
                 .font(.caption.monospaced())
-                .foregroundStyle(.primary)
+                .foregroundStyle(.secondary)
         }
     }
 }
 
-struct SessionStreamStatusRow: View {
-    let agentName: String
-    let title: String
-    var subtitle: String?
-    var accentHex: UInt32 = 0x0A84FF
-    let systemImage: String
-    var showsProgress: Bool = false
+/// dsh-ios `ActivityGroupCard` — compact summary of reasoning + tool calls.
+struct ActivityGroupCard: View {
+    let reasoning: String?
+    let tools: [DemoTurnPart]
+    @State private var expanded = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            MemberAvatar(name: agentName, roleHint: "agent")
-                .accessibilityHidden(true)
-
-            SessionStreamCard(
-                title: title,
-                subtitle: subtitle,
-                accentHex: accentHex,
-                systemImage: systemImage,
-                detail: nil
-            )
-            .overlay(alignment: .topTrailing) {
-                if showsProgress {
-                    ProgressView()
-                        .controlSize(.small)
-                        .padding(12)
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: summaryIcon)
+                        .font(.subheadline)
+                        .frame(width: 18)
+                    Text(summary)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(summary)
+            .accessibilityValue(expanded ? String(localized: "common.expanded") : String(localized: "common.collapsed"))
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let reasoning, !reasoning.isEmpty {
+                        ReasoningDisclosure(text: reasoning)
+                    }
+                    ForEach(tools) { tool in
+                        ToolCallCard(part: tool)
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(title)
+    }
+
+    private var summary: String {
+        guard !tools.isEmpty else {
+            return String(localized: "session.reasoning")
+        }
+        var reads = 0, searches = 0, edits = 0, commands = 0, others = 0
+        for tool in tools {
+            let name = (tool.toolName ?? "").lowercased()
+            if name.contains("read") || name.contains("view") { reads += 1 }
+            else if name.contains("search") || name.contains("grep") || name.contains("find") { searches += 1 }
+            else if name.contains("edit") || name.contains("patch") || name.contains("write") { edits += 1 }
+            else if name.contains("exec") || name.contains("shell") || name.contains("bash") || name.contains("terminal") || name.contains("cmd") {
+                commands += 1
+            } else { others += 1 }
+        }
+        var parts: [String] = []
+        if edits > 0 { parts.append("Edited \(edits) file\(edits == 1 ? "" : "s")") }
+        if reads > 0 { parts.append("read \(reads) file\(reads == 1 ? "" : "s")") }
+        if searches > 0 { parts.append("\(searches) search\(searches == 1 ? "" : "es")") }
+        if commands > 0 { parts.append("ran \(commands) command\(commands == 1 ? "" : "s")") }
+        if others > 0 { parts.append("used \(others) tool\(others == 1 ? "" : "s")") }
+        if parts.isEmpty, reasoning != nil { return String(localized: "session.reasoning") }
+        return parts.joined(separator: ", ")
+    }
+
+    private var summaryIcon: String {
+        let names = tools.map { ($0.toolName ?? "").lowercased() }.joined(separator: " ")
+        if names.contains("edit") || names.contains("patch") || names.contains("write") { return "pencil" }
+        if names.contains("search") || names.contains("grep") { return "magnifyingglass" }
+        if names.contains("read") { return "book" }
+        if reasoning != nil, tools.isEmpty { return "brain" }
+        return "terminal"
     }
 }

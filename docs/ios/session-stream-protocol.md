@@ -54,10 +54,10 @@ Pharos adapter-dsh **folds** the subset it needs for receipt turns:
 Demo + future live mapping use:
 
 - `DemoTurnPartKind`: `userText` | `text` | `reasoning` | `toolCall` | `usage` | `error`
-- **Layout:** Session shares the **Slack iOS** conversation chrome with Channel (`#title ▾`, Slack composer). Chat text (`userText` / `text`) uses `SlackMessageRow`. Stream metadata (`reasoning` / `toolCall` / `usage` / `error` / streaming) renders as Slack-like left-accent attachment cards (`SessionStreamCard` / `SessionToolStreamCard`), not ChatGPT bubbles.
-- Super Agent remains ChatGPT-style (user grey bubble; agent full-width markdown).
+- **Layout (Session only):** DeepSeek Harness / dsh-ios session chrome — user surface bubble; assistant full-width text/markdown; fold `reasoning`+`toolCall` into `ActivityGroupCard`; dsh material composer (`+` / permission / model / mic / send·stop). **Not** Slack.
+- **Channel** is Slack-only; **Super Agent** is ChatGPT-only (user grey bubble; agent no bubble).
 
-See `apps/ios/App/Views/Session/SessionTranscriptViews.swift` (card chrome inspired by Slack ref + dsh-ios MIT activity patterns; see `docs/ios/ATTRIBUTION.md`).
+See `apps/ios/App/Views/Session/SessionTranscriptViews.swift` (MIT © 2026 ImPai patterns; `docs/ios/ATTRIBUTION.md`).
 
 ## Gaps / requests
 

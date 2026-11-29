@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// Shared composers: ChatGPT floating pill vs Slack channel bar.
+/// Shared composers: ChatGPT pill, Slack channel bar, dsh-ios session card, plain.
 enum ComposerStyle: Equatable {
-    /// Floating rounded bar: + · field · mic · voice.
+    /// Floating rounded bar: + · field · mic · voice (Super Agent).
     case chatGPT
-    /// Slack: “Message #channel” + toolbar icons + Send.
+    /// Slack: “Message #channel” + toolbar icons + Send (Channel only).
     case slack(channelTitle: String)
-    /// Minimal fallback (sessions / threads).
+    /// DeepSeek Harness session composer (material card, model chip, send/stop).
+    case session(modelLabel: String, isRunning: Bool)
+    /// Minimal fallback (threads).
     case plain
 }
 
@@ -14,6 +16,7 @@ struct ComposerView: View {
     @Binding var text: String
     var style: ComposerStyle = .plain
     var onSend: () -> Void
+    var onStop: (() -> Void)? = nil
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -25,6 +28,8 @@ struct ComposerView: View {
             chatGPTBar
         case .slack(let title):
             slackBar(channelTitle: title)
+        case .session(let modelLabel, let isRunning):
+            sessionDSHBar(modelLabel: modelLabel, isRunning: isRunning)
         case .plain:
             plainBar
         }
@@ -103,6 +108,102 @@ struct ComposerView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(Color.clear)
+    }
+
+    /// Mirrors dsh-ios `ComposerView` chrome: material rounded card, +, model, mic, send/stop.
+    private func sessionDSHBar(modelLabel: String, isRunning: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField(String(localized: "composer.sessionPlaceholder"), text: $text, axis: .vertical)
+                .lineLimit(1...6)
+                .font(.body)
+                .padding(.horizontal, 4)
+                .padding(.top, 2)
+
+            HStack(spacing: 4) {
+                Button {} label: {
+                    Image(systemName: "plus")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "composer.attach"))
+
+                Button {} label: {
+                    Image(systemName: "lock.shield")
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "composer.permission"))
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    Image(systemName: "bolt.fill")
+                        .font(.caption)
+                    Text(modelLabel)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 6)
+                .frame(minHeight: 44)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(String(localized: "composer.model"))
+                .accessibilityValue(modelLabel)
+
+                Button {} label: {
+                    Image(systemName: "mic")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "composer.mic"))
+
+                if isRunning {
+                    Button {
+                        onStop?()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.primary, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(String(localized: "composer.stop"))
+                } else {
+                    Button(action: onSend) {
+                        Image(systemName: "arrow.up")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(canSend ? Color(uiColor: .systemBackground) : .secondary)
+                            .frame(width: 44, height: 44)
+                            .background(
+                                canSend ? Color.primary : Color.secondary.opacity(0.12),
+                                in: Circle()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityLabel(String(localized: "composer.send"))
+                }
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private func slackBar(channelTitle: String) -> some View {

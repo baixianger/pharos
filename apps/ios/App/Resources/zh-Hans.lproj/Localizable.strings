@@ -54,11 +54,15 @@
 
 "composer.placeholder" = "输入消息";
 "composer.askPlaceholder" = "询问超级代理";
+"composer.sessionPlaceholder" = "继续提问";
 "composer.messageChannel" = "发送消息到 #%@";
 "composer.send" = "发送";
+"composer.stop" = "停止";
 "composer.attach" = "添加";
 "composer.mic" = "语音输入";
 "composer.voice" = "语音模式";
+"composer.permission" = "权限";
+"composer.model" = "模型";
 "composer.mention" = "提及";
 "composer.format" = "格式";
 "composer.photo" = "照片";

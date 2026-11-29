@@ -54,11 +54,15 @@
 
 "composer.placeholder" = "Message";
 "composer.askPlaceholder" = "Ask Super Agent";
+"composer.sessionPlaceholder" = "Continue…";
 "composer.messageChannel" = "Message #%@";
 "composer.send" = "Send";
+"composer.stop" = "Stop";
 "composer.attach" = "Attach";
 "composer.mic" = "Voice input";
 "composer.voice" = "Voice mode";
+"composer.permission" = "Permissions";
+"composer.model" = "Model";
 "composer.mention" = "Mention";
 "composer.format" = "Format";
 "composer.photo" = "Photo";
