@@ -44,7 +44,10 @@ impl Fixture {
             let mut lost = false;
             while !stop2.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => serve(stream, &c, &ss, &cc, lose, &mut lost, exp),
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        serve(stream, &c, &ss, &cc, lose, &mut lost, exp)
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5))
                     }

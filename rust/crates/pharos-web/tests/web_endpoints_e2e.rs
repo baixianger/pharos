@@ -476,7 +476,24 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
     }
 
     // --- restart: rebuild the server on the same data dir -------------------
-    let state = persistent_app_state(data_dir.path()).expect("reopened persistent state");
+    // Abort cancels the serve task; wait briefly for ApprovalV2's exclusive
+    // lease file to drop before reopening the same pending-approvals path.
+    let state = {
+        let mut opened = None;
+        for _ in 0..40 {
+            match persistent_app_state(data_dir.path()) {
+                Ok(state) => {
+                    opened = Some(state);
+                    break;
+                }
+                Err(err) if err.contains("lifecycle is in use") => {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Err(err) => panic!("reopened persistent state: {err}"),
+            }
+        }
+        opened.expect("reopened persistent state")
+    };
     let (addr, handle) = serve_ephemeral(webui_dir, state)
         .await
         .expect("serve ephemeral after restart");
