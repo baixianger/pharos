@@ -124,15 +124,43 @@ pub(super) fn install(doc: &mut Value) {
 
     doc["paths"]["/api/v1/sessions/status/outbound"] = json!({
         "get": {
-            "operationId": "drainOutboundAgentStatus",
+            "operationId": "listOutboundAgentStatus",
             "x-pharos-role": "node",
             "x-pharos-schema-status": "complete",
-            "description": "Drain accepted observations for Node→Server agentStatus WSS sync. Destructive read (queue drain).",
+            "description": "Read up to 128 pending observations for Node→Server agentStatus WSS sync. Reading keeps each pending observation until its matching acknowledgement.",
             "responses": {
                 "200": {
                     "description": "Pending outbound items",
                     "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OutboundAgentStatusList"}}}
+                },
+                "500": {"description": "Status outbox unavailable"}
+            }
+        },
+        "post": {
+            "operationId": "acknowledgeOutboundAgentStatus",
+            "x-pharos-role": "node",
+            "x-pharos-schema-status": "complete",
+            "description": "After a Server ReportAck accepts the report, acknowledge the exact pending session and observation time.",
+            "requestBody": {"required":true,"content":{"application/json":{"schema":{
+                "type":"object","required":["sessionId","observedAtMs"],"properties":{
+                    "sessionId":{"type":"string"},"observedAtMs":{"type":"integer","minimum":0}
                 }
+            }}}},
+            "responses": {
+                "200":{"description":"Acknowledgement recorded","content":{"application/json":{"schema":{"type":"object","required":["acknowledged"],"properties":{"acknowledged":{"const":true}}}}}},
+                "500":{"description":"Status outbox unavailable"}
+            }
+        }
+    });
+    doc["paths"]["/api/v1/sessions/status/outbound/replay"] = json!({
+        "post": {
+            "operationId":"replayOutboundAgentStatus",
+            "x-pharos-role":"node",
+            "x-pharos-schema-status":"complete",
+            "description":"Make the latest stored observations pending again on Server reconnect.",
+            "responses":{
+                "200":{"description":"Replay queued","content":{"application/json":{"schema":{"type":"object","required":["replayed"],"properties":{"replayed":{"const":true}}}}}},
+                "500":{"description":"Status outbox unavailable"}
             }
         }
     });

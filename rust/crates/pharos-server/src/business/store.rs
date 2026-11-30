@@ -282,6 +282,28 @@ impl CheckedTenant {
             let mut result=Vec::with_capacity(rows.len());for r in rows {result.push((r.try_get("","thread_id").map_err(|_|Error::Unavailable)?,ch.to_owned(),r.try_get("","title").map_err(|_|Error::Unavailable)?));}Ok(result)
         })
     }
+    pub(super) async fn thread_page(&self, a: &Actor, thread: &str, before: Option<&str>, after: Option<&str>, limit: u32) -> Result<Vec<(String,String,String,String)>> {
+        if !valid(thread) || !(1..=100).contains(&limit) || (before.is_some() && after.is_some()) { return Err(Error::Invalid); }
+        with_tx!(self, tx, {
+            self.authorize(tx,a).await?;
+            let rows=tx.query_all_raw(stmt("SELECT channel_id FROM pharos_business.threads WHERE tenant_id=$1 AND thread_id=$2 ORDER BY channel_id LIMIT 2",vec![self.tenant.clone().into(),thread.into()])).await.map_err(|_|Error::Unavailable)?;
+            if rows.len()!=1 {return Err(Error::Denied)}
+            let ch:String=rows[0].try_get("","channel_id").map_err(|_|Error::Unavailable)?;
+            self.channel(tx,a,&ch).await?;
+            let cursor = if let Some(id) = before.or(after) {
+                let rows=tx.query_all_raw(stmt("SELECT commit_cursor FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND message_id=$4",vec![self.tenant.clone().into(),ch.clone().into(),thread.into(),id.into()])).await.map_err(|_|Error::Unavailable)?;
+                if rows.len()!=1 {return Err(Error::Invalid)}
+                Some(rows[0].try_get::<i64>("","commit_cursor").map_err(|_|Error::Unavailable)?)
+            } else {None};
+            let reverse=after.is_none();
+            let sql=if reverse {"SELECT message_id,body,author_principal FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND ($4::bigint IS NULL OR commit_cursor<$4) ORDER BY commit_cursor DESC LIMIT $5"} else {"SELECT message_id,body,author_principal FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND commit_cursor>$4 ORDER BY commit_cursor ASC LIMIT $5"};
+            let rows=tx.query_all_raw(stmt(sql,vec![self.tenant.clone().into(),ch.clone().into(),thread.into(),cursor.into(),(limit as i64).into()])).await.map_err(|_|Error::Unavailable)?;
+            let mut result=Vec::with_capacity(rows.len());
+            for r in rows {result.push((r.try_get("","message_id").map_err(|_|Error::Unavailable)?,ch.clone(),r.try_get("","body").map_err(|_|Error::Unavailable)?,r.try_get("","author_principal").map_err(|_|Error::Unavailable)?));}
+            if reverse {result.reverse();}
+            Ok(result)
+        })
+    }
     pub(super) async fn list_thread_messages(&self,a:&Actor,thread:&str)->Result<Vec<(String,String,String,String)>> {
         if !valid(thread){return Err(Error::Invalid)}
         with_tx!(self,tx,{
@@ -439,12 +461,13 @@ impl WorkerScope {
             let old_epoch:i64=row.try_get("","lease_epoch").map_err(|_|Error::Unavailable)?;let state:String=row.try_get("","state").map_err(|_|Error::Unavailable)?;let old:Option<String>=row.try_get("","result").map_err(|_|Error::Unavailable)?;let live:bool=row.try_get("","live").map_err(|_|Error::Unavailable)?;let expiry:i64=row.try_get("","lease_expiry").map_err(|_|Error::Unavailable)?;
             if old_epoch!=epoch{return Err(Error::Conflict)}
             if state==kind && old.as_deref()==result {return if kind=="started" && !live {Err(Error::Conflict)}else{Ok(expiry)}}
-            if !(live || (state=="started" && kind=="uncertain")) || !((state=="leased"&&kind=="started")||(state=="started"&&matches!(kind,"completed"|"failed"|"uncertain"))){return Err(Error::Conflict)}
+            let terminal_after_start=matches!(kind,"completed"|"failed") && (state=="started" || (state=="uncertain" && matches!(old.as_deref(),None|Some("outcome_unknown"))));
+            if !(live || (state=="started" && kind=="uncertain") || terminal_after_start) || !((state=="leased"&&kind=="started")||terminal_after_start||(state=="started"&&kind=="uncertain")){return Err(Error::Conflict)}
             let ch:String=row.try_get("","channel_id").map_err(|_|Error::Unavailable)?;let th:String=row.try_get("","thread_id").map_err(|_|Error::Unavailable)?;let policy:String=row.try_get("","review_policy").map_err(|_|Error::Unavailable)?;
             let target=match kind {"started"=>"running","completed" if policy=="required"=>"awaiting_review","completed"=>"completed","failed"=>"failed",_=>"uncertain"};
             let updated_attempt=tx.query_one_raw(stmt("UPDATE pharos_business.worker_attempts SET state=$3,result=$4,lease_expires=CASE WHEN $3='started' THEN clock_timestamp()+interval '600 seconds' ELSE lease_expires END WHERE tenant_id=$1 AND operation_id=$2 RETURNING floor(extract(epoch FROM lease_expires))::bigint AS lease_expiry",vec![owner.tenant.clone().into(),op.into(),kind.into(),result.map(str::to_owned).into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
             let updated_expiry:i64=updated_attempt.try_get("","lease_expiry").map_err(|_|Error::Unavailable)?;
-            let updated=tx.query_one_raw(stmt("UPDATE pharos_business.tasks SET state=$4,result=$5,revision=revision+1 WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND state=$6 RETURNING revision",vec![owner.tenant.clone().into(),ch.clone().into(),th.clone().into(),target.into(),result.map(str::to_owned).into(),(if kind=="started"{"queued"}else{"running"}).into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
+            let updated=tx.query_one_raw(stmt("UPDATE pharos_business.tasks SET state=$4,result=$5,revision=revision+1 WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND state=$6 RETURNING revision",vec![owner.tenant.clone().into(),ch.clone().into(),th.clone().into(),target.into(),result.map(str::to_owned).into(),(if kind=="started"{"queued"}else if state=="uncertain"{"uncertain"}else{"running"}).into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
             let revision:i64=updated.try_get("","revision").map_err(|_|Error::Unavailable)?;
             owner.event(tx,&actor,&ch,"task_state",&format!("{th}:{revision}")).await?;Ok(updated_expiry)
         })

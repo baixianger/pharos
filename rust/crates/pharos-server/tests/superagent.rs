@@ -75,6 +75,73 @@ fn model_receives_durable_run_and_binding_failure_stops_turn() {
     if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(p).unwrap(); }
 }
 #[test]
+fn provider_usage_is_persisted_per_channel_and_survives_reopen() {
+    struct Metered;
+    impl ModelPort for Metered {
+        fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> {
+            rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("done")]))
+        }
+        fn take_usage(&mut self) -> Option<pharos_server::superagent::ModelUsage> {
+            Some(pharos_server::superagent::ModelUsage { input_tokens: Some(23), output_tokens: Some(5), total_tokens: Some(28) })
+        }
+    }
+    let (path, cat) = fixture();
+    let rt = cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut coordinator = Coordinator::initialize(&rt).unwrap();
+    let run = coordinator.enqueue("channel", "agent", "principal", "wake", "go", 2, 0).unwrap();
+    let lease = coordinator.acquire(&run).unwrap();
+    coordinator.run_turn(&lease, &mut Metered).unwrap();
+    drop(coordinator);
+    let coordinator = Coordinator::open(&rt).unwrap();
+    let usage = coordinator.context_usage("channel", "principal", "membership").unwrap().unwrap();
+    assert_eq!(usage["runId"], run);
+    assert_eq!(usage["usage"]["inputTokens"], 23);
+    assert_eq!(usage["usage"]["totalTokens"], 28);
+    assert!(coordinator.context_usage("other", "principal", "membership").unwrap().is_none());
+    let db = rt.open_database().unwrap();
+    db.execute("INSERT INTO sa_direct(run,channel,agent,owner,member_instance,request_id,body,consent) VALUES(?1,'channel','agent','principal','membership','key','private','{}')", [&run]).unwrap();
+    assert!(coordinator.context_usage("channel", "other", "membership").unwrap().is_none());
+    assert!(coordinator.context_usage("channel", "principal", "new-membership").unwrap().is_none());
+    assert!(coordinator.context_usage("channel", "principal", "membership").unwrap().is_some());
+    drop(db);
+    assert!(coordinator.notes("channel").unwrap().is_empty());
+    assert!(coordinator.put_note("channel", "internal:model-usage", "fake", "source").is_err());
+    drop(coordinator);
+    if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
+}
+#[test]
+fn coordinator_supplies_only_approved_channel_skill_versions() {
+    use pharos_server::{collaboration::{ChatActor, ChatActorKind}, superagent_skills};
+    #[derive(Default)]
+    struct SkillsModel(Vec<String>);
+    impl ModelPort for SkillsModel {
+        fn set_approved_skills(&mut self, skills: &[String]) -> Result<(), String> {
+            self.0 = skills.to_vec();
+            Ok(())
+        }
+        fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> {
+            rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("done")]))
+        }
+    }
+    let (path, cat) = fixture();
+    let rt = cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let store = rt.initialize_collaboration().unwrap();
+    let owner = ChatActor { kind: ChatActorKind::User, actor_id: "owner".into(), owner_principal_id: "owner".into(), membership_instance: "member".into(), session_ref: None };
+    let channel = store.create_channel(&owner, "channel-key", "Channel").unwrap().channel_id;
+    let approved = superagent_skills::draft(&rt, &owner, &channel, "approved", None, "skill", "approved content").unwrap();
+    superagent_skills::approve(&rt, &owner, &channel, &approved.id, approved.version, &approved.digest).unwrap();
+    superagent_skills::draft(&rt, &owner, &channel, "draft", Some(&approved.id), "skill", "unapproved content").unwrap();
+    let mut coordinator = Coordinator::initialize(&rt).unwrap();
+    let run = coordinator.enqueue(&channel, "agent", "owner", "wake", "go", 2, 0).unwrap();
+    let lease = coordinator.acquire(&run).unwrap();
+    let mut model = SkillsModel::default();
+    coordinator.run_turn(&lease, &mut model).unwrap();
+    assert_eq!(model.0, vec!["approved content"]);
+    drop(coordinator);
+    drop(store);
+    if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
+}
+#[test]
 fn wait_reopen_reconcile_and_resume() {
     let (p, cat) = fixture();
     let rt = cat
@@ -988,4 +1055,69 @@ fn webhook_restart_expired_budget_is_not_renewed() {
     assert!(c.acquire(&run).is_err()); assert_eq!(c.status(&run).unwrap(),"expired");
     let deadline:i64=rt.open_database().unwrap().query_row("SELECT deadline_ms FROM sa_run WHERE id=?1",[&run],|r|r.get(0)).unwrap(); assert_eq!(deadline,1);
     drop(c); if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(p).unwrap(); }
+}
+
+#[test]
+fn compact_snapshot_preserves_journal_and_replays_after_recovery() {
+    use pharos_server::superagent::compact::Summarizer;
+    struct Summary;
+    impl Summarizer for Summary {
+        fn summarize(&mut self, history: &[String]) -> Result<String, String> {
+            assert_eq!(history.len(), 1);
+            Ok("Original objective and pending decisions".into())
+        }
+    }
+    struct Verify;
+    impl ModelPort for Verify {
+        fn turn(&mut self, _: &Scope, history: &[String]) -> Result<Turn, String> {
+            assert_eq!(history.len(), 1);
+            assert!(history[0].contains("Original objective and pending decisions"));
+            rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("done")]))
+        }
+    }
+    let (path, cat) = fixture();
+    let rt = cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut coordinator = Coordinator::initialize(&rt).unwrap();
+    let run = coordinator.enqueue("channel", "agent", "principal", "wake", &format!("original objective {}", "detail ".repeat(100)), 2, 0).unwrap();
+    assert!(coordinator.request_compaction("channel", "someone-else", "").is_err());
+    coordinator.request_compaction("channel", "principal", "").unwrap();
+    assert_eq!(coordinator.compaction_status("channel", "principal", "").unwrap().as_deref(), Some("queued"));
+    let lease = coordinator.acquire(&run).unwrap();
+    coordinator.compact_requested(&lease, &mut Summary).unwrap();
+    coordinator.record_compaction_usage(&lease, pharos_server::superagent::ModelUsage { input_tokens: Some(50), output_tokens: Some(12), total_tokens: Some(62) }).unwrap();
+    assert_eq!(coordinator.context_usage("channel", "principal", "").unwrap().unwrap()["usage"]["totalTokens"], 62);
+    assert_eq!(coordinator.compaction_status("channel", "principal", "").unwrap().as_deref(), Some("complete"));
+    assert!(coordinator.notes("channel").unwrap().is_empty());
+    drop(coordinator);
+    let db = rt.open_database().unwrap();
+    let original: String = db.query_row("SELECT body FROM sa_message WHERE run=?1", [&run], |r| r.get(0)).unwrap();
+    assert!(original.contains("original objective"));
+    drop(db);
+    let mut coordinator = Coordinator::open(&rt).unwrap();
+    coordinator.recover("channel").unwrap();
+    assert!(coordinator.compact_run(&lease, &mut Summary).is_err());
+    let next = coordinator.acquire(&run).unwrap();
+    coordinator.run_turn(&next, &mut Verify).unwrap();
+    drop(coordinator);
+    if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
+}
+
+#[test]
+fn compact_rejects_pending_tool_calls() {
+    use pharos_server::superagent::compact::Summarizer;
+    struct MustNotCall;
+    impl Summarizer for MustNotCall {
+        fn summarize(&mut self, _: &[String]) -> Result<String, String> {
+            panic!("pending tool call must prevent compaction")
+        }
+    }
+    let (path, cat) = fixture();
+    let rt = cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut coordinator = Coordinator::initialize(&rt).unwrap();
+    let run = coordinator.enqueue("channel", "agent", "principal", "wake", "go", 2, 1).unwrap();
+    let lease = coordinator.acquire(&run).unwrap();
+    coordinator.run_turn(&lease, &mut Model { call: true }).unwrap();
+    assert!(coordinator.compact_run(&lease, &mut MustNotCall).is_err());
+    drop(coordinator);
+    if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
 }

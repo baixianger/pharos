@@ -72,7 +72,8 @@ pub fn build_node_state(options: NodeOptions) -> Result<NodeState, String> {
         surfaces,
         hosts,
         session_dispatch_locks: SessionDispatchLocks::default(),
-        agent_status: crate::agent_status::AgentStatusGate::new(),
+        agent_status: crate::agent_status::AgentStatusGate::open(&dir.join("agent-status.sqlite3"))
+            .map_err(|error| format!("Node agent status: {error}"))?,
     })
 }
 

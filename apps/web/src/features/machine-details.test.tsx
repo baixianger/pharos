@@ -312,3 +312,16 @@ it('renders the observed total for a truncated Server inventory', async () => {
   expect(await screen.findByText('Showing 1 of 1248')).toBeTruthy()
   expect(screen.getByText('Recent work')).toBeTruthy()
 })
+
+it('shows stale inventory alongside its transport count', async () => {
+  const r = reader('stale-truncated')
+  r.sessions = vi.fn().mockResolvedValue(parseMachineInventory({
+    machineId: 'm1',
+    inventoryStale: true,
+    totalSessions: 1248,
+    sessions: [{ machineId: 'm1', sessionId: 's1', title: 'Recent work', agentType: 'codex', status: 'idle', updatedAt: at }],
+  }, 'm1'))
+  render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
+  await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+  expect(await screen.findByText('Stale · Showing 1 of 1248')).toBeTruthy()
+})

@@ -232,3 +232,21 @@ fn main_stream_is_durable_scoped_and_distinct_from_threads() {
         .iter()
         .any(|e| e.entity_id == a.id || e.entity_id == thread_entity));
 }
+
+#[test]
+fn thread_pages_follow_commit_order_and_reject_foreign_cursors() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteChatStore::initialize_tenant(&dir.path().join("chat.db"), "tenant").unwrap();
+    let user = ChatActor { kind: ChatActorKind::User, actor_id: "alice".into(), owner_principal_id: "alice".into(), membership_instance: "m1".into(), session_ref: None };
+    let channel = store.hosted_create_channel(&user, "Channel", "channel").unwrap().channel_id;
+    let thread = store.hosted_create_thread(&user, &channel, "Thread", "thread").unwrap().thread_id;
+    let other = store.hosted_create_thread(&user, &channel, "Other", "other").unwrap().thread_id;
+    let ids: Vec<_> = (0..5).map(|i| store.hosted_send(&user, &channel, &thread, &format!("message {i}"), &format!("key-{i}")).unwrap().id).collect();
+    let foreign = store.hosted_send(&user, &channel, &other, "foreign", "foreign").unwrap().id;
+    let scope = ConversationRef::thread(&channel, &thread);
+    let page = |before, after| store.hosted_thread_page(&user, &scope, before, after, 2).unwrap().into_iter().map(|m| m.message.id).collect::<Vec<_>>();
+    assert_eq!(page(None, None), ids[3..5]);
+    assert_eq!(page(Some(&ids[3]), None), ids[1..3]);
+    assert_eq!(page(None, Some(&ids[1])), ids[2..4]);
+    assert!(store.hosted_thread_page(&user, &scope, Some(&foreign), None, 2).is_err());
+}

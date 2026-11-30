@@ -96,7 +96,7 @@ const DISCOVERY_SPECS: &[DiscoverySourceSpec] = &[
     },
 ];
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct DiscoveryScanResult {
     pub records: Vec<DiscoveredSessionRecord>,
     pub stale_providers: Vec<String>,
@@ -515,7 +515,9 @@ fn merge_machine_sessions_with_limit(
     // at the shared wire limit instead of making the entire peer read fail.
     let mut seen = HashSet::new();
     merged.retain(|session| seen.insert(session.session_id.clone()));
-    let total_sessions = limit.filter(|&limit| merged.len() > limit).map(|_| merged.len());
+    let total_sessions = limit
+        .filter(|&limit| merged.len() > limit)
+        .map(|_| merged.len());
     let limited = total_sessions.is_some();
     if let Some(limit) = limit {
         merged.truncate(limit);
@@ -535,7 +537,9 @@ fn merge_machine_sessions_with_limit(
             if observation.status == "available" {
                 observation.status = "partial".into();
             }
-            observation.reason = Some("machine_session_limit_reached".into());
+            if observation.reason.is_none() {
+                observation.reason = Some("machine_session_limit_reached".into());
+            }
         }
     }
 
@@ -743,9 +747,13 @@ pub fn build_machine_usage(
             error: match status {
                 "unreachable" => Some(format!("{} is offline", descriptor.display_name)),
                 "unavailable" => Some("owning host usage transport unavailable".into()),
-                "stale" => Some(machine_sessions.observation.as_ref()
-                    .and_then(|o| o.reason.clone())
-                    .unwrap_or_else(|| "session store unreadable".into())),
+                "stale" => Some(
+                    machine_sessions
+                        .observation
+                        .as_ref()
+                        .and_then(|o| o.reason.clone())
+                        .unwrap_or_else(|| "session store unreadable".into()),
+                ),
                 _ => None,
             },
         });
@@ -1072,17 +1080,18 @@ fn inspect_json_value(
         }
     }
     if updated_at.is_none() {
-        for key in ["updatedAtMs", "createdAtMs", "updated_at_ms", "created_at_ms"] {
+        for key in [
+            "updatedAtMs",
+            "createdAtMs",
+            "updated_at_ms",
+            "created_at_ms",
+        ] {
             if let Some(ms) = obj
                 .get(key)
                 .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))
             {
                 // Cursor meta uses epoch milliseconds.
-                let secs = if ms > 10_000_000_000 {
-                    ms / 1000
-                } else {
-                    ms
-                };
+                let secs = if ms > 10_000_000_000 { ms / 1000 } else { ms };
                 *updated_at = Some(unix_secs_to_rfc3339(secs));
                 break;
             }
@@ -1818,7 +1827,10 @@ Filesystem     1024-blocks      Used Available Capacity iused     ifree %iused  
             .iter()
             .find(|r| r.native_id == "0816c897-9816-49b9-94b7-f4e32c7a9e5f")
             .unwrap();
-        assert!(chat_rec.updated_at.starts_with("2023-11-14") || chat_rec.updated_at.starts_with("2023-11-15"));
+        assert!(
+            chat_rec.updated_at.starts_with("2023-11-14")
+                || chat_rec.updated_at.starts_with("2023-11-15")
+        );
         let acp_rec = cursor
             .iter()
             .find(|r| r.native_id == "2c24e8c2-09b1-4a82-961e-07b6240f8df6")

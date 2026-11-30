@@ -49,6 +49,20 @@ async fn get(app: &Router, path: &str) -> Value {
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
+#[tokio::test]
+async fn combined_owner_route_returns_a_snapshot_for_paged_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = fixture(dir.path());
+    let path = "/api/v1/machines/local/sessions";
+    let legacy = get(&app, path).await;
+    assert!(legacy.get("snapshotId").is_none());
+    let page = get(&app, &format!("{path}?archived=include&limit=1")).await;
+    assert!(page["snapshotId"].as_str().is_some_and(|id| !id.is_empty()));
+    assert!(page["asOf"].is_string());
+    assert!(page["sourceComplete"].is_boolean());
+    assert!(page["sessions"].as_array().unwrap().len() <= 1);
+}
+
 fn telemetry(root: &Path, sampled: Option<&str>, cpu: f64) {
     std::fs::create_dir_all(root.join(".pharos")).unwrap();
     std::fs::write(root.join(".pharos/usage.json"), json!({

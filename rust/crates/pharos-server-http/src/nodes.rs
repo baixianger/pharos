@@ -1,4 +1,6 @@
 //! Authenticated Node enrollment; credentials grant status only, never execution.
+use crate::connection_hub::MemoryConnectionHub;
+use crate::node_stream::NodeStreamHub;
 use crate::server_identity::{
     ReadError,
     tenant_bridge::{IdentityTenantBridge, SessionAuthenticator},
@@ -41,6 +43,8 @@ struct NodeState<S, A> {
     nodes: NodeStore,
     origin: String,
     origins: HashSet<String>,
+    connections: Option<Arc<MemoryConnectionHub>>,
+    streams: Option<NodeStreamHub>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,11 +156,50 @@ where
     S: SessionAuthenticator,
     A: MembershipAuthority + Send + Sync + 'static,
 {
+    nodes_router_inner(bridge, nodes, origin, origins, None, None)
+}
+
+pub fn nodes_router_with_connections<S, A>(
+    bridge: Arc<IdentityTenantBridge<S, A>>,
+    nodes: NodeStore,
+    origin: String,
+    origins: HashSet<String>,
+    connections: Arc<MemoryConnectionHub>,
+    streams: NodeStreamHub,
+) -> Router
+where
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+{
+    nodes_router_inner(
+        bridge,
+        nodes,
+        origin,
+        origins,
+        Some(connections),
+        Some(streams),
+    )
+}
+
+fn nodes_router_inner<S, A>(
+    bridge: Arc<IdentityTenantBridge<S, A>>,
+    nodes: NodeStore,
+    origin: String,
+    origins: HashSet<String>,
+    connections: Option<Arc<MemoryConnectionHub>>,
+    streams: Option<NodeStreamHub>,
+) -> Router
+where
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+{
     let state = Arc::new(NodeState {
         bridge,
         nodes,
         origin,
         origins,
+        connections,
+        streams,
     });
     Router::new()
         .route(
@@ -290,7 +333,12 @@ async fn revoke<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 
         return error(E::Forbidden);
     }
     match s.nodes.revoke(&tenant, &p, &node) {
-        Ok(()) => success(StatusCode::OK, json!({"revoked":true})),
+        Ok(()) => {
+            if let (Some(connections), Some(streams)) = (&s.connections, &s.streams) {
+                connections.revoke_with(&tenant, &node, || streams.mark_offline(&tenant, &node));
+            }
+            success(StatusCode::OK, json!({"revoked":true}))
+        }
         Err(e) => error(node_error(e)),
     }
 }

@@ -361,6 +361,8 @@ impl TenantRuntime {
 pub mod superagent;
 #[cfg(feature = "superagent")]
 pub mod superagent_surface;
+#[cfg(feature = "superagent")]
+pub mod superagent_skills;
 
 #[cfg(feature = "superagent")]
 pub mod integrations;

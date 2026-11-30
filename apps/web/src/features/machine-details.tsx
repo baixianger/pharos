@@ -131,11 +131,14 @@ function MachineDetailsContent({
     })
   }
 
+  const liveSnapshot = useRef(false)
+
   useEffect(() => {
     const controller = new AbortController()
     let current = true
+    liveSnapshot.current = false
     reader.usage(false, controller.signal).then(
-      value => { if (current) setUsage({ state: 'ready', value }) },
+      value => { if (current && !liveSnapshot.current) setUsage({ state: 'ready', value }) },
       error => { if (current) setUsage({ state: 'error', error }) },
     )
     return () => { current = false; controller.abort() }
@@ -143,10 +146,23 @@ function MachineDetailsContent({
 
   useEffect(() => {
     if (!live) return
-    return subscribeMachineUsageLive(live.tenantId, live.nodeId, {
-      onSnapshot: value => setUsage({ state: 'ready', value }),
+    const controller = new AbortController()
+    const unsubscribe = subscribeMachineUsageLive(live.tenantId, live.nodeId, {
+      onSnapshot: value => { liveSnapshot.current = true; setUsage({ state: 'ready', value }) },
+      onClose: () => {
+        setUsage(previous => previous.state === 'ready'
+          ? { state: 'ready', value: { ...previous.value, observation: { ...previous.value.observation, status: 'stale', source: previous.value.observation?.source ?? 'stream' } } }
+          : previous)
+        reader.usage(false, controller.signal).then(value => {
+          if (!controller.signal.aborted) setUsage({ state: 'ready', value })
+        }, () => {})
+      },
+      onError: () => setUsage(previous => previous.state === 'ready'
+        ? { state: 'ready', value: { ...previous.value, observation: { ...previous.value.observation, status: 'stale', source: previous.value.observation?.source ?? 'stream' } } }
+        : previous),
     })
-  }, [live?.tenantId, live?.nodeId])
+    return () => { controller.abort(); unsubscribe() }
+  }, [live?.tenantId, live?.nodeId, reader])
 
   useEffect(() => {
     if (!reader.projects) return
@@ -667,9 +683,9 @@ function percentDisplay(value?: number): string {
 
 function inventoryLabel(value: MachineInventory): string | undefined {
   const q = quality(value.observation)
-  if (value.totalSessions !== undefined) return `Showing ${value.sessions.length} of ${value.totalSessions}`
-  if (q === 'Unavailable') return 'Unavailable'
-  if (q === 'Partial' || value.sourceComplete === false) return 'Partial'
-  if (value.inventoryStale || q === 'Stale') return 'Stale'
-  return undefined
+  const state = q === 'Unavailable' ? 'Unavailable'
+    : value.inventoryStale || q === 'Stale' ? 'Stale'
+      : q === 'Partial' || value.sourceComplete === false ? 'Partial' : undefined
+  const count = value.totalSessions !== undefined ? `Showing ${value.sessions.length} of ${value.totalSessions}` : undefined
+  return [state, count].filter(Boolean).join(' · ') || undefined
 }

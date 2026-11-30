@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -324,7 +324,9 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
             .ok_or("invalid device file path")?
             .join("node-audit.jsonl"),
     };
-    let audit = AuditLog::open(&audit_path).map_err(|e| format!("cannot open audit log: {e}"))?;
+    let audit = std::sync::Arc::new(
+        AuditLog::open(&audit_path).map_err(|e| format!("cannot open audit log: {e}"))?,
+    );
     let owner = match (&config.owner_base, &config.owner_token_file) {
         (Some(base), Some(token_file)) => Some(OwnerEndpoint {
             base: base.clone(),
@@ -333,14 +335,35 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
         _ => None,
     };
 
-    let mut cache = ReceiptCache::new();
+    let cache = std::sync::Arc::new(std::sync::Mutex::new(ReceiptCache::new()));
+    let in_flight = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
     let mut failure_streak = 0usize;
     let mut backoff = RECONNECT_BASE_BACKOFF;
     let mut completed_sessions = 0usize;
     let mut total_operations = 0usize;
 
     loop {
-        match run_single_session(&config, &identity, &audit, owner.as_ref(), &mut cache) {
+        let session_started = Instant::now();
+        let current_identity = match load_device_identity(&config) {
+            Ok(value) => value,
+            Err(error) => {
+                if config.once {
+                    return Err(error);
+                }
+                eprintln!("Node credential reload failed: {error}");
+                std::thread::sleep(backoff);
+                backoff = next_reconnect_backoff(backoff);
+                continue;
+            }
+        };
+        match run_single_session(
+            &config,
+            &current_identity,
+            &audit,
+            owner.as_ref(),
+            &cache,
+            &in_flight,
+        ) {
             Ok(ops) => {
                 completed_sessions += 1;
                 total_operations += ops;
@@ -353,12 +376,17 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
                         "disconnected": true,
                     }));
                 }
-                // Clean close: reconnect quickly; receipt cache is preserved across sessions.
-                backoff = RECONNECT_BASE_BACKOFF;
-                std::thread::sleep(RECONNECT_BASE_BACKOFF);
+                if session_started.elapsed() >= Duration::from_secs(30) {
+                    backoff = RECONNECT_BASE_BACKOFF;
+                } else {
+                    backoff = next_reconnect_backoff(backoff);
+                }
+                eprintln!("Node stream closed; reconnecting");
+                std::thread::sleep(backoff);
                 continue;
             }
             Err(err) => {
+                eprintln!("Node stream failed: {err}");
                 if config.once {
                     return Err(err);
                 }
@@ -415,9 +443,10 @@ fn next_reconnect_backoff(current: Duration) -> Duration {
 fn run_single_session(
     config: &ConnectConfig,
     identity: &DeviceIdentity,
-    audit: &AuditLog,
+    audit: &std::sync::Arc<AuditLog>,
     owner: Option<&OwnerEndpoint>,
-    cache: &mut ReceiptCache,
+    cache: &std::sync::Arc<std::sync::Mutex<ReceiptCache>>,
+    in_flight: &std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
 ) -> Result<usize, String> {
     let mut ws = WsClient::connect(
         &config.base_url,
@@ -439,7 +468,7 @@ fn run_single_session(
         _ => return Err("expected Welcome frame from server".into()),
     };
 
-    let mut last_policy = load_or_default_policy(&config.policy_file)?;
+    let last_policy = load_or_default_policy(&config.policy_file)?;
     let mut last_summary = build_policy_summary(&last_policy);
     ws.send_json(&NodeStreamClientFrame::Hello {
         protocol_version: NODE_STREAM_PROTOCOL_VERSION,
@@ -465,6 +494,49 @@ fn run_single_session(
         .checked_sub(Duration::from_secs(60))
         .unwrap_or_else(Instant::now);
 
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel::<(String, u64)>();
+    if let Some(owner) = owner.cloned() {
+        std::thread::spawn(move || {
+            while let Ok((session_id, observed_at_ms)) = ack_rx.recv() {
+                if let Err(error) = call_owner_json(
+                    &owner,
+                    "POST",
+                    &["api", "v1", "sessions", "status", "outbound"],
+                    Some(json!({ "sessionId": session_id, "observedAtMs": observed_at_ms })),
+                ) {
+                    eprintln!("Node status acknowledgement failed: {error}");
+                }
+            }
+        });
+    }
+    let (dispatch_tx, dispatch_rx) = std::sync::mpsc::channel::<NodeStreamClientFrame>();
+    let (collection_tx, collection_rx) = std::sync::mpsc::sync_channel::<(bool, bool, bool)>(1);
+    let (report_tx, report_rx) = std::sync::mpsc::channel::<Vec<NodeStreamClientFrame>>();
+    if let Some(owner) = owner.cloned() {
+        let node_id = identity.node_id.clone();
+        std::thread::spawn(move || {
+            let _ = call_owner_json(
+                &owner,
+                "POST",
+                &["api", "v1", "sessions", "status", "outbound", "replay"],
+                Some(json!({})),
+            );
+            while let Ok((usage, inventory, refresh_quota)) = collection_rx.recv() {
+                let mut reports = Vec::new();
+                let _ = flush_outbound_agent_status(&owner, &mut reports);
+                if usage {
+                    let _ = flush_machine_usage(&owner, &node_id, &mut reports, refresh_quota);
+                }
+                if inventory {
+                    let _ = flush_machine_inventory_and_projects(&owner, &node_id, &mut reports);
+                }
+                if report_tx.send(reports).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
     loop {
         if last_policy_check.elapsed() >= policy_poll_interval {
             last_policy_check = Instant::now();
@@ -474,7 +546,6 @@ fn run_single_session(
                     || fresh_summary.enabled_capabilities != last_summary.enabled_capabilities
                     || fresh_summary.enabled_agents != last_summary.enabled_agents
                 {
-                    last_policy = fresh_policy;
                     last_summary = fresh_summary.clone();
                     ws.send_json(&NodeStreamClientFrame::PolicyUpdate {
                         policy_summary: fresh_summary,
@@ -483,30 +554,31 @@ fn run_single_session(
             }
         }
 
-        // Drain Node-accepted display status and sync to Server (ADR-0016).
-        if let Some(owner) = owner {
-            let _ = flush_outbound_agent_status(owner, &mut ws);
-            let refresh_quota = last_quota_refresh.elapsed() >= quota_refresh_interval;
-            let slow_due = last_machine_mirror.elapsed() >= machine_mirror_interval;
-            if let Some(interval) = watch_usage_interval {
-                if last_usage_flush.elapsed() >= interval {
-                    last_usage_flush = Instant::now();
-                    if refresh_quota {
-                        last_quota_refresh = Instant::now();
-                    }
-                    let _ = flush_machine_usage(owner, &identity.node_id, &mut ws, refresh_quota);
-                }
-                // Inventory and projects stay on the slow mirror; usage is the fast path above.
-                if slow_due {
-                    last_machine_mirror = Instant::now();
-                    let _ = flush_machine_inventory_and_projects(owner, &identity.node_id, &mut ws);
-                }
-            } else if slow_due {
+        for frame in dispatch_rx.try_iter() {
+            ws.send_json(&frame)?;
+        }
+        for reports in report_rx.try_iter() {
+            for report in reports {
+                ws.send_json(&report)?;
+            }
+        }
+        let slow_due = last_machine_mirror.elapsed() >= machine_mirror_interval;
+        let usage_due = watch_usage_interval
+            .map_or(slow_due, |interval| last_usage_flush.elapsed() >= interval);
+        let refresh_quota = usage_due && last_quota_refresh.elapsed() >= quota_refresh_interval;
+        if (slow_due || usage_due)
+            && collection_tx
+                .try_send((usage_due, slow_due, refresh_quota))
+                .is_ok()
+        {
+            if slow_due {
                 last_machine_mirror = Instant::now();
-                if refresh_quota {
-                    last_quota_refresh = Instant::now();
-                }
-                let _ = flush_machine_mirrors(owner, &identity.node_id, &mut ws, refresh_quota);
+            }
+            if usage_due {
+                last_usage_flush = Instant::now();
+            }
+            if refresh_quota {
+                last_quota_refresh = Instant::now();
             }
         }
 
@@ -532,6 +604,25 @@ fn run_single_session(
                     NodeStreamServerFrame::UnwatchMachineUsage {} => {
                         watch_usage_interval = None;
                     }
+                    NodeStreamServerFrame::ReportAck {
+                        report_kind,
+                        report_id,
+                        accepted,
+                        reason,
+                    } => {
+                        if accepted && report_kind == "agentStatus" {
+                            if let Some((session_id, timestamp)) = report_id.rsplit_once(':') {
+                                if let Ok(observed_at_ms) = timestamp.parse::<u64>() {
+                                    let _ = ack_tx.send((session_id.to_owned(), observed_at_ms));
+                                }
+                            }
+                        } else if !accepted {
+                            eprintln!(
+                                "Node report rejected: kind={report_kind}, reason={}",
+                                reason.as_deref().unwrap_or("unknown")
+                            );
+                        }
+                    }
                     NodeStreamServerFrame::Cancel { .. } => {}
                     NodeStreamServerFrame::Dispatch {
                         operation_id,
@@ -542,41 +633,75 @@ fn run_single_session(
                         ws.send_json(&NodeStreamClientFrame::OperationAck {
                             operation_id: operation_id.clone(),
                         })?;
-                        if let Some(cached) = cache.get(&operation_id) {
-                            ws.send_json(cached)?;
+                        let (cached, start) = {
+                            let cache_guard =
+                                cache.lock().map_err(|_| "receipt cache lock failed")?;
+                            let cached = cache_guard.get(&operation_id).cloned();
+                            let start = if cached.is_none() {
+                                in_flight
+                                    .lock()
+                                    .map_err(|_| "operation lock failed")?
+                                    .insert(operation_id.clone())
+                            } else {
+                                false
+                            };
+                            (cached, start)
+                        };
+                        if let Some(cached) = cached {
+                            ws.send_json(&cached)?;
                             continue;
                         }
-                        let policy_res = load_or_default_policy(&config.policy_file);
-                        let receipt = match policy_res {
-                            Ok(policy) => {
-                                last_policy = policy.clone();
-                                execute_dispatch(
+                        if !start {
+                            continue;
+                        }
+                        let policy_file = config.policy_file.clone();
+                        let audit = audit.clone();
+                        let owner = owner.cloned();
+                        let node_id = identity.node_id.clone();
+                        let cache = cache.clone();
+                        let in_flight = in_flight.clone();
+                        let mut output = dispatch_tx.clone();
+                        std::thread::spawn(move || {
+                            let receipt = match load_or_default_policy(&policy_file) {
+                                Ok(policy) => execute_dispatch(
                                     &policy,
-                                    audit,
-                                    owner,
-                                    &mut ws,
+                                    &audit,
+                                    owner.as_ref(),
+                                    &mut output,
                                     &operation_id,
                                     kind,
                                     &payload,
-                                )?
-                            }
-                            Err(err) => {
-                                let _ = audit.record(&AuditEvent {
-                                    actor: &operation_id,
-                                    capability: kind.as_str(),
-                                    subject: &identity.node_id,
-                                    decision: Decision::Denied,
-                                    reason: Some(&err),
-                                });
-                                error_receipt(
-                                    &operation_id,
-                                    NodeStreamErrorCode::InvalidRequest,
-                                    err,
                                 )
+                                .unwrap_or_else(|err| {
+                                    error_receipt(
+                                        &operation_id,
+                                        NodeStreamErrorCode::ExecutionFailed,
+                                        err,
+                                    )
+                                }),
+                                Err(err) => {
+                                    let _ = audit.record(&AuditEvent {
+                                        actor: &operation_id,
+                                        capability: kind.as_str(),
+                                        subject: &node_id,
+                                        decision: Decision::Denied,
+                                        reason: Some(&err),
+                                    });
+                                    error_receipt(
+                                        &operation_id,
+                                        NodeStreamErrorCode::InvalidRequest,
+                                        err,
+                                    )
+                                }
+                            };
+                            if let Ok(mut cache) = cache.lock() {
+                                cache.insert(operation_id.clone(), receipt.clone());
                             }
-                        };
-                        ws.send_json(&receipt)?;
-                        cache.insert(operation_id, receipt);
+                            if let Ok(mut in_flight) = in_flight.lock() {
+                                in_flight.remove(&operation_id);
+                            }
+                            let _ = output.send(receipt);
+                        });
                         ops_handled += 1;
                     }
                 }
@@ -590,7 +715,7 @@ fn execute_dispatch(
     policy: &CapabilityPolicy,
     audit: &AuditLog,
     owner: Option<&OwnerEndpoint>,
-    ws: &mut WsClient,
+    ws: &mut impl ReportSink,
     operation_id: &str,
     kind: NodeOperationKind,
     payload: &Value,
@@ -607,12 +732,14 @@ fn execute_dispatch(
             operation_id,
             payload,
         )),
-        NodeOperationKind::SessionChat => {
-            Ok(handle_session_chat(policy, audit, owner, operation_id, payload))
-        }
-        NodeOperationKind::ShellExec => {
-            handle_shell_exec(policy, audit, ws, operation_id, payload)
-        }
+        NodeOperationKind::SessionChat => Ok(handle_session_chat(
+            policy,
+            audit,
+            owner,
+            operation_id,
+            payload,
+        )),
+        NodeOperationKind::ShellExec => handle_shell_exec(policy, audit, ws, operation_id, payload),
     }
 }
 
@@ -704,16 +831,11 @@ fn handle_fs_browse(
             "missing path",
         );
     };
-    let canonical = match authorize_and_audit(
-        policy,
-        audit,
-        operation_id,
-        Capability::FsBrowse,
-        path,
-    ) {
-        Ok(p) => p,
-        Err(receipt) => return receipt,
-    };
+    let canonical =
+        match authorize_and_audit(policy, audit, operation_id, Capability::FsBrowse, path) {
+            Ok(p) => p,
+            Err(receipt) => return receipt,
+        };
 
     // Open with O_NOFOLLOW to close TOCTOU symlink swaps after policy check.
     let dir_file = match OpenOptions::new()
@@ -820,16 +942,11 @@ fn handle_project_create(
             "missing path",
         );
     };
-    let canonical = match authorize_and_audit(
-        policy,
-        audit,
-        operation_id,
-        Capability::ProjectCreate,
-        path,
-    ) {
-        Ok(p) => p,
-        Err(receipt) => return receipt,
-    };
+    let canonical =
+        match authorize_and_audit(policy, audit, operation_id, Capability::ProjectCreate, path) {
+            Ok(p) => p,
+            Err(receipt) => return receipt,
+        };
 
     // Safely create missing components inside the canonical authorized root without following symlinks.
     let Some(matching_root) = policy
@@ -937,16 +1054,11 @@ fn handle_session_create(
             "missing projectPath",
         );
     };
-    let canonical = match authorize_and_audit(
-        policy,
-        audit,
-        operation_id,
-        Capability::SessionCreate,
-        cwd,
-    ) {
-        Ok(p) => p,
-        Err(receipt) => return receipt,
-    };
+    let canonical =
+        match authorize_and_audit(policy, audit, operation_id, Capability::SessionCreate, cwd) {
+            Ok(p) => p,
+            Err(receipt) => return receipt,
+        };
     let Some(owner) = owner else {
         return error_receipt(
             operation_id,
@@ -1075,7 +1187,7 @@ fn handle_session_chat(
 fn handle_shell_exec(
     policy: &CapabilityPolicy,
     audit: &AuditLog,
-    ws: &mut WsClient,
+    ws: &mut impl ReportSink,
     operation_id: &str,
     payload: &Value,
 ) -> Result<NodeStreamClientFrame, String> {
@@ -1318,12 +1430,36 @@ fn mirror_observed_at_ms() -> i64 {
         .unwrap_or(0)
 }
 
+trait ReportSink {
+    fn send_json(&mut self, frame: &NodeStreamClientFrame) -> Result<(), String>;
+}
+
+impl ReportSink for WsClient {
+    fn send_json(&mut self, frame: &NodeStreamClientFrame) -> Result<(), String> {
+        WsClient::send_json(self, frame)
+    }
+}
+
+impl ReportSink for std::sync::mpsc::Sender<NodeStreamClientFrame> {
+    fn send_json(&mut self, frame: &NodeStreamClientFrame) -> Result<(), String> {
+        let _ = self.send(frame.clone());
+        Ok(())
+    }
+}
+
+impl ReportSink for Vec<NodeStreamClientFrame> {
+    fn send_json(&mut self, frame: &NodeStreamClientFrame) -> Result<(), String> {
+        self.push(frame.clone());
+        Ok(())
+    }
+}
+
 /// Sample local machine usage and mirror it to Server over WSS.
 /// `refresh_quota` asks the owner for a native quota resample; hardware metrics do not need it.
 fn flush_machine_usage(
     owner: &OwnerEndpoint,
     enrolled_node_id: &str,
-    ws: &mut WsClient,
+    ws: &mut impl ReportSink,
     refresh_quota: bool,
 ) -> Result<(), String> {
     let observed_at_ms = mirror_observed_at_ms();
@@ -1353,53 +1489,144 @@ fn flush_machine_usage(
     Ok(())
 }
 
-/// The owner listing is already newest first. Budget the exact JSON size of
-/// that prefix so older rows cannot displace newer ones or reject the report.
-fn bounded_machine_inventory(
+/// Read a stable owner snapshot in bounded pages so a large owner response
+/// never exceeds the HTTP response limit before transport truncation.
+fn collect_owner_inventory(
+    owner: &OwnerEndpoint,
+) -> Result<(pharos_api::MachineSessionsResponse, bool, String), String> {
+    let mut cursor: Option<String> = None;
+    let mut snapshot_id: Option<String> = None;
+    let mut source_complete = false;
+    let mut as_of = String::new();
+    let mut result: Option<pharos_api::MachineSessionsResponse> = None;
+    let mut total = 0usize;
+    let mut bytes = 0usize;
+    let mut full = false;
+    loop {
+        let mut query = vec![("limit", "100")];
+        if let Some(ref cursor) = cursor {
+            query.push(("cursor", cursor));
+        }
+        let value = call_owner_json_query(
+            owner,
+            "GET",
+            &["api", "v1", "machines", "local", "sessions"],
+            &query,
+            None,
+        )?;
+        let page: pharos_api::OwnerMachineSessionsPage =
+            serde_json::from_value(value).map_err(|error| error.to_string())?;
+        if snapshot_id
+            .as_ref()
+            .is_some_and(|id| id != &page.snapshot_id)
+        {
+            return Err("owner inventory snapshot changed".into());
+        }
+        if snapshot_id.is_none() {
+            source_complete = page.source_complete;
+            as_of = page.as_of.clone();
+        } else if source_complete != page.source_complete || as_of != page.as_of {
+            return Err("owner inventory metadata changed".into());
+        }
+        snapshot_id = Some(page.snapshot_id);
+        let inventory = result.get_or_insert_with(|| pharos_api::MachineSessionsResponse {
+            observation: page.observation,
+            machine_id: page.machine_id,
+            inventory_stale: page.inventory_stale,
+            stale_providers: page.stale_providers,
+            sessions: Vec::new(),
+            total_sessions: None,
+        });
+        for row in page.sessions {
+            total += 1;
+            let row_bytes = serde_json::to_vec(&row)
+                .map_err(|error| error.to_string())?
+                .len()
+                + 1;
+            if !full && bytes + row_bytes < 7 * 1024 * 1024 {
+                bytes += row_bytes;
+                inventory.sessions.push(row);
+            } else {
+                full = true;
+            }
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut inventory = result.ok_or("owner inventory returned no page")?;
+    if total > inventory.sessions.len() {
+        inventory.total_sessions = Some(total);
+    }
+    Ok((inventory, source_complete, as_of))
+}
+
+fn inventory_pages(
     mut inventory: pharos_api::MachineSessionsResponse,
     node_id: &str,
-) -> Result<Value, String> {
+    source_complete: bool,
+    as_of: &str,
+) -> Result<Vec<Value>, String> {
     let rows = std::mem::take(&mut inventory.sessions);
     inventory.machine_id = node_id.to_owned();
-    let total = inventory.total_sessions.unwrap_or(rows.len()).max(rows.len());
-    inventory.total_sessions = Some(total);
-    let mut bytes = serde_json::to_vec(&inventory).map_err(|error| error.to_string())?.len();
+    let mut pages = Vec::new();
+    // Reserve room for the snapshot metadata added to every page.
+    let base_bytes = serde_json::to_vec(&inventory)
+        .map_err(|error| error.to_string())?
+        .len()
+        + as_of.len()
+        + 80;
+    let mut bytes = base_bytes;
     for mut row in rows {
         row.machine_id = node_id.to_owned();
-        let size = serde_json::to_vec(&row).map_err(|error| error.to_string())?.len()
-            + usize::from(!inventory.sessions.is_empty());
+        let size = serde_json::to_vec(&row)
+            .map_err(|error| error.to_string())?
+            .len()
+            + 1;
+        if base_bytes + size > pharos_api::MACHINE_INVENTORY_MAX_BYTES {
+            return Err("one inventory row exceeds the transport limit".into());
+        }
         if bytes + size > pharos_api::MACHINE_INVENTORY_MAX_BYTES {
-            break;
+            let mut page = serde_json::to_value(&inventory).map_err(|error| error.to_string())?;
+            page["sourceComplete"] = json!(source_complete);
+            page["asOf"] = json!(as_of);
+            pages.push(page);
+            inventory.sessions.clear();
+            bytes = base_bytes;
         }
         bytes += size;
         inventory.sessions.push(row);
     }
-    if inventory.sessions.len() == total {
-        inventory.total_sessions = None;
-    }
-    serde_json::to_value(inventory).map_err(|error| error.to_string())
+    let mut page = serde_json::to_value(inventory).map_err(|error| error.to_string())?;
+    page["sourceComplete"] = json!(source_complete);
+    page["asOf"] = json!(as_of);
+    pages.push(page);
+    Ok(pages)
 }
 
 /// Session inventory and discovered projects. Slow path only — not the live usage watch.
 fn flush_machine_inventory_and_projects(
     owner: &OwnerEndpoint,
     enrolled_node_id: &str,
-    ws: &mut WsClient,
+    ws: &mut impl ReportSink,
 ) -> Result<(), String> {
     let observed_at_ms = mirror_observed_at_ms();
-    if let Ok(inventory) = call_owner_json(
-        owner,
-        "GET",
-        &["api", "v1", "machines", "local", "sessions"],
-        None,
-    ) && let Ok(inventory) = serde_json::from_value(inventory)
-        .map_err(|error| error.to_string())
-        .and_then(|inventory| bounded_machine_inventory(inventory, enrolled_node_id))
-    {
-        ws.send_json(&NodeStreamClientFrame::MachineInventory {
-            observed_at_ms,
-            inventory,
-        })?;
+    match collect_owner_inventory(owner).and_then(|(inventory, source_complete, as_of)| {
+        inventory_pages(inventory, enrolled_node_id, source_complete, &as_of)
+    }) {
+        Ok(pages) => {
+            let count = pages.len();
+            for (page_index, inventory) in pages.into_iter().enumerate() {
+                ws.send_json(&NodeStreamClientFrame::MachineInventoryPage {
+                    observed_at_ms,
+                    page_index: page_index as u32,
+                    is_last: page_index + 1 == count,
+                    inventory,
+                })?;
+            }
+        }
+        Err(error) => eprintln!("Node inventory collection failed: {error}"),
     }
     // Older owners without project discovery answer 404; skip silently.
     if let Ok(projects) = call_owner_json(
@@ -1419,19 +1646,11 @@ fn flush_machine_inventory_and_projects(
     Ok(())
 }
 
-/// Sample local machine usage, session inventory and discovered projects; mirror to Server over WSS.
-fn flush_machine_mirrors(
-    owner: &OwnerEndpoint,
-    enrolled_node_id: &str,
-    ws: &mut WsClient,
-    refresh_quota: bool,
-) -> Result<(), String> {
-    flush_machine_usage(owner, enrolled_node_id, ws, refresh_quota)?;
-    flush_machine_inventory_and_projects(owner, enrolled_node_id, ws)
-}
-
 /// Pull accepted Node display-status observations and emit `agentStatus` frames.
-fn flush_outbound_agent_status(owner: &OwnerEndpoint, ws: &mut WsClient) -> Result<(), String> {
+fn flush_outbound_agent_status(
+    owner: &OwnerEndpoint,
+    ws: &mut impl ReportSink,
+) -> Result<(), String> {
     let body = call_owner_json(
         owner,
         "GET",
@@ -1442,25 +1661,25 @@ fn flush_outbound_agent_status(owner: &OwnerEndpoint, ws: &mut WsClient) -> Resu
         return Ok(());
     };
     for item in items {
-        let session_id = item
+        let Some(session_id) = item
             .get("sessionId")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .ok_or("invalid outbound sessionId")?;
-        let state = item
-            .get("state")
-            .and_then(|v| v.as_str())
-            .filter(|s| {
-                matches!(
-                    *s,
-                    "idle" | "working" | "waiting_human" | "offline" | "unknown"
-                )
-            })
-            .ok_or("invalid outbound state")?;
-        let observed_at_ms = item
-            .get("observedAtMs")
-            .and_then(|v| v.as_u64())
-            .ok_or("invalid outbound observedAtMs")? as i64;
+        else {
+            continue;
+        };
+        let Some(state) = item.get("state").and_then(|v| v.as_str()).filter(|s| {
+            matches!(
+                *s,
+                "idle" | "working" | "waiting_human" | "offline" | "unknown"
+            )
+        }) else {
+            continue;
+        };
+        let Some(observed_at_ms) = item.get("observedAtMs").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let observed_at_ms = observed_at_ms as i64;
         let context_used_tokens = item.get("contextUsedTokens").and_then(|v| v.as_u64());
         let context_window_tokens = item.get("contextWindowTokens").and_then(|v| v.as_u64());
         let context_percent = item
@@ -1599,8 +1818,14 @@ fn build_policy_summary(policy: &CapabilityPolicy) -> NodeCapabilityPolicySummar
 
 fn detect_local_agents() -> Vec<String> {
     let candidates = [
-        ("claude", &["/opt/homebrew/bin/claude", "/usr/local/bin/claude"][..]),
-        ("codex", &["/opt/homebrew/bin/codex", "/usr/local/bin/codex"][..]),
+        (
+            "claude",
+            &["/opt/homebrew/bin/claude", "/usr/local/bin/claude"][..],
+        ),
+        (
+            "codex",
+            &["/opt/homebrew/bin/codex", "/usr/local/bin/codex"][..],
+        ),
         (
             "opencode",
             &[
@@ -1665,12 +1890,36 @@ impl WsClient {
             other => return Err(format!("unsupported URL scheme: {other}")),
         }
         let host = base_url.host_str().ok_or("missing host in --base-url")?;
+        if !matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost") {
+            return Err("plaintext Node stream requires a loopback address".into());
+        }
         let port = base_url
             .port_or_known_default()
             .ok_or("missing port in --base-url")?;
 
-        let mut stream = TcpStream::connect((host, port))
-            .map_err(|err| format!("WebSocket TCP connect failed: {err}"))?;
+        let lookup_host = host.trim_start_matches('[').trim_end_matches(']');
+        let addresses = (lookup_host, port)
+            .to_socket_addrs()
+            .map_err(|err| format!("WebSocket address lookup failed: {err}"))?;
+        let mut last_error = None;
+        let mut stream = None;
+        for address in addresses.filter(|address| address.ip().is_loopback()) {
+            match TcpStream::connect_timeout(&address, Duration::from_secs(10)) {
+                Ok(connection) => {
+                    stream = Some(connection);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let mut stream = stream.ok_or_else(|| {
+            format!(
+                "WebSocket TCP connect failed: {}",
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "no loopback address".into())
+            )
+        })?;
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
@@ -1981,41 +2230,70 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Router;
     use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::routing::get;
-    use axum::Router;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn rejects_plaintext_remote_before_connect() {
+        let remote = Url::parse("ws://192.0.2.1:8080").unwrap();
+        let origin = Url::parse("https://example.test").unwrap();
+        let error = WsClient::connect(&remote, &origin, "tenant", "credential")
+            .err()
+            .expect("remote plaintext must fail");
+        assert!(error.contains("loopback"));
+    }
 
     #[test]
     fn inventory_mirror_keeps_newest_prefix_within_wire_budget() {
         let sessions: Vec<_> = (0..1000)
             .rev()
-            .map(|index| json!({
-                "sessionId": index.to_string(),
-                "machineId": "local",
-                "agentType": "codex",
-                "workspacePath": "/work",
-                "title": "quoted \" title".repeat(75),
-                "status": "idle",
-                "updatedAt": "2026-11-30T00:00:00Z",
-                "avatarSeed": "seed"
-            }))
+            .map(|index| {
+                json!({
+                    "sessionId": index.to_string(),
+                    "machineId": "local",
+                    "agentType": "codex",
+                    "workspacePath": "/work",
+                    "title": "quoted \" title".repeat(75),
+                    "status": "idle",
+                    "updatedAt": "2026-11-30T00:00:00Z",
+                    "avatarSeed": "seed"
+                })
+            })
             .collect();
-        let inventory = serde_json::from_value(json!({
+        let inventory: pharos_api::MachineSessionsResponse = serde_json::from_value(json!({
             "machineId": "local",
             "inventoryStale": false,
             "sessions": sessions,
             "totalSessions": 1200
-        })).unwrap();
-        let value = bounded_machine_inventory(inventory, "enrolled").unwrap();
-        let size = serde_json::to_vec(&value).unwrap().len();
-        let rows = value["sessions"].as_array().unwrap();
-        assert_eq!(value["totalSessions"], 1200);
-        assert!(size <= pharos_api::MACHINE_INVENTORY_MAX_BYTES);
-        assert!(!rows.is_empty() && rows.len() < sessions.len());
+        }))
+        .unwrap();
+        let pages =
+            inventory_pages(inventory.clone(), "enrolled", false, "2026-11-30T00:00:00Z").unwrap();
+        assert!(pages.len() > 1);
+        assert_eq!(
+            pages
+                .iter()
+                .map(|page| page["sessions"].as_array().unwrap().len())
+                .sum::<usize>(),
+            sessions.len()
+        );
+        assert!(
+            pages
+                .iter()
+                .all(|page| serde_json::to_vec(page).unwrap().len()
+                    <= pharos_api::MACHINE_INVENTORY_MAX_BYTES
+                    && page["sourceComplete"] == false
+                    && page["totalSessions"] == 1200)
+        );
+        let rows: Vec<_> = pages
+            .iter()
+            .flat_map(|page| page["sessions"].as_array().unwrap())
+            .collect();
         for (row, source) in rows.iter().zip(sessions) {
             assert_eq!(row["sessionId"], source["sessionId"]);
             assert_eq!(row["machineId"], "enrolled");

@@ -29,12 +29,12 @@ async fn targets(State(s):State<Arc<Data>>,Path((tenant,channel)):Path<(String,S
 async fn dispatch_receipt(State(s):State<Arc<Data>>,Path((tenant,thread)):Path<(String,String)>,h:HeaderMap,b:Body)->Response {
  let worker=match worker(&s,&h,&tenant).await{Ok(v)=>v,Err(e)=>return e};if !origin(&h,&s.origins){return err(StatusCode::FORBIDDEN,"forbidden")}
  let k=match key(&h){Some(v)=>v,None=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};let v=match body(&h,b).await{Ok(v)=>v,Err(e)=>return e};
- match worker.dispatch_receipt(k,&thread,&v.node_id,&v.grant_id,v.expected_revision).await {Ok(Some(operation))=>ok(json!({"operationId":operation})),Ok(None)=>err(StatusCode::NOT_FOUND,"notFound"),Err(e)=>failure(e)}
+ match worker.dispatch_receipt(k,&thread,&v.node_id,&v.grant_id,v.expected_revision).await {Ok(Some(operation))=>ok(json!({"operationId":operation,"dispatchAcceptance":"accepted"})),Ok(None)=>err(StatusCode::NOT_FOUND,"notFound"),Err(e)=>failure(e)}
 }
 async fn dispatch(State(s):State<Arc<Data>>,Path((tenant,thread)):Path<(String,String)>,h:HeaderMap,b:Body)->Response {
  let worker=match worker(&s,&h,&tenant).await{Ok(v)=>v,Err(e)=>return e};if !origin(&h,&s.origins){return err(StatusCode::FORBIDDEN,"forbidden")}
  let k=match key(&h){Some(v)=>v,None=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};let v=match body(&h,b).await{Ok(v)=>v,Err(e)=>return e};
- match worker.dispatch(k,&thread,&v.node_id,&v.grant_id,v.expected_revision).await {Ok(operation)=>ok(json!({"operationId":operation})),Err(e)=>failure(e)}
+ match worker.dispatch(k,&thread,&v.node_id,&v.grant_id,v.expected_revision).await {Ok(operation)=>ok(json!({"operationId":operation,"dispatchAcceptance":"accepted"})),Err(e)=>failure(e)}
 }
 #[cfg(test)]
 mod tests {

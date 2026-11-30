@@ -1128,6 +1128,21 @@ mod tests {
             capture(&mut receipts, "getServerSuperAgent", None, metadata).await;
         assert_eq!(metadata_status, 200, "GET desk: {metadata_body}");
         assert!(metadata_body["superagent"]["agentId"].is_string());
+        let context = client
+            .get(format!("{desk}/status"))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &alice)
+            .send().await.unwrap();
+        assert_eq!(context.status(), 200);
+        let context: serde_json::Value = context.json().await.unwrap();
+        assert_eq!(context["channelId"], work.channel);
+        assert_eq!(context["compactionSupported"], true);
+        let anonymous = client.get(format!("{desk}/status"))
+            .header("host", "pharos.constpi.com").send().await.unwrap();
+        assert_eq!(anonymous.status(), 401);
+        let foreign = client.get(format!("{base}/api/v1/tenants/foreign/channels/{}/superagent/status", work.channel))
+            .header("host", "pharos.constpi.com").header("cookie", &alice).send().await.unwrap();
+        assert!(matches!(foreign.status().as_u16(), 403 | 404));
         let posted = client
             .post(format!("{desk}/messages"))
             .header("host", "pharos.constpi.com")

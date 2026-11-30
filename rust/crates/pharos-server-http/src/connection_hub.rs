@@ -15,14 +15,8 @@ pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 45_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenceEvent {
-    Online {
-        tenant: String,
-        node_id: String,
-    },
-    Offline {
-        tenant: String,
-        node_id: String,
-    },
+    Online { tenant: String, node_id: String },
+    Offline { tenant: String, node_id: String },
 }
 
 #[derive(Debug, Clone)]
@@ -45,9 +39,9 @@ pub trait ConnectionHub: Send + Sync {
         tenant: &str,
         node_id: &str,
         outbound: mpsc::UnboundedSender<NodeStreamServerFrame>,
-    ) -> Result<(), ConnectionError>;
+    ) -> Result<u64, ConnectionError>;
 
-    fn unregister_node(&self, tenant: &str, node_id: &str);
+    fn unregister_node(&self, tenant: &str, node_id: &str, generation: u64) -> bool;
 
     fn send_to_node(
         &self,
@@ -81,7 +75,8 @@ pub trait InboundHandler: Send + Sync {
 
 #[derive(Default)]
 struct HubInner {
-    outbound: HashMap<(String, String), mpsc::UnboundedSender<NodeStreamServerFrame>>,
+    outbound: HashMap<(String, String), (u64, mpsc::UnboundedSender<NodeStreamServerFrame>)>,
+    next_generation: u64,
     online: HashSet<(String, String)>,
     presence: VecDeque<PresenceEvent>,
     inbound: VecDeque<InboundNodeFrame>,
@@ -98,6 +93,67 @@ impl MemoryConnectionHub {
         Self::default()
     }
 
+    pub fn register_with(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        outbound: mpsc::UnboundedSender<NodeStreamServerFrame>,
+        f: impl FnOnce(),
+    ) -> Option<u64> {
+        let mut g = self.inner.lock().ok()?;
+        let key = Self::key(tenant, node_id);
+        g.next_generation = g.next_generation.wrapping_add(1).max(1);
+        let generation = g.next_generation;
+        g.outbound.insert(key.clone(), (generation, outbound));
+        g.online.insert(key);
+        f();
+        Some(generation)
+    }
+
+    pub fn with_current<T>(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        generation: u64,
+        f: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let g = self.inner.lock().ok()?;
+        let (current, _) = g.outbound.get(&Self::key(tenant, node_id))?;
+        if *current != generation {
+            return None;
+        }
+        Some(f())
+    }
+
+    pub fn unregister_with(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        generation: u64,
+        f: impl FnOnce(),
+    ) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        let key = Self::key(tenant, node_id);
+        if !matches!(g.outbound.get(&key), Some((current, _)) if *current == generation) {
+            return false;
+        }
+        g.outbound.remove(&key);
+        g.online.remove(&key);
+        f();
+        true
+    }
+
+    pub fn revoke_with(&self, tenant: &str, node_id: &str, f: impl FnOnce()) {
+        if let Ok(mut g) = self.inner.lock() {
+            let key = Self::key(tenant, node_id);
+            g.outbound.remove(&key);
+            g.online.remove(&key);
+            f();
+        }
+    }
+
     fn key(tenant: &str, node_id: &str) -> (String, String) {
         (tenant.to_owned(), node_id.to_owned())
     }
@@ -109,25 +165,30 @@ impl ConnectionHub for MemoryConnectionHub {
         tenant: &str,
         node_id: &str,
         outbound: mpsc::UnboundedSender<NodeStreamServerFrame>,
-    ) -> Result<(), ConnectionError> {
+    ) -> Result<u64, ConnectionError> {
         let Ok(mut g) = self.inner.lock() else {
             return Err(ConnectionError::Closed);
         };
         let key = Self::key(tenant, node_id);
-        g.outbound.insert(key.clone(), outbound);
+        g.next_generation = g.next_generation.wrapping_add(1).max(1);
+        let generation = g.next_generation;
+        g.outbound.insert(key.clone(), (generation, outbound));
         g.online.insert(key.clone());
         g.presence.push_back(PresenceEvent::Online {
             tenant: key.0,
             node_id: key.1,
         });
-        Ok(())
+        Ok(generation)
     }
 
-    fn unregister_node(&self, tenant: &str, node_id: &str) {
+    fn unregister_node(&self, tenant: &str, node_id: &str, generation: u64) -> bool {
         let Ok(mut g) = self.inner.lock() else {
-            return;
+            return false;
         };
         let key = Self::key(tenant, node_id);
+        if !matches!(g.outbound.get(&key), Some((current, _)) if *current == generation) {
+            return false;
+        }
         g.outbound.remove(&key);
         if g.online.remove(&key) {
             g.presence.push_back(PresenceEvent::Offline {
@@ -135,6 +196,7 @@ impl ConnectionHub for MemoryConnectionHub {
                 node_id: key.1,
             });
         }
+        true
     }
 
     fn send_to_node(
@@ -146,7 +208,7 @@ impl ConnectionHub for MemoryConnectionHub {
         let Ok(g) = self.inner.lock() else {
             return Err(ConnectionError::Closed);
         };
-        let Some(tx) = g.outbound.get(&(tenant.to_owned(), node_id.to_owned())) else {
+        let Some((_, tx)) = g.outbound.get(&(tenant.to_owned(), node_id.to_owned())) else {
             return Err(ConnectionError::NodeOffline);
         };
         tx.send(frame).map_err(|_| ConnectionError::Closed)
@@ -162,7 +224,7 @@ impl ConnectionHub for MemoryConnectionHub {
         };
         let mut any = false;
         let mut failed = false;
-        for ((t, _), tx) in &g.outbound {
+        for ((t, _), (_, tx)) in &g.outbound {
             if t == tenant {
                 any = true;
                 if tx.send(frame.clone()).is_err() {
@@ -209,8 +271,7 @@ impl ConnectionHub for MemoryConnectionHub {
         let Ok(g) = self.inner.lock() else {
             return false;
         };
-        g.online
-            .contains(&(tenant.to_owned(), node_id.to_owned()))
+        g.online.contains(&(tenant.to_owned(), node_id.to_owned()))
     }
 }
 
@@ -238,10 +299,7 @@ mod tests {
 
     impl InboundHandler for RecordingHandler {
         fn on_inbound(&self, frame: &InboundNodeFrame) -> bool {
-            self.frames
-                .lock()
-                .unwrap()
-                .push(frame.node_id.clone());
+            self.frames.lock().unwrap().push(frame.node_id.clone());
             true
         }
         fn on_presence(&self, event: &PresenceEvent) {
@@ -254,27 +312,20 @@ mod tests {
         let hub = MemoryConnectionHub::new();
         let (tx_a, mut rx_a) = mpsc::unbounded_channel();
         let (tx_b, mut rx_b) = mpsc::unbounded_channel();
-        hub.register_node("t", "n1", tx_a).unwrap();
+        let generation = hub.register_node("t", "n1", tx_a).unwrap();
         hub.register_node("t", "n2", tx_b).unwrap();
         assert!(hub.is_online("t", "n1"));
 
-        hub.send_to_node(
-            "t",
-            "n1",
-            NodeStreamServerFrame::Ping { ts: 1 },
-        )
-        .unwrap();
+        hub.send_to_node("t", "n1", NodeStreamServerFrame::Ping { ts: 1 })
+            .unwrap();
         assert!(matches!(
             rx_a.try_recv().unwrap(),
             NodeStreamServerFrame::Ping { ts: 1 }
         ));
         assert!(rx_b.try_recv().is_err());
 
-        hub.broadcast_tenant(
-            "t",
-            NodeStreamServerFrame::Ping { ts: 2 },
-        )
-        .unwrap();
+        hub.broadcast_tenant("t", NodeStreamServerFrame::Ping { ts: 2 })
+            .unwrap();
         assert!(matches!(
             rx_a.try_recv().unwrap(),
             NodeStreamServerFrame::Ping { ts: 2 }
@@ -313,12 +364,45 @@ mod tests {
                 .any(|e| matches!(e, PresenceEvent::Online { node_id, .. } if node_id == "n1"))
         );
 
-        hub.unregister_node("t", "n1");
+        hub.unregister_node("t", "n1", generation);
         assert!(!hub.is_online("t", "n1"));
         assert_eq!(
             hub.send_to_node("t", "n1", NodeStreamServerFrame::Ping { ts: 3 }),
             Err(ConnectionError::NodeOffline)
         );
+    }
+
+    #[test]
+    fn replaced_connection_cannot_apply_or_disconnect_successor() {
+        let hub = MemoryConnectionHub::new();
+        let (a, mut a_rx) = mpsc::unbounded_channel();
+        let (b, mut b_rx) = mpsc::unbounded_channel();
+        let first = hub.register_with("t", "n", a, || {}).unwrap();
+        let second = hub.register_with("t", "n", b, || {}).unwrap();
+        assert_ne!(first, second);
+        assert!(matches!(
+            a_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert!(
+            hub.with_current("t", "n", first, || panic!("old frame applied"))
+                .is_none()
+        );
+        assert!(!hub.unregister_with("t", "n", first, || panic!("old exit applied")));
+        assert!(hub.is_online("t", "n"));
+        hub.send_to_node("t", "n", NodeStreamServerFrame::Ping { ts: 7 })
+            .unwrap();
+        assert!(matches!(
+            b_rx.try_recv(),
+            Ok(NodeStreamServerFrame::Ping { ts: 7 })
+        ));
+        hub.revoke_with("t", "n", || {});
+        assert!(!hub.is_online("t", "n"));
+        assert!(hub.with_current("t", "n", second, || ()).is_none());
+        assert!(matches!(
+            b_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]

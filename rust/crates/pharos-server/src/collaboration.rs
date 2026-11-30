@@ -144,6 +144,9 @@ impl CollaborationStore {
             .hosted_messages(actor, &ConversationRef::thread(channel, thread))
             .map_err(error)
     }
+    pub fn thread_page(&self, actor: &ChatActor, channel: &str, thread: &str, before: Option<&str>, after: Option<&str>, limit: u32) -> Result<Vec<pharos_chat::HostedMessage>> {
+        self.chat.hosted_thread_page(actor, &ConversationRef::thread(channel, thread), before, after, limit).map_err(error)
+    }
     pub fn tasks(&self, actor: &ChatActor, channel: &str) -> Result<Vec<Task>> {
         self.chat.hosted_tasks(actor, channel).map_err(error)
     }

@@ -77,6 +77,7 @@ func TestPharosCodexAppServerQuotaProjectsOnlyReportedWindows(t *testing.T) {
 {"method":"account/updated","params":{}}
 {"id":2,"result":{"account":{"type":"chatgpt","email":"unused@example.invalid"}}}
 {"id":3,"result":{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1764547200},"secondary":null,"planType":"pro"}}}
+{"id":4,"result":{"account":{"type":"chatgpt","email":"unused@example.invalid"}}}
 `))
 	if err != nil || q.Plan != "pro" || len(q.Windows) != 1 || q.Windows[0].Name != "5 hours" ||
 		q.Windows[0].Used != 0 || q.Windows[0].ResetsAt.Unix() != 1764547200 || q.User != "" {
@@ -94,5 +95,42 @@ func TestPharosCodexAppServerQuotaDoesNotAskForAPICredentials(t *testing.T) {
 `))
 	if err == nil || err.Error() != "native_sign_in_unavailable" || strings.Contains(sent.String(), "account/rateLimits/read") {
 		t.Fatal("quota must be scoped to signed-in ChatGPT accounts")
+	}
+}
+
+func TestPharosCodexRejectsAccountSwitchDuringQuotaRead(t *testing.T) {
+	var sent strings.Builder
+	_, err := pharosReadCodexQuota(&sent, strings.NewReader(`{"id":1,"result":{}}
+{"id":2,"result":{"account":{"type":"chatgpt","email":"first@example.invalid"}}}
+{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":50}}}}
+{"id":4,"result":{"account":{"type":"chatgpt","email":"second@example.invalid"}}}
+`))
+	if err == nil || err.Error() != "native_sign_in_changed" {
+		t.Fatalf("expected changed account, got %v", err)
+	}
+}
+
+func TestPharosCodexProjectsQuotaBucketsOnce(t *testing.T) {
+	var sent strings.Builder
+	q, err := pharosReadCodexQuota(&sent, strings.NewReader(`{"id":1,"result":{}}
+{"id":2,"result":{"account":{"type":"chatgpt","email":"unused@example.invalid"}}}
+{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":10,"windowDurationMins":300}},"codex_other":{"limitName":"Other","secondary":{"usedPercent":20,"windowDurationMins":10080}}}}}
+{"id":4,"result":{"account":{"type":"chatgpt","email":"unused@example.invalid"}}}
+`))
+	if err != nil || len(q.Windows) != 2 || q.Windows[0].Name != "5 hours" || q.Windows[1].Name != "Other · 7 days" {
+		t.Fatalf("unexpected projected windows: %+v, %v", q.Windows, err)
+	}
+}
+
+func TestPharosCodexRejectsAccountEventDuringQuotaRead(t *testing.T) {
+	var sent strings.Builder
+	_, err := pharosReadCodexQuota(&sent, strings.NewReader(`{"id":1,"result":{}}
+{"id":2,"result":{"account":{"type":"chatgpt","email":"unused@example.invalid"}}}
+{"method":"account/updated","params":{"authMode":null}}
+{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":10}}}}
+{"id":4,"result":{"account":{"type":"chatgpt","email":"unused@example.invalid"}}}
+`))
+	if err == nil || err.Error() != "native_sign_in_changed" {
+		t.Fatalf("expected changed account, got %v", err)
 	}
 }

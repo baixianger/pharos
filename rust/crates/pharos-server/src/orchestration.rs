@@ -604,6 +604,53 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
             if !coordinator.execute_next(&lease, &mut port)? { break; }
             if coordinator.status(run)? != "running" { return coordinator.status(run); }
         }
+        struct AuthorizedSummary<'a, M, B> {
+            model: &'a mut M,
+            business: &'a mut B,
+            binding: &'a Binding,
+            scope: &'a Scope,
+            run: &'a str,
+            owner: Option<&'a DirectOwner>,
+            guest: Option<&'a GuestEventOrigin>,
+        }
+        impl<M: ModelPort, B: ChannelBusiness> crate::superagent::compact::Summarizer for AuthorizedSummary<'_, M, B> {
+            fn summarize(&mut self, history: &[String]) -> std::result::Result<String, String> {
+                self.model.set_run(self.run)?;
+                let summary = self.model.summarize(self.scope, history)?;
+                if !self.business.authorize_history(self.binding)
+                    || self.owner.is_some_and(|owner| !self.business.authorize_direct(self.binding, owner))
+                    || self.guest.is_some_and(|guest| self.business.authorize_guest_source(self.binding, guest) != GuestAuthorization::Allowed) {
+                    return Err("authorization changed".into());
+                }
+                Ok(summary)
+            }
+        }
+        let attempted_compaction = coordinator.compact_requested(&lease, &mut AuthorizedSummary {
+            model: &mut *model,
+            business: &mut *port.business,
+            binding,
+            scope: &scope,
+            run,
+            owner: direct_owner.as_ref(),
+            guest: guest_origin.as_ref(),
+        })?;
+        if attempted_compaction {
+            if let Some(usage) = model.take_usage() {
+                coordinator.record_compaction_usage(&lease, usage)?;
+            }
+            if !port.business.authorize_history(binding)
+                || direct_owner.as_ref().is_some_and(|owner| !port.business.authorize_direct(binding, owner)) {
+                coordinator.cancel(run)?;
+                return Err(Error::NotFound);
+            }
+            if let Some(origin) = &guest_origin {
+                match port.business.authorize_guest_source(binding, origin) {
+                    GuestAuthorization::Allowed => {},
+                    GuestAuthorization::Denied => { coordinator.cancel(run)?; return Err(Error::NotFound); },
+                    GuestAuthorization::Unavailable => { coordinator.recover(&lease.channel)?; return Err(Error::Conflict); },
+                }
+            }
+        }
         coordinator.run_turn(&lease, model)?;
         if coordinator.status(run)? != "running" {
             break;
@@ -929,7 +976,19 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
             .messages(&actor, &b.channel, thread)
             .map_err(|_| ())?;
         let entries: Vec<_>=messages.into_iter().map(|m|json!({"message":m.message,"authorId":m.author.actor_id,"ownerPrincipalId":m.author.owner_principal_id,"sessionRef":m.author.session_ref})).collect();
-        let task=self.store.task(&actor,&b.channel,thread).ok().map(|t|json!({"state":t.state,"revision":t.revision,"objective":t.objective,"reviewPolicy":t.review_policy}));
+        // Listing tasks is authorized for this channel and distinguishes a missing
+        // task from a failed read. Never turn a storage or authorization error
+        // into an apparently empty thread.
+        let task = self.store.tasks(&actor, &b.channel).map_err(|_| ())?
+            .into_iter().find(|task| task.thread_id == thread)
+            .map(|task| json!({
+                "state": task.state,
+                "revision": task.revision,
+                "objective": task.objective,
+                "reviewPolicy": task.review_policy,
+                "resultDigest": task.result_digest(),
+                "result": task.result,
+            }));
         Ok(json!({"messages":entries,"task":task}))
     }
     fn read_channel_message(&mut self, b: &Binding, id: &str) -> std::result::Result<Value, ()> {

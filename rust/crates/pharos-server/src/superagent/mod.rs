@@ -5,6 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
 pub mod human_input;
+pub mod compact;
 pub mod migration;
 pub mod rig_adapter;
 pub mod configured_model;
@@ -34,6 +35,14 @@ pub struct Call {
 pub struct Turn {
     pub message: String,
     pub calls: Vec<Call>,
+}
+/// Token counters reported by the model provider for one completed request.
+/// Missing counters remain unknown rather than being estimated.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolOutcome {
@@ -74,6 +83,13 @@ pub trait ModelPort {
         Ok(())
     }
     fn turn(&mut self, scope: &Scope, history: &[String]) -> std::result::Result<Turn, String>;
+    fn summarize(&mut self, _scope: &Scope, _history: &[String]) -> std::result::Result<String, String> {
+        Err("compaction unavailable".into())
+    }
+    fn take_usage(&mut self) -> Option<ModelUsage> { None }
+    fn set_approved_skills(&mut self, skills: &[String]) -> std::result::Result<(), String> {
+        if skills.is_empty() { Ok(()) } else { Err("model does not support skills".into()) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -953,11 +969,7 @@ impl Coordinator {
             tx.commit()?;
             return Ok(());
         }
-        let mut stmt = tx.prepare("SELECT body FROM sa_message WHERE run=?1 ORDER BY seq")?;
-        let history = stmt
-            .query_map([&l.run], |r| r.get(0))?
-            .collect::<std::result::Result<Vec<String>, _>>()?;
-        drop(stmt);
+        let history = compact::model_history(&tx, l)?;
         // Reserve budget before the model call; a crash cannot grant free calls.
         tx.execute(
             "UPDATE sa_run SET steps=steps+1,status='modeling' WHERE id=?1",
@@ -972,10 +984,14 @@ impl Coordinator {
             model_ref,
             agent,
         };
-        let turn = model.set_run(&l.run).and_then(|()| model.turn(&scope, &history)).and_then(|turn| {
+        let skills = crate::superagent_skills::approved_instructions(&self.db, &l.channel);
+        let turn = model.set_run(&l.run)
+            .and_then(|()| model.set_approved_skills(&skills.map_err(|_| "skills unavailable")?))
+            .and_then(|()| model.turn(&scope, &history)).and_then(|turn| {
             rig_adapter::validate(&turn)?;
             Ok(turn)
         });
+        let usage = model.take_usage();
         if self.expire_if_due(&l.run)? {
             return Err(Error::Conflict);
         }
@@ -1001,6 +1017,15 @@ impl Coordinator {
                 return Ok(());
             }
         };
+        if let Some(usage) = usage {
+            let observed_at_ms: i64 = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| Error::Conflict)?
+                .as_millis().try_into().map_err(|_| Error::Conflict)?;
+            let body = serde_json::json!({"runId":l.run,"observedAtMs":observed_at_ms,"usage":{"inputTokens":usage.input_tokens,"outputTokens":usage.output_tokens,"totalTokens":usage.total_tokens}}).to_string();
+            let changed = tx.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,'internal:model-usage',?2,'internal-model-usage') ON CONFLICT(channel,id) DO UPDATE SET body=excluded.body WHERE source='internal-model-usage'", params![l.channel, body])?;
+            if changed != 1 { return Err(Error::Conflict); }
+        }
         tx.execute("UPDATE sa_run SET status='running' WHERE id=?1", [&l.run])?;
         let (tools, max_tools): (i64, i64) = tx.query_row(
             "SELECT tools,max_tools FROM sa_run WHERE id=?1",
@@ -1562,7 +1587,7 @@ impl Coordinator {
         Ok(())
     }
     pub fn put_note(&self, channel: &str, id: &str, body: &str, source: &str) -> Result<()> {
-        if id.starts_with("internal-human-cursor:") || source == "internal-human-cursor" || id.starts_with("internal-guest-denial:") || source == "internal-guest-denial" {
+        if id.starts_with("internal-human-cursor:") || source == "internal-human-cursor" || id.starts_with("internal-guest-denial:") || source == "internal-guest-denial" || id == "internal:model-usage" || source == "internal-model-usage" || id.starts_with("internal-compact:") || source == "internal-compact" || id.starts_with("internal-compact-request:") || source == "internal-compact-request" {
             return Err(Error::Conflict);
         }
         self.db.execute(
@@ -1574,8 +1599,27 @@ impl Coordinator {
     pub fn notes(&self, channel: &str) -> Result<Vec<String>> {
         let mut s = self
             .db
-            .prepare("SELECT body FROM sa_note WHERE channel=?1 AND source NOT IN ('internal-human-cursor','internal-guest-denial') ORDER BY id")?;
+            .prepare("SELECT body FROM sa_note WHERE channel=?1 AND source NOT IN ('internal-human-cursor','internal-guest-denial','internal-model-usage','internal-compact','internal-compact-request') ORDER BY id")?;
         Ok(s.query_map([channel], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?)
+    }
+    /// The caller must authorize the tenant and channel before reading usage.
+    /// Private direct-run usage is visible only to its owning membership.
+    pub fn context_usage(&self, channel: &str, principal: &str, membership: &str) -> Result<Option<serde_json::Value>> {
+        let body: Option<String> = self.db.query_row(
+            "SELECT body FROM sa_note WHERE channel=?1 AND id='internal:model-usage' AND source='internal-model-usage'",
+            [channel], |row| row.get(0),
+        ).optional()?;
+        let Some(body) = body else { return Ok(None) };
+        let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| Error::Conflict)?;
+        let run = value.get("runId").and_then(serde_json::Value::as_str).ok_or(Error::Conflict)?;
+        let owner: Option<(String, String, String)> = self.db.query_row(
+            "SELECT channel,owner,member_instance FROM sa_direct WHERE run=?1",
+            [run], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        if owner.is_some_and(|(run_channel, owner, instance)| run_channel != channel || owner != principal || instance != membership) {
+            return Ok(None);
+        }
+        Ok(Some(value))
     }
 }

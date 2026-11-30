@@ -110,3 +110,19 @@ it('renders scoped message items and prepends an older page without losing the d
   expect(client.messages).toHaveBeenCalledWith('t','a','cursor-1',expect.any(AbortSignal))
   expect(client.send).not.toHaveBeenCalled()
 })
+it('refreshes an accepted run until it completes', async () => {
+  const client: SuperAgentClient = {
+    list: vi.fn(async () => [{channelId:'a',agentId:'agent',availability:'ready' as const}]),
+    messages: vi.fn(async () => ({messages:[],nextCursor:null})),
+    send: vi.fn(async () => ({messageId:'m',runId:'r'})),
+    recover: vi.fn(),
+    run: vi.fn(async () => 'completed' as const),
+  }
+  render(<SuperAgentDesk tenant="t" account="a" principal="u" authRevision={1} channels={[{id:'a',name:'Alpha'}]} onOpenThread={vi.fn()} client={client} />)
+  fireEvent.click(await screen.findByText('Alpha'))
+  fireEvent.change(screen.getByRole('textbox',{name:'Message'}),{target:{value:'hello'}})
+  await waitFor(() => expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  expect(await screen.findByText('completed · Refresh', {}, {timeout: 4000})).toBeTruthy()
+  expect(client.run).toHaveBeenCalledTimes(1)
+})

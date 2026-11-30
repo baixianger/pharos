@@ -212,7 +212,7 @@ export function createHostedMachineReader(tenantId: string, nodeId: string, fetc
     try { response = await fetcher(path, { method: 'GET', credentials: 'include', cache: 'no-store', redirect: 'error', signal }) }
     catch (error) { if (signal?.aborted) throw error; throw new MachineReadError('offline', 'Machine mirror unavailable') }
     if (!response.ok) {
-      const kind = response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden' : 'http'
+      const kind = response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden' : response.status === 409 ? 'snapshot-expired' : 'http'
       throw new MachineReadError(kind, `HTTP ${response.status}`)
     }
     try { return await response.json() } catch { return invalid() }
@@ -221,7 +221,10 @@ export function createHostedMachineReader(tenantId: string, nodeId: string, fetc
     scopeKey,
     nodeId,
     usage: async (_refresh = false, signal) => parseMachineUsage(await get(`${base}/usage`, signal), nodeId),
-    sessions: async (signal) => parseMachineInventory(await get(`${base}/inventory`, signal), nodeId),
+    sessions: async (signal, query) => {
+      const params = query?.cursor ? `?${new URLSearchParams({ cursor: query.cursor })}` : ''
+      return parseMachineInventory(await get(`${base}/inventory${params}`, signal), nodeId)
+    },
     projects: async (signal) => parseMachineProjects(await get(`${base}/discovered-projects`, signal), nodeId),
   }
 }

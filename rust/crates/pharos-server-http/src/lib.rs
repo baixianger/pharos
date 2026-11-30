@@ -4,8 +4,13 @@ pub mod connection_hub;
 pub mod ephemeral_runs;
 pub mod openapi_docs;
 pub mod server_identity;
-pub mod skills_registry;
-pub mod superagent_context;
+#[cfg(test)]
+mod skills_registry;
+// The old in-memory context harness has synthetic actor tokens and cannot be
+// mounted by a production Host. Production status uses the authenticated
+// SuperAgent surface and the durable Coordinator.
+#[cfg(test)]
+mod superagent_context;
 pub mod tenant_projects;
 
 #[cfg(feature = "server-identity")]

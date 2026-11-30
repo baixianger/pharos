@@ -209,12 +209,10 @@ impl MagpieQuotaClient {
     /// Returns explicit unavailable/stale observations on gateway failure, so
     /// healthy hardware and other providers do not disappear with this source.
     pub async fn read(&self, refresh: bool) -> Vec<MachineProviderUsage> {
-        let mut cached = self.last_good.lock().await;
         if let QuotaTransport::Native(native) = &self.transport {
-            let rows = read_native(native.clone(), refresh).await;
-            *cached = rows.clone();
-            return rows;
+            return read_native(native.clone(), refresh).await;
         }
+        let mut cached = self.last_good.lock().await;
         match self.fetch(refresh).await {
             Ok(cards) => {
                 let mut rows: Vec<_> = cards
@@ -356,6 +354,27 @@ fn parse_native(
 }
 
 async fn read_native(native: NativeQuota, refresh: bool) -> Vec<MachineProviderUsage> {
+    if !refresh
+        && let Ok(rows) = native.snapshot.read()
+        && !rows.is_empty()
+    {
+        let mut rows = rows.clone();
+        for row in &mut rows {
+            if let Some(obs) = &mut row.observation
+                && matches!(obs.status.as_str(), "available" | "partial")
+            {
+                let aged = sample_observation(&obs.source, obs.sampled_at.as_deref(), true, false);
+                if aged.status == "stale" {
+                    obs.status = aged.status;
+                    if obs.reason.is_none() {
+                        obs.reason = aged.reason;
+                    }
+                    row.status = "stale".into();
+                }
+            }
+        }
+        return rows;
+    }
     // The work owns this lock, not the cancellable async caller. A timed-out
     // caller cannot start another writer over a still-running native helper.
     tokio::task::spawn_blocking(move || {
@@ -527,17 +546,22 @@ fn native_unavailable(provider: &str, reason: &str) -> MachineProviderUsage {
     .into();
     row.provider = Some(provider.into());
     row.quota_kind = Some("subscription".into());
-    row.error = Some(match reason {
-        "native_sign_in_unavailable" => "Native sign-in unavailable",
-        "native_sign_in_changed" => "Account changed",
-        "native_access_refused" => "Access refused",
-        "native_quota_provider_unsupported" => "Quota unsupported",
-        "native_quota_not_read" => "Quota not refreshed",
-        "native_quota_reader_busy" => "Reader busy",
-        "native_quota_helper_unavailable" => "Native reader unavailable",
-        "native_quota_js_reader_not_installed" | "native_quota_js_reader_unavailable" => "Quota bundle unavailable",
-        _ => "Quota unavailable",
-    }.into());
+    row.error = Some(
+        match reason {
+            "native_sign_in_unavailable" => "Native sign-in unavailable",
+            "native_sign_in_changed" => "Account changed",
+            "native_access_refused" => "Access refused",
+            "native_quota_provider_unsupported" => "Quota unsupported",
+            "native_quota_not_read" => "Quota not refreshed",
+            "native_quota_reader_busy" => "Reader busy",
+            "native_quota_helper_unavailable" => "Native reader unavailable",
+            "native_quota_js_reader_not_installed" | "native_quota_js_reader_unavailable" => {
+                "Quota bundle unavailable"
+            }
+            _ => "Quota unavailable",
+        }
+        .into(),
+    );
     row
 }
 
@@ -791,6 +815,28 @@ mod native_tests {
         json!({"payloadVersion":1,"upstreamRevision":crate::magpie_sessions::MAGPIE_REVISION,"object":"list","data":[{"provider":"codex","name":"Codex","kind":"subscription","user":"fixture","readAt":OffsetDateTime::now_utc().format(&Rfc3339).unwrap(),"windows":[{"name":"5 hours","used":23.0}]}],"failures":{"claude":"native_sign_in_unavailable"}})
     }
 
+    #[tokio::test]
+    async fn cached_native_read_does_not_launch_helper() {
+        let cached = unavailable("cached_observation");
+        let native = NativeQuota {
+            executable: "/missing-helper".into(),
+            profile: "/unused".into(),
+            javascript: None,
+            node: "node".into(),
+            work: std::sync::Arc::new(std::sync::Mutex::new(())),
+            snapshot: std::sync::Arc::new(std::sync::RwLock::new(vec![cached])),
+        };
+        let rows = read_native(native, false).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0]
+                .observation
+                .as_ref()
+                .and_then(|item| item.reason.as_deref()),
+            Some("cached_observation")
+        );
+    }
+
     #[test]
     fn native_scope_revision_and_remote_origin_are_checked_before_mapping() {
         let valid = report();
@@ -943,7 +989,16 @@ print(json.dumps({{'payloadVersion':1,'upstreamRevision':'{}','object':'list','d
             "unavailable"
         );
         std::fs::write(profile.join("native/fail"), b"fixture").unwrap();
-        let retained = client.read(false).await;
+        let cached = client.read(false).await;
+        assert_eq!(
+            cached
+                .iter()
+                .find(|row| row.provider.as_deref() == Some("codex"))
+                .unwrap()
+                .status,
+            "connected"
+        );
+        let retained = client.read(true).await;
         let codex = retained
             .iter()
             .find(|row| row.provider.as_deref() == Some("codex"))
@@ -952,7 +1007,7 @@ print(json.dumps({{'payloadVersion':1,'upstreamRevision':'{}','object':'list','d
         assert_eq!(codex.observation.as_ref().unwrap().sampled_at, time);
         assert_eq!(
             std::fs::read_to_string(profile.join("native/requests")).unwrap(),
-            "False\nTrue\nFalse\n"
+            "False\nTrue\nTrue\n"
         );
     }
 
@@ -1011,7 +1066,7 @@ print(json.dumps(value))
         );
         assert_eq!(
             std::fs::read_to_string(profile.join("native/requests")).unwrap(),
-            "True\nFalse\n"
+            "True\n"
         );
     }
 
@@ -1025,13 +1080,17 @@ print(json.dumps(value))
                     {"name": "5h", "used": 27.5, "resetsAt": "2026-12-01T10:00:00Z"},
                     {"name": "Weekly", "used": 61, "resetsAt": "2026-12-04T10:00:00Z"}
                 ]
-            })).unwrap();
+            }))
+            .unwrap();
             let mapped = map_quota(card);
             assert_eq!(mapped.windows.len(), 2, "{provider}");
             assert_eq!(mapped.windows[0].label, "5h");
             assert_eq!(mapped.windows[0].used_percent, Some(27.5));
             assert_eq!(mapped.windows[1].used_percent, Some(61.0));
-            assert_eq!(mapped.windows[1].resets_at.as_deref(), Some("2026-12-04T10:00:00Z"));
+            assert_eq!(
+                mapped.windows[1].resets_at.as_deref(),
+                Some("2026-12-04T10:00:00Z")
+            );
             assert_eq!(mapped.observation.unwrap().status, "available");
         }
     }

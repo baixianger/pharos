@@ -124,7 +124,7 @@ it('renders user, agent owner and session as distinct identities', async () => {
     if (path.endsWith('/threads')) return new Response(JSON.stringify({ threads: [{ id: 'th', channelId: 'c', title: 'Thread A' }] }))
     if (path.endsWith('/channels/c/tasks')) return new Response(JSON.stringify({ tasks: [] }))
     if (path.endsWith('/members')) return new Response(JSON.stringify({ members: [{ kind: 'user', actorId: 'u', ownerPrincipalId: 'u', sessionRef: null, role: 'reviewer' }] }))
-    if (path.endsWith('/messages')) return new Response(JSON.stringify({ messages: [{ id: 'm1', threadId: 'th', author: { kind: 'user', actorId: 'human-id', ownerPrincipalId: 'human-id', sessionRef: null }, body: 'Hello' }, { id: 'm2', threadId: 'th', author: { kind: 'agent', actorId: 'agent-id', ownerPrincipalId: 'human-id', sessionRef: 'session-id', membership_instance: 'internal-secret' }, body: 'Working' }] }))
+    if (path.includes('/threads/th/messages?')) return new Response(JSON.stringify({ previousCursor: null, messages: [{ id: 'm1', threadId: 'th', author: { kind: 'user', actorId: 'human-id', ownerPrincipalId: 'human-id', sessionRef: null }, body: 'Hello' }, { id: 'm2', threadId: 'th', author: { kind: 'agent', actorId: 'agent-id', ownerPrincipalId: 'human-id', sessionRef: 'session-id', membership_instance: 'internal-secret' }, body: 'Working' }] }))
     if (path.endsWith('/execution-targets')) return new Response(JSON.stringify({ targets: [] }))
     if (path.endsWith('/tasks/th')) return new Response('{}', { status: 404 })
     throw new Error(`Unexpected request ${path}`)
@@ -451,8 +451,8 @@ it('keeps Thread message identities and ordering scoped when switching threads',
     if(path.endsWith('/threads')) return Response.json({threads:[{id:'th1',channelId:'c',title:'Thread one'},{id:'th2',channelId:'c',title:'Thread two'}]})
     if(path.includes('/human-requests')) return Response.json({requests:[]})
     if(path.includes('/channels/c/messages')) return Response.json({messages:[],previousCursor:null})
-    if(path.endsWith('/threads/th1/messages')) return Response.json({messages:[{id:'same-id',threadId:'th1',author:{kind:'user',actorId:'u',ownerPrincipalId:'u',sessionRef:null},body:'First'}, {id:'m2',threadId:'th1',author:{kind:'user',actorId:'u',ownerPrincipalId:'u',sessionRef:null},body:'Second'}]})
-    if(path.endsWith('/threads/th2/messages')) return Response.json({messages:[{id:'same-id',threadId:'th2',author:{kind:'user',actorId:'u',ownerPrincipalId:'u',sessionRef:null},body:'Other thread'}]})
+    if(path.includes('/threads/th1/messages?')) return Response.json({previousCursor:null,messages:[{id:'same-id',threadId:'th1',author:{kind:'user',actorId:'u',ownerPrincipalId:'u',sessionRef:null},body:'First'}, {id:'m2',threadId:'th1',author:{kind:'user',actorId:'u',ownerPrincipalId:'u',sessionRef:null},body:'Second'}]})
+    if(path.includes('/threads/th2/messages?')) return Response.json({previousCursor:null,messages:[{id:'same-id',threadId:'th2',author:{kind:'user',actorId:'u',ownerPrincipalId:'u',sessionRef:null},body:'Other thread'}]})
     if(path.endsWith('/tasks')) return Response.json({tasks:[]})
     if(path.includes('/tasks/')) return new Response('{}',{status:404})
     if(path.endsWith('/execution-targets')) return Response.json({targets:[]})
@@ -486,7 +486,7 @@ it('restores channel and thread positions only after their delayed messages load
     await waitFor(() => expect([...pending.keys()].some(k => k.includes(part))).toBe(true))
     const key=[...pending.keys()].find(k=>k.includes(part))!; const finish=pending.get(key)!; pending.delete(key)
     const id=channel ? key.match(/channels\/([^/]+)\/messages/)![1] : key.match(/threads\/([^/]+)\/messages/)![1]
-    finish(Response.json({ messages: [{ id: text, ...(channel ? { channelId: id, replyToMessageId: null } : { threadId: id }), author: actor, body: text }], ...(channel ? {previousCursor:null} : {}) }))
+    finish(Response.json({ messages: [{ id: text, ...(channel ? { channelId: id, replyToMessageId: null } : { threadId: id }), author: actor, body: text }], previousCursor:null }))
     await screen.findByText(text)
   }
   render(<View />);fireEvent.click(await screen.findByRole('button',{name:'Channel A'}))

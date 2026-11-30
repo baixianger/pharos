@@ -459,10 +459,14 @@ impl SqliteChatStore {
                 return Err(conflict());
             }
         }
-        if (expires < now()? && !(kind == "uncertain" && state == "started"))
+        // Started work is never re-leased. A durable terminal receipt from the
+        // same epoch remains authoritative after a worker restart or lease expiry.
+        let terminal_after_start = matches!(kind, "completed" | "failed")
+            && (state == "started" || (state == "uncertain" && matches!(old.as_deref(), None | Some("outcome_unknown"))));
+        if (expires < now()? && !(kind == "uncertain" && state == "started") && !terminal_after_start)
             || !((state == "leased" && kind == "started")
-                || (state == "started"
-                    && matches!(kind, "completed" | "failed" | "uncertain" | "cancelled")))
+                || terminal_after_start
+                || (state == "started" && matches!(kind, "uncertain" | "cancelled")))
         {
             return Err(conflict());
         }

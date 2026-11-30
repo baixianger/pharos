@@ -405,7 +405,7 @@ impl Worker {
         Ok(())
     }
     fn receipt(&self, c: &Value, kind: &str, result: Value) -> Result<Value, &'static str> {
-        self.call("POST", &["commands",text(c,"operationId")?,"receipt"],Some(json!({"attemptId":c["attemptId"],"leaseEpoch":c["leaseEpoch"],"kind":kind,"result":result})))
+        self.call("POST", &["commands",text(c,"operationId")?,"receipt"],Some(receipt_body(c, kind, result)))
     }
     fn uncertain(&self, c: &Value, reason: &str) -> Result<(), &'static str> {
         let op = text(c, "operationId")?;
@@ -523,15 +523,7 @@ impl Worker {
         }
         let (kind, result) = match turn["status"].as_str() {
             Some("completed") => {
-                let a = turn["assistantText"]
-                    .as_array()
-                    .ok_or("completed response has no answer")?;
-                let parts: Option<Vec<&str>> = a.iter().map(Value::as_str).collect();
-                let answer = parts.ok_or("invalid answer")?.join("\n");
-                if answer.is_empty() || answer.len() > 16384 {
-                    return Err("invalid answer");
-                }
-                ("completed", Value::String(answer))
+                ("completed", Value::String(completed_result(&c, &turn)))
             }
             Some("cancelled") => {
                 let cancel = read_json(&self.dir.join(format!("cancel-{op}.json")))?;
@@ -736,12 +728,99 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
     }
 }
 
+fn receipt_body(command: &Value, kind: &str, result: Value) -> Value {
+    json!({"attemptId":command["attemptId"],"leaseEpoch":command["leaseEpoch"],"kind":kind,"result":result})
+}
+
+// Preserve the full result when its serialized receipt fits the HTTP body budget.
+// The journal stores exactly what will be retried after restart.
+fn completed_result(command: &Value, turn: &Value) -> String {
+    const SUMMARY_BYTES: usize = 2000;
+    const RECEIPT_LIMIT: usize = 16 * 1024;
+    let answer = turn["assistantText"].as_array().and_then(|parts| {
+        parts.iter().map(Value::as_str).collect::<Option<Vec<_>>>()
+    }).map(|parts| parts.join("\n"));
+    let Some(answer) = answer.filter(|answer| !answer.is_empty()) else {
+        return "[Completed; provider returned no readable result]".into();
+    };
+    if answer.len() < RECEIPT_LIMIT
+        && serde_json::to_vec(&receipt_body(command, "completed", Value::String(answer.clone())))
+            .is_ok_and(|bytes| bytes.len() <= RECEIPT_LIMIT)
+    {
+        return answer;
+    }
+    let mut end = answer.len().min(SUMMARY_BYTES);
+    while !answer.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("[Completed; result truncated from {} bytes]\n{}", answer.len(), &answer[..end])
+}
+
 #[cfg(test)]
 mod cancellation_tests {
     use super::*;
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn completed_results_are_bounded_and_explain_missing_or_truncated_output() {
+        let command = json!({"attemptId":"op","leaseEpoch":1});
+        assert_eq!(completed_result(&command, &json!({"assistantText":["ok"]})), "ok");
+        let medium = "ordinary output ".repeat(600);
+        assert_eq!(completed_result(&command, &json!({"assistantText":[medium]})), medium);
+        assert!(completed_result(&command, &json!({"assistantText":[]})).contains("no readable result"));
+        assert!(completed_result(&command, &json!({"assistantText":[5]})).contains("no readable result"));
+        let result = completed_result(&command, &json!({"assistantText":["界".repeat(6000)]}));
+        assert!(result.contains("result truncated from 18000 bytes"));
+        assert!(result.len() < 2100);
+        let escaped = completed_result(&command, &json!({"assistantText":["\u{0001}".repeat(4000)]}));
+        assert!(escaped.contains("result truncated"));
+        assert!(serde_json::to_vec(&receipt_body(&command, "completed", Value::String(escaped))).unwrap().len() <= 16 * 1024);
+    }
+
+    #[test]
+    fn completed_receipt_is_retried_after_lost_response_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let device = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","credential":"device-token"});
+        let private_write = |path: &Path, bytes: &[u8]| { fs::write(path, bytes).unwrap(); fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap(); };
+        private_write(&dir.path().join("device"), device.to_string().as_bytes());
+        let grant = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":dir.path().join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true});
+        private_write(&dir.path().join("grant"), grant.to_string().as_bytes());
+        fs::create_dir(dir.path().join("journal")).unwrap();
+        fs::set_permissions(dir.path().join("journal"), fs::Permissions::from_mode(0o700)).unwrap();
+        let command = json!({"operationId":"op","attemptId":"op","leaseEpoch":1});
+        let result = completed_result(&command, &json!({"assistantText":["large output ".repeat(2000)]}));
+        let expected = result.clone();
+        let server = thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut raw = Vec::new(); let mut buffer = [0; 4096];
+                let (end, len) = loop {
+                    let n = stream.read(&mut buffer).unwrap(); assert!(n > 0); raw.extend_from_slice(&buffer[..n]);
+                    if let Some(i) = raw.windows(4).position(|v| v == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&raw[..i]);
+                        let len = header.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap();
+                        break (i + 4, len);
+                    }
+                };
+                while raw.len() < end + len { let n = stream.read(&mut buffer).unwrap(); assert!(n > 0); raw.extend_from_slice(&buffer[..n]); }
+                let body: Value = serde_json::from_slice(&raw[end..end + len]).unwrap();
+                assert_eq!(body["kind"], "completed"); assert_eq!(body["result"], expected);
+                if attempt == 1 { write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap(); }
+            }
+        });
+        let worker = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
+        worker.save("op", &json!({"command":command,"state":"pending_receipt","kind":"completed","result":result})).unwrap();
+        assert!(worker.process(command.clone()).is_err()); drop(worker);
+        let reopened = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
+        reopened.process(command).unwrap();
+        assert_eq!(read_json(&dir.path().join("journal/op.json")).unwrap()["state"], "done");
+        server.join().unwrap();
+    }
 
     #[test]
     fn lost_interrupt_ack_then_restart_uses_only_exact_get() {

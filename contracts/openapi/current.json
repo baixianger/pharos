@@ -6864,8 +6864,8 @@
     },
     "/api/v1/sessions/status/outbound": {
       "get": {
-        "description": "Drain accepted observations for Node→Server agentStatus WSS sync. Destructive read (queue drain).",
-        "operationId": "drainOutboundAgentStatus",
+        "description": "Read up to 128 pending observations for Node→Server agentStatus WSS sync. Reading keeps each pending observation until its matching acknowledgement.",
+        "operationId": "listOutboundAgentStatus",
         "parameters": [],
         "responses": {
           "200": {
@@ -6877,6 +6877,94 @@
               }
             },
             "description": "Pending outbound items"
+          },
+          "500": {
+            "description": "Status outbox unavailable"
+          }
+        },
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      },
+      "post": {
+        "description": "After a Server ReportAck accepts the report, acknowledge the exact pending session and observation time.",
+        "operationId": "acknowledgeOutboundAgentStatus",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "observedAtMs": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sessionId",
+                  "observedAtMs"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "acknowledged": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "acknowledged"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Acknowledgement recorded"
+          },
+          "500": {
+            "description": "Status outbox unavailable"
+          }
+        },
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/sessions/status/outbound/replay": {
+      "post": {
+        "description": "Make the latest stored observations pending again on Server reconnect.",
+        "operationId": "replayOutboundAgentStatus",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "replayed": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "replayed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Replay queued"
+          },
+          "500": {
+            "description": "Status outbox unavailable"
           }
         },
         "x-pharos-role": "node",

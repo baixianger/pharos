@@ -15,9 +15,9 @@ pub(super) fn install(doc: &mut Value) {
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["authorizedRoots", "enabledCapabilities", "enabledAgents", "updatedAtMs"],
+            "required": ["enabledCapabilities", "enabledAgents", "updatedAtMs"],
             "properties": {
-                "authorizedRoots": {"type": "array", "items": {"type": "string"}},
+                "authorizedRoots": {"type": "array", "items": {"type": "string"}, "description":"Visible only to the enrolling owner."},
                 "enabledCapabilities": {"type": "array", "items": {"$ref": "#/components/schemas/NodeCapability"}},
                 "enabledAgents": {"type": "array", "items": {"type": "string"}},
                 "updatedAtMs": {"type": "integer", "format": "int64"}
@@ -60,6 +60,22 @@ pub(super) fn install(doc: &mut Value) {
                 "contextPercent": {"type": "integer", "minimum": 0, "maximum": 100}
             },
             "description": "Node→Server display-only agent activity (ADR-0016). Optional context fill; no prompt/tool payloads."
+        }),
+    );
+    schemas.insert(
+        "NodeStreamReportAckFrame".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "reportKind", "reportId", "accepted"],
+            "properties": {
+                "type": {"type": "string", "const": "reportAck"},
+                "reportKind": {"type": "string"},
+                "reportId": {"type": "string"},
+                "accepted": {"type": "boolean"},
+                "reason": {"type": "string"}
+            },
+            "description": "Acknowledges acceptance or rejection of one display report. For agentStatus reportId is sessionId:observedAtMs; for machineInventoryPage it is observedAtMs:pageIndex; for other machine reports it is the decimal observedAtMs."
         }),
     );
     schemas.insert(
@@ -189,9 +205,25 @@ pub(super) fn install(doc: &mut Value) {
                 "asOf": {"type": "string"},
                 "nextCursor": {"type": ["string", "null"]},
                 "sourceComplete": {"type": "boolean"},
-                "totalSessions": {"type": "integer", "minimum": 1, "description": "Rows observed before truncation. Present only when rows were omitted."}
+                "totalSessions": {"type": "integer", "minimum": 1, "description": "Total observed rows across pages, including any known rows omitted by the transport budget."},
+                "transportTruncated": {"type":"boolean","description":"The transport omitted observed source rows. Independent of source completeness and inventory freshness."}
             },
             "description": "Mirrored local session inventory page. Never prompt/tool payloads."
+        }),
+    );
+    schemas.insert(
+        "NodeStreamMachineInventoryPageFrame".into(),
+        json!({
+            "type":"object","additionalProperties":false,
+            "required":["type","observedAtMs","pageIndex","isLast","inventory"],
+            "properties":{
+                "type":{"const":"machineInventoryPage"},
+                "observedAtMs":{"type":"integer","minimum":0},
+                "pageIndex":{"type":"integer","minimum":0,"maximum":63},
+                "isLast":{"type":"boolean"},
+                "inventory":{"$ref":"#/components/schemas/MachineSessionsResponse"}
+            },
+            "description":"One ordered page of a Node inventory sample, up to 512 KiB. Consecutive pages share one observedAtMs; the Server publishes the sample only after receiving its last page."
         }),
     );
     schemas.insert(
@@ -288,6 +320,7 @@ pub(super) fn install(doc: &mut Value) {
                                 "forbidden",
                                 "notFound",
                                 "conflict",
+                                "inventorySnapshotExpired",
                                 "unavailable",
                                 "capabilityDisabled",
                                 "outsideAuthorizedRoots",
@@ -321,7 +354,7 @@ pub(super) fn install(doc: &mut Value) {
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}}
             ],
             "responses": {
-                "101": {"description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel, WatchMachineUsage, UnwatchMachineUsage; client Hello/PolicyUpdate/AgentStatus/machineUsage/…)"},
+                "101": {"description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel, WatchMachineUsage, UnwatchMachineUsage; client Hello/PolicyUpdate/AgentStatus/machineUsage/…). Server confirms each display report with NodeStreamReportAckFrame."},
                 "401": {"description": "Unauthenticated or Cookie present", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "403": {"description": "Tenant mismatch or membership revoked", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
@@ -423,16 +456,18 @@ pub(super) fn install(doc: &mut Value) {
             "x-pharos-role": "server",
             "x-pharos-schema-status": "incomplete",
             "security": user_sec.clone(),
-            "description": "Read the latest local session inventory mirrored from the enrolled Node over WSS. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
+            "description": "Read the latest local session inventory page mirrored from the enrolled Node over WSS. Use the returned nextCursor to continue the same immutable snapshot. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
             "parameters": [
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
-                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}}
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name":"cursor","in":"query","schema":{"type":"string"}}
             ],
             "responses": {
                 "200": {"description": "Mirrored MachineSessionsResponse", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MachineSessionsResponse"}}}},
                 "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "403": {"description": "Forbidden (not the enrolling principal)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "404": {"description": "Node not enrolled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "409": {"description":"Inventory snapshot expired","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeStreamError"}}}},
                 "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
             }
         }

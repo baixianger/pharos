@@ -2,7 +2,7 @@
 
 use parking_lot::FairMutex;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use pharos_agent_session::{
@@ -358,6 +358,39 @@ impl AdapterSessionService {
             .clone()
     }
 
+    // All aliases for a provider-native conversation share this gate. The
+    // The process-wide registry also fences separate services for the same Node.
+    fn native_gate(&self, session_id: &str) -> Result<Option<Arc<Mutex<()>>>, SessionError> {
+        let identity = if let Some(metadata) = self.lifecycle.get_session_metadata(session_id)? {
+            metadata.native_id.map(|native| (metadata.agent_type, native))
+        } else {
+            self.lifecycle.resolve_discovered_session(session_id)?
+                .map(|record| (record.agent, record.native_id))
+        };
+        let Some((provider, native)) = identity else {
+            return Ok(None);
+        };
+        if native.is_empty() {
+            return Ok(None);
+        }
+        type NativeGateKey = (String, String, String);
+        static NATIVE_GATES: OnceLock<Mutex<HashMap<NativeGateKey, Weak<Mutex<()>>>>> = OnceLock::new();
+        let key = (
+            self.machine_id.clone(),
+            normalize_agent_label(&provider).to_ascii_lowercase(),
+            native,
+        );
+        let mut gates = NATIVE_GATES.get_or_init(|| Mutex::new(HashMap::new()))
+            .lock().map_err(|_| SessionError::new("native gate map poisoned"))?;
+        if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+            return Ok(Some(gate));
+        }
+        gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(key, Arc::downgrade(&gate));
+        Ok(Some(gate))
+    }
+
     pub fn with_lifecycle_store(mut self, store: Arc<LifecycleStore>) -> Self {
         self.lifecycle = store;
         self
@@ -404,6 +437,13 @@ impl AdapterSessionService {
             message: "an active turn must finish before revival".into(),
             activity: Vec::new(),
         })?;
+        let native_gate = self.native_gate(session_id)?;
+        let _native_guard = native_gate.as_ref().map(|gate| gate.try_lock()).transpose()
+            .map_err(|_| SessionError::SessionActive {
+                session_id: session_id.to_owned(),
+                message: "the native session has an active operation".into(),
+                activity: Vec::new(),
+            })?;
         self.revive_existing_session_under_gate(session_id, mode_override)
     }
 
@@ -1306,6 +1346,9 @@ impl SessionService for AdapterSessionService {
         let _send_guard = send_gate
             .lock()
             .map_err(|_| SessionError::new("session send gate poisoned"))?;
+        let native_gate = self.native_gate(session_id)?;
+        let _native_guard = native_gate.as_ref().map(|gate| gate.lock()).transpose()
+            .map_err(|_| SessionError::new("native session gate poisoned"))?;
         if self.lifecycle.is_deleted(session_id)? {
             return Err(SessionError::new(format!("session not found: {session_id}")));
         }
@@ -1729,6 +1772,13 @@ impl SessionService for AdapterSessionService {
             message: "an active turn must finish before this lifecycle operation".into(),
             activity: Vec::new(),
         })?;
+        let native_gate = self.native_gate(session_id)?;
+        let _native_guard = native_gate.as_ref().map(|gate| gate.try_lock()).transpose()
+            .map_err(|_| SessionError::SessionActive {
+                session_id: session_id.to_owned(),
+                message: "the native session has an active operation".into(),
+                activity: Vec::new(),
+            })?;
         let existing = self.lifecycle.get(session_id)?;
         if existing.as_ref().is_some_and(|r| r.deleted) {
             return Err(SessionError::new(format!(
@@ -1994,6 +2044,13 @@ impl SessionService for AdapterSessionService {
             message: "an active turn must finish before this lifecycle operation".into(),
             activity: Vec::new(),
         })?;
+        let native_gate = self.native_gate(session_id)?;
+        let _native_guard = native_gate.as_ref().map(|gate| gate.try_lock()).transpose()
+            .map_err(|_| SessionError::SessionActive {
+                session_id: session_id.to_owned(),
+                message: "the native session has an active operation".into(),
+                activity: Vec::new(),
+            })?;
         let caps = self.lifecycle_capabilities();
         if !caps.delete.supported {
             return Err(SessionError::UnsupportedOperation {
@@ -3281,6 +3338,7 @@ mod tests {
     }
 
     struct ResumableFakeAdapter {
+        resume_block: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
         resumed: Arc<std::sync::Mutex<Vec<String>>>,
         rotated_native: Arc<std::sync::Mutex<Option<String>>>,
     }
@@ -3317,6 +3375,10 @@ mod tests {
             _request: StartSessionRequest,
             vendor_session_id: &str,
         ) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+            if let Some((started, release)) = self.resume_block.take() {
+                started.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
             self.resumed
                 .lock()
                 .unwrap()
@@ -3383,6 +3445,104 @@ mod tests {
     }
 
     #[test]
+    fn native_identity_gate_fences_alias_revival_and_keeps_providers_separate() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        for (session, provider) in [("alias-a", "claude-code"), ("alias-b", "claude"), ("other", "codex")] {
+            store.upsert_session_metadata(&crate::SessionMetadataRecord {
+                session_id: session.into(), host_id: "local".into(), agent_type: provider.into(),
+                workspace_path: "/repo".into(), native_id: Some("shared-native".into()),
+                mode: None, model: None, title: "History".into(), created_at_ms: 1, updated_at_ms: 1,
+            }).unwrap();
+        }
+        let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let service = Arc::new(AdapterSessionService::new(
+            Box::new(ResumableFakeAdapter {
+                resume_block: None,
+                resumed: resumed.clone(),
+                rotated_native: Arc::new(std::sync::Mutex::new(None)),
+            }),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),
+            Arc::new(RecordingEventSink::new()), "local", "claude",
+        ).with_lifecycle_store(store));
+        let first = service.native_gate("alias-a").unwrap().unwrap();
+        let other_provider = service.native_gate("other").unwrap().unwrap();
+        let held = first.lock().unwrap();
+        assert!(other_provider.try_lock().is_ok());
+        let contender = service.clone();
+        let outcome = std::thread::spawn(move || contender.revive_existing_session("alias-b", None))
+            .join().unwrap();
+        assert!(matches!(outcome, Err(SessionError::SessionActive { .. })));
+        assert!(resumed.lock().unwrap().is_empty());
+        drop(held);
+        service.revive_existing_session("alias-b", None).unwrap();
+        assert_eq!(*resumed.lock().unwrap(), vec!["shared-native"]);
+    }
+
+    #[test]
+    fn native_gate_is_shared_across_services_on_the_same_node() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        store.upsert_session_metadata(&crate::SessionMetadataRecord {
+            session_id: "alias".into(), host_id: "node".into(), agent_type: "claude".into(),
+            workspace_path: "/repo".into(), native_id: Some("shared-native".into()),
+            mode: None, model: None, title: "History".into(), created_at_ms: 1, updated_at_ms: 1,
+        }).unwrap();
+        let make_service = |machine: &str| AdapterSessionService::new(
+            Box::new(ResumableFakeAdapter {
+                resume_block: None,
+                resumed: Arc::new(std::sync::Mutex::new(Vec::new())),
+                rotated_native: Arc::new(std::sync::Mutex::new(None)),
+            }),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),
+            Arc::new(RecordingEventSink::new()), machine, "claude",
+        ).with_lifecycle_store(store.clone());
+        let first = make_service("node");
+        let second = make_service("node");
+        let another_node = make_service("another-node");
+        let gate = first.native_gate("alias").unwrap().unwrap();
+        let held = gate.lock().unwrap();
+        assert!(matches!(second.revive_existing_session("alias", None),
+            Err(SessionError::SessionActive { .. })));
+        assert!(another_node.native_gate("alias").unwrap().unwrap().try_lock().is_ok());
+        drop(held);
+        second.revive_existing_session("alias", None).unwrap();
+    }
+
+    #[test]
+    fn send_and_revive_aliases_cannot_enter_native_session_together() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        for session in ["alias-a", "alias-b"] {
+            store.upsert_session_metadata(&crate::SessionMetadataRecord {
+                session_id: session.into(), host_id: "local".into(), agent_type: "claude".into(),
+                workspace_path: "/repo".into(), native_id: Some("shared-native".into()),
+                mode: None, model: None, title: "History".into(), created_at_ms: 1, updated_at_ms: 1,
+            }).unwrap();
+        }
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let service = Arc::new(AdapterSessionService::new(
+            Box::new(ResumableFakeAdapter {
+                resume_block: Some((started_tx, release_rx)),
+                resumed: Arc::new(std::sync::Mutex::new(Vec::new())),
+                rotated_native: Arc::new(std::sync::Mutex::new(None)),
+            }),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),
+            Arc::new(RecordingEventSink::new()), "local", "claude",
+        ).with_lifecycle_store(store));
+        let sender = service.clone();
+        let turn = std::thread::spawn(move || sender.send_message("alias-a", SendSessionMessageRequest {
+            text: "hello".into(), request_id: None,
+        }));
+        started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(service.revive_existing_session("alias-b", None),
+            Err(SessionError::SessionActive { .. })));
+        release_tx.send(()).unwrap();
+        turn.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn historical_resume_ambiguous_native_alias_never_calls_a_single_provider() {
         let dir = tempdir().unwrap();
         let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
@@ -3409,6 +3569,7 @@ mod tests {
         let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let service = AdapterSessionService::new(
             Box::new(ResumableFakeAdapter {
+                resume_block: None,
                 resumed: resumed.clone(),
                 rotated_native: Arc::new(std::sync::Mutex::new(None)),
             }),
@@ -3450,6 +3611,7 @@ mod tests {
         let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let service = AdapterSessionService::new(
             Box::new(ResumableFakeAdapter {
+                resume_block: None,
                 resumed: resumed.clone(),
                 rotated_native: Arc::new(std::sync::Mutex::new(None)),
             }),
@@ -3479,6 +3641,7 @@ mod tests {
         let sink1 = Arc::new(RecordingEventSink::new());
         let service1 = AdapterSessionService::new(
             Box::new(ResumableFakeAdapter {
+                resume_block: None,
                 resumed: resumed.clone(),
                 rotated_native: rotated_native.clone(),
             }),
@@ -3498,6 +3661,7 @@ mod tests {
         let goals2 = pharos_goals::open_goals_db(dir.path()).unwrap();
         let service2 = AdapterSessionService::new(
             Box::new(ResumableFakeAdapter {
+                resume_block: None,
                 resumed: resumed.clone(),
                 rotated_native: rotated_native.clone(),
             }),

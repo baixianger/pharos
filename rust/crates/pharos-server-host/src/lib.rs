@@ -858,6 +858,8 @@ async fn router_inner(
         ServeDir::new(&web_root).fallback(ServeFile::new(web_root.join("index.html")));
     let ready_root = root.clone();
     let node_streams = pharos_server_http::node_stream::NodeStreamHub::new();
+    let node_connections =
+        Arc::new(pharos_server_http::connection_hub::MemoryConnectionHub::new());
     let app = Router::new()
         .nest(
             "/auth",
@@ -937,16 +939,19 @@ async fn router_inner(
         } else {
             Router::new()
         })
-        .merge(pharos_server_http::nodes::nodes_router(
+        .merge(pharos_server_http::nodes::nodes_router_with_connections(
             bridge.clone(),
             nodes.clone(),
             config.origin.clone(),
             HashSet::from([config.origin.clone()]),
+            node_connections.clone(),
+            node_streams.clone(),
         ))
-        .merge(pharos_server_http::node_stream::node_stream_router(
+        .merge(pharos_server_http::node_stream::node_stream_router_with_connections(
             bridge,
             nodes,
             node_streams,
+            node_connections,
             HashSet::from([config.origin.clone()]),
         ))
         .merge({

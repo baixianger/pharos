@@ -4,7 +4,7 @@ import { ChannelFilesPanel, ChannelKanbanPanel, ChannelSuperAgentPanel } from '@
 import { ChannelMemberDetail, type MemberFocus } from '@/features/channel-member-detail'
 import { MemberAgentStatusDot } from '@/features/agent-status-dot'
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { ChevronsUpDownIcon } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -27,7 +27,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem, useMessageScroller } from '@/components/ui/message-scroller'
-import { createHostedClient, HostedError, type ExecutionTarget, type ChatActor, type ChannelMember, type ChannelMessage } from '@/data/hosted-collaboration'
+import { createHostedClient, HostedError, type ExecutionTarget, type ChatActor, type ChannelMember, type ChannelMessage, type HostedMessage } from '@/data/hosted-collaboration'
 
 export type ChannelDetailPanel = 'superagent' | 'files' | 'kanban'
 type MainView = 'chat' | ChannelDetailPanel
@@ -79,12 +79,72 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
   const base = ['hosted', principal, tenant, accountRevision] as const
   const channels = useQuery({ queryKey: [...base, 'channels'], queryFn: ({ signal }) => client.channels(tenant, signal), retry: false })
   const members = useQuery({ queryKey: [...base, channel, 'members'], enabled: Boolean(channel), queryFn: async ({ signal }) => { try { return await client.members(tenant, channel, signal) } catch (failure) { if (!signal.aborted) query.setQueryData([...base, channel, 'members'], null); throw failure } }, retry: false })
-  const channelTasks = useQuery({ queryKey: [...base, channel, 'tasks'], enabled: Boolean(channel), queryFn: async ({ signal }) => { try { return await client.tasks(tenant, channel, signal) } catch (failure) { if (!signal.aborted) query.setQueryData([...base, channel, 'tasks'], null); throw failure } }, retry: false })
+  const channelTasks = useQuery({ queryKey: [...base, channel, 'tasks'], enabled: Boolean(channel), queryFn: async ({ signal }) => { try { return await client.tasks(tenant, channel, signal) } catch (failure) { if (!signal.aborted) query.setQueryData([...base, channel, 'tasks'], null); throw failure } }, retry: false, refetchInterval: 3000 })
   const channelMessages = useInfiniteQuery({ queryKey: [...base, channel, 'channel-messages'], enabled: Boolean(channel), retry: false, initialPageParam: null as string | null, queryFn: ({ pageParam, signal }) => client.channelMessages(tenant, channel, pageParam, signal), getNextPageParam: last => last.previousCursor ?? undefined })
-  const threads = useQuery({ queryKey: [...base, channel, 'threads'], enabled: Boolean(channel), queryFn: ({ signal }) => client.threads(tenant, channel, signal), retry: false })
-  const messages = useQuery({ queryKey: [...base, thread, 'messages'], enabled: Boolean(thread), queryFn: ({ signal }) => client.messages(tenant, thread, signal), retry: false })
-  const task = useQuery({ queryKey: [...base, thread, 'task'], enabled: Boolean(thread), queryFn: ({ signal }) => client.getTask(tenant, thread, signal), retry: false })
+  const threads = useQuery({ queryKey: [...base, channel, 'threads'], enabled: Boolean(channel), queryFn: ({ signal }) => client.threads(tenant, channel, signal), retry: false, refetchInterval: 3000 })
+  const messages = useQuery({ queryKey: [...base, thread, 'messages'], enabled: Boolean(thread), queryFn: async ({ signal }) => {
+    const existing = query.getQueryData<HostedMessage[]>([...base, thread, 'messages']) ?? []
+    const collected = [...existing]
+    let cursor = existing.at(-1)?.id
+    for (let page = 0; page < 20; page++) {
+      const response = await client.messagePage(tenant, thread, cursor ? { after: cursor } : {}, signal)
+      const seen = new Set(collected.map(item => item.id))
+      collected.push(...response.messages.filter(item => { if (seen.has(item.id)) return false; seen.add(item.id); return true }))
+      if (!response.cursor) break
+      cursor = response.cursor
+    }
+    return collected
+  }, retry: false, refetchInterval: 3000 })
+  const task = useQuery({ queryKey: [...base, thread, 'task'], enabled: Boolean(thread), queryFn: ({ signal }) => client.getTask(tenant, thread, signal), retry: false, refetchInterval: 3000 })
+  const [historyEnd, setHistoryEnd] = useState(false)
+  const [loadingHistory, setLoadingHistory] = useState(false)
+  useEffect(() => { setHistoryEnd(false) }, [thread])
+  const loadThreadHistory = async () => {
+    const first = messages.data?.[0]?.id
+    if (!first || loadingHistory) return
+    setLoadingHistory(true)
+    try {
+      const page = await client.messagePage(tenant, thread, { before: first })
+      query.setQueryData<HostedMessage[]>([...base, thread, 'messages'], old => {
+        const seen = new Set((old ?? []).map(item => item.id))
+        return [...page.messages.filter(item => { if (seen.has(item.id)) return false; seen.add(item.id); return true }), ...(old ?? [])]
+      })
+      if (!page.cursor) setHistoryEnd(true)
+    } catch { setError('Earlier messages unavailable') }
+    finally { setLoadingHistory(false) }
+  }
   const targets = useQuery({ queryKey: [...base, channel, 'targets'], enabled: Boolean(channel), queryFn: ({ signal }) => client.targets(tenant, channel, signal), retry: false })
+  useEffect(() => {
+    if (!channel) return
+    const controller = new AbortController()
+    const key = [...base, channel, 'channel-messages']
+    let running = false
+    const catchUp = async () => {
+      if (running) return
+      const current = query.getQueryData<InfiniteData<{ messages: ChannelMessage[]; previousCursor: string | null }, string | null>>(key)
+      let cursor = current?.pages[0]?.messages.at(-1)?.id
+      if (!cursor) { void query.invalidateQueries({ queryKey: key }); return }
+      running = true
+      try {
+        const incoming: ChannelMessage[] = []
+        for (let page = 0; page < 20; page++) {
+          const response = await client.channelMessagesAfter(tenant, channel, cursor, controller.signal)
+          incoming.push(...response.messages)
+          if (!response.nextCursor) break
+          cursor = response.nextCursor
+        }
+        if (incoming.length && !controller.signal.aborted) query.setQueryData<InfiniteData<{ messages: ChannelMessage[]; previousCursor: string | null }, string | null>>(key, old => {
+          if (!old?.pages.length) return old
+          const seen = new Set(old.pages.flatMap(page => page.messages.map(item => item.id)))
+          const added = incoming.filter(item => { if (seen.has(item.id)) return false; seen.add(item.id); return true })
+          return { ...old, pages: [{ ...old.pages[0], messages: [...old.pages[0].messages, ...added] }, ...old.pages.slice(1)] }
+        })
+      } catch { /* The next poll retries; existing messages remain visible. */ }
+      finally { running = false }
+    }
+    const timer = setInterval(() => { void catchUp() }, 3000)
+    return () => { controller.abort(); clearInterval(timer) }
+  }, [tenant, principal, accountRevision, channel, query])
   const alive = useRef(true)
   const latestRoute = useRef<{channel: string; requested?: string}>({channel: '', requested: undefined})
   useEffect(() => { latestRoute.current = {channel, requested: initialSelection?.channelId} }, [channel, initialSelection?.channelId])
@@ -249,6 +309,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
     <Button size="sm" variant="outline" className="h-7 self-start" onClick={closeThread}>Close</Button>
     {thread ? <>
       <h2 className="text-xs font-medium text-muted-foreground">Messages</h2>{messages.error && <Alert variant="destructive"><AlertTitle>Messages unavailable</AlertTitle></Alert>}
+      {messages.data && messages.data.length >= 50 && !historyEnd && <Button size="sm" variant="outline" disabled={loadingHistory} onClick={() => { void loadThreadHistory() }}>Load earlier messages</Button>}
       <ConversationScroller key={JSON.stringify([positionScope, channel, thread])} scope={JSON.stringify([positionScope, "thread", channel, thread])} positionsRef={positionsRef} ready={messages.isSuccess}>{(!messages.error ? messages.data : undefined)?.map(item => <MessageScrollerItem key={item.id} messageId={item.id} style={{ contentVisibility: 'visible' }}><ChatEntry author={item.author} body={item.body} /></MessageScrollerItem>)}</ConversationScroller>
       <form onSubmit={e => { e.preventDefault(); start('message', text) }}><FieldGroup><Field><FieldLabel htmlFor="message-body">Message</FieldLabel><Input id="message-body" className="h-8" disabled={disabled} value={text} onChange={e => setText(e.target.value)} /></Field><Button size="sm" disabled={disabled || !text.trim()} type="submit">Send</Button></FieldGroup></form>
       {humanRole && <HumanRequests tenantId={tenant} channelId={channel} threadId={thread} principal={principal} accountRevision={accountRevision} identityKind="user" role={humanRole} onUnauthorized={onUnauthorized} authorizeAction={async (signal,reviewers) => {

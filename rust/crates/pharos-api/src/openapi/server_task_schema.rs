@@ -1,8 +1,10 @@
 //! Hosted channels, tasks and Node command contracts; install after collaboration schemas.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(super) fn install(doc: &mut Value) {
-    doc["components"]["securitySchemes"]["NodeCredential"]["description"] = json!("One-time-issued phn1_ Node bearer credential, bound to a tenant and principal membership. Authorizes that Node status and its own grants and command claim, control and receipt routes; does not grant user identity. Cookie headers are rejected.");
+    doc["components"]["securitySchemes"]["NodeCredential"]["description"] = json!(
+        "One-time-issued phn1_ Node bearer credential, bound to a tenant and principal membership. Authorizes that Node status and its own grants and command claim, control and receipt routes; does not grant user identity. Cookie headers are rejected."
+    );
     let schemas = doc["components"]["schemas"].as_object_mut().unwrap();
     schemas.insert("HostedTaskError".into(), json!({"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code"],"properties":{"code":{"enum":["unauthorized","invalidRequest","unsupported","forbidden","notFound","conflict","unavailable"]}}}}}));
     for (name, schema) in [
@@ -156,7 +158,7 @@ pub(super) fn install(doc: &mut Value) {
             "post",
             "dispatchHostedTask",
             Some(reference("HostedDispatchTask")),
-            json!({"type":"object","required":["operationId"],"properties":{"operationId":{"type":"string"}}}),
+            json!({"type":"object","required":["operationId","dispatchAcceptance"],"properties":{"operationId":{"type":"string"},"dispatchAcceptance":{"const":"accepted","description":"Confirms that dispatch was durably accepted."}}}),
             "task.dispatch",
             true,
         ),
@@ -165,7 +167,7 @@ pub(super) fn install(doc: &mut Value) {
             "post",
             "getHostedDispatchReceipt",
             Some(reference("HostedDispatchTask")),
-            json!({"type":"object","required":["operationId"],"properties":{"operationId":{"type":"string"}}}),
+            json!({"type":"object","required":["operationId","dispatchAcceptance"],"properties":{"operationId":{"type":"string"},"dispatchAcceptance":{"const":"accepted","description":"Confirms that dispatch was durably accepted."}}}),
             "user",
             true,
         ),
@@ -309,7 +311,14 @@ pub(super) fn install(doc: &mut Value) {
         } else if auth == "user" {
             "User only; Agent credentials are rejected. Mutations require exactly one trusted Origin; review is human-only.".to_string()
         } else {
-            format!("Current tenant and Channel membership required; Agent additionally needs {} capability. Mutations require exactly one trusted Origin; mixed Cookie and Agent credentials are rejected.",match auth {"read"=>"channel.read","post"=>"channel.post",v=>v})
+            format!(
+                "Current tenant and Channel membership required; Agent additionally needs {} capability. Mutations require exactly one trusted Origin; mixed Cookie and Agent credentials are rejected.",
+                match auth {
+                    "read" => "channel.read",
+                    "post" => "channel.post",
+                    v => v,
+                }
+            )
         };
         let mut op = json!({"operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"incomplete","security":security,"description":description,"responses":{"200":{"description":"Success","content":{"application/json":{"schema":response}}}}});
         let statuses: &[&str] = match id {
@@ -352,7 +361,9 @@ pub(super) fn install(doc: &mut Value) {
             op["parameters"] = json!(parameters);
         }
         if id == "getHostedDispatchReceipt" {
-            op["description"] = json!("Read-only lookup of the exact original dispatch key and body. A 404 is a point-in-time observation and does not establish that an earlier transaction cannot commit later.");
+            op["description"] = json!(
+                "Read-only lookup of the exact original dispatch key and body. A 404 is a point-in-time observation and does not establish that an earlier transaction cannot commit later."
+            );
         }
         doc["paths"][format!("{base}{suffix}")][method] = op;
     }
@@ -363,13 +374,30 @@ mod tests {
     use super::*;
     #[test]
     fn receipt_contract_is_separate_read_only_exact_request_lookup() {
-        let mut doc=json!({"components":{"schemas":{}},"paths":{}});install(&mut doc);
-        let op=&doc["paths"]["/api/v1/tenants/{tenantId}/tasks/{threadId}/dispatch/receipt"]["post"];
-        assert_eq!(op["operationId"],"getHostedDispatchReceipt");
-        assert!(op["parameters"].as_array().unwrap().iter().any(|p|p["name"]=="Idempotency-Key" && p["required"]==true));
-        assert_eq!(op["security"],json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]},{"ServerUserBearer":[]}]));
-        assert!(op["responses"].get("404").is_some());assert!(op["responses"].get("409").is_some());
-        assert!(op["description"].as_str().unwrap().contains("does not establish"));
+        let mut doc = json!({"components":{"schemas":{}},"paths":{}});
+        install(&mut doc);
+        let op =
+            &doc["paths"]["/api/v1/tenants/{tenantId}/tasks/{threadId}/dispatch/receipt"]["post"];
+        assert_eq!(op["operationId"], "getHostedDispatchReceipt");
+        assert!(
+            op["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "Idempotency-Key" && p["required"] == true)
+        );
+        assert_eq!(
+            op["security"],
+            json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]},{"ServerUserBearer":[]}])
+        );
+        assert!(op["responses"].get("404").is_some());
+        assert!(op["responses"].get("409").is_some());
+        assert!(
+            op["description"]
+                .as_str()
+                .unwrap()
+                .contains("does not establish")
+        );
     }
     #[test]
     fn installs_strict_node_and_permissive_channel_shapes() {

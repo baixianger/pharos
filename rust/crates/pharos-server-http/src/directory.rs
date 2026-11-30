@@ -203,7 +203,11 @@ pub fn directory_router<S: SessionAuthenticator, A: MembershipAuthority + Send +
             "/api/v1/tenants/{tenant}/sessions",
             get(list_sessions::<S, A>),
         )
-        .with_state(Arc::new(App { bridge, nodes, streams }))
+        .with_state(Arc::new(App {
+            bridge,
+            nodes,
+            streams,
+        }))
 }
 async fn heartbeat<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     State(s): State<Arc<App<S, A>>>,
@@ -434,10 +438,11 @@ async fn list_nodes<S: SessionAuthenticator, A: MembershipAuthority + Send + Syn
         let last = published_seen.max(stream.as_ref().map(|(_, seen, _)| *seen));
         let presence = match stream.as_ref() {
             Some((true, seen, _)) if freshness(Some(*seen), now) == "recent" => "recent",
-            Some(_) if published_seen.is_none() => "stale",
-            _ => freshness(last, now),
+            _ if last.is_some() => "stale",
+            _ => "unknown",
         };
-        let display_name = pres.map(|x| x.display_name)
+        let display_name = pres
+            .map(|x| x.display_name)
             .or_else(|| stream.and_then(|(_, _, name)| name))
             .unwrap_or(n.local_node_id);
         out.push(DirectoryNode {
@@ -477,7 +482,14 @@ async fn list_sessions<S: SessionAuthenticator, A: MembershipAuthority + Send + 
             Ok(x) => x.filter(|x| x.owner == v.owner && x.membership == v.membership),
             Err(_) => return unavailable(),
         };
-        let last = pres.map(|x| x.last_seen);
+        let published_seen = pres.map(|x| x.last_seen);
+        let stream = s.streams.directory_presence(&t, &v.node_id);
+        let last = published_seen.max(stream.as_ref().map(|(_, seen, _)| *seen));
+        let presence = match stream {
+            Some((true, seen, _)) if freshness(Some(seen), now) == "recent" => "recent",
+            _ if last.is_some() => "stale",
+            _ => "unknown",
+        };
         out.push(DirectorySession {
             session_ref: v.session_ref,
             node_id: v.node_id,
@@ -486,9 +498,57 @@ async fn list_sessions<S: SessionAuthenticator, A: MembershipAuthority + Send + 
             project_ref: v.project,
             owner_principal_id: v.owner,
             channel_ids: v.channels,
-            presence: freshness(last, now),
+            presence,
             last_seen_at: last,
         });
     }
     ok(json!({"sessions":out}))
+}
+
+pub(crate) async fn visible_target<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
+    bridge: Arc<IdentityTenantBridge<S, A>>,
+    nodes: NodeStore,
+    tenant: &str,
+    principal: &str,
+    node_id: &str,
+    session_id: Option<&str>,
+) -> Result<(bool, bool), Response> {
+    let id = TenantId::parse(tenant).map_err(|_| forbidden())?;
+    let (_, rt) = bridge
+        .tenants
+        .resolve(principal, &id)
+        .await
+        .map_err(access)?;
+    let membership = bridge
+        .tenants
+        .membership_id(principal, &id)
+        .await
+        .map_err(access)?;
+    let app = App {
+        bridge,
+        nodes,
+        streams: NodeStreamHub::new(),
+    };
+    let (nodes, sessions) = visible(&app, tenant, principal, &membership, &rt).await?;
+    let Some(binding) = nodes.iter().find(|node| node.node_id == node_id) else {
+        return Ok((false, false));
+    };
+    let owner = binding.principal == principal && binding.membership_id == membership;
+    let visible_session = sessions.iter().any(|session| {
+        session.node_id == node_id && session_id.is_none_or(|id| session.session_ref == id)
+    });
+    let admin = app
+        .bridge
+        .tenants
+        .is_admin(principal, &id)
+        .await
+        .map_err(access)?;
+    let allowed = match session_id {
+        Some(_) => visible_session,
+        None => owner || admin || visible_session,
+    };
+    Ok((allowed, owner))
 }

@@ -30,3 +30,23 @@ fn receipt_is_read_only_bound_to_actor_and_exact_dispatch() {
  assert!(other_store.hosted_dispatch_receipt(&actor,&channel.channel_id,&thread.thread_id,"dispatch","node","grant",task.revision).is_err());
  let other=ChatActor{membership_instance:"other".into(),..actor.clone()};assert!(store.hosted_dispatch_receipt(&other,&channel.channel_id,&thread.thread_id,"dispatch","node","grant",task.revision).is_err());
 }
+
+#[test]
+fn terminal_receipt_replays_after_expiry_and_uncertain_recovery() {
+ let dir=tempfile::tempdir().unwrap();let path=dir.path().join("tenant.sqlite");let store=SqliteChatStore::initialize_tenant(&path,"tenant").unwrap();
+ let actor=ChatActor{kind:ChatActorKind::User,actor_id:"user".into(),owner_principal_id:"user".into(),membership_instance:"member".into(),session_ref:None};
+ let channel=store.hosted_create_channel(&actor,"channel","c").unwrap();let thread=store.hosted_create_thread(&actor,&channel.channel_id,"thread","t").unwrap();
+ let task=store.hosted_create_task(&actor,&channel.channel_id,&thread.thread_id,"task","work","required").unwrap();
+ let expires=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64+600;
+ let grant=HostedGrant{id:"grant".into(),node_id:"node".into(),owner_principal:"user".into(),member_key:actor.member_key(),channel_id:channel.channel_id.clone(),session_ref:"opaque".into(),project_ref:None,expires,revision:1,enabled:true};
+ store.hosted_publish_grant(&actor,&grant).unwrap();
+ let op=store.hosted_dispatch(&actor,&channel.channel_id,&thread.thread_id,"dispatch","node","grant",task.revision).unwrap();
+ let command=store.hosted_claim("node",&actor).unwrap().unwrap();
+ store.hosted_receipt("node",&actor,&op,command.lease_epoch,"started",None).unwrap();
+ rusqlite::Connection::open(path).unwrap().execute("UPDATE hosted_attempts SET lease_expires=0 WHERE operation_id=?1",[&op]).unwrap();
+ assert!(store.hosted_claim("node",&actor).unwrap().is_none());
+ assert!(store.hosted_receipt("node",&actor,&op,command.lease_epoch+1,"completed",Some("answer")).is_err());
+ store.hosted_receipt("node",&actor,&op,command.lease_epoch,"completed",Some("answer")).unwrap();
+ store.hosted_receipt("node",&actor,&op,command.lease_epoch,"completed",Some("answer")).unwrap();
+ assert!(store.hosted_receipt("node",&actor,&op,command.lease_epoch,"completed",Some("different")).is_err());
+}

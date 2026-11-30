@@ -137,6 +137,11 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
 
     let kanban = Arc::new(super::LifecycleChannelKanbanService::new(lifecycle.clone()));
     let hosts = Arc::new(hosts.with_lifecycle_store(lifecycle));
+    let agent_status =
+        crate::agent_status::AgentStatusGate::open(&data_dir.join("agent-status.sqlite3"))
+            .map_err(|error| {
+                RealServiceError::DataDir(format!("open agent status outbox: {error}"))
+            })?;
     let mut state = AppState::with_surfaces(
         threads,
         sessions,
@@ -154,6 +159,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
     .with_chat_store(store)
     .with_data_dir(data_dir);
     state.native_sessions = Some(real_sessions);
+    state.agent_status = agent_status;
     Ok(state)
 }
 

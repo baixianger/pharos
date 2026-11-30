@@ -10,7 +10,7 @@ pub(super) trait WriteTenant: Send + Sync {
     async fn create_task(&self,key:&str,thread:&str,objective:&str,policy:&str)->Result<Value,Response>;
     async fn channels(&self) -> Result<Value,Response>;
     async fn threads(&self,channel:&str) -> Result<Value,Response>;
-    async fn messages(&self,thread:&str) -> Result<Value,Response>;
+    async fn messages(&self,thread:&str,page:ThreadPage) -> Result<Value,Response>;
     async fn channel(&self, key: &str, name: &str) -> Result<Value, Response>;
     async fn thread(&self, key: &str, channel: &str, title: &str) -> Result<Value, Response>;
     async fn message(&self, key: &str, thread: &str, body: &str) -> Result<Value, Response>;
@@ -62,9 +62,12 @@ async fn threads(State(s):State<Arc<WriteState>>,Path((tenant,channel)):Path<(St
     let target=match s.backend.authorize(&headers,&tenant,Some("channel.read")).await {Ok(x)=>x,Err(e)=>return e};
     match target.threads(&channel).await {Ok(value)=>success(value),Err(e)=>e}
 }
-async fn messages(State(s):State<Arc<WriteState>>,Path((tenant,thread)):Path<(String,String)>,headers:HeaderMap)->Response {
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadPage { before: Option<String>, after: Option<String>, limit: Option<u32>, window: Option<String> }
+async fn messages(State(s):State<Arc<WriteState>>,Path((tenant,thread)):Path<(String,String)>,axum::extract::Query(page):axum::extract::Query<ThreadPage>,headers:HeaderMap)->Response {
     let target=match s.backend.authorize(&headers,&tenant,Some("channel.read")).await {Ok(x)=>x,Err(e)=>return e};
-    match target.messages(&thread).await {Ok(value)=>success(value),Err(e)=>e}
+    match target.messages(&thread,page).await {Ok(value)=>success(value),Err(e)=>e}
 }
 async fn channel(State(s):State<Arc<WriteState>>,Path(tenant):Path<String>,headers:HeaderMap, payload:Body)->Response {
     let target=match s.backend.authorize(&headers,&tenant,None).await {Ok(x)=>x,Err(e)=>return e};
@@ -116,7 +119,19 @@ impl WriteTenant for LedgerTenant {
 
     async fn channels(&self)->Result<Value,Response> {let rows=self.scope.channels().await.map_err(business_error)?;Ok(json!({"channels":rows.into_iter().map(|x|json!({"id":x.id,"name":x.name})).collect::<Vec<_>>()}))}
     async fn threads(&self,channel:&str)->Result<Value,Response> {let rows=self.scope.threads(channel).await.map_err(business_error)?;Ok(json!({"threads":rows.into_iter().map(|x|json!({"id":x.id,"channelId":x.channel_id,"title":x.title})).collect::<Vec<_>>()}))}
-    async fn messages(&self,thread:&str)->Result<Value,Response> {let rows=self.scope.messages(thread).await.map_err(business_error)?;Ok(json!({"messages":rows.into_iter().map(message_json).collect::<Vec<_>>()}))}
+    async fn messages(&self,thread:&str,page:ThreadPage)->Result<Value,Response> {
+        if page.before.is_none() && page.after.is_none() && page.limit.is_none() && page.window.is_none() {
+            let rows=self.scope.messages(thread).await.map_err(business_error)?;
+            return Ok(json!({"messages":rows.into_iter().map(message_json).collect::<Vec<_>>()}));
+        }
+        let limit=page.limit.unwrap_or(50);
+        if !(1..=100).contains(&limit) || (page.before.is_some() && page.after.is_some()) || page.window.as_deref().is_some_and(|x|x!="latest") || (page.window.is_some() && page.after.is_some()) || page.before.as_ref().or(page.after.as_ref()).is_some_and(|x|x.is_empty() || x.len()>256 || x.chars().any(char::is_control)) {return Err(err(StatusCode::BAD_REQUEST,"invalidRequest"))}
+        let latest=page.after.is_none();
+        let rows=self.scope.thread_page(thread,page.before.as_deref(),page.after.as_deref(),limit).await.map_err(business_error)?;
+        let cursor=if rows.len()==limit as usize {if latest {rows.first()} else {rows.last()}.map(|x|x.id.clone())} else {None};
+        let messages=rows.into_iter().map(message_json).collect::<Vec<_>>();
+        Ok(if latest {json!({"messages":messages,"previousCursor":cursor})} else {json!({"messages":messages,"nextCursor":cursor})})
+    }
     async fn channel(&self,key:&str,name:&str)->Result<Value,Response> {let x=self.scope.create_channel(key,name).await.map_err(business_error)?;Ok(json!({"id":x.id,"name":x.name}))}
     async fn thread(&self,key:&str,channel:&str,title:&str)->Result<Value,Response> {let x=self.scope.create_thread(key,channel,title).await.map_err(business_error)?;Ok(json!({"id":x.id,"channelId":x.channel_id,"title":x.title}))}
     async fn message(&self,key:&str,thread:&str,body:&str)->Result<Value,Response> {self.scope.send_thread(key,thread,body).await.map_err(business_error).map(message_json)}

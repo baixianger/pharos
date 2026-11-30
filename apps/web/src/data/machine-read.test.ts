@@ -89,6 +89,14 @@ const projectsBody = {
   }],
 }
 
+it('passes hosted inventory cursors and reports an expired snapshot', async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(json({ ...inventory, snapshotId: 'snapshot', asOf: at, nextCursor: null, sourceComplete: false })).mockResolvedValueOnce(json({}, 409))
+  const reader = createHostedMachineReader('tenant', 'm1', fetcher)
+  await reader.sessions(undefined, { archived: 'hide', limit: 100, cursor: 'snapshot:100' })
+  expect(fetcher.mock.calls[0][0]).toBe('/api/v1/tenants/tenant/nodes/m1/inventory?cursor=snapshot%3A100')
+  await expect(reader.sessions(undefined, { archived: 'hide', limit: 100, cursor: 'expired' })).rejects.toMatchObject({ kind: 'snapshot-expired' })
+})
+
 describe('machine project reads', () => {
   it('parses discovered projects and rejects credentialed remotes or relative paths', () => {
     expect(parseMachineProjects(projectsBody, 'm1').projects[0]?.remoteKey).toBe('github.com/pai/pharos')

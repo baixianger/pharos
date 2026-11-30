@@ -625,6 +625,50 @@ mod tests {
         assert!(reopened.rollback_pre_send("approval", "op").is_err());
     }
     #[test]
+    fn concurrent_approval_refresh_and_stale_decision_have_one_winner() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ApprovalV2::open(&dir.path().join("approvals.json")).unwrap());
+        store.record(card()).unwrap();
+        let old = store.get("approval").unwrap().unwrap();
+        let barrier = Arc::new(Barrier::new(3));
+        let refresh_store = store.clone();
+        let refresh_barrier = barrier.clone();
+        let refresh = std::thread::spawn(move || {
+            let mut updated = card();
+            updated.available_choices = Some(vec!["rejected".into()]);
+            refresh_barrier.wait();
+            refresh_store.record(updated)
+        });
+        let decision_store = store.clone();
+        let decision_barrier = barrier.clone();
+        let decision = std::thread::spawn(move || {
+            decision_barrier.wait();
+            decision_store.begin(
+                "approval", "session", old.fence.revision, &old.fence.fingerprint,
+                "old-operation", StoredDecision::Rejected, None, time::OffsetDateTime::now_utc(),
+            )
+        });
+        barrier.wait();
+        let refreshed = refresh.join().unwrap();
+        let dispatched = decision.join().unwrap();
+        match (refreshed, dispatched) {
+            (Ok(()), Err(_)) => {
+                let current = store.get("approval").unwrap().unwrap();
+                assert_eq!(current.fence.revision, 2);
+                assert_eq!(current.fence.delivery, NativeDelivery::Pending);
+            }
+            (Err(_), Ok(true)) => {
+                let current = store.get("approval").unwrap().unwrap();
+                assert_eq!(current.fence.revision, 1);
+                assert_eq!(current.fence.delivery, NativeDelivery::Dispatching);
+            }
+            outcome => panic!("refresh and decision must have one winner: {outcome:?}"),
+        }
+    }
+
+    #[test]
     fn legacy_requires_explicit_backup_and_cannot_be_redispatched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("approvals.json");

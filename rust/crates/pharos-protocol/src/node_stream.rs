@@ -184,6 +184,14 @@ pub enum NodeStreamClientFrame {
         observed_at_ms: i64,
         inventory: serde_json::Value,
     },
+    /// Ordered, bounded pages from one immutable inventory sample.
+    #[serde(rename_all = "camelCase")]
+    MachineInventoryPage {
+        observed_at_ms: i64,
+        page_index: u32,
+        is_last: bool,
+        inventory: serde_json::Value,
+    },
     /// Display-only discovered project locations (ADR-0003). Paths and credential-free remotes only.
     #[serde(rename_all = "camelCase")]
     MachineProjects {
@@ -209,6 +217,15 @@ pub enum NodeStreamServerFrame {
     Cancel { operation_id: String },
     #[serde(rename_all = "camelCase")]
     Ping { ts: i64 },
+    /// Application-level acknowledgement for one display report.
+    #[serde(rename_all = "camelCase")]
+    ReportAck {
+        report_kind: String,
+        report_id: String,
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// Ask the Node to push hardware usage on a fast cadence while browsers watch.
     /// `interval_ms` is a hint; Node clamps to ~2–5s. Quota refresh stays slow.
     #[serde(rename_all = "camelCase")]
@@ -422,9 +439,7 @@ mod tests {
                 operation_id: "op-42".into(),
             },
             NodeStreamServerFrame::Ping { ts: 999 },
-            NodeStreamServerFrame::WatchMachineUsage {
-                interval_ms: 3_000,
-            },
+            NodeStreamServerFrame::WatchMachineUsage { interval_ms: 3_000 },
             NodeStreamServerFrame::UnwatchMachineUsage {},
         ];
         for frame in frames {
@@ -433,7 +448,8 @@ mod tests {
             assert_eq!(decoded, frame);
         }
         assert_eq!(
-            serde_json::to_value(&NodeStreamServerFrame::WatchMachineUsage { interval_ms: 2500 }).unwrap(),
+            serde_json::to_value(&NodeStreamServerFrame::WatchMachineUsage { interval_ms: 2500 })
+                .unwrap(),
             json!({"type": "watchMachineUsage", "intervalMs": 2500})
         );
         assert_eq!(
@@ -455,7 +471,10 @@ mod tests {
     #[test]
     fn error_code_round_trip() {
         for (code, wire) in [
-            (NodeStreamErrorCode::CapabilityDisabled, "capabilityDisabled"),
+            (
+                NodeStreamErrorCode::CapabilityDisabled,
+                "capabilityDisabled",
+            ),
             (
                 NodeStreamErrorCode::OutsideAuthorizedRoots,
                 "outsideAuthorizedRoots",

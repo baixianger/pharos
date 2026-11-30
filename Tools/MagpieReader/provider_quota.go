@@ -12,6 +12,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/settings"
@@ -123,6 +125,8 @@ func pharosCodexAppServerQuota(ctx context.Context) ([]Quota, error) {
 func pharosReadCodexQuota(input io.Writer, output io.Reader) (SubscriptionQuota, error) {
 	q := SubscriptionQuota{Provider: "codex", Name: "Codex", Windows: []QuotaWindow{}}
 	readFailed := errors.New("native_quota_read_failed")
+	accountChanged := errors.New("native_sign_in_changed")
+	readingQuota := false
 	request := json.NewEncoder(input)
 	lines := bufio.NewScanner(io.LimitReader(output, 512*1024))
 	lines.Buffer(make([]byte, 4096), 256*1024)
@@ -136,10 +140,20 @@ func pharosReadCodexQuota(input io.Writer, output io.Reader) (SubscriptionQuota,
 		}
 		for lines.Scan() {
 			var reply struct {
-				ID     int             `json:"id"`
+				ID     int    `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Reason string `json:"reason"`
+				} `json:"params"`
 				Result json.RawMessage `json:"result"`
 			}
-			if json.Unmarshal(lines.Bytes(), &reply) != nil || reply.ID != id {
+			if json.Unmarshal(lines.Bytes(), &reply) != nil {
+				continue
+			}
+			if readingQuota && reply.Method == "account/updated" && reply.Params.Reason != "workspaceRoutingReady" {
+				return accountChanged
+			}
+			if reply.ID != id {
 				continue
 			}
 			if json.Unmarshal(reply.Result, result) != nil {
@@ -156,15 +170,22 @@ func pharosReadCodexQuota(input io.Writer, output io.Reader) (SubscriptionQuota,
 	if request.Encode(map[string]string{"method": "initialized"}) != nil {
 		return q, readFailed
 	}
-	var identity struct {
+	type accountInfo struct {
 		Account struct {
-			Type string `json:"type"`
+			Type  string `json:"type"`
+			Email string `json:"email"`
+			Plan  string `json:"planType"`
 		} `json:"account"`
+		Workspace struct {
+			AccountID string `json:"chatgptAccountId"`
+		} `json:"workspaceRouting"`
 	}
-	if err := rpc(2, "account/read", map[string]bool{"refreshToken": false}, &identity); err != nil {
+	var identity accountInfo
+	accountParams := map[string]bool{"refreshToken": false}
+	if err := rpc(2, "account/read", accountParams, &identity); err != nil {
 		return q, err
 	}
-	if identity.Account.Type != "chatgpt" && identity.Account.Type != "personalAccessToken" {
+	if (identity.Account.Type != "chatgpt" && identity.Account.Type != "personalAccessToken") || identity.Account.Email == "" {
 		return q, errors.New("native_sign_in_unavailable")
 	}
 	type window struct {
@@ -172,36 +193,73 @@ func pharosReadCodexQuota(input io.Writer, output io.Reader) (SubscriptionQuota,
 		Minutes  int64    `json:"windowDurationMins"`
 		ResetsAt int64    `json:"resetsAt"`
 	}
-	var usage struct {
-		RateLimits struct {
-			Primary   *window `json:"primary"`
-			Secondary *window `json:"secondary"`
-			Plan      string  `json:"planType"`
-		} `json:"rateLimits"`
+	type bucket struct {
+		Name      string  `json:"limitName"`
+		Primary   *window `json:"primary"`
+		Secondary *window `json:"secondary"`
+		Plan      string  `json:"planType"`
 	}
+	var usage struct {
+		RateLimits bucket            `json:"rateLimits"`
+		Buckets    map[string]bucket `json:"rateLimitsByLimitId"`
+		AccountID  string            `json:"accountId"`
+	}
+	readingQuota = true
 	if err := rpc(3, "account/rateLimits/read", nil, &usage); err != nil {
 		return q, err
 	}
+	var after accountInfo
+	if err := rpc(4, "account/read", accountParams, &after); err != nil {
+		return q, err
+	}
+	if identity != after || (after.Workspace.AccountID != "" && usage.AccountID != "" && after.Workspace.AccountID != usage.AccountID) {
+		return q, accountChanged
+	}
 	q.Plan = usage.RateLimits.Plan
-	for i, w := range []*window{usage.RateLimits.Primary, usage.RateLimits.Secondary} {
-		if w == nil || w.Used == nil {
-			continue
+	if q.Plan == "" {
+		q.Plan = identity.Account.Plan
+	}
+	appendWindows := func(name string, limit bucket) {
+		for i, w := range []*window{limit.Primary, limit.Secondary} {
+			if w == nil || w.Used == nil {
+				continue
+			}
+			label := []string{"Primary", "Secondary"}[i]
+			switch {
+			case w.Minutes > 0 && w.Minutes%1440 == 0:
+				label = fmt.Sprintf("%d days", w.Minutes/1440)
+			case w.Minutes > 0 && w.Minutes%60 == 0:
+				label = fmt.Sprintf("%d hours", w.Minutes/60)
+			case w.Minutes > 0:
+				label = fmt.Sprintf("%d min", w.Minutes)
+			}
+			if name != "" {
+				label = name + " · " + label
+			}
+			quotaWindow := QuotaWindow{Name: label, Used: *w.Used}
+			if w.ResetsAt > 0 {
+				reset := time.Unix(w.ResetsAt, 0).UTC()
+				quotaWindow.ResetsAt = &reset
+			}
+			q.Windows = append(q.Windows, quotaWindow)
 		}
-		label := []string{"Primary", "Secondary"}[i]
-		switch {
-		case w.Minutes > 0 && w.Minutes%1440 == 0:
-			label = fmt.Sprintf("%d days", w.Minutes/1440)
-		case w.Minutes > 0 && w.Minutes%60 == 0:
-			label = fmt.Sprintf("%d hours", w.Minutes/60)
-		case w.Minutes > 0:
-			label = fmt.Sprintf("%d min", w.Minutes)
+	}
+	if len(usage.Buckets) == 0 {
+		appendWindows("", usage.RateLimits)
+	} else {
+		ids := make([]string, 0, len(usage.Buckets))
+		for id := range usage.Buckets {
+			ids = append(ids, id)
 		}
-		window := QuotaWindow{Name: label, Used: *w.Used}
-		if w.ResetsAt > 0 {
-			reset := time.Unix(w.ResetsAt, 0).UTC()
-			window.ResetsAt = &reset
+		sort.Strings(ids)
+		for _, id := range ids {
+			limit := usage.Buckets[id]
+			label := strings.TrimSpace(limit.Name)
+			if label == "" && id != "codex" {
+				label = id
+			}
+			appendWindows(label, limit)
 		}
-		q.Windows = append(q.Windows, window)
 	}
 	if len(q.Windows) == 0 {
 		return q, readFailed

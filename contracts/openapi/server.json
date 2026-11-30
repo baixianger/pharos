@@ -703,6 +703,18 @@
               "$ref": "#/components/schemas/HostedMessage"
             },
             "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previousCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1138,9 +1150,13 @@
             "type": "array"
           },
           "totalSessions": {
-            "description": "Rows observed before truncation. Present only when rows were omitted.",
+            "description": "Total observed rows across pages, including any known rows omitted by the transport budget.",
             "minimum": 1,
             "type": "integer"
+          },
+          "transportTruncated": {
+            "description": "The transport omitted observed source rows. Independent of source completeness and inventory freshness.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1250,6 +1266,7 @@
         "additionalProperties": false,
         "properties": {
           "authorizedRoots": {
+            "description": "Visible only to the enrolling owner.",
             "items": {
               "type": "string"
             },
@@ -1273,7 +1290,6 @@
           }
         },
         "required": [
-          "authorizedRoots",
           "enabledCapabilities",
           "enabledAgents",
           "updatedAtMs"
@@ -1630,6 +1646,7 @@
                   "forbidden",
                   "notFound",
                   "conflict",
+                  "inventorySnapshotExpired",
                   "unavailable",
                   "capabilityDisabled",
                   "outsideAuthorizedRoots",
@@ -1657,6 +1674,67 @@
         "required": [
           "error",
           "contractsVersion"
+        ],
+        "type": "object"
+      },
+      "NodeStreamMachineInventoryPageFrame": {
+        "additionalProperties": false,
+        "description": "One ordered page of a Node inventory sample, up to 512 KiB. Consecutive pages share one observedAtMs; the Server publishes the sample only after receiving its last page.",
+        "properties": {
+          "inventory": {
+            "$ref": "#/components/schemas/MachineSessionsResponse"
+          },
+          "isLast": {
+            "type": "boolean"
+          },
+          "observedAtMs": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pageIndex": {
+            "maximum": 63,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "machineInventoryPage"
+          }
+        },
+        "required": [
+          "type",
+          "observedAtMs",
+          "pageIndex",
+          "isLast",
+          "inventory"
+        ],
+        "type": "object"
+      },
+      "NodeStreamReportAckFrame": {
+        "additionalProperties": false,
+        "description": "Acknowledges acceptance or rejection of one display report. For agentStatus reportId is sessionId:observedAtMs; for machineInventoryPage it is observedAtMs:pageIndex; for other machine reports it is the decimal observedAtMs.",
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reportId": {
+            "type": "string"
+          },
+          "reportKind": {
+            "type": "string"
+          },
+          "type": {
+            "const": "reportAck",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "reportKind",
+          "reportId",
+          "accepted"
         ],
         "type": "object"
       },
@@ -5426,6 +5504,44 @@
         },
         "required": [
           "body"
+        ],
+        "type": "object"
+      },
+      "ServerSuperAgentSkillVersion": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "draft",
+              "approved",
+              "superseded"
+            ]
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "name",
+          "body",
+          "digest",
+          "state"
         ],
         "type": "object"
       },
@@ -25917,6 +26033,83 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/compact": {
+      "post": {
+        "description": "Requires current Channel owner or administrator and ownership of the eligible run. Queues compaction for the configured worker.",
+        "operationId": "queueServerSuperAgentCompaction",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "status": {
+                      "const": "queued"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Compaction queued"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Channel or Super Agent unavailable"
+          },
+          "409": {
+            "description": "No eligible run"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
     "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/messages": {
       "get": {
         "description": "User cookie session only; Authorization headers are rejected. Current Channel membership required. Returns only this owner's private direct messages in ascending ID order; do not log content. Default mode returns nextCursor; latest mode returns previousCursor. A full page supplies its boundary cursor, otherwise it is null. Unknown query keys are rejected.",
@@ -27022,6 +27215,756 @@
                           "properties": {
                             "code": {
                               "const": "conflict"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/skills": {
+      "get": {
+        "description": "Requires a user session and current tenant and Channel membership.",
+        "operationId": "listServerSuperAgentSkills",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "skills": {
+                      "items": {
+                        "$ref": "#/components/schemas/ServerSuperAgentSkillVersion"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "skills"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      },
+      "post": {
+        "description": "Requires a user session and current tenant and Channel membership.",
+        "operationId": "draftServerSuperAgentSkill",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9._~-]{1,128}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "body"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "skill": {
+                      "$ref": "#/components/schemas/ServerSuperAgentSkillVersion"
+                    }
+                  },
+                  "required": [
+                    "skill"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/skills/{skillId}/{version}/approve": {
+      "post": {
+        "description": "Current Channel owner or reviewer only. Approves the specified version and its content digest.",
+        "operationId": "approveServerSuperAgentSkill",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "skillId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "digest": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "status": {
+                      "const": "approved"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentError"
+                }
+              }
+            },
+            "description": "Rejected"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/status": {
+      "get": {
+        "description": "Current user session, tenant membership and Channel access required. Returns the last provider-reported usage persisted for a committed model turn.",
+        "operationId": "getServerSuperAgentContextStatus",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "channelId": {
+                      "type": "string"
+                    },
+                    "compactionState": {
+                      "enum": [
+                        "queued",
+                        "complete",
+                        "failed",
+                        null
+                      ]
+                    },
+                    "compactionSupported": {
+                      "type": "boolean"
+                    },
+                    "contextPercent": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "contextWindow": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "lastUsage": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "properties": {
+                            "observedAtMs": {
+                              "format": "int64",
+                              "type": "integer"
+                            },
+                            "usage": {
+                              "properties": {
+                                "inputTokens": {
+                                  "minimum": 0,
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "outputTokens": {
+                                  "minimum": 0,
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "totalTokens": {
+                                  "minimum": 0,
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "inputTokens",
+                                "outputTokens",
+                                "totalTokens"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "observedAtMs",
+                            "usage"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "channelId",
+                    "lastUsage",
+                    "contextWindow",
+                    "contextPercent",
+                    "compactionSupported",
+                    "compactionState"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "notFound"
                             }
                           }
                         }
@@ -39216,12 +40159,17 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "dispatchAcceptance": {
+                      "const": "accepted",
+                      "description": "Confirms that dispatch was durably accepted."
+                    },
                     "operationId": {
                       "type": "string"
                     }
                   },
                   "required": [
-                    "operationId"
+                    "operationId",
+                    "dispatchAcceptance"
                   ],
                   "type": "object"
                 }
@@ -39537,12 +40485,17 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "dispatchAcceptance": {
+                      "const": "accepted",
+                      "description": "Confirms that dispatch was durably accepted."
+                    },
                     "operationId": {
                       "type": "string"
                     }
                   },
                   "required": [
-                    "operationId"
+                    "operationId",
+                    "dispatchAcceptance"
                   ],
                   "type": "object"
                 }
@@ -40101,6 +41054,40 @@
         "operationId": "listHostedMessages",
         "parameters": [
           {
+            "description": "Return the most recent page, or the page immediately before the supplied cursor.",
+            "in": "query",
+            "name": "window",
+            "schema": {
+              "const": "latest"
+            }
+          },
+          {
+            "description": "Exclusive Thread-scoped cursor for the latest window.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive Thread-scoped cursor for incremental catch-up.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
             "in": "path",
             "name": "tenantId",
             "required": true,
@@ -40618,7 +41605,7 @@
         ],
         "responses": {
           "101": {
-            "description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel, WatchMachineUsage, UnwatchMachineUsage; client Hello/PolicyUpdate/AgentStatus/machineUsage/…)"
+            "description": "WebSocket switched to NodeStream frames (Welcome, Ping/Pong, Dispatch/Cancel, WatchMachineUsage, UnwatchMachineUsage; client Hello/PolicyUpdate/AgentStatus/machineUsage/…). Server confirms each display report with NodeStreamReportAckFrame."
           },
           "401": {
             "content": {
@@ -41015,7 +42002,7 @@
     },
     "/api/v1/tenants/{tenant}/nodes/{nodeId}/inventory": {
       "get": {
-        "description": "Read the latest local session inventory mirrored from the enrolled Node over WSS. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
+        "description": "Read the latest local session inventory page mirrored from the enrolled Node over WSS. Use the returned nextCursor to continue the same immutable snapshot. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
         "operationId": "getHostedMachineInventory",
         "parameters": [
           {
@@ -41030,6 +42017,13 @@
             "in": "path",
             "name": "nodeId",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
             "schema": {
               "type": "string"
             }
@@ -41084,6 +42078,16 @@
               }
             },
             "description": "Node not enrolled"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Inventory snapshot expired"
           },
           "503": {
             "content": {

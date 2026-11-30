@@ -87,11 +87,11 @@ struct Observation {
 }
 
 /// Accepted status waiting for Node→Server `agentStatus` frame sync.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutboundAgentStatus {
     pub session_id: String,
-    pub state: &'static str,
+    pub state: String,
     pub observed_at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_used_tokens: Option<u64>,
@@ -101,7 +101,10 @@ pub struct OutboundAgentStatus {
     pub context_percent: Option<u8>,
 }
 
-fn normalize_context(used: Option<u64>, window: Option<u64>) -> (Option<u64>, Option<u64>, Option<u8>) {
+fn normalize_context(
+    used: Option<u64>,
+    window: Option<u64>,
+) -> (Option<u64>, Option<u64>, Option<u8>) {
     match pharos_protocol::session_surface::context_fill_percent(used, window) {
         Some(percent) => (used, window, Some(percent)),
         None => (None, None, None),
@@ -120,11 +123,59 @@ struct GateInner {
 #[derive(Clone, Default)]
 pub struct AgentStatusGate {
     inner: Arc<Mutex<GateInner>>,
+    durable: Option<Arc<Mutex<rusqlite::Connection>>>,
 }
 
 impl AgentStatusGate {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn open(path: &std::path::Path) -> Result<Self, String> {
+        let db = rusqlite::Connection::open(path).map_err(|error| error.to_string())?;
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS status_outbox (session_id TEXT PRIMARY KEY, observed_at_ms INTEGER NOT NULL, payload TEXT NOT NULL, pending INTEGER NOT NULL);")
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(GateInner::default())),
+            durable: Some(Arc::new(Mutex::new(db))),
+        })
+    }
+
+    fn persist_outbound(&self, item: &mut OutboundAgentStatus) -> Result<(), String> {
+        let Some(db) = &self.durable else {
+            return Ok(());
+        };
+        let mut db = db.lock().map_err(|_| "status outbox lock failed")?;
+        let tx = db.transaction().map_err(|error| error.to_string())?;
+        tx.execute("DELETE FROM status_outbox WHERE session_id IN (SELECT session_id FROM status_outbox WHERE pending = 0 AND session_id != ?1 ORDER BY observed_at_ms LIMIT MAX((SELECT COUNT(*) FROM status_outbox) - 19999, 0))", [&item.session_id]).map_err(|error| error.to_string())?;
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM status_outbox WHERE session_id != ?1",
+                [&item.session_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if count >= 20_000 {
+            return Err("status outbox capacity reached".into());
+        }
+        let previous: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(observed_at_ms), -1) FROM status_outbox WHERE session_id=?1",
+                [&item.session_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        let observed_at_ms = i64::try_from(item.observed_at_ms)
+            .map_err(|_| "status timestamp out of range")?
+            .max(
+                previous
+                    .checked_add(1)
+                    .ok_or("status timestamp exhausted")?,
+            );
+        item.observed_at_ms = observed_at_ms as u64;
+        let payload = serde_json::to_string(item).map_err(|error| error.to_string())?;
+        tx.execute("INSERT INTO status_outbox (session_id, observed_at_ms, payload, pending) VALUES (?1, ?2, ?3, 1) ON CONFLICT(session_id) DO UPDATE SET observed_at_ms=excluded.observed_at_ms, payload=excluded.payload, pending=1", rusqlite::params![item.session_id, observed_at_ms, payload]).map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())
     }
 
     fn map_state(raw: &str) -> Result<SessionActivityStatus, PharosApiError> {
@@ -152,7 +203,11 @@ impl AgentStatusGate {
         }
     }
 
-    pub fn display_status(status: SessionActivityStatus, observed_at: Instant, now: Instant) -> SessionActivityStatus {
+    pub fn display_status(
+        status: SessionActivityStatus,
+        observed_at: Instant,
+        now: Instant,
+    ) -> SessionActivityStatus {
         if status == SessionActivityStatus::Stopped {
             return status;
         }
@@ -174,13 +229,85 @@ impl AgentStatusGate {
         summary
     }
 
-    /// Drain up to `max` accepted observations for outbound WSS sync.
-    pub fn take_outbound(&self, max: usize) -> Vec<OutboundAgentStatus> {
-        let Ok(mut guard) = self.inner.lock() else {
-            return Vec::new();
-        };
-        let n = max.min(guard.pending_outbound.len());
-        guard.pending_outbound.drain(..n).collect()
+    /// Return pending observations until the Server acknowledges them.
+    pub fn take_outbound(&self, max: usize) -> Result<Vec<OutboundAgentStatus>, String> {
+        if let Some(db) = &self.durable {
+            let db = db.lock().map_err(|_| "status outbox lock failed")?;
+            let mut statement = db.prepare(
+                "SELECT payload FROM status_outbox WHERE pending=1 ORDER BY observed_at_ms, session_id LIMIT ?1",
+            ).map_err(|_| "status outbox query failed")?;
+            let rows = statement
+                .query_map([max.min(i64::MAX as usize) as i64], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|_| "status outbox query failed")?;
+            return rows
+                .map(|row| {
+                    let payload = row.map_err(|_| "status outbox read failed")?;
+                    serde_json::from_str(&payload)
+                        .map_err(|_| "status outbox payload is invalid".into())
+                })
+                .collect();
+        }
+        let guard = self.inner.lock().map_err(|_| "status outbox lock failed")?;
+        Ok(guard.pending_outbound.iter().take(max).cloned().collect())
+    }
+
+    pub fn replay_outbound(&self) -> Result<(), String> {
+        if let Some(db) = &self.durable {
+            let db = db.lock().map_err(|_| "status outbox lock failed")?;
+            db.execute("UPDATE status_outbox SET pending=1", [])
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            let observations: Vec<_> = guard
+                .by_session
+                .values()
+                .map(|obs| OutboundAgentStatus {
+                    session_id: obs.session_id.clone(),
+                    state: Self::wire_state(obs.status).to_owned(),
+                    observed_at_ms: instant_to_epoch_ms(obs.observed_at),
+                    context_used_tokens: obs.context_used_tokens,
+                    context_window_tokens: obs.context_window_tokens,
+                    context_percent: obs.context_percent,
+                })
+                .collect();
+            for item in observations {
+                if !guard
+                    .pending_outbound
+                    .iter()
+                    .any(|pending| pending.session_id == item.session_id)
+                {
+                    guard.pending_outbound.push_back(item);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn acknowledge_outbound(
+        &self,
+        session_id: &str,
+        observed_at_ms: u64,
+    ) -> Result<(), String> {
+        if let Some(db) = &self.durable {
+            let db = db.lock().map_err(|_| "status outbox lock failed")?;
+            let observed_at_ms =
+                i64::try_from(observed_at_ms).map_err(|_| "status timestamp out of range")?;
+            db.execute(
+                "UPDATE status_outbox SET pending=0 WHERE session_id=?1 AND observed_at_ms=?2",
+                rusqlite::params![session_id, observed_at_ms],
+            )
+            .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pending_outbound.retain(|item| {
+                item.session_id != session_id || item.observed_at_ms != observed_at_ms
+            });
+        }
+        Ok(())
     }
 
     pub fn read(
@@ -191,10 +318,7 @@ impl AgentStatusGate {
         let guard = self.inner.lock().ok()?;
         let session_id = session_id
             .map(str::to_owned)
-            .or_else(|| {
-                vendor_session_id
-                    .and_then(|v| guard.by_vendor.get(v).cloned())
-            })?;
+            .or_else(|| vendor_session_id.and_then(|v| guard.by_vendor.get(v).cloned()))?;
         let obs = guard.by_session.get(&session_id)?;
         let now = Instant::now();
         let display = Self::display_status(obs.status, obs.observed_at, now);
@@ -234,7 +358,11 @@ pub fn routes() -> Router<NodeState> {
         )
         .route(
             "/api/v1/sessions/status/outbound",
-            axum::routing::get(get_outbound_agent_status),
+            axum::routing::get(get_outbound_agent_status).post(acknowledge_outbound_agent_status),
+        )
+        .route(
+            "/api/v1/sessions/status/outbound/replay",
+            post(replay_outbound_agent_status),
         )
 }
 
@@ -248,7 +376,11 @@ pub fn app_routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/sessions/status/outbound",
-            axum::routing::get(get_outbound_agent_status),
+            axum::routing::get(get_outbound_agent_status).post(acknowledge_outbound_agent_status),
+        )
+        .route(
+            "/api/v1/sessions/status/outbound/replay",
+            post(replay_outbound_agent_status),
         )
 }
 
@@ -257,7 +389,10 @@ async fn resolve_bound_session(
     vendor_session_id: &str,
     vendor: Option<&str>,
 ) -> ApiResult<Option<SessionSummary>> {
-    let list = sessions.list_sessions().await.map_err(ApiError::from_capability_error)?;
+    let list = sessions
+        .list_sessions()
+        .await
+        .map_err(ApiError::from_capability_error)?;
     let vendor = vendor.map(str::trim).filter(|s| !s.is_empty());
     let matches: Vec<_> = list
         .into_iter()
@@ -304,13 +439,10 @@ async fn post_agent_status(
         .into());
     }
     let status = AgentStatusGate::map_state(&body.state)?;
-    let (ctx_used, ctx_window, ctx_percent) = normalize_context(body.used_tokens, body.context_window);
-    let Some(bound) = resolve_bound_session(
-        &state.sessions,
-        vendor_session_id,
-        body.vendor.as_deref(),
-    )
-    .await?
+    let (ctx_used, ctx_window, ctx_percent) =
+        normalize_context(body.used_tokens, body.context_window);
+    let Some(bound) =
+        resolve_bound_session(&state.sessions, vendor_session_id, body.vendor.as_deref()).await?
     else {
         // Unbound: drop silently for display intake; do not invent a Session.
         return Ok(Json(AgentStatusResponse {
@@ -381,6 +513,19 @@ async fn post_agent_status(
                 context_percent: prev.context_percent,
             }));
         }
+        // Persist before acknowledging acceptance so a daemon restart can replay it.
+        let mut outbound = OutboundAgentStatus {
+            session_id: bound.session_id.clone(),
+            state: AgentStatusGate::wire_state(status).to_owned(),
+            observed_at_ms: instant_to_epoch_ms(now),
+            context_used_tokens: ctx_used,
+            context_window_tokens: ctx_window,
+            context_percent: ctx_percent,
+        };
+        state
+            .agent_status
+            .persist_outbound(&mut outbound)
+            .map_err(ApiError::backend_error)?;
         gate.node_writes.push_back(now);
         gate.by_vendor
             .insert(vendor_session_id.to_owned(), bound.session_id.clone());
@@ -397,18 +542,11 @@ async fn post_agent_status(
                 context_percent: ctx_percent,
             },
         );
-        // Cap outbound backlog; Node connect drains via /sessions/status/outbound.
-        while gate.pending_outbound.len() >= 256 {
-            gate.pending_outbound.pop_front();
+        if state.agent_status.durable.is_none() {
+            gate.pending_outbound
+                .retain(|item| item.session_id != bound.session_id);
+            gate.pending_outbound.push_back(outbound);
         }
-        gate.pending_outbound.push_back(OutboundAgentStatus {
-            session_id: bound.session_id.clone(),
-            state: AgentStatusGate::wire_state(status),
-            observed_at_ms: instant_to_epoch_ms(now),
-            context_used_tokens: ctx_used,
-            context_window_tokens: ctx_window,
-            context_percent: ctx_percent,
-        });
         bound.session_id.clone()
     };
 
@@ -484,8 +622,39 @@ async fn get_agent_status(
 async fn get_outbound_agent_status(
     State(state): State<NodeState>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let items = state.agent_status.take_outbound(64);
+    let items = state
+        .agent_status
+        .take_outbound(128)
+        .map_err(ApiError::backend_error)?;
     Ok(Json(serde_json::json!({ "items": items })))
+}
+
+async fn replay_outbound_agent_status(
+    State(state): State<NodeState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    state
+        .agent_status
+        .replay_outbound()
+        .map_err(ApiError::backend_error)?;
+    Ok(Json(serde_json::json!({ "replayed": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboundAck {
+    session_id: String,
+    observed_at_ms: u64,
+}
+
+async fn acknowledge_outbound_agent_status(
+    State(state): State<NodeState>,
+    Json(ack): Json<OutboundAck>,
+) -> ApiResult<Json<serde_json::Value>> {
+    state
+        .agent_status
+        .acknowledge_outbound(&ack.session_id, ack.observed_at_ms)
+        .map_err(ApiError::backend_error)?;
+    Ok(Json(serde_json::json!({ "acknowledged": true })))
 }
 
 /// Apply ADR-0016 staleness when a Session summary is returned for display.
@@ -496,6 +665,103 @@ pub fn overlay_node_session(state: &NodeState, summary: SessionSummary) -> Sessi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outbound_ack_does_not_remove_newer_observation() {
+        let gate = AgentStatusGate::default();
+        let item = OutboundAgentStatus {
+            session_id: "session".into(),
+            state: "working".into(),
+            observed_at_ms: 2,
+            context_used_tokens: None,
+            context_window_tokens: None,
+            context_percent: None,
+        };
+        gate.inner.lock().unwrap().pending_outbound.push_back(item);
+        assert_eq!(gate.take_outbound(64).unwrap().len(), 1);
+        assert_eq!(gate.take_outbound(64).unwrap().len(), 1);
+        gate.acknowledge_outbound("session", 1).unwrap();
+        assert_eq!(gate.take_outbound(64).unwrap().len(), 1);
+        gate.acknowledge_outbound("session", 2).unwrap();
+        assert!(gate.take_outbound(64).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconnect_replays_latest_acknowledged_status() {
+        let gate = AgentStatusGate::default();
+        let now = Instant::now();
+        gate.inner.lock().unwrap().by_session.insert(
+            "session".into(),
+            Observation {
+                session_id: "session".into(),
+                vendor_session_id: "vendor".into(),
+                status: SessionActivityStatus::Working,
+                observed_at: now,
+                last_write: now,
+                context_used_tokens: None,
+                context_window_tokens: None,
+                context_percent: None,
+            },
+        );
+        gate.replay_outbound().unwrap();
+        let first = gate.take_outbound(64).unwrap();
+        assert_eq!(first.len(), 1);
+        gate.acknowledge_outbound("session", first[0].observed_at_ms)
+            .unwrap();
+        assert!(gate.take_outbound(64).unwrap().is_empty());
+        gate.replay_outbound().unwrap();
+        assert_eq!(gate.take_outbound(64).unwrap()[0].state, "working");
+    }
+
+    #[test]
+    fn durable_outbox_survives_restart_and_ack_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.sqlite3");
+        let mut item = OutboundAgentStatus {
+            session_id: "session".into(),
+            state: "working".into(),
+            observed_at_ms: 123,
+            context_used_tokens: None,
+            context_window_tokens: None,
+            context_percent: None,
+        };
+        AgentStatusGate::open(&path)
+            .unwrap()
+            .persist_outbound(&mut item)
+            .unwrap();
+        let gate = AgentStatusGate::open(&path).unwrap();
+        assert_eq!(gate.take_outbound(10).unwrap().len(), 1);
+        gate.acknowledge_outbound("session", 122).unwrap();
+        assert_eq!(gate.take_outbound(10).unwrap().len(), 1);
+        gate.acknowledge_outbound("session", 123).unwrap();
+        assert!(gate.take_outbound(10).unwrap().is_empty());
+        drop(gate);
+        let gate = AgentStatusGate::open(&path).unwrap();
+        gate.replay_outbound().unwrap();
+        assert_eq!(gate.take_outbound(10).unwrap()[0].observed_at_ms, 123);
+    }
+
+    #[test]
+    fn old_ack_cannot_clear_a_status_with_the_same_clock_tick() {
+        let temp = tempfile::tempdir().unwrap();
+        let gate = AgentStatusGate::open(&temp.path().join("status.sqlite3")).unwrap();
+        let mut first = OutboundAgentStatus {
+            session_id: "session".into(),
+            state: "working".into(),
+            observed_at_ms: 123,
+            context_used_tokens: None,
+            context_window_tokens: None,
+            context_percent: None,
+        };
+        let mut second = first.clone();
+        gate.persist_outbound(&mut first).unwrap();
+        second.state = "idle".into();
+        gate.persist_outbound(&mut second).unwrap();
+        assert_eq!(second.observed_at_ms, 124);
+        gate.acknowledge_outbound("session", first.observed_at_ms)
+            .unwrap();
+        assert_eq!(gate.take_outbound(1).unwrap()[0].state, "idle");
+    }
 
     #[test]
     fn maps_adr_states_and_expires_non_offline() {

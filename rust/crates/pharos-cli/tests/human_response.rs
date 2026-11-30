@@ -9,6 +9,7 @@ const ANSWER: &str = "synthetic-private-answer-do-not-print";
 // Same bounded loopback HTTP/1.1 pattern as tests/node_worker.rs; never print
 // requests or credentials. Count every POST, including any automatic retry.
 fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut data=Vec::new(); let mut buf=[0u8;4096];
     let (end,len)=loop {

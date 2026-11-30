@@ -166,6 +166,11 @@ async fn tenant_transactions_replay_isolate_rollback_and_revoke() {
     let ordered_db=app.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT message_id FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 ORDER BY commit_cursor",[tenant_a.clone().into(),channel.clone().into(),thread.clone().into()])).await.map_err(|_|()).unwrap();
     let ids:Vec<String>=ordered_db.iter().map(|r|r.try_get("","message_id").unwrap()).collect();
     assert_eq!(api.list_thread_messages(&thread).await.unwrap().into_iter().map(|x|x.id).collect::<Vec<_>>(),ids);
+    let latest=api.thread_page(&thread,None,None,2).await.unwrap();
+    assert_eq!(latest.iter().map(|x|x.id.as_str()).collect::<Vec<_>>(), ids[ids.len()-2..].iter().map(String::as_str).collect::<Vec<_>>());
+    let next=api.thread_page(&thread,None,Some(&ids[0]),2).await.unwrap();
+    assert_eq!(next.iter().map(|x|x.id.as_str()).collect::<Vec<_>>(), ids[1..3].iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(api.thread_page(&thread,Some("foreign"),None,2).await.is_err());
 
     owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO pharos_business.threads(tenant_id,channel_id,thread_id,title) VALUES($1,$2,$3,'fixture')",[tenant_a.clone().into(),other_channel.clone().into(),thread.clone().into()])).await.map_err(|_|()).expect("install duplicate thread");
     let ambiguous=api.send_thread(&thread,"ambiguous","ambiguous-key").await;

@@ -12,7 +12,12 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-async fn call(app: &axum::Router, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(path);
     let body = if let Some(body) = body {
         builder = builder.header("content-type", "application/json");
@@ -20,13 +25,18 @@ async fn call(app: &axum::Router, method: &str, path: &str, body: Option<Value>)
     } else {
         Body::empty()
     };
-    let response = app.clone().oneshot(builder.body(body).unwrap()).await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let value = if bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes)}))
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes)}))
     };
     (status, value)
 }
@@ -88,7 +98,13 @@ async fn bound_native_id_translates_and_updates_display_status() {
     assert_eq!(body["state"], "waiting_human");
     assert_eq!(body["coalesced"], false);
 
-    let (get_status, session) = call(&app, "GET", &format!("/api/v1/sessions/{}", ids::SESSION), None).await;
+    let (get_status, session) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/sessions/{}", ids::SESSION),
+        None,
+    )
+    .await;
     assert_eq!(get_status, StatusCode::OK);
     assert_eq!(session["status"], "needs_human");
     assert_eq!(session["nativeId"], "thr_codex_1");
@@ -119,7 +135,13 @@ async fn identical_updates_within_one_second_are_coalesced() {
         "state": "working",
         "vendor": "claude"
     });
-    let (a, first) = call(&app, "POST", "/api/v1/sessions/status", Some(payload.clone())).await;
+    let (a, first) = call(
+        &app,
+        "POST",
+        "/api/v1/sessions/status",
+        Some(payload.clone()),
+    )
+    .await;
     let (b, second) = call(&app, "POST", "/api/v1/sessions/status", Some(payload)).await;
     assert_eq!(a, StatusCode::OK);
     assert_eq!(b, StatusCode::OK);
@@ -199,6 +221,11 @@ async fn context_tokens_normalize_to_percent_on_outbound() {
     assert_eq!(body["contextWindowTokens"], 200_000);
     assert_eq!(body["contextPercent"], 25);
 
+    let (out_status, out) = call(&app, "GET", "/api/v1/sessions/status/outbound", None).await;
+    assert_eq!(out_status, StatusCode::OK);
+    let first = &out["items"][0];
+    assert_eq!(first["contextPercent"], 25);
+
     let (missing_status, missing) = call(
         &app,
         "POST",
@@ -217,7 +244,9 @@ async fn context_tokens_normalize_to_percent_on_outbound() {
     let (out_status, out) = call(&app, "GET", "/api/v1/sessions/status/outbound", None).await;
     assert_eq!(out_status, StatusCode::OK);
     let items = out["items"].as_array().expect("items");
-    assert!(items.iter().any(|item| item["contextPercent"] == 25));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["state"], "idle");
+    assert!(items[0].get("contextPercent").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -253,7 +282,18 @@ async fn accepted_status_is_queued_for_server_outbound_sync() {
 
     let (again_status, again) = call(&app, "GET", "/api/v1/sessions/status/outbound", None).await;
     assert_eq!(again_status, StatusCode::OK);
-    assert_eq!(again["items"].as_array().unwrap().len(), 0);
+    assert_eq!(again["items"], out["items"]);
+    let (ack_status, ack) = call(
+        &app,
+        "POST",
+        "/api/v1/sessions/status/outbound",
+        Some(json!({"sessionId":ids::SESSION,"observedAtMs":items[0]["observedAtMs"]})),
+    )
+    .await;
+    assert_eq!(ack_status, StatusCode::OK);
+    assert_eq!(ack["acknowledged"], true);
+    let (_, remaining) = call(&app, "GET", "/api/v1/sessions/status/outbound", None).await;
+    assert_eq!(remaining["items"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

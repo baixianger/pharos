@@ -19,8 +19,8 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use pharos_api::{
     AdapterKind, AgentPresence, DirectoryEntry, DirectoryListing, GitWorktree, HostDescriptor,
-    MachineObservation, MachineProjectsSnapshot, MachineProviderUsage, MachineSessionsResponse, MachineSystemMetrics, MachineUsageSnapshot,
-    OwnerMachineSessionsPage, PharosApiError,
+    MachineObservation, MachineProjectsSnapshot, MachineProviderUsage, MachineSessionsResponse,
+    MachineSystemMetrics, MachineUsageSnapshot, OwnerMachineSessionsPage, PharosApiError,
 };
 use pharos_session::{ArchivedFilter, DiscoveredSessionRecord, LifecycleStore};
 use serde::Deserialize;
@@ -57,6 +57,7 @@ pub struct HostRegistry {
     overrides: RwLock<HashMap<String, Vec<AgentPresence>>>,
     usage_overrides: RwLock<HashMap<String, Vec<MachineProviderUsage>>>,
     system_metrics_cache: RwLock<HashMap<String, MachineSystemMetrics>>,
+    usage_inventory_cache: RwLock<Option<(Instant, DiscoveryScanResult)>>,
     discovery_root: RwLock<Option<PathBuf>>,
     lifecycle: Arc<LifecycleStore>,
     magpie: Option<Arc<crate::magpie::MagpieQuotaClient>>,
@@ -116,6 +117,7 @@ impl HostRegistry {
             overrides: RwLock::new(HashMap::new()),
             usage_overrides: RwLock::new(HashMap::new()),
             system_metrics_cache: RwLock::new(HashMap::new()),
+            usage_inventory_cache: RwLock::new(None),
             discovery_root: RwLock::new(None),
             lifecycle: Arc::new(
                 LifecycleStore::open_in_memory().expect("in-memory lifecycle store"),
@@ -166,6 +168,7 @@ impl HostRegistry {
             overrides: RwLock::new(HashMap::new()),
             usage_overrides: RwLock::new(HashMap::new()),
             system_metrics_cache: RwLock::new(HashMap::new()),
+            usage_inventory_cache: RwLock::new(None),
             discovery_root: RwLock::new(None),
             lifecycle,
             magpie: None,
@@ -191,7 +194,8 @@ impl HostRegistry {
             &identity.display_name,
             &identity.device_id,
             local.hostname.as_deref(),
-        ).to_owned();
+        )
+        .to_owned();
         local.roles = identity.roles;
         let mut hosts = HashMap::new();
         hosts.insert(local.host_id.clone(), local);
@@ -234,7 +238,9 @@ impl HostRegistry {
             .map(Arc::new);
         self.magpie_sessions = crate::magpie_sessions::MagpieSessionReader::from_env(
             root.join("magpie-session-reader"),
-        ).map_err(ApiError::invalid_request)?.map(Arc::new);
+        )
+        .map_err(ApiError::invalid_request)?
+        .map(Arc::new);
         Ok(self)
     }
 
@@ -292,7 +298,8 @@ impl HostRegistry {
             &identity.display_name,
             &identity.device_id,
             local.hostname.as_deref(),
-        ).to_owned();
+        )
+        .to_owned();
         local.roles = identity.roles.clone();
         let mut next = HashMap::new();
         next.insert(local.host_id.clone(), local);
@@ -361,6 +368,9 @@ impl HostRegistry {
         if let Ok(mut guard) = self.discovery_root.write() {
             *guard = Some(root.into());
         }
+        if let Ok(mut cache) = self.usage_inventory_cache.write() {
+            *cache = None;
+        }
     }
 
     /// Override computed per-machine platform usage (deterministic tests).
@@ -400,7 +410,9 @@ impl HostRegistry {
             if !unavailable {
                 return magpie;
             }
-            failure_reason = magpie.observation.and_then(|o| o.reason)
+            failure_reason = magpie
+                .observation
+                .and_then(|o| o.reason)
                 .unwrap_or_else(|| "magpie_session_reader_failed".into());
         }
         let mut scan = scan_local_sessions(LOCAL_HOST_ID, custom_root.as_deref(), &self.lifecycle);
@@ -735,15 +747,42 @@ async fn build_machine_sessions_internal(
     descriptor: &HostDescriptor,
     live_sessions: Vec<pharos_api::SessionSummary>,
     owner_unbounded: bool,
+    reuse_discovery: bool,
 ) -> ApiResult<(MachineSessionsResponse, HashMap<String, u64>)> {
     let discovery = if descriptor.is_this_host && descriptor.reachable {
-        let hosts = Arc::clone(&state.hosts);
-        let machine_id = host_id.to_string();
-        tokio::task::spawn_blocking(move || hosts.discover_local_sessions(&machine_id))
-            .await
-            .map_err(|error| {
-                ApiError::backend_error(format!("session discovery worker panicked: {error}"))
-            })?
+        let cached = if reuse_discovery {
+            state
+                .hosts
+                .usage_inventory_cache
+                .read()
+                .ok()
+                .and_then(|cache| {
+                    cache
+                        .as_ref()
+                        .filter(|(at, _)| at.elapsed() < Duration::from_secs(30))
+                        .map(|(_, scan)| scan.clone())
+                })
+        } else {
+            None
+        };
+        if let Some(scan) = cached {
+            scan
+        } else {
+            let hosts = Arc::clone(&state.hosts);
+            let machine_id = host_id.to_string();
+            let scan =
+                tokio::task::spawn_blocking(move || hosts.discover_local_sessions(&machine_id))
+                    .await
+                    .map_err(|error| {
+                        ApiError::backend_error(format!(
+                            "session discovery worker panicked: {error}"
+                        ))
+                    })?;
+            if let Ok(mut cache) = state.hosts.usage_inventory_cache.write() {
+                *cache = Some((Instant::now(), scan.clone()));
+            }
+            scan
+        }
     } else {
         DiscoveryScanResult {
             records: state.hosts.list_cached_discovered(host_id),
@@ -789,13 +828,23 @@ async fn build_machine_sessions_internal(
 }
 
 /// `GET /api/v1/machines/{hostId}/sessions` — merged live + discovered sessions (P10).
-pub async fn list_machine_sessions(
+pub(crate) async fn list_machine_sessions(
     State(state): State<AppState>,
     AxumPath(host_id): AxumPath<String>,
-) -> ApiResult<Json<MachineSessionsResponse>> {
-    read_machine_sessions(MachineReadState::from(&state), &host_id)
-        .await
+    Query(query): Query<OwnerInventoryQuery>,
+) -> ApiResult<Json<Value>> {
+    let state = MachineReadState::from(&state);
+    if (query.archived.is_some() || query.limit.is_some() || query.cursor.is_some())
+        && let Ok(owner) = state.hosts.get_host(&host_id)
+        && owner.is_this_host
+    {
+        return serde_json::to_value(read_owner_inventory_page(state, owner, query).await?)
+            .map(Json)
+            .map_err(|error| ApiError::backend_error(error.to_string()));
+    }
+    serde_json::to_value(read_machine_sessions(state, &host_id).await?)
         .map(Json)
+        .map_err(|error| ApiError::backend_error(error.to_string()))
 }
 
 pub(crate) async fn read_machine_sessions(
@@ -811,7 +860,7 @@ pub(crate) async fn read_machine_sessions(
     let (descriptor, live_sessions) = resolve_machine_descriptor(&state, host_id).await?;
     let host_id = descriptor.host_id.clone();
     let (response, _) =
-        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions, false)
+        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions, false, false)
             .await?;
     Ok(response)
 }
@@ -834,7 +883,7 @@ async fn owner_inventory(
         .list_sessions_for_machine(owner, ArchivedFilter::IncludeArchived)
         .await?;
     let (mut inventory, _) =
-        build_machine_sessions_internal(state, &owner.host_id, owner, live, true).await?;
+        build_machine_sessions_internal(state, &owner.host_id, owner, live, true, false).await?;
     match archived {
         "hide" => inventory.sessions.retain(|session| !session.archived),
         "only" => inventory.sessions.retain(|session| session.archived),
@@ -983,7 +1032,10 @@ pub(crate) async fn read_machine_projects(
             .observation
             .as_ref()
             .is_some_and(|o| o.status != "available");
-    let reason = inventory.observation.as_ref().and_then(|o| o.reason.clone());
+    let reason = inventory
+        .observation
+        .as_ref()
+        .and_then(|o| o.reason.clone());
     let machine_id = inventory.machine_id.clone();
     let sessions = inventory.sessions;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1033,7 +1085,7 @@ pub(crate) async fn read_machine_usage(
     let (descriptor, live_sessions) = resolve_machine_descriptor(&state, host_id).await?;
     let host_id = descriptor.host_id.clone();
     let (machine_sessions, tokens_by_agent) =
-        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions, false)
+        build_machine_sessions_internal(&state, &host_id, &descriptor, live_sessions, false, true)
             .await?;
 
     let agents = if descriptor.reachable {
@@ -1465,20 +1517,33 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
 // GUI/launchd processes often omit user and Homebrew directories from PATH.
 // Require an executable file, rather than treating a config directory as a CLI.
 fn installed_cli_in(home: &Path, binary: &str) -> bool {
-    let mut directories = vec![home.join(".local/bin"), home.join(".cargo/bin"),
-        PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
+    let mut directories = vec![
+        home.join(".local/bin"),
+        home.join(".cargo/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
     if binary == "agy" {
-        directories.push(PathBuf::from("/Applications/Antigravity.app/Contents/Resources/app/bin"));
+        directories.push(PathBuf::from(
+            "/Applications/Antigravity.app/Contents/Resources/app/bin",
+        ));
     }
-    directories.into_iter().any(|dir| executable_file(&dir.join(binary)))
+    directories
+        .into_iter()
+        .any(|dir| executable_file(&dir.join(binary)))
 }
 
 fn executable_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| {
         #[cfg(unix)]
-        { use std::os::unix::fs::PermissionsExt; metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 }
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        }
         #[cfg(not(unix))]
-        { metadata.is_file() }
+        {
+            metadata.is_file()
+        }
     })
 }
 
@@ -1614,22 +1679,34 @@ fn probe_local_agents_with(
 mod tests {
     #[test]
     fn node_display_uses_real_host_for_legacy_defaults_and_retains_custom_names() {
-        assert_eq!(node_display_name("This Mac", "id", Some("Mac Pro")), "Mac Pro");
+        assert_eq!(
+            node_display_name("This Mac", "id", Some("Mac Pro")),
+            "Mac Pro"
+        );
         assert_eq!(node_display_name("id", "id", Some("Mac Pro")), "Mac Pro");
-        assert_eq!(node_display_name("Workstation", "id", Some("Mac Pro")), "Workstation");
+        assert_eq!(
+            node_display_name("Workstation", "id", Some("Mac Pro")),
+            "Workstation"
+        );
     }
 
     #[test]
     fn merges_native_quota_and_discovered_usage_on_the_same_provider() {
-        let mut providers = vec![serde_json::from_value(serde_json::json!({
-            "id": "cursor-acp", "name": "Cursor", "provider": "cursor-acp",
-            "installed": true, "status": "connected", "sessionCount": 17, "tokensUsed": 250
-        })).unwrap()];
-        let accounts = vec![serde_json::from_value(serde_json::json!({
-            "id": "magpie:cursor:subscription", "name": "Cursor", "provider": "cursor",
-            "installed": false, "status": "connected",
-            "windows": [{"label": "Weekly", "usedPercent": 25}]
-        })).unwrap()];
+        let mut providers = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "cursor-acp", "name": "Cursor", "provider": "cursor-acp",
+                "installed": true, "status": "connected", "sessionCount": 17, "tokensUsed": 250
+            }))
+            .unwrap(),
+        ];
+        let accounts = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "magpie:cursor:subscription", "name": "Cursor", "provider": "cursor",
+                "installed": false, "status": "connected",
+                "windows": [{"label": "Weekly", "usedPercent": 25}]
+            }))
+            .unwrap(),
+        ];
         merge_native_quota(&mut providers, accounts);
         assert_eq!(providers.len(), 1);
         let cursor = &providers[0];
@@ -1792,28 +1869,46 @@ branch refs/heads/feat/p9
         const ROOT: &str = "PHAROS_TEST_NATIVE_READER_ROOT";
         if let Some(root) = std::env::var_os(ROOT) {
             let identity = pharos_mesh::MeshNodeIdentity {
-                device_id: "test-owner".into(), display_name: "Test".into(),
-                trust_group_id: "test".into(), membership_epoch: 1,
-                signing_public_key_b64: "test".into(), roles: vec![],
+                device_id: "test-owner".into(),
+                display_name: "Test".into(),
+                trust_group_id: "test".into(),
+                membership_epoch: 1,
+                signing_public_key_b64: "test".into(),
+                roles: vec![],
             };
             let node = crate::node::build_node_state(crate::node::NodeOptions {
-                data_dir: PathBuf::from(root), identity,
+                data_dir: PathBuf::from(root),
+                identity,
                 session_adapter: crate::services::SessionAdapterChoice::None,
-            }).unwrap();
+            })
+            .unwrap();
             assert!(node.hosts.magpie.is_some(), "Node omitted quota reader");
-            assert!(node.hosts.magpie_sessions.is_some(), "Node omitted session reader");
+            assert!(
+                node.hosts.magpie_sessions.is_some(),
+                "Node omitted session reader"
+            );
             return;
         }
         let dir = TempDir::new().unwrap();
         let helper = dir.path().join("reader");
         std::fs::write(&helper, "not executed during initialization").unwrap();
         let result = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "hosts::tests::split_node_initializes_configured_native_readers", "--nocapture"])
+            .args([
+                "--exact",
+                "hosts::tests::split_node_initializes_configured_native_readers",
+                "--nocapture",
+            ])
             .env(ROOT, dir.path().join("node"))
             .env("PHAROS_MAGPIE_READER", helper)
-            .env_remove("PHAROS_MAGPIE_URL").env_remove("MAGPIE_NO_ACCOUNTS")
-            .output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+            .env_remove("PHAROS_MAGPIE_URL")
+            .env_remove("MAGPIE_NO_ACCOUNTS")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
     }
 
     #[test]
@@ -1829,9 +1924,20 @@ branch refs/heads/feat/p9
             assert!(!executable_file(&path));
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let agents = probe_local_agents_with(home.path(), |name| installed_cli_in(home.path(), name), |_| false);
+        let agents = probe_local_agents_with(
+            home.path(),
+            |name| installed_cli_in(home.path(), name),
+            |_| false,
+        );
         for provider in ["codex", "cursor-acp", "claude", "agy"] {
-            assert!(agents.iter().find(|row| row.provider == provider).unwrap().installed, "{provider}");
+            assert!(
+                agents
+                    .iter()
+                    .find(|row| row.provider == provider)
+                    .unwrap()
+                    .installed,
+                "{provider}"
+            );
         }
         std::fs::create_dir(bin.join("agent")).unwrap();
         assert!(!executable_file(&bin.join("agent")));

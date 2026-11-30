@@ -1,5 +1,5 @@
 //! Server SuperAgent information desk contract; pending mounted HTTP acceptance.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(super) fn install(doc: &mut Value) {
     let schemas = doc["components"]["schemas"].as_object_mut().unwrap();
@@ -58,6 +58,27 @@ pub(super) fn install(doc: &mut Value) {
             json!({"type":"object","required":["superagent"],"properties":{"superagent":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/ServerSuperAgent"}]}}}),
         ),
         (
+            format!("{prefix}/status"),
+            "get",
+            "getServerSuperAgentContextStatus",
+            "200",
+            json!({"type":"object","required":["channelId","lastUsage","contextWindow","contextPercent","compactionSupported","compactionState"],"properties":{
+                "channelId":{"type":"string"},
+                "lastUsage":{"oneOf":[{"type":"null"},{"type":"object","required":["observedAtMs","usage"],"properties":{
+                    "observedAtMs":{"type":"integer","format":"int64"},
+                    "usage":{"type":"object","required":["inputTokens","outputTokens","totalTokens"],"properties":{
+                        "inputTokens":{"type":["integer","null"],"minimum":0},
+                        "outputTokens":{"type":["integer","null"],"minimum":0},
+                        "totalTokens":{"type":["integer","null"],"minimum":0}
+                    }}
+                }}]},
+                "contextWindow":{"type":["integer","null"]},
+                "contextPercent":{"type":["integer","null"]},
+                "compactionSupported":{"type":"boolean"},
+                "compactionState":{"enum":["queued","complete","failed",null]}
+            }}),
+        ),
+        (
             format!("{prefix}/messages"),
             "post",
             "sendServerSuperAgentMessage",
@@ -114,15 +135,114 @@ pub(super) fn install(doc: &mut Value) {
         if method == "post" {
             op["requestBody"] = json!({"required":true,"description":"application/json; maximum body 17000 bytes.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ServerSuperAgentSend"}}}});
             op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"},"description":"Exactly one trusted Origin."},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}},"description":"Exactly one value. Scoped to membership and Channel; a mismatched replay conflicts. Use the owner-scoped requests endpoint to recover an uncertain send."}]);
+        } else if id == "getServerSuperAgentContextStatus" {
+            op["description"] = json!(
+                "Current user session, tenant membership and Channel access required. Returns the last provider-reported usage persisted for a committed model turn."
+            );
         } else if id == "listServerSuperAgentMessages" {
             op["parameters"] = json!([{"name":"after","in":"query","schema":{"type":"string","maxLength":19},"description":"Positive i64 cursor; omitted starts at the oldest. Incompatible with window=latest."},{"name":"window","in":"query","schema":{"const":"latest"},"description":"Latest page mode; incompatible with after."},{"name":"before","in":"query","schema":{"type":"string","maxLength":19},"description":"Exclusive positive i64 cursor, only with window=latest; omitted returns the most recent page."},{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":50}}]);
-            op["description"]=json!("User cookie session only; Authorization headers are rejected. Current Channel membership required. Returns only this owner's private direct messages in ascending ID order; do not log content. Default mode returns nextCursor; latest mode returns previousCursor. A full page supplies its boundary cursor, otherwise it is null. Unknown query keys are rejected.");
+            op["description"] = json!(
+                "User cookie session only; Authorization headers are rejected. Current Channel membership required. Returns only this owner's private direct messages in ascending ID order; do not log content. Default mode returns nextCursor; latest mode returns previousCursor. A full page supplies its boundary cursor, otherwise it is null. Unknown query keys are rejected."
+            );
         }
         if id == "getServerSuperAgentRequest" {
             op["parameters"] = json!([{"name":"requestId","in":"path","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}}}]);
         }
         doc["paths"][format!("{base}{suffix}")][method] = op;
     }
+    let skill_id = json!({"type":"string","format":"uuid"});
+    let digest = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    doc["components"]["schemas"]["ServerSuperAgentSkillVersion"] = json!({
+        "type":"object","required":["id","version","name","body","digest","state"],
+        "properties":{
+            "id":skill_id,"version":{"type":"integer","minimum":1},
+            "name":{"type":"string"},"body":{"type":"string"},"digest":digest,
+            "state":{"enum":["draft","approved","superseded"]}
+        }
+    });
+    let skills = format!("{base}{prefix}/skills");
+    let approve = format!("{skills}/{{skillId}}/{{version}}/approve");
+    for (path, method, id, status, body, response) in [
+        (
+            &skills,
+            "get",
+            "listServerSuperAgentSkills",
+            "200",
+            None,
+            json!({"type":"object","required":["skills"],"properties":{"skills":{"type":"array","items":reference("ServerSuperAgentSkillVersion")}}}),
+        ),
+        (
+            &skills,
+            "post",
+            "draftServerSuperAgentSkill",
+            "201",
+            Some(
+                json!({"type":"object","additionalProperties":false,"required":["name","body"],"properties":{"id":skill_id,"name":{"type":"string"},"body":{"type":"string"}}}),
+            ),
+            json!({"type":"object","required":["skill"],"properties":{"skill":reference("ServerSuperAgentSkillVersion")}}),
+        ),
+        (
+            &approve,
+            "post",
+            "approveServerSuperAgentSkill",
+            "200",
+            Some(
+                json!({"type":"object","additionalProperties":false,"required":["digest"],"properties":{"digest":digest}}),
+            ),
+            json!({"type":"object","required":["status"],"properties":{"status":{"const":"approved"}}}),
+        ),
+    ] {
+        let desc = if path == &approve {
+            "Current Channel owner or reviewer only. Approves the specified version and its content digest."
+        } else {
+            "Requires a user session and current tenant and Channel membership."
+        };
+        let mut op = json!({
+            "operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"incomplete",
+            "security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],
+            "description":desc,
+            "responses":{(status):{"description":"Success","content":{"application/json":{"schema":response}}}}
+        });
+        for error in ["400", "401", "403", "404", "409", "503"] {
+            op["responses"][error] = json!({"description":"Rejected","content":{"application/json":{"schema":reference("ServerSuperAgentError")}}});
+        }
+        let mut parameters = vec![];
+        if let Some(body) = body {
+            op["requestBody"] =
+                json!({"required":true,"content":{"application/json":{"schema":body}}});
+            parameters.push(
+                json!({"name":"Origin","in":"header","required":true,"schema":{"type":"string"}}),
+            );
+            if path == &skills {
+                parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}}}));
+            }
+        }
+        if path == &approve {
+            parameters
+                .push(json!({"name":"skillId","in":"path","required":true,"schema":skill_id}));
+            parameters.push(json!({"name":"version","in":"path","required":true,"schema":{"type":"integer","minimum":1}}));
+        }
+        if !parameters.is_empty() {
+            op["parameters"] = json!(parameters);
+        }
+        doc["paths"][path][method] = op;
+    }
+    doc["paths"][format!("{base}{prefix}/compact")]["post"] = json!({
+        "operationId":"queueServerSuperAgentCompaction",
+        "x-pharos-role":"server",
+        "x-pharos-schema-status":"incomplete",
+        "description":"Requires current Channel owner or administrator and ownership of the eligible run. Queues compaction for the configured worker.",
+        "security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],
+        "parameters":[{"name":"Origin","in":"header","required":true,"schema":{"type":"string"}}],
+        "responses":{
+            "202":{"description":"Compaction queued","content":{"application/json":{"schema":{"type":"object","required":["status"],"properties":{"status":{"const":"queued"}}}}}},
+            "401":{"description":"Unauthenticated"},
+            "403":{"description":"Forbidden"},
+            "404":{"description":"Channel or Super Agent unavailable"},
+            "409":{"description":"No eligible run"},
+            "503":{"description":"Unavailable"}
+        }
+    });
 }
 
 #[cfg(test)]
@@ -132,8 +252,8 @@ mod tests {
     fn installs_cookie_only_private_send() {
         let mut doc = json!({"components":{"schemas":{}},"paths":{}});
         install(&mut doc);
-        let op = &doc["paths"]
-            ["/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/messages"]["post"];
+        let op = &doc["paths"]["/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/messages"]
+            ["post"];
         assert_eq!(
             op["security"],
             json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}])

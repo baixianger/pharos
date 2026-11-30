@@ -14,7 +14,7 @@ use pharos_server::{
 };
 use pharos_server_http::{
     directory::directory_router,
-    node_stream::NodeStreamHub,
+    node_stream::{node_stream_router, NodeStreamHub},
     server_identity::{
         ReadError,
         tenant_bridge::{IdentityTenantBridge, SessionAuthenticator},
@@ -161,7 +161,9 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     let streams = NodeStreamHub::new();
     let directory_streams = streams.clone();
     let server = tokio::spawn(async move {
-        axum::serve(listener, directory_router(bridge, nodes, directory_streams))
+        let router = directory_router(bridge.clone(), nodes.clone(), directory_streams.clone())
+            .merge(node_stream_router(bridge, nodes, directory_streams, ["http://localhost".to_owned()].into_iter().collect()));
+        axum::serve(listener, router)
             .await
             .unwrap()
     });
@@ -303,8 +305,17 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
         .await
         .unwrap();
     assert_eq!(bob_nodes["nodes"][0]["nodeId"], node);
-    assert_eq!(bob_nodes["nodes"][0]["presence"], "recent");
+    assert_eq!(bob_nodes["nodes"][0]["presence"], "stale");
+    let public_status = format!("/nodes/{node}/sessions/public-ref/status");
+    let private_status = format!("/nodes/{node}/sessions/private-ref/status");
+    let capabilities = format!("/nodes/{node}/capabilities");
+    for (path, status) in [(&public_status, 200), (&private_status, 404), (&capabilities, 200)] {
+        assert_eq!(get(path, "bob").header("origin", "http://localhost").send().await.unwrap().status(), status);
+    }
     chat.set_member(&alice, &ch, &bob, "member", false).unwrap();
+    for path in [&public_status, &private_status, &capabilities] {
+        assert_eq!(get(path, "bob").header("origin", "http://localhost").send().await.unwrap().status(), 404);
+    }
     assert!(
         get("/sessions", "bob")
             .send()
@@ -366,6 +377,8 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
             .unwrap()
             .is_empty()
     );
+    assert_eq!(get(&format!("/nodes/{node}/usage"), "alice").header("origin", "http://localhost").send().await.unwrap().status(), 403);
+    assert_eq!(get(&private_status, "alice").header("origin", "http://localhost").send().await.unwrap().status(), 404);
     nodes_for_revoke
         .revoke(ta.as_str(), "alice", &node)
         .unwrap();

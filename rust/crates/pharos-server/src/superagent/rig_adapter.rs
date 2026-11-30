@@ -170,7 +170,7 @@ pub struct RigModelPort {
 }
 impl super::ModelPort for RigModelPort {
     fn turn(&mut self, _scope: &super::Scope, history: &[String]) -> Result<Turn, String> {
-        self.turn_with_cancel(history, None)
+        self.turn_with_cancel(history, None).map(|(turn, _)| turn)
     }
 }
 /// A shutdown-aware adapter. Setting the flag causes the in-flight model
@@ -183,14 +183,15 @@ impl super::ModelPort for CancellableRigModelPort {
     fn turn(&mut self, _scope: &super::Scope, history: &[String]) -> Result<Turn, String> {
         self.inner
             .turn_with_cancel(history, Some(self.cancelled.clone()))
+            .map(|(turn, _)| turn)
     }
 }
 impl RigModelPort {
-    fn turn_with_cancel(
+    pub fn turn_with_cancel(
         &mut self,
         history: &[String],
         cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    ) -> Result<Turn, String> {
+    ) -> Result<(Turn, super::ModelUsage), String> {
         if cancelled
             .as_ref()
             .is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
@@ -226,7 +227,7 @@ impl RigModelPort {
         let timeout = self.timeout;
         // A dedicated runtime avoids nesting a runtime when called from a server
         // executor. A timeout is a failed turn, never a completed tool call.
-        let turn = std::thread::spawn(move || {
+        let (turn, usage) = std::thread::spawn(move || -> Result<(Turn, super::ModelUsage), String> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -246,11 +247,16 @@ impl RigModelPort {
                     _ = cancellation => Err("model cancelled".to_owned()),
                 }
             })?;
+            let usage = super::ModelUsage {
+                input_tokens: response.usage.input_tokens,
+                output_tokens: response.usage.output_tokens,
+                total_tokens: response.usage.total_tokens,
+            };
             let Message::Assistant(message) = response.message().ok_or("empty model response")?
             else {
                 return Err("unexpected model response".into());
             };
-            completed_turn(message)
+            Ok((completed_turn(message)?, usage))
         })
         .join()
         .map_err(|_| "model worker panicked".to_owned())??;
@@ -262,6 +268,6 @@ impl RigModelPort {
         }) {
             return Err("model requested an undeclared tool".into());
         }
-        Ok(turn)
+        Ok((turn, usage))
     }
 }

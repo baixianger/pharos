@@ -9,7 +9,7 @@ pub(super) fn install(doc: &mut Value) {
     schemas.insert("HostedMemberList".into(), json!({"type":"object","required":["members"],"properties":{"members":{"type":"array","items":{"$ref":"#/components/schemas/HostedMember"}}}}));
     schemas.insert("HostedMemberRequest".into(), json!({"type":"object","required":["role"],"properties":{"role":{"type":"string","enum":["member","reviewer"]}}}));
     schemas.insert("HostedMessage".into(), json!({"type":"object","required":["id","threadId","author","body"],"properties":{"id":{"type":"string"},"threadId":{"type":"string"},"author":{"$ref":"#/components/schemas/HostedActor"},"body":{"type":"string"}}}));
-    schemas.insert("HostedMessageList".into(), json!({"type":"object","required":["messages"],"properties":{"messages":{"type":"array","items":{"$ref":"#/components/schemas/HostedMessage"}}}}));
+    schemas.insert("HostedMessageList".into(), json!({"type":"object","required":["messages"],"properties":{"messages":{"type":"array","items":{"$ref":"#/components/schemas/HostedMessage"}},"nextCursor":{"type":["string","null"]},"previousCursor":{"type":["string","null"]}}}));
     schemas.insert(
         "HostedMessageRequest".into(),
         json!({"type":"object","required":["body"],"properties":{"body":{"type":"string"}}}),
@@ -79,6 +79,14 @@ pub(super) fn install(doc: &mut Value) {
         }
         if let Some(request) = request {
             op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}});
+        }
+        if id == "listHostedMessages" {
+            op["parameters"] = json!([
+                {"name":"window","in":"query","schema":{"const":"latest"},"description":"Return the most recent page, or the page immediately before the supplied cursor."},
+                {"name":"before","in":"query","schema":{"type":"string"},"description":"Exclusive Thread-scoped cursor for the latest window."},
+                {"name":"after","in":"query","schema":{"type":"string"},"description":"Exclusive Thread-scoped cursor for incremental catch-up."},
+                {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":50}}
+            ]);
         }
         if key {
             op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}]);

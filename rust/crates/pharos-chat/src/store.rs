@@ -842,7 +842,7 @@ mod hosted_open_tests {
                 "node",
                 &a,
                 &op2,
-                cmd2.lease_epoch,
+                cmd2.lease_epoch - 1,
                 "completed",
                 Some("late")
             )

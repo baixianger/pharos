@@ -608,6 +608,18 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
     assert_eq!(task.objective, "do work");
     assert_eq!(task.review_policy, "required");
     assert_eq!(model.calls, 2);
+    let no_task = store.create_thread(&owner, "empty-thread-key", &channel.channel_id, "Empty").unwrap();
+    assert!(business.read_thread(&binding, &no_task.thread_id).unwrap()["task"].is_null());
+    let db = rusqlite::Connection::open(root.join("tenants/tenant-a/collaboration.sqlite3")).unwrap();
+    db.execute("UPDATE hosted_tasks SET result='finished', state='awaiting_review', revision=7 WHERE thread_id=?1", [&thread.thread_id]).unwrap();
+    let read = business.read_thread(&binding, &thread.thread_id).unwrap();
+    assert_eq!(read["task"]["result"], "finished");
+    assert_eq!(read["task"]["revision"], 7);
+    assert_eq!(read["task"]["resultDigest"], format!("{:x}", <Sha256 as sha2::Digest>::digest(b"finished")));
+    let mut foreign = binding.clone();
+    foreign.tenant = "another-tenant".into();
+    assert!(business.read_thread(&foreign, &thread.thread_id).is_err());
+    db.execute("UPDATE hosted_tasks SET result=NULL, state=?2, revision=?3 WHERE thread_id=?1", rusqlite::params![thread.thread_id, task.state, task.revision]).unwrap();
     // A private user explicitly delegates two actions in this Channel. The
     // second tool can target only the Thread created by the first tool.
     struct DirectScript<'a> {
@@ -996,6 +1008,10 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
     assert!(bodies.iter().filter_map(|body| serde_json::from_str::<Value>(body).ok()).any(|body| contains_task_wake(&body, &second_thread.thread_id)));
     drop(rows);
     drop(db);
+    let chat_db = rusqlite::Connection::open(root.join("tenants/tenant-a/collaboration.sqlite3")).unwrap();
+    chat_db.execute_batch("ALTER TABLE hosted_tasks RENAME TO unavailable_tasks").unwrap();
+    assert!(business.read_thread(&binding, &thread.thread_id).is_err());
+    drop(chat_db);
     drop(coordinator);
     drop(store);
     drop(registry);

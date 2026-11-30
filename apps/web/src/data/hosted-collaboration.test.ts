@@ -76,3 +76,29 @@ describe('channel main stream', () => {
     await expect(createHostedClient(fetcher).sendChannelMessage('t', 'c', 'hello', 'k')).rejects.toMatchObject({ uncertain: true })
   })
 })
+
+it('reads bounded Thread pages and rejects foreign Thread messages', async () => {
+  const item = { id: 'm', threadId: 'th', author: { kind: 'user', actorId: 'u', ownerPrincipalId: 'u', sessionRef: null }, body: 'hello' }
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(json({ messages: [item], previousCursor: 'm' }))
+    .mockResolvedValueOnce(json({ messages: [], nextCursor: null }))
+    .mockResolvedValueOnce(json({ messages: [{ ...item, threadId: 'other' }], previousCursor: null }))
+  const client = createHostedClient(fetcher)
+  expect(await client.messagePage('t', 'th', {})).toEqual({ messages: [item], cursor: 'm' })
+  expect(await client.messagePage('t', 'th', { after: 'm' })).toEqual({ messages: [], cursor: null })
+  await expect(client.messagePage('t', 'th', { before: 'm' })).rejects.toThrow('Thread mismatch')
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    '/api/v1/tenants/t/threads/th/messages?window=latest',
+    '/api/v1/tenants/t/threads/th/messages?after=m',
+    '/api/v1/tenants/t/threads/th/messages?window=latest&before=m',
+  ])
+})
+
+it('requires explicit acceptance of a dispatch', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(json({ operationId: 'op', dispatchAcceptance: 'accepted' }))
+    .mockResolvedValueOnce(json({ operationId: 'op' }))
+  const client = createHostedClient(fetcher)
+  expect(await client.dispatch('t', 'th', 'node', 'grant', 1, 'key')).toEqual({ operationId: 'op' })
+  await expect(client.dispatch('t', 'th', 'node', 'grant', 1, 'key')).rejects.toMatchObject({ uncertain: true })
+})

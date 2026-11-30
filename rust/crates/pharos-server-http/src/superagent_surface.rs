@@ -151,6 +151,10 @@ pub fn superagent_surface_router<
             get(single::<S, A, D>),
         )
         .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/status",
+            get(context_status::<S, A, D>),
+        )
+        .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent/messages",
             get(messages::<S, A, D>).post(send::<S, A, D>),
         )
@@ -162,12 +166,131 @@ pub fn superagent_surface_router<
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent/requests/{request}",
             get(request::<S, A, D>),
         )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/skills",
+            get(list_skills::<S, A, D>).post(draft_skill::<S, A, D>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/skills/{skill}/{version}/approve",
+            axum::routing::post(approve_skill::<S, A, D>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/compact",
+            axum::routing::post(compact::<S, A, D>),
+        )
         .with_state(Arc::new(App {
             bridge,
             configured,
             direct,
             origins,
         }))
+}
+
+async fn compact<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S,A,D>>>, Path((tenant,channel)): Path<(String,String)>, h: HeaderMap,
+) -> Response {
+    if !origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    let (actor, rt) = match user(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    if let Err(e) = configured(&s, &tenant, &channel) { return e; }
+    let _owner = match pharos_server::superagent_skills::lock_channel_owner(&rt, &actor, &channel) {
+        Ok(v) => v,
+        Err(e) => return failure(e),
+    };
+    match pharos_server::superagent::Coordinator::open(&rt).and_then(|mut coordinator| coordinator.request_compaction(&channel, &actor.owner_principal_id, &actor.membership_instance)) {
+        Ok(()) => response(StatusCode::ACCEPTED, json!({"status":"queued"})),
+        Err(e) => failure(e),
+    }
+}
+
+fn skill_json(skill: pharos_server::superagent_skills::SkillVersion) -> Value {
+    json!({"id":skill.id,"version":skill.version,"name":skill.name,"body":skill.body,"digest":skill.digest,"state":skill.state})
+}
+
+async fn list_skills<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S,A,D>>>, Path((tenant,channel)): Path<(String,String)>, h: HeaderMap,
+) -> Response {
+    let (actor, rt) = match user(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    if let Err(e) = configured(&s, &tenant, &channel) { return e; }
+    match pharos_server::superagent_skills::list(&rt, &actor, &channel) {
+        Ok(skills) => response(StatusCode::OK, json!({"skills":skills.into_iter().map(skill_json).collect::<Vec<_>>()})),
+        Err(e) => failure(e),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillDraft { id: Option<String>, name: String, body: String }
+
+async fn draft_skill<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S,A,D>>>, Path((tenant,channel)): Path<(String,String)>, h: HeaderMap, body: Body,
+) -> Response {
+    if !origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    if h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).map(str::trim) != Some("application/json") { return error(StatusCode::BAD_REQUEST, "invalidRequest"); }
+    let (actor, rt) = match user(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    if let Err(e) = configured(&s, &tenant, &channel) { return e; }
+    let Some(key) = request_key(&h) else { return error(StatusCode::BAD_REQUEST, "invalidRequest"); };
+    let bytes = match to_bytes(body, 34000).await { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let draft: SkillDraft = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    match pharos_server::superagent_skills::draft(&rt, &actor, &channel, key, draft.id.as_deref(), &draft.name, &draft.body) {
+        Ok(skill) => response(StatusCode::CREATED, json!({"skill":skill_json(skill)})),
+        Err(e) => failure(e),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillApproval { digest: String }
+
+async fn approve_skill<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S,A,D>>>, Path((tenant,channel,skill,version)): Path<(String,String,String,i64)>, h: HeaderMap, body: Body,
+) -> Response {
+    if !origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    if h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).map(str::trim) != Some("application/json") { return error(StatusCode::BAD_REQUEST, "invalidRequest"); }
+    let (actor, rt) = match user(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    if let Err(e) = configured(&s, &tenant, &channel) { return e; }
+    let bytes = match to_bytes(body, 1024).await { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let approval: SkillApproval = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    match pharos_server::superagent_skills::approve(&rt, &actor, &channel, &skill, version, &approval.digest) {
+        Ok(()) => response(StatusCode::OK, json!({"status":"approved"})),
+        Err(e) => failure(e),
+    }
+}
+async fn context_status<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+    D: DirectStore,
+>(
+    State(s): State<Arc<App<S, A, D>>>,
+    Path((tenant, channel)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let (actor, runtime) = match user(&s, &headers, &tenant).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if let Err(response) = channel_authorized(&runtime, &actor, &channel) {
+        return response;
+    }
+    if let Err(response) = configured(&s, &tenant, &channel) {
+        return response;
+    }
+    let (usage, compaction) = match pharos_server::superagent::Coordinator::open(&runtime)
+        .and_then(|coordinator| Ok((coordinator.context_usage(&channel, &actor.owner_principal_id, &actor.membership_instance)?, coordinator.compaction_status(&channel, &actor.owner_principal_id, &actor.membership_instance)?))) {
+        Ok(values) => values,
+        Err(error) => return failure(error),
+    };
+    let usage = usage.map(|value| json!({
+        "observedAtMs": value["observedAtMs"],
+        "usage": value["usage"]
+    }));
+    response(StatusCode::OK, json!({
+        "channelId": channel,
+        "lastUsage": usage,
+        "contextWindow": null,
+        "contextPercent": null,
+        "compactionSupported": true,
+        "compactionState": compaction
+    }))
 }
 async fn list<
     S: SessionAuthenticator,

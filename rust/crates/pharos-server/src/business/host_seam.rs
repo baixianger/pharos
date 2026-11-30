@@ -111,6 +111,9 @@ impl HumanBusiness {
     pub async fn list_thread_messages(&self,thread:&str)->Result<Vec<HumanMessage>,HumanBusinessError> {
         Ok(self.tenant.list_thread_messages(&self.actor,thread).await?.into_iter().map(|(id,channel_id,body,author_principal_id)|HumanMessage{id,channel_id,thread_id:thread.to_owned(),body,author_principal_id}).collect())
     }
+    pub async fn thread_page(&self,thread:&str,before:Option<&str>,after:Option<&str>,limit:u32)->Result<Vec<HumanMessage>,HumanBusinessError> {
+        Ok(self.tenant.thread_page(&self.actor,thread,before,after,limit).await?.into_iter().map(|(id,channel_id,body,author_principal_id)|HumanMessage{id,channel_id,thread_id:thread.to_owned(),body,author_principal_id}).collect())
+    }
     /// Return the committed channel identifier. UnknownCommit must be resolved
     /// by replaying the identical request key and body; never manufacture success.
     pub async fn create_channel(

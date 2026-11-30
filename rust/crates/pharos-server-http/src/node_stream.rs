@@ -12,7 +12,7 @@ use crate::server_identity::{
 use axum::{
     Json, Router,
     extract::{
-        Path, State,
+        Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header},
@@ -27,9 +27,9 @@ use pharos_protocol::session_intent::{
     MachineProjectsSnapshot, MachineSystemMetrics, MachineUsageSnapshot,
 };
 use pharos_server::{
-    nodes::{NodeBinding, NodeError, NodeStore},
-    tenant_access::{AccessError, MembershipAuthority},
     TenantId,
+    nodes::{NodeBinding, NodeError, NodeStore},
+    tenant_access::{AccessError, MembershipAuthority, TenantAccess},
 };
 use serde_json::json;
 use std::{
@@ -48,9 +48,11 @@ const USAGE_BROADCAST_CAP: usize = 16;
 /// Cadence advertised to the Node while at least one browser watches usage.
 const USAGE_WATCH_INTERVAL_MS: u64 = 3_000;
 const MACHINE_PROJECTS_MAX_BYTES: usize = 256 * 1024;
+const INVENTORY_SNAPSHOT_MAX_BYTES: usize = 8 * 1024 * 1024;
+const INVENTORY_SNAPSHOT_MAX_PAGES: usize = 64;
 use crate::connection_hub::{
     ConnectionHub, DEFAULT_HEARTBEAT_INTERVAL_MS, InboundHandler, InboundNodeFrame,
-    MemoryConnectionHub, PresenceEvent, dispatch_pending,
+    MemoryConnectionHub, PresenceEvent,
 };
 
 const HEARTBEAT_INTERVAL_MS: u64 = DEFAULT_HEARTBEAT_INTERVAL_MS;
@@ -67,6 +69,7 @@ struct StatusRecord {
 #[derive(Debug, Clone)]
 struct MachineUsageRecord {
     observed_at_ms: i64,
+    received_at_ms: i64,
     snapshot: MachineUsageSnapshot,
     /// Recent hardware samples, oldest first. Capped at [`USAGE_RING_CAP`].
     ring: VecDeque<(i64, MachineSystemMetrics)>,
@@ -75,17 +78,37 @@ struct MachineUsageRecord {
 #[derive(Debug, Clone)]
 struct MachineProjectsRecord {
     observed_at_ms: i64,
+    received_at_ms: i64,
     snapshot: MachineProjectsSnapshot,
 }
 
 #[derive(Debug, Clone)]
 struct MachineInventoryRecord {
     observed_at_ms: i64,
+    received_at_ms: i64,
+    snapshot_id: u64,
+    rows: usize,
+    pages: Vec<InventoryPage>,
+}
+
+#[derive(Debug, Clone)]
+struct InventoryPage {
     inventory: MachineSessionsResponse,
+    source_complete: Option<bool>,
+    as_of: Option<String>,
+}
+
+struct PendingInventory {
+    observed_at_ms: i64,
+    bytes: usize,
+    rows: usize,
+    pages: Vec<InventoryPage>,
 }
 
 #[derive(Default)]
 struct HubInner {
+    /// Enrollment identity that produced the in-memory mirrors.
+    mirror_bindings: HashMap<(String, String), (String, String)>,
     /// Online nodes currently holding a stream (advisory).
     online: HashSet<(String, String)>,
     last_seen: HashMap<(String, String), i64>,
@@ -97,6 +120,9 @@ struct HubInner {
     machine_usage: HashMap<(String, String), MachineUsageRecord>,
     /// Latest machine inventory: (tenant, node_id) → record.
     machine_inventory: HashMap<(String, String), MachineInventoryRecord>,
+    previous_inventory: HashMap<(String, String), MachineInventoryRecord>,
+    pending_inventory: HashMap<(String, String), PendingInventory>,
+    next_inventory_snapshot: u64,
     /// Latest discovered projects: (tenant, node_id) → record.
     machine_projects: HashMap<(String, String), MachineProjectsRecord>,
     /// Live browser fan-out for machine usage. Capacity [`USAGE_BROADCAST_CAP`].
@@ -149,11 +175,45 @@ impl NodeStreamHub {
         }
     }
 
+    fn bind_mirror(&self, binding: &NodeBinding) {
+        if let Ok(mut g) = self.inner.lock() {
+            let key = (binding.tenant.clone(), binding.node_id.clone());
+            let identity = (binding.principal.clone(), binding.membership_id.clone());
+            if g.mirror_bindings.get(&key) != Some(&identity) {
+                g.policies.remove(&key);
+                g.machine_usage.remove(&key);
+                g.machine_inventory.remove(&key);
+                g.previous_inventory.remove(&key);
+                g.pending_inventory.remove(&key);
+                g.machine_projects.remove(&key);
+                g.statuses.retain(|(tenant, node, _), _| {
+                    tenant != &binding.tenant || node != &binding.node_id
+                });
+                g.mirror_bindings.insert(key, identity);
+            }
+        }
+    }
+
+    fn mirror_matches(&self, binding: &NodeBinding) -> bool {
+        self.inner.lock().ok().is_some_and(|g| {
+            g.mirror_bindings
+                .get(&(binding.tenant.clone(), binding.node_id.clone()))
+                == Some(&(binding.principal.clone(), binding.membership_id.clone()))
+        })
+    }
+
     pub fn mark_online(&self, tenant: &str, node_id: &str) {
         if let Ok(mut g) = self.inner.lock() {
             let key = (tenant.to_owned(), node_id.to_owned());
             g.last_seen.insert(key.clone(), Self::now_ms() / 1000);
             g.online.insert(key);
+        }
+    }
+
+    fn discard_pending_inventory(&self, tenant: &str, node_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.pending_inventory
+                .remove(&(tenant.to_owned(), node_id.to_owned()));
         }
     }
 
@@ -165,7 +225,9 @@ impl NodeStreamHub {
 
     fn touch_node(&self, tenant: &str, node_id: &str) {
         if let Ok(mut g) = self.inner.lock()
-            && let Some(last_seen) = g.last_seen.get_mut(&(tenant.to_owned(), node_id.to_owned()))
+            && let Some(last_seen) = g
+                .last_seen
+                .get_mut(&(tenant.to_owned(), node_id.to_owned()))
         {
             *last_seen = Self::now_ms() / 1000;
         }
@@ -179,9 +241,16 @@ impl NodeStreamHub {
         let g = self.inner.lock().ok()?;
         let key = (tenant.to_owned(), node_id.to_owned());
         let last_seen = *g.last_seen.get(&key)?;
-        let name = g.machine_usage.get(&key).map(|row| row.snapshot.display_name.trim())
-            .filter(|name| !name.is_empty() && *name != node_id && name.len() <= 200
-                && !name.chars().any(char::is_control))
+        let name = g
+            .machine_usage
+            .get(&key)
+            .map(|row| row.snapshot.display_name.trim())
+            .filter(|name| {
+                !name.is_empty()
+                    && *name != node_id
+                    && name.len() <= 200
+                    && !name.chars().any(char::is_control)
+            })
             .map(str::to_owned);
         Some((g.online.contains(&key), last_seen, name))
     }
@@ -219,6 +288,7 @@ impl NodeStreamHub {
         {
             return Err(());
         }
+        let observed_at_ms = observed_at_ms.min(Self::now_ms());
         let Ok(mut g) = self.inner.lock() else {
             return Err(());
         };
@@ -281,6 +351,7 @@ impl NodeStreamHub {
         if encoded.len() > MACHINE_USAGE_MAX_BYTES {
             return Err(());
         }
+        let observed_at_ms = observed_at_ms.min(Self::now_ms());
         let Ok(mut g) = self.inner.lock() else {
             return Err(());
         };
@@ -293,16 +364,17 @@ impl NodeStreamHub {
             ring = prev.ring.clone();
         }
         if let Some(metrics) = snapshot.system_metrics.clone() {
-            ring.push_back((observed_at_ms, metrics));
+            ring.push_back((Self::now_ms(), metrics));
             while ring.len() > USAGE_RING_CAP {
                 ring.pop_front();
             }
         }
-        let frame = machine_usage_frame(observed_at_ms, &snapshot);
+        let frame = machine_usage_frame(Self::now_ms(), &snapshot);
         g.machine_usage.insert(
             key.clone(),
             MachineUsageRecord {
                 observed_at_ms,
+                received_at_ms: Self::now_ms(),
                 snapshot,
                 ring,
             },
@@ -361,37 +433,96 @@ impl NodeStreamHub {
         observed_at_ms: i64,
         inventory: serde_json::Value,
     ) -> Result<(), ()> {
-        if tenant.is_empty() || node_id.is_empty() || node_id.len() > 512 || observed_at_ms < 0 {
+        self.stage_inventory_page(tenant, node_id, observed_at_ms, 0, true, inventory)
+    }
+
+    fn stage_inventory_page(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        observed_at_ms: i64,
+        page_index: u32,
+        is_last: bool,
+        inventory: serde_json::Value,
+    ) -> Result<(), ()> {
+        let index = page_index as usize;
+        if tenant.is_empty()
+            || node_id.is_empty()
+            || node_id.len() > 512
+            || observed_at_ms < 0
+            || index >= INVENTORY_SNAPSHOT_MAX_PAGES
+        {
             return Err(());
         }
-        let encoded = serde_json::to_vec(&inventory).map_err(|_| ())?;
-        if encoded.len() > MACHINE_INVENTORY_MAX_BYTES {
+        let bytes = serde_json::to_vec(&inventory).map_err(|_| ())?.len();
+        if bytes > MACHINE_INVENTORY_MAX_BYTES {
             return Err(());
         }
-        let mut parsed: MachineSessionsResponse = serde_json::from_value(inventory).map_err(|_| ())?;
-        if parsed.total_sessions.is_some_and(|total| total <= parsed.sessions.len()) {
-            return Err(());
-        }
-        parsed.machine_id = node_id.to_owned();
-        for session in &mut parsed.sessions {
+        let source_complete = inventory.get("sourceComplete").and_then(|v| v.as_bool());
+        let as_of = inventory
+            .get("asOf")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let mut inventory: MachineSessionsResponse =
+            serde_json::from_value(inventory).map_err(|_| ())?;
+        inventory.machine_id = node_id.to_owned();
+        for session in &mut inventory.sessions {
             session.machine_id = node_id.to_owned();
         }
-        let Ok(mut g) = self.inner.lock() else {
-            return Err(());
+        let page = InventoryPage {
+            inventory,
+            source_complete,
+            as_of,
         };
+        let mut g = self.inner.lock().map_err(|_| ())?;
         let key = (tenant.to_owned(), node_id.to_owned());
-        if let Some(prev) = g.machine_inventory.get(&key)
-            && prev.observed_at_ms > observed_at_ms
-        {
-            return Ok(());
+        if index == 0 {
+            g.pending_inventory.insert(
+                key.clone(),
+                PendingInventory {
+                    observed_at_ms,
+                    bytes: 0,
+                    rows: 0,
+                    pages: Vec::new(),
+                },
+            );
         }
-        g.machine_inventory.insert(
-            key,
-            MachineInventoryRecord {
-                observed_at_ms,
-                inventory: parsed,
-            },
-        );
+        let pending = g.pending_inventory.get_mut(&key).ok_or(())?;
+        let rows = pending.rows + page.inventory.sessions.len();
+        if pending.observed_at_ms != observed_at_ms
+            || pending.pages.len() != index
+            || pending.bytes + bytes > INVENTORY_SNAPSHOT_MAX_BYTES
+            || (page.inventory.sessions.is_empty() && (!is_last || index > 0))
+            || pending.pages.first().is_some_and(|first| {
+                first.source_complete != page.source_complete
+                    || first.as_of != page.as_of
+                    || first.inventory.total_sessions != page.inventory.total_sessions
+            })
+            || page
+                .inventory
+                .total_sessions
+                .is_some_and(|total| total <= rows)
+        {
+            return Err(());
+        }
+        pending.rows = rows;
+        pending.bytes += bytes;
+        pending.pages.push(page);
+        if is_last {
+            let pending = g.pending_inventory.remove(&key).ok_or(())?;
+            g.next_inventory_snapshot = g.next_inventory_snapshot.checked_add(1).ok_or(())?;
+            let now = Self::now_ms();
+            let record = MachineInventoryRecord {
+                observed_at_ms: observed_at_ms.min(now),
+                received_at_ms: now,
+                snapshot_id: g.next_inventory_snapshot,
+                rows: pending.rows,
+                pages: pending.pages,
+            };
+            if let Some(previous) = g.machine_inventory.insert(key.clone(), record) {
+                g.previous_inventory.insert(key, previous);
+            }
+        }
         Ok(())
     }
 
@@ -412,17 +543,18 @@ impl NodeStreamHub {
         }
         // Display metadata only: absolute paths, credential-free remotes.
         if snapshot.projects.iter().any(|p| {
-            !p.path.starts_with('/')
-                || p.remote_url.as_deref().is_some_and(|u| u.contains('@'))
+            !p.path.starts_with('/') || p.remote_url.as_deref().is_some_and(|u| u.contains('@'))
         }) {
             return Err(());
         }
+        let observed_at_ms = observed_at_ms.min(Self::now_ms());
         let Ok(mut g) = self.inner.lock() else {
             return Err(());
         };
         let key = (tenant.to_owned(), node_id.to_owned());
-        if let Some(prev) = g.machine_projects.get(&key)
-            && prev.observed_at_ms > observed_at_ms
+        if g.machine_projects
+            .get(&key)
+            .is_some_and(|prev| prev.observed_at_ms > observed_at_ms)
         {
             return Ok(());
         }
@@ -430,6 +562,7 @@ impl NodeStreamHub {
             key,
             MachineProjectsRecord {
                 observed_at_ms,
+                received_at_ms: Self::now_ms(),
                 snapshot,
             },
         );
@@ -442,13 +575,17 @@ impl NodeStreamHub {
             .machine_projects
             .get(&(tenant.to_owned(), node_id.to_owned()))?;
         let mut snapshot = rec.snapshot.clone();
-        if Self::now_ms().saturating_sub(rec.observed_at_ms) >= MACHINE_MIRROR_STALE.as_millis() as i64 {
-            let mut obs = snapshot.observation.unwrap_or(pharos_protocol::session_intent::MachineObservation {
-                status: "stale".into(),
-                source: "server_mirror".into(),
-                sampled_at: None,
-                reason: None,
-            });
+        if Self::now_ms().saturating_sub(rec.received_at_ms.min(rec.observed_at_ms))
+            >= MACHINE_MIRROR_STALE.as_millis() as i64
+        {
+            let mut obs = snapshot.observation.unwrap_or(
+                pharos_protocol::session_intent::MachineObservation {
+                    status: "stale".into(),
+                    source: "server_mirror".into(),
+                    sampled_at: None,
+                    reason: None,
+                },
+            );
             obs.status = "stale".into();
             snapshot.observation = Some(obs);
         }
@@ -457,8 +594,13 @@ impl NodeStreamHub {
 
     pub fn get_machine_usage(&self, tenant: &str, node_id: &str) -> Option<serde_json::Value> {
         let g = self.inner.lock().ok()?;
-        let rec = g.machine_usage.get(&(tenant.to_owned(), node_id.to_owned()))?;
-        let snapshot = staleness_adjusted_usage(rec.observed_at_ms, rec.snapshot.clone());
+        let rec = g
+            .machine_usage
+            .get(&(tenant.to_owned(), node_id.to_owned()))?;
+        let snapshot = staleness_adjusted_usage(
+            rec.received_at_ms.min(rec.observed_at_ms),
+            rec.snapshot.clone(),
+        );
         serde_json::to_value(snapshot).ok()
     }
 
@@ -472,29 +614,73 @@ impl NodeStreamHub {
         let rec = g
             .machine_usage
             .get(&(tenant.to_owned(), node_id.to_owned()))?;
-        let snapshot = staleness_adjusted_usage(rec.observed_at_ms, rec.snapshot.clone());
-        Some(machine_usage_frame(rec.observed_at_ms, &snapshot))
+        let snapshot = staleness_adjusted_usage(
+            rec.received_at_ms.min(rec.observed_at_ms),
+            rec.snapshot.clone(),
+        );
+        Some(machine_usage_frame(rec.received_at_ms, &snapshot))
     }
 
     pub fn get_machine_inventory(&self, tenant: &str, node_id: &str) -> Option<serde_json::Value> {
-        let g = self.inner.lock().ok()?;
-        let rec = g
-            .machine_inventory
-            .get(&(tenant.to_owned(), node_id.to_owned()))?;
-        let mut inventory = rec.inventory.clone();
+        self.get_inventory_page(tenant, node_id, None)
+            .ok()
+            .flatten()
+    }
+
+    fn get_inventory_page(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, E> {
+        let g = self.inner.lock().map_err(|_| E::Unavailable)?;
+        let key = (tenant.to_owned(), node_id.to_owned());
+        let current = g.machine_inventory.get(&key);
+        let (record, index) = if let Some(cursor) = cursor {
+            let (id, index) = cursor.split_once('.').ok_or(E::Invalid)?;
+            let id: u64 = id.parse().map_err(|_| E::Invalid)?;
+            let index: usize = index.parse().map_err(|_| E::Invalid)?;
+            if index == 0 {
+                return Err(E::Invalid);
+            }
+            let record = current
+                .into_iter()
+                .chain(g.previous_inventory.get(&key))
+                .find(|record| record.snapshot_id == id)
+                .ok_or(E::InventoryExpired)?;
+            (record, index)
+        } else if let Some(record) = current {
+            (record, 0)
+        } else {
+            return Ok(None);
+        };
+        let page = record.pages.get(index).ok_or(E::Invalid)?;
+        let mut inventory = page.inventory.clone();
         let now = Self::now_ms();
-        if now.saturating_sub(rec.observed_at_ms) >= MACHINE_MIRROR_STALE.as_millis() as i64 {
+        if now.saturating_sub(record.received_at_ms.min(record.observed_at_ms))
+            >= MACHINE_MIRROR_STALE.as_millis() as i64
+        {
             inventory.inventory_stale = true;
-            let mut obs = inventory.observation.unwrap_or(pharos_protocol::session_intent::MachineObservation {
-                status: "stale".into(),
-                source: "server_mirror".into(),
-                sampled_at: None,
-                reason: None,
-            });
-            obs.status = "stale".into();
-            inventory.observation = Some(obs);
         }
-        serde_json::to_value(inventory).ok()
+        let transport_truncated = inventory.total_sessions.is_some();
+        if record.pages.len() > 1 {
+            inventory.total_sessions.get_or_insert(record.rows);
+        }
+        let mut response = serde_json::to_value(inventory).map_err(|_| E::Unavailable)?;
+        response["transportTruncated"] = json!(transport_truncated);
+        response["snapshotId"] = json!(record.snapshot_id.to_string());
+        response["nextCursor"] = if index + 1 < record.pages.len() {
+            json!(format!("{}.{}", record.snapshot_id, index + 1))
+        } else {
+            serde_json::Value::Null
+        };
+        if let Some(source_complete) = page.source_complete {
+            response["sourceComplete"] = json!(source_complete);
+        }
+        if let Some(as_of) = &page.as_of {
+            response["asOf"] = json!(as_of);
+        }
+        Ok(Some(response))
     }
 
     pub fn get_agent_status(
@@ -609,11 +795,31 @@ impl NodeStreamHub {
                     inventory,
                 )
                 .is_ok(),
+            NodeStreamClientFrame::MachineInventoryPage {
+                observed_at_ms,
+                page_index,
+                is_last,
+                inventory,
+            } => self
+                .stage_inventory_page(
+                    &binding.tenant,
+                    &binding.node_id,
+                    observed_at_ms,
+                    page_index,
+                    is_last,
+                    inventory,
+                )
+                .is_ok(),
             NodeStreamClientFrame::MachineProjects {
                 observed_at_ms,
                 snapshot,
             } => self
-                .upsert_machine_projects(&binding.tenant, &binding.node_id, observed_at_ms, snapshot)
+                .upsert_machine_projects(
+                    &binding.tenant,
+                    &binding.node_id,
+                    observed_at_ms,
+                    snapshot,
+                )
                 .is_ok(),
             NodeStreamClientFrame::Pong { .. }
             | NodeStreamClientFrame::OperationAck { .. }
@@ -643,6 +849,25 @@ impl InboundHandler for NodeStreamHub {
     }
 }
 
+fn rejected_report_key(text: &str) -> Option<(&'static str, String)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let timestamp = value.get("observedAtMs")?.as_i64()?;
+    match value.get("type")?.as_str()? {
+        "agentStatus" => {
+            let session = value.get("pharosSessionId")?.as_str()?;
+            (session.len() <= 256).then(|| ("agentStatus", format!("{session}:{timestamp}")))
+        }
+        "machineUsage" => Some(("machineUsage", timestamp.to_string())),
+        "machineInventory" => Some(("machineInventory", timestamp.to_string())),
+        "machineInventoryPage" => {
+            let index = value.get("pageIndex")?.as_u64()?;
+            Some(("machineInventoryPage", format!("{timestamp}:{index}")))
+        }
+        "machineProjects" => Some(("machineProjects", timestamp.to_string())),
+        _ => None,
+    }
+}
+
 fn machine_usage_frame(observed_at_ms: i64, snapshot: &MachineUsageSnapshot) -> serde_json::Value {
     json!({
         "type": "machineUsage",
@@ -655,14 +880,18 @@ fn staleness_adjusted_usage(
     observed_at_ms: i64,
     mut snapshot: MachineUsageSnapshot,
 ) -> MachineUsageSnapshot {
-    if NodeStreamHub::now_ms().saturating_sub(observed_at_ms) >= MACHINE_MIRROR_STALE.as_millis() as i64
+    if NodeStreamHub::now_ms().saturating_sub(observed_at_ms)
+        >= MACHINE_MIRROR_STALE.as_millis() as i64
     {
-        let mut obs = snapshot.observation.unwrap_or(pharos_protocol::session_intent::MachineObservation {
-            status: "stale".into(),
-            source: "server_mirror".into(),
-            sampled_at: None,
-            reason: None,
-        });
+        let mut obs =
+            snapshot
+                .observation
+                .unwrap_or(pharos_protocol::session_intent::MachineObservation {
+                    status: "stale".into(),
+                    source: "server_mirror".into(),
+                    sampled_at: None,
+                    reason: None,
+                });
         obs.status = "stale".into();
         if obs.source.is_empty() {
             obs.source = "server_mirror".into();
@@ -680,12 +909,13 @@ struct StreamState<S, A> {
     origins: HashSet<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum E {
     Unauthorized,
     Invalid,
     Forbidden,
     NotFound,
+    InventoryExpired,
     Unavailable,
 }
 
@@ -699,6 +929,11 @@ fn error(e: E) -> Response {
         E::Invalid => (StatusCode::BAD_REQUEST, "invalidRequest", "Invalid request"),
         E::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "Access denied"),
         E::NotFound => (StatusCode::NOT_FOUND, "notFound", "Not found"),
+        E::InventoryExpired => (
+            StatusCode::CONFLICT,
+            "inventorySnapshotExpired",
+            "Inventory snapshot expired",
+        ),
         E::Unavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",
@@ -814,11 +1049,31 @@ where
     S: SessionAuthenticator,
     A: MembershipAuthority + Send + Sync + 'static,
 {
+    node_stream_router_with_connections(
+        bridge,
+        nodes,
+        hub,
+        Arc::new(MemoryConnectionHub::new()),
+        origins,
+    )
+}
+
+pub fn node_stream_router_with_connections<S, A>(
+    bridge: Arc<IdentityTenantBridge<S, A>>,
+    nodes: NodeStore,
+    hub: NodeStreamHub,
+    connections: Arc<MemoryConnectionHub>,
+    origins: HashSet<String>,
+) -> Router
+where
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+{
     let state = Arc::new(StreamState {
         bridge,
         nodes,
         hub,
-        connections: Arc::new(MemoryConnectionHub::new()),
+        connections,
         origins,
     });
     Router::new()
@@ -878,38 +1133,109 @@ async fn connect_stream<S: SessionAuthenticator, A: MembershipAuthority + Send +
     }
     let hub = state.hub.clone();
     let connections = state.connections.clone();
-    ws.on_upgrade(move |socket| handle_socket(socket, binding, hub, connections))
+    let nodes = state.nodes.clone();
+    let tenants = state.bridge.clone();
+    ws.on_upgrade(move |socket| {
+        handle_socket(socket, binding, token, nodes, tenants, hub, connections)
+    })
+}
+
+async fn stream_credential_valid<A: MembershipAuthority>(
+    nodes: &NodeStore,
+    tenants: &TenantAccess<A>,
+    token: &str,
+    binding: &NodeBinding,
+) -> bool {
+    if !matches!(nodes.credential(token), Ok(ref active)
+        if active.tenant == binding.tenant && active.node_id == binding.node_id
+            && active.principal == binding.principal && active.membership_id == binding.membership_id)
+    {
+        return false;
+    }
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            verify_node_membership(tenants, binding)
+        )
+        .await,
+        Ok(Ok(()))
+    )
+}
+
+async fn send_node_frame(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(5), socket.send(message)).await,
+        Ok(Ok(()))
+    )
 }
 
 /// Connection-layer socket task: owns the WebSocket, heartbeats, and Hub I/O.
 /// Business logic only sees frames via [`InboundHandler`] / [`NodeStreamHub`].
-async fn handle_socket(
+async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     mut socket: WebSocket,
     binding: NodeBinding,
+    token: String,
+    nodes: NodeStore,
+    bridge: Arc<IdentityTenantBridge<S, A>>,
     business: NodeStreamHub,
     connections: Arc<MemoryConnectionHub>,
 ) {
+    if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await {
+        return;
+    }
     let (outbound_tx, mut outbound_rx) = tokio::sync::mpsc::unbounded_channel();
+    let Some(generation) = connections.register_with(
+        &binding.tenant,
+        &binding.node_id,
+        outbound_tx.clone(),
+        || {
+            business.mark_online(&binding.tenant, &binding.node_id);
+        },
+    ) else {
+        return;
+    };
+    if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await {
+        connections.unregister_with(&binding.tenant, &binding.node_id, generation, || {
+            business.mark_offline(&binding.tenant, &binding.node_id)
+        });
+        return;
+    }
     if connections
-        .register_node(&binding.tenant, &binding.node_id, outbound_tx)
-        .is_err()
+        .with_current(&binding.tenant, &binding.node_id, generation, || {
+            business.bind_mirror(&binding);
+            business.discard_pending_inventory(&binding.tenant, &binding.node_id);
+        })
+        .is_none()
     {
         return;
     }
-    dispatch_pending(connections.as_ref(), &business);
-
     let welcome = NodeStreamServerFrame::Welcome {
         heartbeat_interval_ms: HEARTBEAT_INTERVAL_MS,
     };
-    if connections
-        .send_to_node(&binding.tenant, &binding.node_id, welcome)
-        .is_err()
-    {
-        connections.unregister_node(&binding.tenant, &binding.node_id);
-        dispatch_pending(connections.as_ref(), &business);
-        return;
+    if let Ok(text) = serde_json::to_string(&welcome) {
+        if !send_node_frame(&mut socket, Message::Text(text.into())).await {
+            connections.unregister_with(&binding.tenant, &binding.node_id, generation, || {
+                business.mark_offline(&binding.tenant, &binding.node_id)
+            });
+            return;
+        }
     }
-
+    {
+        let _fanout = business.usage_fanout.lock().ok();
+        let _ = connections.with_current(&binding.tenant, &binding.node_id, generation, || {
+            let watching = business.inner.lock().ok().is_some_and(|g| {
+                g.watch_refcount
+                    .get(&(binding.tenant.clone(), binding.node_id.clone()))
+                    .is_some_and(|count| *count > 0)
+            });
+            if watching {
+                let _ = outbound_tx.send(NodeStreamServerFrame::WatchMachineUsage {
+                    interval_ms: USAGE_WATCH_INTERVAL_MS,
+                });
+            }
+        });
+    }
+    drop(outbound_tx);
     let mut heartbeat =
         tokio::time::interval(Duration::from_millis(HEARTBEAT_INTERVAL_MS.max(1_000)));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -922,8 +1248,9 @@ async fn handle_socket(
             biased;
             outbound = outbound_rx.recv() => {
                 let Some(frame) = outbound else { break; };
+                if connections.with_current(&binding.tenant, &binding.node_id, generation, || ()).is_none() { break; }
                 let Ok(text) = serde_json::to_string(&frame) else { break; };
-                if socket.send(Message::Text(text.into())).await.is_err() {
+                if !send_node_frame(&mut socket, Message::Text(text.into())).await {
                     break;
                 }
             }
@@ -931,17 +1258,12 @@ async fn handle_socket(
                 if last_activity.elapsed() >= STATUS_STALE {
                     break;
                 }
+                if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await { break; }
                 let ts = NodeStreamHub::now_ms();
-                if connections
-                    .send_to_node(
-                        &binding.tenant,
-                        &binding.node_id,
-                        NodeStreamServerFrame::Ping { ts },
-                    )
-                    .is_err()
-                {
-                    break;
-                }
+                let ping = NodeStreamServerFrame::Ping { ts };
+                if connections.with_current(&binding.tenant, &binding.node_id, generation, || ()).is_none() { break; }
+                let Ok(text) = serde_json::to_string(&ping) else { break; };
+                if !send_node_frame(&mut socket, Message::Text(text.into())).await { break; }
             }
             inbound = socket.recv() => {
                 let Some(Ok(msg)) = inbound else { break; };
@@ -949,45 +1271,102 @@ async fn handle_socket(
                     Message::Text(t) => t.to_string(),
                     Message::Close(_) => break,
                     Message::Ping(p) => {
-                        let _ = socket.send(Message::Pong(p)).await;
+                        if connections.with_current(&binding.tenant, &binding.node_id, generation, || ()).is_none() { break; }
+                        if !send_node_frame(&mut socket, Message::Pong(p)).await { break; }
                         continue;
                     }
                     Message::Pong(_) | Message::Binary(_) => continue,
                 };
-                let Ok(frame) = serde_json::from_str::<NodeStreamClientFrame>(&text) else {
-                    continue;
+                let frame = serde_json::from_str::<NodeStreamClientFrame>(&text);
+                let report = match &frame {
+                    Ok(NodeStreamClientFrame::AgentStatus { pharos_session_id, observed_at_ms, .. }) => Some(("agentStatus", format!("{}:{}", pharos_session_id, observed_at_ms), false)),
+                    Ok(NodeStreamClientFrame::MachineUsage { observed_at_ms, snapshot }) => Some(("machineUsage", observed_at_ms.to_string(), serde_json::to_vec(snapshot).map_or(true, |v| v.len() > MACHINE_USAGE_MAX_BYTES))),
+                    Ok(NodeStreamClientFrame::MachineInventory { observed_at_ms, inventory }) => Some(("machineInventory", observed_at_ms.to_string(), serde_json::to_vec(inventory).map_or(true, |v| v.len() > MACHINE_INVENTORY_MAX_BYTES))),
+                    Ok(NodeStreamClientFrame::MachineInventoryPage { observed_at_ms, page_index, inventory, .. }) => Some(("machineInventoryPage", format!("{observed_at_ms}:{page_index}"), serde_json::to_vec(inventory).map_or(true, |v| v.len() > MACHINE_INVENTORY_MAX_BYTES))),
+                    Ok(NodeStreamClientFrame::MachineProjects { observed_at_ms, snapshot }) => Some(("machineProjects", observed_at_ms.to_string(), serde_json::to_vec(snapshot).map_or(true, |v| v.len() > MACHINE_PROJECTS_MAX_BYTES))),
+                    Err(_) => rejected_report_key(&text).map(|(kind, id)| (kind, id, false)),
+                    _ => None,
                 };
-                last_activity = tokio::time::Instant::now();
-                business.touch_node(&binding.tenant, &binding.node_id);
-                if matches!(frame, NodeStreamClientFrame::Pong { .. }) {
+                if frame.is_err() && report.is_none() {
                     continue;
                 }
-                connections.push_inbound(InboundNodeFrame {
-                    tenant: binding.tenant.clone(),
-                    node_id: binding.node_id.clone(),
-                    frame,
-                });
-                dispatch_pending(connections.as_ref(), &business);
+                let Some(accepted) = connections.with_current(&binding.tenant, &binding.node_id, generation, || {
+                    if let Ok(frame) = frame {
+                        business.touch_node(&binding.tenant, &binding.node_id);
+                        business.apply_client_frame(&binding, frame)
+                    } else {
+                        false
+                    }
+                }) else { break; };
+                if let Some((kind, id, oversized)) = report {
+                    let ack = NodeStreamServerFrame::ReportAck {
+                        report_kind: kind.into(), report_id: id, accepted,
+                        reason: (!accepted).then(|| if oversized { "too_large" } else { "invalid_data" }.into()),
+                    };
+                    if connections.with_current(&binding.tenant, &binding.node_id, generation, || ()).is_none() { break; }
+                    let Ok(text) = serde_json::to_string(&ack) else { break; };
+                    if !send_node_frame(&mut socket, Message::Text(text.into())).await { break; }
+                }
+                last_activity = tokio::time::Instant::now();
             }
         }
     }
 
-    connections.unregister_node(&binding.tenant, &binding.node_id);
-    dispatch_pending(connections.as_ref(), &business);
+    connections.unregister_with(&binding.tenant, &binding.node_id, generation, || {
+        business.mark_offline(&binding.tenant, &binding.node_id)
+    });
 }
 
-async fn get_capabilities<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+async fn get_capabilities<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
     State(state): State<Arc<StreamState<S, A>>>,
     Path((tenant, node_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(e) = user_principal(&state, &headers, &tenant).await {
-        return error(e);
-    }
+    let principal = match user_principal(&state, &headers, &tenant).await {
+        Ok(p) => p,
+        Err(e) => return error(e),
+    };
     if !origin_allowed(&headers, &state.origins) {
         return error(E::Forbidden);
     }
-    success(state.hub.capabilities(&tenant, &node_id))
+    let (allowed, owner) = match crate::directory::visible_target(
+        state.bridge.clone(),
+        state.nodes.clone(),
+        &tenant,
+        &principal,
+        &node_id,
+        None,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(response) => return response,
+    };
+    if !allowed {
+        return error(E::NotFound);
+    }
+    let mirror_current = state
+        .nodes
+        .active_binding(&tenant, &node_id)
+        .ok()
+        .is_some_and(|binding| state.hub.mirror_matches(&binding));
+    let mut capabilities = if mirror_current {
+        state.hub.capabilities(&tenant, &node_id)
+    } else {
+        json!({"nodeId": node_id, "online": false, "policySummary": null})
+    };
+    if !owner {
+        if let Some(policy) = capabilities
+            .get_mut("policySummary")
+            .and_then(|v| v.as_object_mut())
+        {
+            policy.remove("authorizedRoots");
+        }
+    }
+    success(capabilities)
 }
 
 async fn get_session_status<
@@ -998,13 +1377,36 @@ async fn get_session_status<
     Path((tenant, node_id, session_id)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(e) = user_principal(&state, &headers, &tenant).await {
-        return error(e);
-    }
+    let principal = match user_principal(&state, &headers, &tenant).await {
+        Ok(p) => p,
+        Err(e) => return error(e),
+    };
     if !origin_allowed(&headers, &state.origins) {
         return error(E::Forbidden);
     }
-    match state.hub.get_agent_status(&tenant, &node_id, &session_id) {
+    match crate::directory::visible_target(
+        state.bridge.clone(),
+        state.nodes.clone(),
+        &tenant,
+        &principal,
+        &node_id,
+        Some(&session_id),
+    )
+    .await
+    {
+        Ok((true, _)) => {}
+        Ok(_) => return error(E::NotFound),
+        Err(response) => return response,
+    }
+    let mirror_current = state
+        .nodes
+        .active_binding(&tenant, &node_id)
+        .ok()
+        .is_some_and(|binding| state.hub.mirror_matches(&binding));
+    match mirror_current
+        .then(|| state.hub.get_agent_status(&tenant, &node_id, &session_id))
+        .flatten()
+    {
         Some(v) => success(v),
         None => success(json!({
             "tenant": tenant,
@@ -1018,14 +1420,33 @@ async fn get_session_status<
 }
 
 /// Only the enrolling principal may read mirrored machine usage / inventory.
-fn require_node_owner<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+async fn require_node_owner<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
     state: &StreamState<S, A>,
     tenant: &str,
     node_id: &str,
     principal: &str,
-) -> Result<(), E> {
+) -> Result<NodeBinding, E> {
     match state.nodes.active_binding(tenant, node_id) {
-        Ok(binding) if binding.principal == principal => Ok(()),
+        Ok(binding) if binding.principal == principal => {
+            let id = TenantId::parse(tenant).map_err(|_| E::Forbidden)?;
+            let membership = state
+                .bridge
+                .tenants
+                .membership_id(principal, &id)
+                .await
+                .map_err(|e| match e {
+                    AccessError::Denied => E::Forbidden,
+                    AccessError::Unavailable => E::Unavailable,
+                })?;
+            if membership == binding.membership_id {
+                Ok(binding)
+            } else {
+                Err(E::Forbidden)
+            }
+        }
         Ok(_) => Err(E::Forbidden),
         Err(NodeError::Denied) => Err(E::NotFound),
         Err(NodeError::Conflict) => Err(E::Forbidden),
@@ -1033,7 +1454,10 @@ fn require_node_owner<S: SessionAuthenticator, A: MembershipAuthority + Send + S
     }
 }
 
-async fn get_machine_usage<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+async fn get_machine_usage<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
     State(state): State<Arc<StreamState<S, A>>>,
     Path((tenant, node_id)): Path<(String, String)>,
     headers: HeaderMap,
@@ -1045,10 +1469,16 @@ async fn get_machine_usage<S: SessionAuthenticator, A: MembershipAuthority + Sen
     if !origin_allowed(&headers, &state.origins) {
         return error(E::Forbidden);
     }
-    if let Err(e) = require_node_owner(&state, &tenant, &node_id, &principal) {
-        return error(e);
-    }
-    match state.hub.get_machine_usage(&tenant, &node_id) {
+    let binding = match require_node_owner(&state, &tenant, &node_id, &principal).await {
+        Ok(binding) => binding,
+        Err(e) => return error(e),
+    };
+    match state
+        .hub
+        .mirror_matches(&binding)
+        .then(|| state.hub.get_machine_usage(&tenant, &node_id))
+        .flatten()
+    {
         Some(v) => success(v),
         None => success(json!({
             "machineId": node_id,
@@ -1109,21 +1539,26 @@ async fn stream_machine_usage<
     if !origin_allowed(&headers, &state.origins) {
         return error(E::Forbidden);
     }
-    if let Err(e) = require_node_owner(&state, &tenant, &node_id, &principal) {
-        return error(e);
-    }
-    let hub = state.hub.clone();
-    let connections = state.connections.clone();
-    ws.on_upgrade(move |socket| handle_usage_stream(socket, hub, connections, tenant, node_id))
+    let binding = match require_node_owner(&state, &tenant, &node_id, &principal).await {
+        Ok(binding) => binding,
+        Err(e) => return error(e),
+    };
+    ws.on_upgrade(move |socket| handle_usage_stream(socket, state, binding, headers))
 }
 
-async fn handle_usage_stream(
+async fn handle_usage_stream<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
     mut socket: WebSocket,
-    hub: NodeStreamHub,
-    connections: Arc<MemoryConnectionHub>,
-    tenant: String,
-    node_id: String,
+    state: Arc<StreamState<S, A>>,
+    binding: NodeBinding,
+    headers: HeaderMap,
 ) {
+    let hub = state.hub.clone();
+    let connections = state.connections.clone();
+    let tenant = binding.tenant.clone();
+    let node_id = binding.node_id.clone();
     let mut rx = {
         let _fanout = hub
             .usage_fanout
@@ -1147,12 +1582,14 @@ async fn handle_usage_stream(
         tenant: tenant.clone(),
         node_id: node_id.clone(),
     };
-    if let Some(frame) = hub.latest_machine_usage_frame(&tenant, &node_id)
+    if hub.mirror_matches(&binding)
+        && let Some(frame) = hub.latest_machine_usage_frame(&tenant, &node_id)
         && let Ok(text) = serde_json::to_string(&frame)
         && socket.send(Message::Text(text.into())).await.is_err()
     {
         return;
     }
+    let mut reauth = tokio::time::interval(Duration::from_secs(30));
     loop {
         tokio::select! {
             biased;
@@ -1167,9 +1604,19 @@ async fn handle_usage_stream(
                     Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Pong(_))) => {}
                 }
             }
+            _ = reauth.tick() => {
+                let current = tokio::time::timeout(Duration::from_secs(5), async {
+                    let principal = user_principal(&state, &headers, &tenant).await?;
+                    require_node_owner(&state, &tenant, &node_id, &principal).await
+                }).await;
+                if !matches!(current, Ok(Ok(ref active)) if active.principal == binding.principal && active.membership_id == binding.membership_id) {
+                    break;
+                }
+            }
             event = rx.recv() => {
                 match event {
                     Ok(frame) => {
+                        if !hub.mirror_matches(&binding) { break; }
                         let Ok(text) = serde_json::to_string(&frame) else { continue };
                         if socket.send(Message::Text(text.into())).await.is_err() {
                             break;
@@ -1183,6 +1630,12 @@ async fn handle_usage_stream(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryQuery {
+    cursor: Option<String>,
+}
+
 async fn get_machine_inventory<
     S: SessionAuthenticator,
     A: MembershipAuthority + Send + Sync + 'static,
@@ -1190,6 +1643,7 @@ async fn get_machine_inventory<
     State(state): State<Arc<StreamState<S, A>>>,
     Path((tenant, node_id)): Path<(String, String)>,
     headers: HeaderMap,
+    Query(query): Query<InventoryQuery>,
 ) -> Response {
     let principal = match user_principal(&state, &headers, &tenant).await {
         Ok(p) => p,
@@ -1198,12 +1652,23 @@ async fn get_machine_inventory<
     if !origin_allowed(&headers, &state.origins) {
         return error(E::Forbidden);
     }
-    if let Err(e) = require_node_owner(&state, &tenant, &node_id, &principal) {
-        return error(e);
-    }
-    match state.hub.get_machine_inventory(&tenant, &node_id) {
-        Some(v) => success(v),
-        None => success(json!({
+    let binding = match require_node_owner(&state, &tenant, &node_id, &principal).await {
+        Ok(binding) => binding,
+        Err(e) => return error(e),
+    };
+    let page = if state.hub.mirror_matches(&binding) {
+        state
+            .hub
+            .get_inventory_page(&tenant, &node_id, query.cursor.as_deref())
+    } else if query.cursor.is_some() {
+        Err(E::InventoryExpired)
+    } else {
+        Ok(None)
+    };
+    match page {
+        Err(err) => error(err),
+        Ok(Some(v)) => success(v),
+        Ok(None) => success(json!({
             "machineId": node_id,
             "inventoryStale": false,
             "staleProviders": [],
@@ -1233,10 +1698,16 @@ async fn get_machine_projects<
     if !origin_allowed(&headers, &state.origins) {
         return error(E::Forbidden);
     }
-    if let Err(e) = require_node_owner(&state, &tenant, &node_id, &principal) {
-        return error(e);
-    }
-    match state.hub.get_machine_projects(&tenant, &node_id) {
+    let binding = match require_node_owner(&state, &tenant, &node_id, &principal).await {
+        Ok(binding) => binding,
+        Err(e) => return error(e),
+    };
+    match state
+        .hub
+        .mirror_matches(&binding)
+        .then(|| state.hub.get_machine_projects(&tenant, &node_id))
+        .flatten()
+    {
         Some(v) => success(v),
         None => success(json!({
             "machineId": node_id,
@@ -1265,7 +1736,10 @@ mod tests {
         assert!(!origin_allowed(&h, &origins));
         h.insert(header::HOST, "mac-pro.example.ts.net".parse().unwrap());
         h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
-        assert!(!origin_allowed(&h, &origins), "explicit foreign Origin wins over Host");
+        assert!(
+            !origin_allowed(&h, &origins),
+            "explicit foreign Origin wins over Host"
+        );
         h.insert(header::ORIGIN, "null".parse().unwrap());
         assert!(!origin_allowed(&h, &origins));
         assert!(!origin_allowed(&HeaderMap::new(), &origins));
@@ -1292,7 +1766,8 @@ mod tests {
             projects: vec![project.clone()],
         };
         assert!(hub.get_machine_projects("t", "n1").is_none());
-        hub.upsert_machine_projects("t", "n1", NodeStreamHub::now_ms(), snapshot.clone()).unwrap();
+        hub.upsert_machine_projects("t", "n1", NodeStreamHub::now_ms(), snapshot.clone())
+            .unwrap();
         let read = hub.get_machine_projects("t", "n1").unwrap();
         assert_eq!(read["machineId"], "n1");
         assert_eq!(read["projects"][0]["remoteKey"], "github.com/pai/pharos");
@@ -1300,7 +1775,13 @@ mod tests {
         let mut older = snapshot.clone();
         older.projects.clear();
         hub.upsert_machine_projects("t", "n1", 1, older).unwrap();
-        assert_eq!(hub.get_machine_projects("t", "n1").unwrap()["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            hub.get_machine_projects("t", "n1").unwrap()["projects"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         let mut leaky = snapshot.clone();
         leaky.projects[0].remote_url = Some("https://u:tok@github.com/pai/pharos.git".into());
         assert!(hub.upsert_machine_projects("t", "n2", 5, leaky).is_err());
@@ -1308,7 +1789,10 @@ mod tests {
         relative.projects[0].path = "work/pharos".into();
         assert!(hub.upsert_machine_projects("t", "n2", 5, relative).is_err());
         assert!(hub.get_machine_projects("t", "n2").is_none());
-        assert!(hub.get_machine_projects("other", "n1").is_none(), "tenant scoped");
+        assert!(
+            hub.get_machine_projects("other", "n1").is_none(),
+            "tenant scoped"
+        );
     }
 
     #[test]
@@ -1373,6 +1857,80 @@ mod tests {
     }
 
     #[test]
+    fn inventory_pages_publish_atomically_and_cursor_stays_bound_to_snapshot() {
+        let hub = NodeStreamHub::new();
+        let page = |id: &str| {
+            json!({
+                "machineId": "local",
+                "inventoryStale": false,
+                "observation": {"status":"partial","source":"owner","reason":"unknown_provider"},
+                "sourceComplete": false,
+                "asOf": "2026-11-30T00:00:00Z",
+                "sessions": [{
+                    "sessionId": id, "machineId": "local", "agentType": "codex",
+                    "workspacePath": "/work", "title": "Session", "status": "idle",
+                    "updatedAt": "2026-11-30T00:00:00Z", "avatarSeed": "seed"
+                }]
+            })
+        };
+        let now = NodeStreamHub::now_ms();
+        assert!(
+            hub.stage_inventory_page("t", "n", now, 0, false, page("one"))
+                .is_ok()
+        );
+        assert!(hub.get_machine_inventory("t", "n").is_none());
+        assert!(
+            hub.stage_inventory_page("t", "n", now, 2, true, page("gap"))
+                .is_err()
+        );
+        assert!(
+            hub.stage_inventory_page("t", "n", now, 1, true, page("two"))
+                .is_ok()
+        );
+        let first = hub.get_machine_inventory("t", "n").unwrap();
+        let cursor = first["nextCursor"].as_str().unwrap();
+        assert_eq!(first["totalSessions"], 2);
+        assert_eq!(first["transportTruncated"], false);
+        assert_eq!(first["observation"]["reason"], "unknown_provider");
+        assert_eq!(first["sourceComplete"], false);
+        assert!(matches!(
+            hub.get_inventory_page("t", "other", Some(cursor)),
+            Err(E::InventoryExpired)
+        ));
+        assert!(
+            hub.stage_inventory_page("t", "n", now + 1, 0, true, page("new"))
+                .is_ok()
+        );
+        let second = hub
+            .get_inventory_page("t", "n", Some(cursor))
+            .unwrap()
+            .unwrap();
+        assert_eq!(second["sessions"][0]["sessionId"], "two");
+        assert_eq!(second["snapshotId"], first["snapshotId"]);
+        assert!(second["nextCursor"].is_null());
+        assert!(
+            hub.stage_inventory_page("t", "n", now + 2, 0, true, page("newest"))
+                .is_ok()
+        );
+        assert!(matches!(
+            hub.get_inventory_page("t", "n", Some(cursor)),
+            Err(E::InventoryExpired)
+        ));
+    }
+
+    #[test]
+    fn rejects_typed_report_payload_with_correlatable_id() {
+        let invalid =
+            r#"{"type":"machineInventoryPage","observedAtMs":123,"pageIndex":1,"isLast":"bad"}"#;
+        assert!(serde_json::from_str::<NodeStreamClientFrame>(invalid).is_err());
+        assert_eq!(
+            rejected_report_key(invalid),
+            Some(("machineInventoryPage", "123:1".into()))
+        );
+        assert_eq!(rejected_report_key(r#"{"type":"machineUsage"}"#), None);
+    }
+
+    #[test]
     fn upsert_and_read_machine_usage_ring_caps_at_32() {
         let hub = NodeStreamHub::new();
         for i in 0..40 {
@@ -1380,13 +1938,10 @@ mod tests {
                 .unwrap();
         }
         let guard = hub.inner.lock().unwrap();
-        let rec = guard
-            .machine_usage
-            .get(&("t".into(), "n1".into()))
-            .unwrap();
+        let rec = guard.machine_usage.get(&("t".into(), "n1".into())).unwrap();
         assert_eq!(rec.ring.len(), USAGE_RING_CAP);
-        assert_eq!(rec.ring.front().unwrap().0, 8);
-        assert_eq!(rec.ring.back().unwrap().0, 39);
+        assert!(rec.ring.front().unwrap().0 <= rec.ring.back().unwrap().0);
+        assert_eq!(rec.ring.back().unwrap().0, rec.received_at_ms);
         assert_eq!(rec.ring.front().unwrap().1.cpu_percent, Some(8.0));
         drop(guard);
 
@@ -1396,17 +1951,14 @@ mod tests {
             .unwrap();
         let frame = rx.try_recv().unwrap();
         assert_eq!(frame["type"], "machineUsage");
-        assert_eq!(frame["observedAtMs"], 40);
+        assert!(frame["observedAtMs"].as_i64().unwrap() > 40);
         assert_eq!(frame["snapshot"]["machineId"], "n1");
         assert_eq!(frame["snapshot"]["systemMetrics"]["cpuPercent"], 1.0);
         let guard = hub.inner.lock().unwrap();
-        let rec = guard
-            .machine_usage
-            .get(&("t".into(), "n1".into()))
-            .unwrap();
+        let rec = guard.machine_usage.get(&("t".into(), "n1".into())).unwrap();
         assert_eq!(rec.ring.len(), USAGE_RING_CAP);
-        assert_eq!(rec.ring.front().unwrap().0, 9);
-        assert_eq!(rec.ring.back().unwrap().0, 40);
+        assert_eq!(rec.ring.front().unwrap().1.cpu_percent, Some(9.0));
+        assert_eq!(rec.ring.back().unwrap().0, rec.received_at_ms);
     }
 
     #[test]

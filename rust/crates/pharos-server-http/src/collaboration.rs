@@ -395,7 +395,7 @@ async fn dispatch_receipt<S: SessionAuthenticator, A: MembershipAuthority + Send
     let v:pharos_api::hosted::DispatchTask=match serde_json::from_value(v){Ok(v)=>v,Err(_)=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
     let store=match r.collaboration(){Ok(v)=>v,Err(e)=>return failure(e)};
     let channel=match store.thread_channel(&th){Ok(v)=>v,Err(e)=>return failure(e)};
-    match store.dispatch_receipt(&p,k,&channel,&th,&v.node_id,&v.grant_id,v.expected_revision){Ok(Some(id))=>success(json!({"operationId":id})),Ok(None)=>err(StatusCode::NOT_FOUND,"notFound"),Err(e)=>failure(e)}
+    match store.dispatch_receipt(&p,k,&channel,&th,&v.node_id,&v.grant_id,v.expected_revision){Ok(Some(id))=>success(json!({"operationId":id,"dispatchAcceptance":"accepted"})),Ok(None)=>err(StatusCode::NOT_FOUND,"notFound"),Err(e)=>failure(e)}
 }
 async fn dispatch<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     State(s): State<Arc<App<S, A>>>,
@@ -454,7 +454,7 @@ async fn dispatch<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync 
         Err(e) => return failure(e),
     };
     match store.dispatch(&p, k, &channel, &th, n, g, rev) {
-        Ok(op) => success(json!({"operationId":op})),
+        Ok(op) => success(json!({"operationId":op,"dispatchAcceptance":"accepted"})),
         Err(e) => failure(e),
     }
 }

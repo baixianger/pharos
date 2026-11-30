@@ -691,6 +691,32 @@ impl SqliteChatStore {
             .map(|id| Self::hosted_message_in_conn(&conn, scope, id))
             .collect()
     }
+    /// Page a Thread in insertion order, binding each cursor to the Thread.
+    pub fn hosted_thread_page(
+        &self, actor: &crate::ChatActor, scope: &ConversationRef,
+        before: Option<&str>, after: Option<&str>, limit: u32,
+    ) -> Result<Vec<crate::HostedMessage>, ChatError> {
+        if !(1..=100).contains(&limit) || (before.is_some() && after.is_some()) || scope.thread_id().is_none() {
+            return Err(ChatError::InvalidRequest("invalid thread page".into()));
+        }
+        let conn = self.lock()?;
+        Self::member_nick(&conn, scope.channel_id(), &actor.member_key())?;
+        Self::validate_conversation(&conn, scope, false)?;
+        let cursor = before.or(after).map(|id| {
+            conn.query_row("SELECT rowid FROM chat_messages WHERE id=?1 AND channel_id=?2 AND thread_id=?3", params![id, scope.channel_id(), scope.thread_id()], |r| r.get::<_, i64>(0))
+                .optional()?.ok_or_else(|| ChatError::NotFound("message".into()))
+        }).transpose()?;
+        let reverse = after.is_none();
+        let sql = if reverse {
+            "SELECT id FROM chat_messages WHERE channel_id=?1 AND thread_id=?2 AND (?3 IS NULL OR rowid<?3) ORDER BY rowid DESC LIMIT ?4"
+        } else {
+            "SELECT id FROM chat_messages WHERE channel_id=?1 AND thread_id=?2 AND rowid>?3 ORDER BY rowid ASC LIMIT ?4"
+        };
+        let mut query = conn.prepare(sql)?;
+        let mut ids = query.query_map(params![scope.channel_id(), scope.thread_id(), cursor, limit], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if reverse { ids.reverse(); }
+        ids.iter().map(|id| Self::hosted_message_in_conn(&conn, scope, id)).collect()
+    }
     /// Page the Channel's main stream by its stable message id. Cursor ownership
     /// is checked within the same Channel scope before the bounded query.
     pub fn hosted_channel_page(
