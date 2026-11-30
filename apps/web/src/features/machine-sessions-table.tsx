@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableActions, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   DataTableSortButton,
   StatusBadge,
@@ -355,7 +355,7 @@ export function MachineSessionsTable({
             ) : null}
             {columns.includes('actions') ? (
               <TableCell className={cn('pe-4 sm:pe-6')}>
-                <div className="flex flex-wrap items-center justify-end gap-1">
+                <TableActions>
                   <Button shape="square" size="sm" variant="ghost" onClick={() => onSelectSession(row.nodeId, row.sessionId)}>Open</Button>
                   {row.resumeCommand ? (
                     <Button shape="square"
@@ -378,7 +378,7 @@ export function MachineSessionsTable({
                       <Button shape="square" size="sm" variant="ghost" onClick={() => setConfirmStop(row.sessionId)}>Stop</Button>
                     )
                   ) : null}
-                </div>
+                </TableActions>
               </TableCell>
             ) : null}
           </TableRow>

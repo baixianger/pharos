@@ -126,3 +126,15 @@ export {
   TableCell,
   TableCaption,
 }
+
+/** Keep row actions together even when the table needs horizontal scrolling. */
+export function TableActions({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      data-slot="table-actions"
+      className="ms-auto flex w-max flex-nowrap items-center justify-end gap-1 whitespace-nowrap"
+    >
+      {children}
+    </div>
+  )
+}

@@ -6,7 +6,7 @@ summary: The single shared UI catalogue lists every component, its props and nam
 
 Import from this directory. Base UI primitives own interaction; CVA owns named visual variants. Tokens live in tokens.ts and src/index.css. Pages compose these components without duplicating chrome. No copied third-party blocks.
 
-Card crosshair is a square, zero-padding grid cell with corner marks. GridCard composes that variant; FlushCardGrid owns the single outer border and zero gap. TabsInCard places the tab list in CardHeader of the first full-width grid cell. Use Tabs variant=flush and TabsList variant=in-card. Table variant=hard owns Machine table density and horizontal rules. Button/Toggle shape=square selects hard edges.
+Card crosshair is a square, zero-padding grid cell with corner marks. GridCard composes that variant; FlushCardGrid owns the single outer border and zero gap. TabsInCard variant=default places the tab list in CardHeader of the first full-width grid cell. variant=hero places title and tabs together on the left and metrics on the right (stacked on narrow screens); its bottom border is shared with the flush content grid. The title, header and metrics slots own content only; hero spacing and square crosshair chrome live in TabsInCard. Use Tabs variant=flush and TabsList variant=in-card. Table variant=hard owns Machine table density and horizontal rules. Button/Toggle shape=square selects hard edges.
 
 /dev-ui-reference is lazy and gated by Vite DEV or VITE_PHAROS_UI_REFERENCE=1. /dev-sessions-table is gated by DEV or VITE_PHAROS_MACHINE_FIXTURE=1. Both use the authenticated production workspace shell. Dialogs, sheets, menus, tooltips and popovers are opened with their controls.
 
@@ -516,6 +516,7 @@ CVA axes: tableVariants variant: default, hard.
 | `TableRow` | `React.ComponentProps<"tr">` |
 | `TableHead` | `React.ComponentProps<"th">` |
 | `TableCell` | `React.ComponentProps<"td">` |
+| `TableActions` | `{ children: ReactNode }` — intrinsic-width, single-line row actions |
 | `TableCaption` | `React.ComponentProps<"caption">` |
 
 ## tabs-in-card.tsx
@@ -531,6 +532,9 @@ export type TabsInCardProps = {
   header: ReactNode
   children: ReactNode
   className?: string
+  variant?: "default" | "hero"
+  title?: ReactNode
+  metrics?: ReactNode
 }
 ```
 
@@ -613,4 +617,4 @@ Fixed visual style; any state/layout choices are listed in the props.
 
 ## Utilities and tests
 
-`index.ts` exports CrosshairFrame, FlushCardGrid, GridCard, MetricBar, MetricStack, StatusDot, StatusBadge, DataTable, DataTableSortButton, TabsInCard and their prop types, table class helpers and frameTokens. `tokens.ts` defines radius, border, borderWidth, gridGap, tableCellX/Y, tableHeader/Body/Num, rowHover/Rule. `frame.test.tsx` and `variants.test.tsx` verify grid composition, variants, and Base UI render composition. The Machine tests verify the first-card tab header through tab switches.
+`index.ts` exports CrosshairFrame, FlushCardGrid, GridCard, MetricBar, MetricStack, StatusDot, StatusBadge, DataTable, DataTableSortButton, TabsInCard and their prop types, table class helpers and frameTokens. `tokens.ts` defines radius, border, borderWidth, gridGap, tableCellX/Y, tableHeader/Body/Num, rowHover/Rule. `frame.test.tsx` and `variants.test.tsx` verify grid composition, variants, and Base UI render composition. The Machine tests verify title, metrics and tabs share the hero through tab switches. TableActions (from table.tsx, children: ReactNode) keeps Open/Resume and other row actions on one line, allowing the enclosing table to scroll.

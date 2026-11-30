@@ -89,6 +89,29 @@ describe("frame primitives", () => {
     ).toBe("ascending")
   })
 
+  it("keeps hero title and tabs together with metrics alongside and content below", () => {
+    const { container } = render(
+      <FlushCardGrid>
+        <TabsInCard
+          variant="hero"
+          title={<h1>Machine</h1>}
+          header={<nav>Tabs</nav>}
+          metrics={<MetricBar label="CPU" percent={42} display="42%" />}
+        >
+          <GridCard>Content</GridCard>
+        </TabsInCard>
+      </FlushCardGrid>
+    )
+    const hero = container.querySelector('[data-slot="card-hero"]')!
+    expect(hero.contains(screen.getByRole("heading"))).toBe(true)
+    expect(hero.contains(screen.getByRole("navigation"))).toBe(true)
+    expect(hero.contains(screen.getByRole("meter"))).toBe(true)
+    expect(hero.contains(screen.getByText("Content"))).toBe(false)
+    expect(hero.nextElementSibling?.getAttribute("data-slot")).toBe(
+      "flush-card-grid"
+    )
+  })
+
   it("TabsInCard forces hard-edged tab chrome classes", () => {
     const { container } = render(
       <TabsInCard

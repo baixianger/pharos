@@ -7,7 +7,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
-  CrosshairFrame,
   FlushCardGrid,
   GridCard,
   MetricStack,
@@ -246,15 +245,6 @@ function MachineDetailsContent({
       )}
       aria-label={displayName}
     >
-      <div className="-mb-px">
-        <MachinePoster
-          displayName={displayName}
-          presence={presence}
-          usage={usageValue}
-          usageState={usage}
-        />
-      </div>
-
       <Tabs
         value={tab}
         variant="flush"
@@ -263,7 +253,12 @@ function MachineDetailsContent({
         }}
       >
         <FlushCardGrid>
-          <TabsInCard header={
+          <MachinePoster
+            displayName={displayName}
+            presence={presence}
+            usage={usageValue}
+            usageState={usage}
+            header={
             <TabsList variant="in-card">
               <TabsTrigger value="usage">Usage</TabsTrigger>
               <TabsTrigger value="sessions">Sessions</TabsTrigger>
@@ -333,7 +328,7 @@ function MachineDetailsContent({
                 )}
               </ResultView>
             ) : null}
-          </TabsInCard>
+          </MachinePoster>
         </FlushCardGrid>
       </Tabs>
     </section>
@@ -443,11 +438,15 @@ function MachinePoster({
   presence,
   usage,
   usageState,
+  header,
+  children,
 }: {
   displayName: string
   presence?: 'recent' | 'stale' | 'unknown'
   usage?: MachineUsage
   usageState: Result<MachineUsage>
+  header: ReactNode
+  children: ReactNode
 }) {
   const observation = usage?.systemMetrics?.observation ?? usage?.observation
   const m = observation?.status === 'unavailable' ? undefined : usage?.systemMetrics
@@ -480,9 +479,7 @@ function MachinePoster({
   ]
 
   return (
-    <CrosshairFrame className="p-5 sm:p-8" extend="md">
-      <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex min-w-0 flex-col gap-2">
+    <TabsInCard variant="hero" header={header} metrics={<MetricStack rows={rows} />} title={<>
           <p className="text-muted-foreground text-xs uppercase tracking-[0.2em]">Machine</p>
           <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl md:text-6xl">{displayName}</h1>
           {statusBits.length ? (
@@ -490,10 +487,9 @@ function MachinePoster({
           ) : null}
           {usageState.state === 'loading' ? <Skeleton className="h-4 w-24" aria-label="Loading" /> : null}
           {usageState.state === 'error' ? <p className="text-destructive text-sm">Unavailable</p> : null}
-        </div>
-        <MetricStack rows={rows} />
-      </div>
-    </CrosshairFrame>
+      </>}>
+      {children}
+    </TabsInCard>
   )
 }
 

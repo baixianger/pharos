@@ -4,9 +4,9 @@
  */
 import { useState } from "react"
 import {
-  CrosshairFrame,
   FlushCardGrid,
   GridCard,
+  MetricStack,
   TabsInCard,
 } from "@/components/ui"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -36,28 +36,38 @@ export function MachineSessionsFixturePage() {
         className="mx-auto flex max-w-6xl flex-col gap-0"
         aria-label="Fixture machine"
       >
-        <div className="-mb-px">
-          <CrosshairFrame className="p-5 sm:p-8" extend="md">
-            <div className="flex flex-col gap-2">
-              <p className="text-xs tracking-[0.2em] text-muted-foreground uppercase">
-                Machine
-              </p>
-              <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
-                fixture-host
-              </h1>
-              <p className="text-sm text-muted-foreground">Fixture</p>
-            </div>
-          </CrosshairFrame>
-        </div>
         <Tabs value="sessions" variant="flush">
           <FlushCardGrid>
             <TabsInCard
+              variant="hero"
+              title={
+                <>
+                  <p className="text-xs tracking-[0.2em] text-muted-foreground uppercase">
+                    Machine
+                  </p>
+                  <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
+                    fixture-host
+                  </h1>
+                  <p className="text-sm text-muted-foreground">Fixture</p>
+                </>
+              }
+              metrics={
+                <MetricStack
+                  rows={["CPU", "GPU", "RAM", "ROM"].map((label) => ({
+                    label,
+                    display: "—",
+                  }))}
+                />
+              }
               header={
                 <TabsList variant="in-card">
                   <TabsTrigger value="usage" disabled>
                     Usage
                   </TabsTrigger>
                   <TabsTrigger value="sessions">Sessions</TabsTrigger>
+                  <TabsTrigger value="projects" disabled>
+                    Projects
+                  </TabsTrigger>
                 </TabsList>
               }
             >

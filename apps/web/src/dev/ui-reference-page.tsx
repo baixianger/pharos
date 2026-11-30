@@ -51,7 +51,9 @@ function Sample({ name, children }: { name: string; children: ReactNode }) {
   return (
     <section data-reference={name} className="min-w-0 border-b py-5">
       <h2 className="mb-4 text-sm font-medium">{name}</h2>
-      <div className="flex flex-wrap items-start gap-5">{children}</div>
+      <div className="flex flex-wrap items-start gap-5 [&>*]:max-w-full [&>*]:min-w-[min(100%,16rem)]">
+        {children}
+      </div>
     </section>
   )
 }
@@ -104,22 +106,40 @@ export function UiReferencePage() {
             </C.Card>
           ))
         )}
-        <Tabs.Tabs defaultValue="usage" variant="flush">
-          <FlushCardGrid>
-            <TabsInCard
-              header={
-                <Tabs.TabsList variant="in-card">
-                  <Tabs.TabsTrigger value="usage">Usage</Tabs.TabsTrigger>
-                  <Tabs.TabsTrigger value="sessions">Sessions</Tabs.TabsTrigger>
-                </Tabs.TabsList>
-              }
-            >
-              <GridCard>CPU</GridCard>
-              <GridCard>Memory</GridCard>
-              <GridCard span={2}>Full width</GridCard>
-            </TabsInCard>
-          </FlushCardGrid>
-        </Tabs.Tabs>
+        {(["default", "hero"] as const).map((variant) => (
+          <Tabs.Tabs
+            key={variant}
+            defaultValue="usage"
+            variant="flush"
+            className="flex-1 basis-[40rem]"
+          >
+            <FlushCardGrid>
+              <TabsInCard
+                variant={variant}
+                title={<C.CardTitle>Machine · hero</C.CardTitle>}
+                metrics={
+                  <MetricStack
+                    rows={[{ label: "CPU", percent: 42, display: "42%" }]}
+                  />
+                }
+                header={
+                  <Tabs.TabsList variant="in-card">
+                    <Tabs.TabsTrigger value="usage">Usage</Tabs.TabsTrigger>
+                    <Tabs.TabsTrigger value="sessions">
+                      Sessions
+                    </Tabs.TabsTrigger>
+                  </Tabs.TabsList>
+                }
+              >
+                <GridCard className="p-3">CPU</GridCard>
+                <GridCard className="p-3">Memory</GridCard>
+                <GridCard span={2} className="p-3">
+                  Full width
+                </GridCard>
+              </TabsInCard>
+            </FlushCardGrid>
+          </Tabs.Tabs>
+        ))}
       </Sample>
       <Sample name="Tabs">
         {(["default", "line", "in-card"] as const).map((variant) => (

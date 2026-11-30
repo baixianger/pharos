@@ -62,7 +62,7 @@ describe('MachineDetails', () => {
     expect(select).toHaveBeenCalledWith('m1', 's1')
   })
 
-  it('keeps the tab list inside the first content card under the poster', async () => {
+  it('keeps title, tabs and metrics in the same hero above the flush content', async () => {
     render(<MachineDetails reader={reader('tabs-card')} displayName="Mac" onSelectSession={vi.fn()} />)
     expect(await screen.findByRole('heading', { name: 'Mac' })).toBeTruthy()
     const tablist = screen.getByRole('tablist')
@@ -71,13 +71,16 @@ describe('MachineDetails', () => {
     const cards = grid!.querySelectorAll('[data-slot="grid-card"]')
     expect(cards.length).toBeGreaterThanOrEqual(1)
     expect(cards[0]!.contains(tablist)).toBe(true)
-    expect(tablist.closest('[data-slot=card-header]')?.parentElement).toBe(cards[0])
+    expect(tablist.closest('[data-slot=card-hero]')?.parentElement).toBe(cards[0])
     expect(cards[0]!.getAttribute('data-variant')).toBe('crosshair')
     expect(cards[0]!.querySelector('[data-slot=flush-card-grid]')).toBeTruthy()
     expect(tablist.getAttribute('data-variant')).toBe('in-card')
-    const poster = screen.getByRole('heading', { name: 'Mac' }).closest('[data-slot="crosshair-frame"]')
-    expect(poster).toBeTruthy()
-    expect(grid!.contains(poster!)).toBe(false)
+    const hero = tablist.closest('[data-slot="card-hero"]')!
+    const title = screen.getByRole('heading', { name: 'Mac' })
+    expect(hero.contains(title)).toBe(true)
+    expect(hero.contains(screen.getByRole('meter', { name: 'CPU' }))).toBe(true)
+    expect(title.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(hero.querySelector('table')).toBeNull()
     await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
     const tablistAfter = screen.getByRole('tablist')
     const firstAfter = tablistAfter.closest('[data-slot="grid-card"]')
