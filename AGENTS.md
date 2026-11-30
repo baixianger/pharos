@@ -38,6 +38,15 @@ Legacy Swift macOS (`Sources/`), old mesh iOS (`ios/`), and SwiftPM packaging we
 - Web: `cd apps/web && npm ci && npm test && npm run build`
 - OpenAPI: `Scripts/export_openapi.sh` (and `--check`); see `docs/api/openapi-workflow.md`.
 
+
+## Dev loop on the MacBook Pro (hard rule)
+- The dev stack runs on this Pro: Server (`pharos-server-host serve`, 127.0.0.1:52256, root `.tmp/pharos-tailscale`, see its `STATUS.txt`), Node daemon (`pharos-web`, 127.0.0.1:18790) plus `pharos node connect` to the Server, and the web dist served by the Server.
+- **Test against the real stack only.** No fixture pages, fixture routes or fixture data for verification or screenshots; data comes from the real Node/Server APIs. Missing data shows "—", never fake numbers.
+- **Need a Node or Server change? Compile and redeploy on this Pro** (it has plenty of capacity): `cargo build` the binaries, restart Server / Node / `node connect`, rebuild `apps/web` (Homebrew Node: `PATH=/opt/homebrew/bin:$PATH`) and redeploy the dist. Verify Node presence is online and `/usage`, `/inventory` return fresh data before calling a change done.
+- Tailscale may be off: use **127.0.0.1** only. The Server validates the Host header (400 otherwise); browser/curl checks go through a local Host-rewrite proxy (see `.tmp/headless/*shots*.mjs`). Never disable the Host check and never touch Tailscale config.
+- Long agent CLI work (headless Codex/Cursor) runs inside **tmux** so the owner can attach (`tmux attach -t <session>`). Instructions, logs and REPORTs live in `.tmp/headless/` (not committed).
+- Headless Codex here runs under a managed sandbox: it can edit code and run tests/builds, but Chromium launch and `git commit` (`.git/index.lock`) are denied. The supervising agent takes the screenshots and makes the local commit after verifying. No push without the owner's say-so.
+
 ## Vendor integration
 When integrating any agent vendor (Claude Code, Codex, Cursor, Antigravity,
 OpenCode, DeepSeek Harness, etc.) and something is unclear or breaks, always
