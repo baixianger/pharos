@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
@@ -7,12 +8,7 @@ import {
   DataTableSortButton,
   StatusBadge,
   type StatusTone,
-  dataTableCellClass,
-  dataTableHeadClass,
-  dataTableNumClass,
-  dataTableRowClass,
-  frameTokens,
-} from '@/components/frame'
+} from '@/components/ui'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
 import type { DiscoveredProject, LocalSession } from '@/data/machine-read'
 import {
@@ -120,7 +116,6 @@ function compare(a: Row, b: Row, key: MachineSessionsSortKey): number {
   }
 }
 
-const hardControl = cn(frameTokens.radius, 'border-border bg-background h-8 border px-2 text-xs')
 
 export function MachineSessionsTable({
   sessions,
@@ -186,14 +181,14 @@ export function MachineSessionsTable({
     const alignClass = align === 'end' ? 'text-end' : 'text-start'
     if (!sortable || col === 'actions') {
       return (
-        <TableHead key={col} className={cn(dataTableHeadClass, alignClass, col === 'provider' && 'ps-4 sm:ps-6', col === 'actions' && 'pe-4 sm:pe-6')}>
+        <TableHead key={col} className={cn(alignClass, col === 'provider' && 'ps-4 sm:ps-6', col === 'actions' && 'pe-4 sm:pe-6')}>
           {label}
         </TableHead>
       )
     }
     const active = sortKey === col
     return (
-      <TableHead key={col} className={cn(dataTableHeadClass, alignClass, col === 'provider' && 'ps-4 sm:ps-6')}>
+      <TableHead key={col} className={cn(alignClass, col === 'provider' && 'ps-4 sm:ps-6')}>
         <DataTableSortButton
           label={label}
           active={active}
@@ -215,32 +210,32 @@ export function MachineSessionsTable({
     <div className="flex flex-wrap items-center gap-2">
       <label className="flex items-center gap-1 text-xs">
         <span className="text-muted-foreground">Agent</span>
-        <select
-          className={hardControl}
+        <Select variant="hard"
+
           aria-label="Filter agent"
           value={filters.agent ?? ''}
           onChange={e => onFiltersChange({ ...filters, agent: e.target.value || undefined })}
         >
           <option value="">All</option>
           {agents.map(a => <option key={a} value={a}>{a}</option>)}
-        </select>
+        </Select>
       </label>
       <label className="flex items-center gap-1 text-xs">
         <span className="text-muted-foreground">Project</span>
-        <select
-          className={cn(hardControl, 'max-w-40')}
+        <Select variant="hard"
+          className="max-w-40"
           aria-label="Filter project"
           value={filters.project ?? ''}
           onChange={e => onFiltersChange({ ...filters, project: e.target.value || undefined })}
         >
           <option value="">All</option>
           {projectOptions.map(p => <option key={p} value={p}>{p}</option>)}
-        </select>
+        </Select>
       </label>
       <label className="flex items-center gap-1 text-xs">
         <span className="text-muted-foreground">Status</span>
-        <select
-          className={hardControl}
+        <Select variant="hard"
+
           aria-label="Filter status"
           value={filters.status ?? ''}
           onChange={e => onFiltersChange({ ...filters, status: e.target.value || undefined })}
@@ -251,10 +246,10 @@ export function MachineSessionsTable({
           <option value="waiting approval">waiting approval</option>
           <option value="done">done</option>
           <option value="error">error</option>
-        </select>
+        </Select>
       </label>
       <Input
-        className={cn('h-8 max-w-48 text-xs', frameTokens.radius)}
+        variant="hard" className="max-w-48"
         aria-label="Search sessions"
         placeholder="Search"
         value={filters.q ?? ''}
@@ -272,7 +267,7 @@ export function MachineSessionsTable({
       </Empty>
     )
   ) : (
-    <Table className={cn('w-full', frameTokens.tableBody)}>
+    <Table variant="hard">
       <TableHeader>
         <TableRow className="hover:bg-transparent border-0">
           {head('provider', 'Provider')}
@@ -292,9 +287,9 @@ export function MachineSessionsTable({
       </TableHeader>
       <TableBody>
         {rows.map(row => (
-          <TableRow key={row.sessionId} className={dataTableRowClass}>
+          <TableRow key={row.sessionId} >
             {columns.includes('provider') ? (
-              <TableCell className={cn(dataTableCellClass, 'ps-4 sm:ps-6')}>
+              <TableCell className={cn('ps-4 sm:ps-6')}>
                 <span className="inline-flex items-center gap-1.5">
                   <ProviderIcon provider={row.agentType} />
                   <span className="font-medium">{row.agentType}</span>
@@ -302,7 +297,7 @@ export function MachineSessionsTable({
               </TableCell>
             ) : null}
             {columns.includes('project') ? (
-              <TableCell className={cn(dataTableCellClass, 'max-w-36 truncate')}>
+              <TableCell className={cn('max-w-36 truncate')}>
                 {row.projectName || row.projectRemote ? (
                   <button
                     type="button"
@@ -316,12 +311,12 @@ export function MachineSessionsTable({
               </TableCell>
             ) : null}
             {columns.includes('title') ? (
-              <TableCell className={cn(dataTableCellClass, 'max-w-48 truncate')} title={row.latestMessagePreview ?? row.title}>
+              <TableCell className={cn('max-w-48 truncate')} title={row.latestMessagePreview ?? row.title}>
                 {row.title || '—'}
               </TableCell>
             ) : null}
             {columns.includes('status') ? (
-              <TableCell className={dataTableCellClass}>
+              <TableCell>
                 <StatusBadge tone={statusTone(row.status)}>
                   {statusLabel(row.status)}
                   {row.inventoryStale ? ' · stale' : ''}
@@ -329,44 +324,44 @@ export function MachineSessionsTable({
               </TableCell>
             ) : null}
             {columns.includes('started') ? (
-              <TableCell className={dataTableNumClass}>—</TableCell>
+              <TableCell className="text-end tabular-nums">—</TableCell>
             ) : null}
             {columns.includes('updated') ? (
-              <TableCell className={dataTableNumClass} title={new Date(row.updatedAt).toLocaleString()}>
+              <TableCell className="text-end tabular-nums" title={new Date(row.updatedAt).toLocaleString()}>
                 {relative(row.updatedAt)}
               </TableCell>
             ) : null}
             {columns.includes('duration') ? (
-              <TableCell className={dataTableNumClass}>—</TableCell>
+              <TableCell className="text-end tabular-nums">—</TableCell>
             ) : null}
             {columns.includes('tokens') ? (
-              <TableCell className={dataTableNumClass}>
+              <TableCell className="text-end tabular-nums">
                 {row.tokensUsed != null ? <bdi className="font-medium">{row.tokensUsed.toLocaleString()}</bdi> : '—'}
               </TableCell>
             ) : null}
             {columns.includes('model') ? (
-              <TableCell className={cn(dataTableCellClass, 'max-w-28 truncate')} title={row.model}>{row.model ?? '—'}</TableCell>
+              <TableCell className={cn('max-w-28 truncate')} title={row.model}>{row.model ?? '—'}</TableCell>
             ) : null}
             {columns.includes('branch') ? (
-              <TableCell className={cn(dataTableCellClass, 'max-w-28 truncate')}>
+              <TableCell className={cn('max-w-28 truncate')}>
                 {row.branch ? (row.worktree ? `${row.branch} · worktree` : row.branch) : '—'}
               </TableCell>
             ) : null}
             {columns.includes('messages') ? (
-              <TableCell className={dataTableNumClass}>—</TableCell>
+              <TableCell className="text-end tabular-nums">—</TableCell>
             ) : null}
             {columns.includes('approvals') ? (
-              <TableCell className={dataTableNumClass}>—</TableCell>
+              <TableCell className="text-end tabular-nums">—</TableCell>
             ) : null}
             {columns.includes('actions') ? (
-              <TableCell className={cn(dataTableCellClass, 'pe-4 sm:pe-6')}>
+              <TableCell className={cn('pe-4 sm:pe-6')}>
                 <div className="flex flex-wrap items-center justify-end gap-1">
-                  <Button size="sm" variant="ghost" className={frameTokens.radius} onClick={() => onSelectSession(row.nodeId, row.sessionId)}>Open</Button>
+                  <Button shape="square" size="sm" variant="ghost" onClick={() => onSelectSession(row.nodeId, row.sessionId)}>Open</Button>
                   {row.resumeCommand ? (
-                    <Button
+                    <Button shape="square"
                       size="sm"
                       variant="ghost"
-                      className={frameTokens.radius}
+
                       title={row.resumeCommand}
                       onClick={() => onSelectSession(row.nodeId, row.sessionId)}
                     >
@@ -376,11 +371,11 @@ export function MachineSessionsTable({
                   {onStopSession && toAgentDisplayState(row.status) === 'working' ? (
                     confirmStop === row.sessionId ? (
                       <>
-                        <Button size="sm" variant="destructive" className={frameTokens.radius} onClick={() => { onStopSession(row); setConfirmStop(null) }}>Confirm</Button>
-                        <Button size="sm" variant="ghost" className={frameTokens.radius} onClick={() => setConfirmStop(null)}>Cancel</Button>
+                        <Button shape="square" size="sm" variant="destructive" onClick={() => { onStopSession(row); setConfirmStop(null) }}>Confirm</Button>
+                        <Button shape="square" size="sm" variant="ghost" onClick={() => setConfirmStop(null)}>Cancel</Button>
                       </>
                     ) : (
-                      <Button size="sm" variant="ghost" className={frameTokens.radius} onClick={() => setConfirmStop(row.sessionId)}>Stop</Button>
+                      <Button shape="square" size="sm" variant="ghost" onClick={() => setConfirmStop(row.sessionId)}>Stop</Button>
                     )
                   ) : null}
                 </div>

@@ -11,13 +11,9 @@ import {
   FlushCardGrid,
   GridCard,
   MetricStack,
+  MetricBar,
   TabsInCard,
-  dataTableCellClass,
-  dataTableHeadClass,
-  dataTableNumClass,
-  dataTableRowClass,
-  frameTokens,
-} from '@/components/frame'
+} from '@/components/ui'
 import {
   MachineReadError,
   type DiscoveredProject,
@@ -261,83 +257,83 @@ function MachineDetailsContent({
 
       <Tabs
         value={tab}
-        className="gap-0"
+        variant="flush"
         onValueChange={value => {
           if (value === 'usage' || value === 'sessions' || value === 'projects') setTab(value)
         }}
       >
         <FlushCardGrid>
-          <TabsInCard>
-            <TabsList>
+          <TabsInCard header={
+            <TabsList variant="in-card">
               <TabsTrigger value="usage">Usage</TabsTrigger>
               <TabsTrigger value="sessions">Sessions</TabsTrigger>
               {reader.projects ? <TabsTrigger value="projects">Projects</TabsTrigger> : null}
             </TabsList>
-          </TabsInCard>
-
-          {tab === 'usage' ? (
-            <ResultView result={usage} framed>
-              {value => (
-                <UsageAgents
-                  usage={value}
-                  sessions={usageSessions}
-                  onMore={agent => {
-                    setSessionFilters({ ...sessionFilters, agent })
-                  }}
-                  onSelectSession={onSelectSession}
-                />
-              )}
-            </ResultView>
-          ) : null}
-
-          {tab === 'sessions' ? (
-            useFixture && fixtureInventory ? (
-              <SessionsPanel
-                value={fixtureInventory}
-                projects={displayProjects}
-                archive={archive}
-                sessionFilters={sessionFilters}
-                setSessionFilters={setSessionFilters}
-                onSelectSession={onSelectSession}
-                onSelectProject={onSelectProject}
-                resetInventory={resetInventory}
-                pageError={undefined}
-                loadingMore={false}
-                loadMore={() => {}}
-                fixture
-              />
-            ) : (
-              <ResultView result={sessions} framed>
+          }>
+            {tab === 'usage' ? (
+              <ResultView result={usage} framed>
                 {value => (
-                  <SessionsPanel
-                    value={value}
-                    projects={displayProjects}
-                    archive={archive}
-                    sessionFilters={sessionFilters}
-                    setSessionFilters={setSessionFilters}
+                  <UsageAgents
+                    usage={value}
+                    sessions={usageSessions}
+                    onMore={agent => {
+                      setSessionFilters({ ...sessionFilters, agent })
+                    }}
                     onSelectSession={onSelectSession}
-                    onSelectProject={onSelectProject}
-                    resetInventory={resetInventory}
-                    pageError={pageError}
-                    loadingMore={loadingMore}
-                    loadMore={() => void loadMore()}
                   />
                 )}
               </ResultView>
-            )
-          ) : null}
+            ) : null}
 
-          {tab === 'projects' && reader.projects ? (
-            <ResultView result={projects} framed>
-              {value => (
-                <Projects
-                  value={value}
-                  action={projectAction}
-                  onRefresh={() => { setProjects({ state: 'loading' }); setProjectsRefresh(n => n + 1) }}
+            {tab === 'sessions' ? (
+              useFixture && fixtureInventory ? (
+                <SessionsPanel
+                  value={fixtureInventory}
+                  projects={displayProjects}
+                  archive={archive}
+                  sessionFilters={sessionFilters}
+                  setSessionFilters={setSessionFilters}
+                  onSelectSession={onSelectSession}
+                  onSelectProject={onSelectProject}
+                  resetInventory={resetInventory}
+                  pageError={undefined}
+                  loadingMore={false}
+                  loadMore={() => {}}
+                  fixture
                 />
-              )}
-            </ResultView>
-          ) : null}
+              ) : (
+                <ResultView result={sessions} framed>
+                  {value => (
+                    <SessionsPanel
+                      value={value}
+                      projects={displayProjects}
+                      archive={archive}
+                      sessionFilters={sessionFilters}
+                      setSessionFilters={setSessionFilters}
+                      onSelectSession={onSelectSession}
+                      onSelectProject={onSelectProject}
+                      resetInventory={resetInventory}
+                      pageError={pageError}
+                      loadingMore={loadingMore}
+                      loadMore={() => void loadMore()}
+                    />
+                  )}
+                </ResultView>
+              )
+            ) : null}
+
+            {tab === 'projects' && reader.projects ? (
+              <ResultView result={projects} framed>
+                {value => (
+                  <Projects
+                    value={value}
+                    action={projectAction}
+                    onRefresh={() => { setProjects({ state: 'loading' }); setProjectsRefresh(n => n + 1) }}
+                  />
+                )}
+              </ResultView>
+            ) : null}
+          </TabsInCard>
         </FlushCardGrid>
       </Tabs>
     </section>
@@ -380,22 +376,21 @@ function SessionsPanel({
     <>
       <GridCard span={2} className="flex flex-col gap-3 p-3">
         <div className="flex flex-wrap items-center gap-2">
-          <ToggleGroup
+          <ToggleGroup shape="square"
             type="single"
             size="sm"
             value={archive}
             variant="outline"
             aria-label="Archive"
-            className={frameTokens.radius}
             onValueChange={next => {
               if (next === 'include' || next === 'hide' || next === 'only') resetInventory(next)
             }}
           >
-            <ToggleGroupItem value="include" className={frameTokens.radius}>All</ToggleGroupItem>
-            <ToggleGroupItem value="hide" className={frameTokens.radius}>Active</ToggleGroupItem>
-            <ToggleGroupItem value="only" className={frameTokens.radius}>Archived</ToggleGroupItem>
+            <ToggleGroupItem shape="square" value="include">All</ToggleGroupItem>
+            <ToggleGroupItem shape="square" value="hide">Active</ToggleGroupItem>
+            <ToggleGroupItem shape="square" value="only">Archived</ToggleGroupItem>
           </ToggleGroup>
-          <Button size="sm" variant="ghost" className={frameTokens.radius} onClick={() => resetInventory()}>Refresh</Button>
+          <Button shape="square" size="sm" variant="ghost" onClick={() => resetInventory()}>Refresh</Button>
           {label ? (
             <span className="text-muted-foreground text-xs">{label}</span>
           ) : null}
@@ -434,7 +429,7 @@ function SessionsPanel({
       ) : null}
       {value.nextCursor && !pageError && !fixture ? (
         <GridCard span={2} className="p-3">
-          <Button variant="outline" className={frameTokens.radius} disabled={loadingMore} onClick={loadMore}>
+          <Button shape="square" variant="outline" disabled={loadingMore} onClick={loadMore}>
             {loadingMore ? 'Loading' : 'Load more'}
           </Button>
         </GridCard>
@@ -539,7 +534,7 @@ function UsageAgents({
             <div className="flex items-center gap-2">
               <ProviderIcon provider={provider.provider ?? provider.name} />
               <h2 className="min-w-0 truncate text-sm font-medium">{provider.name}</h2>
-              <Button className={cnHard('ms-auto', frameTokens.radius)} size="sm" variant="ghost" onClick={() => onMore(agentKey)}>More</Button>
+              <Button shape="square" className={cnHard('ms-auto')} size="sm" variant="ghost" onClick={() => onMore(agentKey)}>More</Button>
             </div>
             <ProviderQuota provider={provider} />
             {latest.length ? (
@@ -584,26 +579,7 @@ function ProviderQuota({ provider }: { provider: ProviderUsage }) {
         const display = item.display ?? (item.unlimited ? '∞' : percentDisplay(item.usedPercent))
         const value = item.unlimited ? 100 : item.usedPercent
         return (
-          <div key={label} className="flex flex-col gap-1">
-            <div className="flex items-baseline justify-between gap-2 text-xs">
-              <span className="text-muted-foreground">{label}</span>
-              <span className="tabular-nums">{display}</span>
-            </div>
-            <div
-              role="meter"
-              aria-label={label}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={value == null || !Number.isFinite(value) ? undefined : value}
-              aria-valuetext={display}
-              className={cnHard('bg-muted h-1 w-full overflow-hidden', frameTokens.radius)}
-            >
-              <div
-                className="bg-primary h-full transition-[width] duration-300 ease-out"
-                style={{ width: value == null || !Number.isFinite(value) ? '0%' : `${Math.max(0, Math.min(100, value))}%` }}
-              />
-            </div>
-          </div>
+          <MetricBar key={label} label={label} display={display} percent={value} end={false} />
         )
       }) : null}
       {!windows.length && provider.tokensUsed == null && provider.sessionCount == null && !bits.length ? (
@@ -628,35 +604,35 @@ function Projects({
     <>
       <GridCard span={2} className="flex items-center gap-2 p-3">
         {state ? <span className="text-muted-foreground text-xs">{state}</span> : null}
-        <Button className={cnHard('ms-auto', frameTokens.radius)} variant="ghost" size="sm" onClick={onRefresh}>Refresh</Button>
+        <Button shape="square" className={cnHard('ms-auto')} variant="ghost" size="sm" onClick={onRefresh}>Refresh</Button>
       </GridCard>
       {value.projects.length ? (
         <GridCard span={2} className="overflow-x-auto">
-          <Table className="w-full text-sm">
+          <Table variant="hard">
             <TableHeader>
               <TableRow className="hover:bg-transparent border-0">
-                <TableHead className={cnHard(dataTableHeadClass, 'ps-4 sm:ps-6')}>Project</TableHead>
-                <TableHead className={dataTableHeadClass}>Remote</TableHead>
-                <TableHead className={dataTableHeadClass}>Branch</TableHead>
-                <TableHead className={cnHard(dataTableHeadClass, 'text-end')}>Sessions</TableHead>
-                {action ? <TableHead className={cnHard(dataTableHeadClass, 'pe-4 sm:pe-6')} /> : null}
+                <TableHead className={cnHard('ps-4 sm:ps-6')}>Project</TableHead>
+                <TableHead>Remote</TableHead>
+                <TableHead>Branch</TableHead>
+                <TableHead className={cnHard('text-end')}>Sessions</TableHead>
+                {action ? <TableHead className={cnHard('pe-4 sm:pe-6')} /> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
               {value.projects.map(project => (
-                <TableRow key={project.path} className={dataTableRowClass}>
-                  <TableCell className={cnHard(dataTableCellClass, 'max-w-64 ps-4 sm:ps-6')}>
+                <TableRow key={project.path}>
+                  <TableCell className={cnHard('max-w-64 ps-4 sm:ps-6')}>
                     <div className="truncate font-medium" title={project.path}>{project.name}</div>
                     <div className="text-muted-foreground truncate text-xs" title={project.path}>{project.path}</div>
                   </TableCell>
-                  <TableCell className={cnHard(dataTableCellClass, 'text-muted-foreground max-w-56 truncate')} title={project.remoteUrl}>
+                  <TableCell className={cnHard('text-muted-foreground max-w-56 truncate')} title={project.remoteUrl}>
                     {project.remoteKey ?? '—'}
                   </TableCell>
-                  <TableCell className={dataTableCellClass}>
+                  <TableCell>
                     {project.kind === 'worktree' ? `${project.branch ?? '—'} · worktree` : project.branch ?? '—'}
                   </TableCell>
-                  <TableCell className={dataTableNumClass}>{project.sessionCount}</TableCell>
-                  {action ? <TableCell className={cnHard(dataTableCellClass, 'pe-4 text-end sm:pe-6')}>{action(project)}</TableCell> : null}
+                  <TableCell className="text-end tabular-nums">{project.sessionCount}</TableCell>
+                  {action ? <TableCell className={cnHard('pe-4 text-end sm:pe-6')}>{action(project)}</TableCell> : null}
                 </TableRow>
               ))}
             </TableBody>

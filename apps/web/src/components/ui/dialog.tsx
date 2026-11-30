@@ -75,7 +75,7 @@ function DialogContent({
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
-  /** Radix-compat: prefer Dialog `onOpenChange` + `details.cancel()`. */
+  /** Compatibility: prefer Dialog `onOpenChange` + `details.cancel()`. */
   onEscapeKeyDown?: (event: KeyboardEvent) => void
   onInteractOutside?: (event: Event) => void
 }) {

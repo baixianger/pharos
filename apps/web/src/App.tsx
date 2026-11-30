@@ -52,8 +52,8 @@ import { MachinePane } from '@/features/machine-pane'
 import { SessionWorkspace } from '@/features/session-workspace'
 import { OpenDirectorySession } from '@/features/open-directory-session'
 import { createOwnerMachineReader, type OwnerConnection } from '@/data/machine-read'
-import { LoginForm } from '../registry-blocks/login-03/login-form'
-import { SettingsDialog } from '../registry-blocks/sidebar-13/settings-dialog'
+import { LoginForm } from '@/features/login-form'
+import { SettingsDialog } from '@/features/settings-dialog'
 
 const productionProjectItem = { id: 'home', label: 'Projects', icon: FolderKanban } as const
 const productionChannelItem = { id: 'channels', label: 'Channels', icon: MessagesSquare } as const
@@ -102,7 +102,7 @@ function Layout() {
   const [open, setOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<'account' | 'projects' | 'node' | null>(null)
   const path = useLocation({ select: location => location.pathname })
-  const nestedSidebar = ['/home', '/channels', '/sessions', '/superagent', '/machines'].includes(path)
+  const nestedSidebar = ['/home', '/channels', '/sessions', '/superagent', '/machines'].includes(path) || (path === '/dev-sessions-table' && Boolean(MachineSessionsFixtureGate)) || (path === '/dev-ui-reference' && Boolean(UiReferenceGate))
   const authPage = ['/login', '/signup', '/invite', '/device'].includes(path)
   return <OpenProductionSettings.Provider value={(section = 'account') => setSettingsSection(section)}><SidebarProvider><div className="flex h-svh min-w-0 flex-1 overflow-hidden">{!nestedSidebar && !authPage && <div className="hidden border-r md:block"><Rail /></div>}<div className="flex min-w-0 flex-1 flex-col">{!authPage && <header className="flex shrink-0 items-center gap-2 border-b p-2 md:hidden"><Sheet open={open} onOpenChange={setOpen}><SheetTrigger render={<Button variant="ghost" size="icon" aria-label="Open workspaces" />}><Menu /></SheetTrigger><SheetContent side="left" className="w-24"><SheetTitle className="sr-only">Workspaces</SheetTitle><Rail close={() => setOpen(false)} /></SheetContent></Sheet></header>}<Outlet /></div></div>{settingsSection && <ProductionAccount initialSection={settingsSection} onClose={() => setSettingsSection(null)} />}</SidebarProvider></OpenProductionSettings.Provider>
 }
@@ -383,7 +383,7 @@ function ProductionAccount({ onClose, initialSection }: { onClose?: () => void; 
   const projects = identity && tenant ? <ProjectRegistration key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} recovery={matching} onIntentChange={setLocked} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else invalidateTenant() }} onProjectsChanged={() => { void queryClient.invalidateQueries({ queryKey: ['tenant-projects'] }) }} /> : <p>Select an organization in Account.</p>
   return <SettingsDialog initialSection={initialSection} locked={locked || Boolean(matching)} onClose={onClose ?? (() => void navigate({ to: '/$section', params: { section: 'home' }, search: {} }))} account={<><Account showProjects={false} display={display.error ? undefined : display.data} />{display.error && <Alert><AlertTitle>Account details unavailable</AlertTitle></Alert>}</>} projects={projects} node={<OwnerConnectionSettings />} />
 }
-function ProductionWorkspace({ section = 'home', selection }: { section?: 'home' | 'channels' | 'sessions' | 'superagent' | 'machines'; selection?: { projectId?: string; channelId?: string; threadId?: string; panel?: ChannelDetailPanel } }) {
+function ProductionWorkspace({ section = 'home', selection, preview }: { section?: 'home' | 'channels' | 'sessions' | 'superagent' | 'machines'; preview?: React.ReactNode; selection?: { projectId?: string; channelId?: string; threadId?: string; panel?: ChannelDetailPanel } }) {
   const { identity, tenant, identityRevision, pending, error, selectTenant, signOut, invalidateNow, invalidateTenant, refresh: refreshIdentityForInvitation } = useContext(IdentityContext)!
   const recovery = useContext(RecoveryContext)!
   const navigate = useNavigate()
@@ -737,7 +737,7 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
         )}
     </>
   )
-  const mainBody = section === 'superagent' && identity && tenant ? (
+  const mainBody = preview ? <div className="min-h-0 flex-1 overflow-auto p-3">{preview}</div> : section === 'superagent' && identity && tenant ? (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-3">
       <SuperAgentDesk navigationTarget={open ? deskMobileNav : deskDesktopNav} tenant={tenant.tenantId} account={identity.principal.id} principal={identity.principal.id} authRevision={identityRevision} channels={deskChannelOptions} onOpenThread={(channelId, threadId) => goChannels({ channelId, threadId })} onUnauthorized={onDeskUnauthorized} />
       {open ? <div ref={setDeskMobileNav} className="hidden" /> : null}
@@ -895,6 +895,10 @@ const MachineSessionsFixtureGate =
     ? lazy(() => import('./dev/machine-sessions-fixture-page').then(m => ({ default: m.MachineSessionsFixturePage })))
     : null
 
+const UiReferenceGate = import.meta.env.DEV || import.meta.env.VITE_PHAROS_UI_REFERENCE === '1'
+  ? lazy(() => import('./dev/ui-reference-page').then(m => ({ default: m.UiReferencePage })))
+  : null
+
 function Page() {
   const { section } = useParams({ from: '/$section' })
   const selection = useSearch({ from: '/$section' })
@@ -902,14 +906,6 @@ function Page() {
   const navigate = useNavigate()
   const account = useContext(IdentityContext)!
   const invites = useContext(InvitationContext)
-  // Screenshot-only fixture route (bundled only when VITE_PHAROS_MACHINE_FIXTURE=1 / DEV).
-  if (section === 'dev-sessions-table' && MachineSessionsFixtureGate) {
-    return (
-      <Suspense fallback={<main className="p-6" role="status">Loading</main>}>
-        <MachineSessionsFixtureGate />
-      </Suspense>
-    )
-  }
   if (section === 'invite' && (!account.initialSettled || account.pending)) return <main className="p-6" role="status">Checking identity…</main>
   if (section === 'invite' && !account.identity && account.error) return <main className="p-6"><Alert variant="destructive"><AlertTitle>Identity unavailable</AlertTitle><AlertDescription>Verify your identity before accepting this invitation.</AlertDescription></Alert><Button onClick={() => void account.refresh()}>Retry identity</Button></main>
   if (section === 'invite') return <AcceptInvitationPage token={invites.token} signedIn={Boolean(account.identity)} uncertain={invites.acceptUncertain} onUncertain={() => invites.setAcceptUncertain(true)} onSignIn={() => void navigate({ to: '/$section', params: { section: 'login' }, search: {} })} onAccepted={() => { invites.clearToken(); void account.refresh(); void navigate({ to: '/$section', params: { section: 'login' }, search: {} }) }} />
@@ -919,6 +915,8 @@ function Page() {
   if (section === 'device') return <DevicePage key={JSON.stringify([selection.user_code, account.identity?.principal.id, account.identityRevision])} userCode={selection.user_code} />
   if (!account.initialSettled) return <main className="p-6" role="status">Checking identity…</main>
   if (!account.identity) return <Navigate to="/$section" params={{ section: 'login' }} search={{}} replace />
+  const Preview = section === 'dev-sessions-table' ? MachineSessionsFixtureGate : section === 'dev-ui-reference' ? UiReferenceGate : null
+  if (Preview) return <ProductionWorkspace section="machines" preview={<Suspense fallback={<span role="status">Loading</span>}><Preview /></Suspense>} />
   const productionSelection = section === 'home'
     ? selection
     : account.tenant && navigationState.pharosHostedScope === JSON.stringify(['hosted', account.identity.principal.id, account.tenant.tenantId])

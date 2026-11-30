@@ -4,17 +4,20 @@ import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
+export const tabsVariants = cva("group/tabs flex data-horizontal:flex-col", { variants: { variant: { default: "gap-2", flush: "gap-0" } }, defaultVariants: { variant: "default" } })
+
 function Tabs({
   className,
   orientation = "horizontal",
+  variant = "default",
   ...props
-}: TabsPrimitive.Root.Props) {
+}: TabsPrimitive.Root.Props & { variant?: "default" | "flush" }) {
   return (
     <TabsPrimitive.Root
       data-slot="tabs"
       data-orientation={orientation}
       className={cn(
-        "group/tabs flex gap-2 data-horizontal:flex-col",
+        tabsVariants({ variant }),
         className
       )}
       {...props}
@@ -29,6 +32,7 @@ const tabsListVariants = cva(
       variant: {
         default: "bg-muted",
         line: "gap-1 bg-transparent",
+        "in-card": "rounded-none bg-muted [&_[data-slot=tabs-trigger]]:rounded-none",
       },
     },
     defaultVariants: {

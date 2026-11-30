@@ -71,6 +71,10 @@ describe('MachineDetails', () => {
     const cards = grid!.querySelectorAll('[data-slot="grid-card"]')
     expect(cards.length).toBeGreaterThanOrEqual(1)
     expect(cards[0]!.contains(tablist)).toBe(true)
+    expect(tablist.closest('[data-slot=card-header]')?.parentElement).toBe(cards[0])
+    expect(cards[0]!.getAttribute('data-variant')).toBe('crosshair')
+    expect(cards[0]!.querySelector('[data-slot=flush-card-grid]')).toBeTruthy()
+    expect(tablist.getAttribute('data-variant')).toBe('in-card')
     const poster = screen.getByRole('heading', { name: 'Mac' }).closest('[data-slot="crosshair-frame"]')
     expect(poster).toBeTruthy()
     expect(grid!.contains(poster!)).toBe(false)
@@ -79,6 +83,7 @@ describe('MachineDetails', () => {
     const firstAfter = tablistAfter.closest('[data-slot="grid-card"]')
     expect(firstAfter).toBeTruthy()
     expect(tablistAfter.closest('[data-slot="flush-card-grid"]')?.querySelector('[data-slot="grid-card"]')).toBe(firstAfter)
+    expect(firstAfter!.querySelector('table')).toBeTruthy()
   })
 
   it('does not display a prior identity response after the scope changes', async () => {

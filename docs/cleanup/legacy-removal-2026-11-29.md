@@ -1,3 +1,7 @@
+---
+summary: Retired Swift clients and superseded web demo shells are removed; Rust and the current production web shell remain authoritative.
+---
+
 # Legacy removal inventory — 2026-11-29
 
 Architecture target: **Rust Server + Node** (`rust/`), **apps/web**, **apps/ios**, future **apps/desktop** (Tauri). Owner approved removing clients and UI superseded by that stack.
@@ -67,3 +71,10 @@ Legend: **DELETE** / **DELETED** · **KEEP** · **MOVED**.
 1. Decide fate of leftover mac packaging scripts (`make_dmg.sh`, `sign-and-notarize.sh`, `launch.sh`, `compile_and_run.sh`, `release.sh`, retired `ci_release_artifact.py`).
 2. Decide fate of `assets/` and whether `integrations/*` moves under `tools/` or vendor trees later.
 3. Desktop Tauri packaging when `apps/desktop` lands (`docs/desktop/`).
+
+
+## 2026-11-30 web follow-up
+
+Removed the unreferenced `apps/web/src/components/` demo shells: `app-sidebar`, `app-sidebar-07`, `chart-result`, `nav-actions`, `nav-favorites`, `nav-main`, `nav-projects`, `nav-secondary`, `nav-user`, `nav-workspaces`, `settings-dialog`, and `team-switcher` (`.tsx`). Removed unused Machine frame/metric re-export aliases. A TypeScript import graph rooted at `src/main.tsx` confirmed these had no production reachability; no associated tests or CSS existed.
+
+Removed `apps/web/registry-blocks/` upstream source snapshots and unused sidebar/signup demos. The two live adapted flows moved to `src/features/login-form.tsx` and `settings-dialog.tsx`. Shared styling now lives only in `src/components/ui/`; the former `components/frame/` primitives moved there. Fixture and UI reference routes use the current production workspace shell, avoiding the fallback icon rail.

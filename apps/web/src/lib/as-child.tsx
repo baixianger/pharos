@@ -1,6 +1,6 @@
 import * as React from 'react'
 
-/** Convert Radix-style `asChild` + child element into Base UI `render` + children. */
+/** Convert Legacy `asChild` + child element into Base UI `render` + children. */
 export function splitAsChild(
   asChild: boolean | undefined,
   children: React.ReactNode,

@@ -1,7 +1,21 @@
 import * as React from "react"
+import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+export const tableVariants = cva("w-full caption-bottom text-xs", {
+  variants: {
+    variant: {
+      default: "",
+      hard: "rounded-none text-sm [&_tbody_tr]:border-t [&_tbody_tr]:border-border [&_tbody_tr]:hover:bg-muted/40 [&_td]:border-0 [&_td]:px-3 [&_td]:py-3 [&_th]:h-auto [&_th]:border-0 [&_th]:px-3 [&_th]:py-3 [&_th]:text-xs [&_th]:font-normal [&_th]:text-muted-foreground [&_tr]:border-b-0",
+    },
+  },
+  defaultVariants: { variant: "default" },
+})
+function Table({
+  className,
+  variant = "default",
+  ...props
+}: React.ComponentProps<"table"> & VariantProps<typeof tableVariants>) {
   return (
     <div
       data-slot="table-container"
@@ -9,7 +23,8 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
     >
       <table
         data-slot="table"
-        className={cn("w-full caption-bottom text-xs", className)}
+        data-variant={variant}
+        className={cn(tableVariants({ variant }), className)}
         {...props}
       />
     </div>

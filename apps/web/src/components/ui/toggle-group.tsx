@@ -24,8 +24,8 @@ const ToggleGroupContext = React.createContext<
   selection: [],
 })
 
-type RadixToggleGroupCompat = {
-  /** Radix-compat: `"multiple"` maps to `multiple`; `"single"` is default. */
+type ToggleGroupSelectionProps = {
+  /** Compatibility: `"multiple"` maps to `multiple`; `"single"` is default. */
   type?: "single" | "multiple"
   multiple?: boolean
   spacing?: number
@@ -41,6 +41,7 @@ function ToggleGroup({
   className,
   variant,
   size,
+  shape,
   spacing = 2,
   orientation = "horizontal",
   children,
@@ -52,7 +53,7 @@ function ToggleGroup({
   ...props
 }: Omit<ToggleGroupPrimitive.Props, "value" | "defaultValue" | "onValueChange" | "multiple"> &
   VariantProps<typeof toggleVariants> &
-  RadixToggleGroupCompat) {
+  ToggleGroupSelectionProps) {
   const isMultiple = multiple ?? type === "multiple"
   const normalizedValue =
     value === undefined ? undefined : Array.isArray(value) ? value : value ? [value] : []
@@ -97,7 +98,7 @@ function ToggleGroup({
       {...props}
     >
       <ToggleGroupContext.Provider
-        value={{ variant, size, spacing, orientation, isMultiple, selection }}
+        value={{ variant, size, shape, spacing, orientation, isMultiple, selection }}
       >
         {children}
       </ToggleGroupContext.Provider>
@@ -111,6 +112,7 @@ function ToggleGroupItem({
   value,
   variant = "default",
   size = "default",
+  shape,
   ...props
 }: TogglePrimitive.Props & VariantProps<typeof toggleVariants>) {
   const context = React.useContext(ToggleGroupContext)
@@ -130,6 +132,7 @@ function ToggleGroupItem({
         toggleVariants({
           variant: context.variant || variant,
           size: context.size || size,
+          shape: context.shape || shape,
         }),
         className
       )}

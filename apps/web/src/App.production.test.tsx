@@ -463,3 +463,15 @@ it('ignores an old delayed tenant restore after a new selection in a replacement
   await waitFor(()=>expect(api.listProjects).toHaveBeenCalledWith('t2',expect.any(AbortSignal)))
   expect(api.listProjects.mock.calls.every(([id])=>id==='t2')).toBe(true)
 })
+
+it('renders the sessions fixture inside the expanded production shell without the fallback rail', async () => {
+  api.refresh.mockResolvedValue({ ...identity, tenants: [identity.tenants[0]] })
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ nodes: [], sessions: [] }))
+  void router.navigate({ to: '/$section', params: { section: 'dev-sessions-table' }, search: {} })
+  const { container } = render(<App profile="production" />)
+  expect(await screen.findByRole('heading', { name: 'fixture-host' })).toBeTruthy()
+  expect(screen.queryByRole('navigation', { name: 'Workspaces' })).toBeNull()
+  expect(container.querySelector('[data-slot=sidebar][data-state=expanded]')).toBeTruthy()
+  const tabs = screen.getByRole('tablist')
+  expect(tabs.closest('[data-slot=card-header]')?.parentElement).toBe(tabs.closest('[data-slot=grid-card]'))
+})
