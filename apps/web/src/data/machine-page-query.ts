@@ -52,8 +52,6 @@ export type MachinePageQuery = {
   msort?: string
   mdir?: 'asc' | 'desc'
   mcols?: string
-  /** DEV / screenshot fixture only (`1`). Ignored unless fixture build flag is on. */
-  mfixture?: string
 }
 
 const TABS = new Set<MachinePageTab>(['usage', 'sessions', 'projects'])
@@ -73,8 +71,7 @@ export function parseMachinePageQuery(search: Record<string, unknown>): MachineP
   const msort = typeof search.msort === 'string' && SORTS.has(search.msort) ? search.msort : undefined
   const mdir = search.mdir === 'asc' || search.mdir === 'desc' ? search.mdir : undefined
   const mcols = typeof search.mcols === 'string' && search.mcols.trim() ? search.mcols.trim() : undefined
-  const mfixture = search.mfixture === '1' ? '1' : undefined
-  return { mtab, magent, mproject, mstatus, mq, msort, mdir, mcols, mfixture }
+  return { mtab, magent, mproject, mstatus, mq, msort, mdir, mcols }
 }
 
 export function parseSort(msort?: string, mdir?: 'asc' | 'desc'): { key: MachineSessionsSortKey; dir: 'asc' | 'desc' } {
@@ -92,4 +89,18 @@ export function encodeColumns(cols: MachineSessionsColumn[]): string | undefined
   const def = DEFAULT_MACHINE_SESSION_COLUMNS.join(',')
   const next = cols.join(',')
   return next === def ? undefined : next
+}
+
+/** Arrays support punctuation in values; legacy single-value links still work. */
+export function decodeHeaderFilter(value?: string): string[] {
+  if (!value) return []
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (Array.isArray(parsed) && parsed.every(item => typeof item === 'string')) return [...new Set(parsed)]
+  } catch { /* single value URL */ }
+  return [value]
+}
+
+export function encodeHeaderFilter(values: string[]): string | undefined {
+  return values.length ? JSON.stringify([...new Set(values)]) : undefined
 }

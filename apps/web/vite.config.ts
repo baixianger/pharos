@@ -3,11 +3,10 @@ import { resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
-import { hostedFixturePlugin } from './src/dev/hosted-fixture-middleware.ts'
 
 // Development loopback routing only. No credentials are stored by the proxy.
 export default defineConfig({
-  plugins: [hostedFixturePlugin(), react(), tailwindcss()],
+  plugins: [react(), tailwindcss()],
   test: {
     // Isolated Session harness lives beside apps/web but uses node:test, not vitest.
     exclude: ['**/node_modules/**', '**/dist/**', 'dsh-session-build/**', 'public/dsh-session/**'],

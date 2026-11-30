@@ -1,11 +1,9 @@
-import { Select } from '@/components/ui/select'
 import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
-import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableActions, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
-  DataTableSortButton,
+  DataTableHeaderFilter,
   StatusBadge,
   type StatusTone,
 } from '@/components/ui'
@@ -13,6 +11,8 @@ import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status
 import type { DiscoveredProject, LocalSession } from '@/data/machine-read'
 import {
   parseColumns,
+  decodeHeaderFilter,
+  encodeHeaderFilter,
   parseSort,
   type MachineSessionsColumn,
   type MachineSessionsSortKey,
@@ -41,8 +41,6 @@ export type MachineSessionsTableProps = {
   onStopSession?: (session: LocalSession) => void
   /** When set, an empty filtered/result list does not claim "None". */
   suppressEmpty?: boolean
-  /** Render only the filter row (for flush card grid shells). */
-  filtersOnly?: boolean
   /** Render only the table body (no outer frame; for flush card grid shells). */
   tableOnly?: boolean
 }
@@ -79,6 +77,11 @@ function statusLabel(status: string): string {
   if (d === 'waiting_human') return 'waiting approval'
   if (d === 'offline') return 'done'
   return formatAgentStatusLabel(d)
+}
+
+function providerKey(value: string): string {
+  const key = value.toLowerCase()
+  return key === 'cursor-acp' ? 'cursor' : key === 'antigravity' ? 'agy' : key
 }
 
 function joinProjects(sessions: LocalSession[], projects: DiscoveredProject[]): Row[] {
@@ -126,7 +129,6 @@ export function MachineSessionsTable({
   onSelectProject,
   onStopSession,
   suppressEmpty = false,
-  filtersOnly = false,
   tableOnly = false,
 }: MachineSessionsTableProps) {
   const { key: sortKey, dir } = parseSort(filters.sort, filters.dir)
@@ -135,22 +137,12 @@ export function MachineSessionsTable({
 
   const rows = useMemo(() => {
     let list = joinProjects(sessions, projects)
-    if (filters.agent) {
-      const want = filters.agent.toLowerCase()
-      list = list.filter(r => r.agentType.toLowerCase() === want || r.agentType.toLowerCase().includes(want))
-    }
-    if (filters.project) {
-      const want = filters.project.toLowerCase()
-      list = list.filter(r =>
-        (r.projectName ?? '').toLowerCase().includes(want)
-        || (r.projectRemote ?? '').toLowerCase().includes(want)
-        || (r.workspacePath ?? '').toLowerCase().includes(want),
-      )
-    }
-    if (filters.status) {
-      const want = filters.status.toLowerCase()
-      list = list.filter(r => statusLabel(r.status).toLowerCase().includes(want) || r.status.toLowerCase() === want)
-    }
+    const agents = decodeHeaderFilter(filters.agent)
+    const selectedProjects = decodeHeaderFilter(filters.project)
+    const statuses = decodeHeaderFilter(filters.status)
+    if (agents.length) list = list.filter(r => agents.some(agent => providerKey(agent) === providerKey(r.agentType)))
+    if (selectedProjects.length) list = list.filter(r => selectedProjects.some(project => [r.projectRemote, r.projectName, r.workspacePath ?? '—'].includes(project)))
+    if (statuses.length) list = list.filter(r => statuses.includes(statusLabel(r.status)) || statuses.includes(r.status))
     if (filters.q) {
       const q = filters.q.toLowerCase()
       list = list.filter(r =>
@@ -168,13 +160,12 @@ export function MachineSessionsTable({
     return list
   }, [sessions, projects, filters.agent, filters.project, filters.status, filters.q, sortKey, dir])
 
-  function toggleSort(next: MachineSessionsSortKey) {
-    if (sortKey === next) {
-      onFiltersChange({ ...filters, sort: next, dir: dir === 'asc' ? 'desc' : 'asc' })
-    } else {
-      onFiltersChange({ ...filters, sort: next, dir: next === 'title' || next === 'provider' || next === 'project' ? 'asc' : 'desc' })
-    }
-  }
+  const joined = useMemo(() => joinProjects(sessions, projects), [sessions, projects])
+  const filterSpecs = {
+    provider: { key: 'agent', values: joined.map(r => r.agentType) },
+    project: { key: 'project', values: joined.map(r => r.projectRemote ?? r.projectName ?? r.workspacePath ?? '—') },
+    status: { key: 'status', values: joined.map(r => statusLabel(r.status)) },
+  } as const
 
   function head(col: MachineSessionsColumn, label: string, sortable = true, align: 'start' | 'end' = 'start') {
     if (!columns.includes(col)) return null
@@ -188,85 +179,24 @@ export function MachineSessionsTable({
     }
     const active = sortKey === col
     return (
-      <TableHead key={col} className={cn(alignClass, col === 'provider' && 'ps-4 sm:ps-6')}>
-        <DataTableSortButton
+      <TableHead key={col} aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'} className={cn(alignClass, col === 'provider' && 'ps-4 sm:ps-6')}>
+        <DataTableHeaderFilter
           label={label}
           active={active}
           dir={dir}
-          align={align}
-          onClick={() => toggleSort(col as MachineSessionsSortKey)}
+          onSort={dir => onFiltersChange({ ...filters, sort: col, dir })}
+          {...(col === 'provider' || col === 'project' || col === 'status' ? {
+            options: [...new Set(filterSpecs[col].values)].sort(),
+            selected: decodeHeaderFilter(filters[filterSpecs[col].key]),
+            onSelectionChange: (values: string[]) => onFiltersChange({ ...filters, [filterSpecs[col].key]: encodeHeaderFilter(values) }),
+          } : {})}
+          {...(col === 'title' ? { search: filters.q, onSearchChange: (q: string) => onFiltersChange({ ...filters, q: q || undefined }) } : {})}
         />
       </TableHead>
     )
   }
 
-  const agents = useMemo(() => [...new Set(sessions.map(s => s.agentType))].sort(), [sessions])
-  const projectOptions = useMemo(
-    () => [...new Set(projects.map(p => p.remoteKey ?? p.name).filter(Boolean))].sort() as string[],
-    [projects],
-  )
-
-  const filtersRow = (
-    <div className="flex flex-wrap items-center gap-2">
-      <label className="flex items-center gap-1 text-xs">
-        <span className="text-muted-foreground">Agent</span>
-        <Select variant="hard"
-
-          aria-label="Filter agent"
-          value={filters.agent ?? ''}
-          onChange={e => onFiltersChange({ ...filters, agent: e.target.value || undefined })}
-        >
-          <option value="">All</option>
-          {agents.map(a => <option key={a} value={a}>{a}</option>)}
-        </Select>
-      </label>
-      <label className="flex items-center gap-1 text-xs">
-        <span className="text-muted-foreground">Project</span>
-        <Select variant="hard"
-          className="max-w-40"
-          aria-label="Filter project"
-          value={filters.project ?? ''}
-          onChange={e => onFiltersChange({ ...filters, project: e.target.value || undefined })}
-        >
-          <option value="">All</option>
-          {projectOptions.map(p => <option key={p} value={p}>{p}</option>)}
-        </Select>
-      </label>
-      <label className="flex items-center gap-1 text-xs">
-        <span className="text-muted-foreground">Status</span>
-        <Select variant="hard"
-
-          aria-label="Filter status"
-          value={filters.status ?? ''}
-          onChange={e => onFiltersChange({ ...filters, status: e.target.value || undefined })}
-        >
-          <option value="">All</option>
-          <option value="running">running</option>
-          <option value="idle">idle</option>
-          <option value="waiting approval">waiting approval</option>
-          <option value="done">done</option>
-          <option value="error">error</option>
-        </Select>
-      </label>
-      <Input
-        variant="hard" className="max-w-48"
-        aria-label="Search sessions"
-        placeholder="Search"
-        value={filters.q ?? ''}
-        onChange={e => onFiltersChange({ ...filters, q: e.target.value || undefined })}
-      />
-    </div>
-  )
-
-  const tableBody = rows.length === 0 ? (
-    suppressEmpty ? null : (
-      <Empty className="py-8">
-        <EmptyHeader>
-          <EmptyTitle>None</EmptyTitle>
-        </EmptyHeader>
-      </Empty>
-    )
-  ) : (
+  const tableBody = (
     <Table variant="hard">
       <TableHeader>
         <TableRow className="hover:bg-transparent border-0">
@@ -274,18 +204,19 @@ export function MachineSessionsTable({
           {head('project', 'Project')}
           {head('title', 'Title')}
           {head('status', 'Status')}
-          {head('started', 'Started', true, 'end')}
+          {head('started', 'Started', false, 'end')}
           {head('updated', 'Last active', true, 'end')}
-          {head('duration', 'Duration', true, 'end')}
+          {head('duration', 'Duration', false, 'end')}
           {head('tokens', 'Tokens', true, 'end')}
           {head('model', 'Model')}
           {head('branch', 'Branch')}
-          {head('messages', 'Messages', true, 'end')}
-          {head('approvals', 'Approvals', true, 'end')}
+          {head('messages', 'Messages', false, 'end')}
+          {head('approvals', 'Approvals', false, 'end')}
           {head('actions', '', false)}
         </TableRow>
       </TableHeader>
       <TableBody>
+        {rows.length === 0 && !suppressEmpty && <TableRow><TableCell colSpan={columns.length}><Empty className="py-8"><EmptyHeader><EmptyTitle>None</EmptyTitle></EmptyHeader></Empty></TableCell></TableRow>}
         {rows.map(row => (
           <TableRow key={row.sessionId} >
             {columns.includes('provider') ? (
@@ -391,7 +322,6 @@ export function MachineSessionsTable({
     <span className="sr-only" role="status">Sorted by {sortKey}, {dir === 'asc' ? 'ascending' : 'descending'}</span>
   )
 
-  if (filtersOnly) return filtersRow
   if (tableOnly) {
     return (
       <>
@@ -403,7 +333,6 @@ export function MachineSessionsTable({
 
   return (
     <div className="flex flex-col gap-0">
-      <div className="border-border border-b p-3">{filtersRow}</div>
       <div className="overflow-x-auto">{tableBody}</div>
       {status}
     </div>

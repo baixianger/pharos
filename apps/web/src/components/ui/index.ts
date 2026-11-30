@@ -5,6 +5,8 @@ export { StatusDot, StatusBadge, type StatusTone, type StatusDotProps, type Stat
 export {
   DataTable,
   DataTableSortButton,
+  DataTableHeaderFilter,
+  type DataTableHeaderFilterProps,
   dataTableHeadClass,
   dataTableCellClass,
   dataTableNumClass,

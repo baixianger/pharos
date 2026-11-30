@@ -1,3 +1,7 @@
+---
+summary: Vendor integration sources and machine quota wiring, rechecked 2026-11-30.
+---
+
 # Google Antigravity (`agy`) integration for Pharos
 
 Researched 2026-11-28, sources: official Antigravity docs (hooks, customization discovery, subagents, ACP, resume, conversations, headless, statusline, `/context`, context-and-tokens); GitHub `google-antigravity/antigravity-cli` issues #1302, #1508, #1053, #640; `google/antigravity/hooks/README.md` in antigravity-sdk-python; local read-only `agy --help` / `agy acp --help` / `agy conversations list --help` (Pro install: `/opt/homebrew/bin/agy` **1.5.19**); existing Pharos docs and code listed in §Sources (ADR-0016 + vendor mapping, `docs/handoff.md` Phase 4, `examples/hooks/agy.status.hooks.json`, `pharos-adapter-agy`, CLI hook stdin parser, 2026-11-07 session validation). This note does **not** read or modify `~/.gemini` app state, configs, tmux sessions, or running services. No git commit or push.
@@ -247,3 +251,7 @@ Display-only under the parent session details (right-hand session panel): name, 
 - Local CLI: `agy` 1.5.19, `/opt/homebrew/bin/agy` on the company MacBook Pro; help only
 
 **Out of scope / intentionally not done:** reading or listing `~/.gemini/**`, changing hook/statusline config, running `agy conversations list`, starting `agy`, `agy acp`, or `agy remote-control`, touching tmux `pharos` / `aisdkagents`, or committing this file.
+
+## Machine quota wiring check — 2026-11-30
+
+The official `/usage` (`/quota`) reference describes model quotas. Pharos reuses the pinned community AGY native-sign-in/direct-usage adapter. It preserves provider pool labels and reported reset timestamps; missing native sign-in/data remains unavailable, never a computed session-token quota. [Official reference](https://antigravity.google/docs/cli/commands/usage). Split Node now initializes both native readers using its private data root, matching the legacy combined-host setup. No vendor sign-in or renewal is performed by this change.

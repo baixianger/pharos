@@ -1,5 +1,5 @@
 ---
-summary: Machines core/API embeds pinned native Session and quota sources without Magpie installation;935Rust passes,10quota API checks,12inventory checks and49actual two-Mac checks; UI/deployment deferred.
+summary: Machines core/API uses pinned native Session and quota readers in combined and split Node startup; deploy both reader artifacts beside the backend and preserve source observation reasons.
 ---
 
 # Machines core and HTTP contract
@@ -90,6 +90,8 @@ Controlled evidence: `internal/evidence/2026-11-18_machines-core-api/identity-re
 Actual protected HTTP/process evidence: `internal/evidence/2026-11-18_machines-core-api/local-http-restart/result.json`. Anonymous access was rejected, alias and canonical responses agreed, and an owned backend process restart retained the stored owner ID. A second owned local process/data directory had a distinct ID. All three owned processes exited and the task-only API credential was removed. This ran on one physical Mac and made no UI or vendor requests.
 
 ### Embedded native quota — verified core implementation
+
+Split Node and combined-host startup both initialize these readers. Split Node profiles live under its `NodeOptions.data_dir`; combined-host profiles remain beside `mesh/`. `cargo build` builds Rust binaries only: build and deploy both reader artifacts alongside the executable (or set the existing explicit reader/runtime paths). A profile directory named `magpie-quota-reader` is a private cache, not a reader executable. CLI installation probes check executable files in user/Homebrew locations even when launchd omits them from PATH, and recognize both `agent` and `cursor-agent` for Cursor. A missing reader or failed discovery retains its actual observation reason instead of claiming that every vendor store is unreadable.
 
 When no `PHAROS_MAGPIE_URL` is configured, the normal backend selects its embedded quota readers. It does not look for an installed/running Magpie. Build the Go helper with `Scripts/build_magpie_reader.py` and the current Cursor plugin bundle with `Scripts/build_magpie_quota_js.py`; both builders pin immutable Git objects and retain MIT attribution/provenance. Cursor requires Node.js, discovered beside the backend, in common native installation locations or on PATH; `PHAROS_NODE` can select an explicit runtime. A missing Cursor runtime/bundle reports that source unavailable while the other native sources still work.
 

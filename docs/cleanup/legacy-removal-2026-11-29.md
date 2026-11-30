@@ -78,3 +78,7 @@ Legend: **DELETE** / **DELETED** · **KEEP** · **MOVED**.
 Removed the unreferenced `apps/web/src/components/` demo shells: `app-sidebar`, `app-sidebar-07`, `chart-result`, `nav-actions`, `nav-favorites`, `nav-main`, `nav-projects`, `nav-secondary`, `nav-user`, `nav-workspaces`, `settings-dialog`, and `team-switcher` (`.tsx`). Removed unused Machine frame/metric re-export aliases. A TypeScript import graph rooted at `src/main.tsx` confirmed these had no production reachability; no associated tests or CSS existed.
 
 Removed `apps/web/registry-blocks/` upstream source snapshots and unused sidebar/signup demos. The two live adapted flows moved to `src/features/login-form.tsx` and `settings-dialog.tsx`. Shared styling now lives only in `src/components/ui/`; the former `components/frame/` primitives moved there. Fixture and UI reference routes use the current production workspace shell, avoiding the fallback icon rail.
+
+## 2026-11-30 verification fixture removal
+
+Deleted `/dev-sessions-table`, `apps/web/src/dev/machine-sessions-fixture*`, hosted fixture data/middleware and fixture-only tests. Vite no longer mounts a fixture API; production routing no longer imports the fixture page. `/dev-ui-reference` remains the shared-component catalogue with static example props, not a machine-data source. Machine verification uses the real Node/Server stack.

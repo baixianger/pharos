@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
@@ -28,11 +28,6 @@ import {
 import type { MachinePageQuery, MachinePageTab } from '@/data/machine-page-query'
 import { subscribeMachineUsageLive } from '@/data/machine-usage-live'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
-import {
-  isMachineSessionsFixtureEnabled,
-  MACHINE_SESSIONS_FIXTURE_PROJECTS,
-  machineSessionsFixtureInventory,
-} from '@/dev/machine-sessions-fixture'
 import { MachineSessionsTable, type MachineSessionsFilters } from '@/features/machine-sessions-table'
 import { ProviderIcon } from '@/features/provider-icon'
 
@@ -117,7 +112,6 @@ function MachineDetailsContent({
     onPageQueryChange?.({
       ...pageQuery,
       mtab: next === 'usage' ? undefined : next,
-      mfixture: pageQuery?.mfixture,
     })
   }
 
@@ -134,7 +128,6 @@ function MachineDetailsContent({
       msort: next.sort,
       mdir: next.dir,
       mcols: next.cols,
-      mfixture: pageQuery?.mfixture,
     })
   }
 
@@ -222,17 +215,8 @@ function MachineDetailsContent({
   const usageValue = usage.state === 'ready' ? usage.value : undefined
   const inventoryValue = sessions.state === 'ready' ? sessions.value : undefined
   const projectsValue = projects.state === 'ready' ? projects.value : undefined
-  const useFixture = isMachineSessionsFixtureEnabled(pageQuery?.mfixture)
-  const fixtureInventory = useMemo(
-    () => (useFixture ? machineSessionsFixtureInventory(reader.nodeId) : null),
-    [useFixture, reader.nodeId],
-  )
-  const displayProjects = useFixture
-    ? MACHINE_SESSIONS_FIXTURE_PROJECTS
-    : (projectsValue?.projects ?? [])
-  const usageSessions = useFixture && fixtureInventory
-    ? fixtureInventory.sessions
-    : (inventoryValue?.sessions ?? [])
+  const displayProjects = projectsValue?.projects ?? []
+  const usageSessions = inventoryValue?.sessions ?? []
 
   return (
     <section
@@ -281,22 +265,6 @@ function MachineDetailsContent({
             ) : null}
 
             {tab === 'sessions' ? (
-              useFixture && fixtureInventory ? (
-                <SessionsPanel
-                  value={fixtureInventory}
-                  projects={displayProjects}
-                  archive={archive}
-                  sessionFilters={sessionFilters}
-                  setSessionFilters={setSessionFilters}
-                  onSelectSession={onSelectSession}
-                  onSelectProject={onSelectProject}
-                  resetInventory={resetInventory}
-                  pageError={undefined}
-                  loadingMore={false}
-                  loadMore={() => {}}
-                  fixture
-                />
-              ) : (
                 <ResultView result={sessions} framed>
                   {value => (
                     <SessionsPanel
@@ -314,7 +282,6 @@ function MachineDetailsContent({
                     />
                   )}
                 </ResultView>
-              )
             ) : null}
 
             {tab === 'projects' && reader.projects ? (
@@ -351,7 +318,6 @@ function SessionsPanel({
   pageError,
   loadingMore,
   loadMore,
-  fixture = false,
 }: {
   value: MachineInventory
   projects: DiscoveredProject[]
@@ -364,9 +330,8 @@ function SessionsPanel({
   pageError: unknown
   loadingMore: boolean
   loadMore: () => void
-  fixture?: boolean
 }) {
-  const label = fixture ? 'Fixture' : inventoryLabel(value)
+  const label = inventoryLabel(value)
   return (
     <>
       <GridCard span={2} className="flex flex-col gap-3 p-3">
@@ -390,16 +355,6 @@ function SessionsPanel({
             <span className="text-muted-foreground text-xs">{label}</span>
           ) : null}
         </div>
-        <MachineSessionsTable
-          sessions={value.sessions}
-          projects={projects}
-          filters={sessionFilters}
-          onFiltersChange={setSessionFilters}
-          onSelectSession={onSelectSession}
-          onSelectProject={onSelectProject}
-          suppressEmpty={Boolean(label) && !fixture}
-          filtersOnly
-        />
       </GridCard>
       <GridCard span={2} className="overflow-x-auto">
         <MachineSessionsTable
@@ -409,7 +364,7 @@ function SessionsPanel({
           onFiltersChange={setSessionFilters}
           onSelectSession={onSelectSession}
           onSelectProject={onSelectProject}
-          suppressEmpty={Boolean(label) && !fixture}
+          suppressEmpty={Boolean(label)}
           tableOnly
         />
       </GridCard>
@@ -422,7 +377,7 @@ function SessionsPanel({
           </Alert>
         </GridCard>
       ) : null}
-      {value.nextCursor && !pageError && !fixture ? (
+      {value.nextCursor && !pageError ? (
         <GridCard span={2} className="p-3">
           <Button shape="square" variant="outline" disabled={loadingMore} onClick={loadMore}>
             {loadingMore ? 'Loading' : 'Load more'}
@@ -573,13 +528,13 @@ function ProviderQuota({ provider }: { provider: ProviderUsage }) {
       {windows.length ? windows.map(item => {
         const label = [item.label, item.sharedPool].filter(Boolean).join(' · ')
         const display = item.display ?? (item.unlimited ? '∞' : percentDisplay(item.usedPercent))
-        const value = item.unlimited ? 100 : item.usedPercent
+        const value = item.unlimited ? undefined : item.usedPercent
         return (
-          <MetricBar key={label} label={label} display={display} percent={value} end={false} />
+          <MetricBar variant="quota" key={label} label={label} display={display} percent={value} resetsAt={item.resetsAt} end={false} />
         )
       }) : null}
-      {!windows.length && provider.tokensUsed == null && provider.sessionCount == null && !bits.length ? (
-        <p className="text-muted-foreground text-xs">—</p>
+      {!windows.length ? (
+        <p className="text-muted-foreground text-xs">— · {provider.observation?.reason === "partial_session_tokens_not_account_quota" ? "No quota source" : provider.error ?? "Quota unavailable"}</p>
       ) : null}
     </div>
   )

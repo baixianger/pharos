@@ -2,6 +2,8 @@ import { cn } from '@/lib/utils'
 import { frameTokens } from './tokens'
 
 export type MetricBarProps = {
+  variant?: "default" | "quota"
+  resetsAt?: string
   label: string
   /** 0–100 when known; undefined → empty bar. */
   percent?: number
@@ -13,6 +15,8 @@ export type MetricBarProps = {
 
 /** Hard-edged meter with label + tabular value. */
 export function MetricBar({
+  variant = "default",
+  resetsAt,
   label,
   percent,
   display,
@@ -24,12 +28,14 @@ export function MetricBar({
   return (
     <div
       data-slot="metric-bar"
+      data-variant={variant}
       className={cn('flex flex-col gap-1', end && 'text-end', frameTokens.radius, className)}
     >
       <div className={cn('flex items-baseline gap-2', end ? 'justify-end' : 'justify-between')}>
         <span className="text-muted-foreground text-xs uppercase tracking-wide">{label}</span>
         <span className="text-sm font-medium tabular-nums">{display}</span>
       </div>
+      {variant === "quota" && <span className="text-muted-foreground text-xs">Reset {resetsAt && Number.isFinite(Date.parse(resetsAt)) ? new Date(resetsAt).toLocaleString() : "—"}</span>}
       <div
         role="meter"
         aria-label={label}

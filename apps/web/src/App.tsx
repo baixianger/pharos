@@ -102,7 +102,7 @@ function Layout() {
   const [open, setOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<'account' | 'projects' | 'node' | null>(null)
   const path = useLocation({ select: location => location.pathname })
-  const nestedSidebar = ['/home', '/channels', '/sessions', '/superagent', '/machines'].includes(path) || (path === '/dev-sessions-table' && Boolean(MachineSessionsFixtureGate)) || (path === '/dev-ui-reference' && Boolean(UiReferenceGate))
+  const nestedSidebar = ['/home', '/channels', '/sessions', '/superagent', '/machines'].includes(path) || (path === '/dev-ui-reference' && Boolean(UiReferenceGate))
   const authPage = ['/login', '/signup', '/invite', '/device'].includes(path)
   return <OpenProductionSettings.Provider value={(section = 'account') => setSettingsSection(section)}><SidebarProvider><div className="flex h-svh min-w-0 flex-1 overflow-hidden">{!nestedSidebar && !authPage && <div className="hidden border-r md:block"><Rail /></div>}<div className="flex min-w-0 flex-1 flex-col">{!authPage && <header className="flex shrink-0 items-center gap-2 border-b p-2 md:hidden"><Sheet open={open} onOpenChange={setOpen}><SheetTrigger render={<Button variant="ghost" size="icon" aria-label="Open workspaces" />}><Menu /></SheetTrigger><SheetContent side="left" className="w-24"><SheetTitle className="sr-only">Workspaces</SheetTitle><Rail close={() => setOpen(false)} /></SheetContent></Sheet></header>}<Outlet /></div></div>{settingsSection && <ProductionAccount initialSection={settingsSection} onClose={() => setSettingsSection(null)} />}</SidebarProvider></OpenProductionSettings.Provider>
 }
@@ -765,8 +765,6 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
               msort: next.msort,
               mdir: next.mdir,
               mcols: next.mcols,
-              // Keep screenshot fixture flag across tab/filter writes (stale pageQuery may omit it).
-              mfixture: next.mfixture ?? (typeof prev.mfixture === 'string' ? prev.mfixture : undefined),
             }),
             replace: true,
           })
@@ -890,11 +888,6 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
     </SidebarProvider>
   )
 }
-const MachineSessionsFixtureGate =
-  import.meta.env.DEV || import.meta.env.VITE_PHAROS_MACHINE_FIXTURE === '1'
-    ? lazy(() => import('./dev/machine-sessions-fixture-page').then(m => ({ default: m.MachineSessionsFixturePage })))
-    : null
-
 const UiReferenceGate = import.meta.env.DEV || import.meta.env.VITE_PHAROS_UI_REFERENCE === '1'
   ? lazy(() => import('./dev/ui-reference-page').then(m => ({ default: m.UiReferencePage })))
   : null
@@ -915,7 +908,7 @@ function Page() {
   if (section === 'device') return <DevicePage key={JSON.stringify([selection.user_code, account.identity?.principal.id, account.identityRevision])} userCode={selection.user_code} />
   if (!account.initialSettled) return <main className="p-6" role="status">Checking identity…</main>
   if (!account.identity) return <Navigate to="/$section" params={{ section: 'login' }} search={{}} replace />
-  const Preview = section === 'dev-sessions-table' ? MachineSessionsFixtureGate : section === 'dev-ui-reference' ? UiReferenceGate : null
+  const Preview = section === 'dev-ui-reference' ? UiReferenceGate : null
   if (Preview) return <ProductionWorkspace section="machines" preview={<Suspense fallback={<span role="status">Loading</span>}><Preview /></Suspense>} />
   const productionSelection = section === 'home'
     ? selection

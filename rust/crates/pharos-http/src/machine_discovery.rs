@@ -740,7 +740,9 @@ pub fn build_machine_usage(
             error: match status {
                 "unreachable" => Some(format!("{} is offline", descriptor.display_name)),
                 "unavailable" => Some("owning host usage transport unavailable".into()),
-                "stale" => Some("session store unreadable".to_string()),
+                "stale" => Some(machine_sessions.observation.as_ref()
+                    .and_then(|o| o.reason.clone())
+                    .unwrap_or_else(|| "session store unreadable".into())),
                 _ => None,
             },
         });

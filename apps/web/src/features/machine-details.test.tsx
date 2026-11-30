@@ -73,7 +73,7 @@ describe('MachineDetails', () => {
     expect(cards[0]!.contains(tablist)).toBe(true)
     expect(tablist.closest('[data-slot=card-hero]')?.parentElement).toBe(cards[0])
     expect(cards[0]!.getAttribute('data-variant')).toBe('crosshair')
-    expect(cards[0]!.querySelector('[data-slot=flush-card-grid]')).toBeTruthy()
+    expect(cards[0]!.querySelector('[data-slot=flush-card-grid]')).toBeNull()
     expect(tablist.getAttribute('data-variant')).toBe('in-card')
     const hero = tablist.closest('[data-slot="card-hero"]')!
     const title = screen.getByRole('heading', { name: 'Mac' })
@@ -86,7 +86,8 @@ describe('MachineDetails', () => {
     const firstAfter = tablistAfter.closest('[data-slot="grid-card"]')
     expect(firstAfter).toBeTruthy()
     expect(tablistAfter.closest('[data-slot="flush-card-grid"]')?.querySelector('[data-slot="grid-card"]')).toBe(firstAfter)
-    expect(firstAfter!.querySelector('table')).toBeTruthy()
+    expect(firstAfter!.querySelector('table')).toBeNull()
+    expect(screen.getByRole('table')).toBeTruthy()
   })
 
   it('does not display a prior identity response after the scope changes', async () => {
@@ -199,35 +200,14 @@ describe('MachineDetails', () => {
     )
     expect(await screen.findByText('Alpha')).toBeTruthy()
     expect(screen.queryByText('Beta')).toBeNull()
-    await userEvent.selectOptions(screen.getByLabelText('Filter agent'), '')
+    await userEvent.click(screen.getByRole('button', { name: 'Provider options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await userEvent.keyboard('{Escape}')
     expect(onPageQueryChange).toHaveBeenCalled()
     const titleHead = screen.getByRole('button', { name: /Title/ })
     await userEvent.click(titleHead)
+    await userEvent.click(screen.getByRole('button', { name: 'Ascending' }))
     expect(onPageQueryChange).toHaveBeenCalledWith(expect.objectContaining({ msort: 'title' }))
-  })
-
-  it('injects screenshot fixture rows only when mfixture=1 is enabled', async () => {
-    vi.stubEnv('DEV', true)
-    const r = reader('fixture')
-    r.sessions = vi.fn().mockResolvedValue({
-      nodeId: 'm1',
-      inventoryStale: false,
-      staleProviders: [],
-      observation: { status: 'unavailable', source: 'node' },
-      sessions: [],
-    })
-    render(
-      <MachineDetails
-        reader={r}
-        displayName="Mac"
-        onSelectSession={vi.fn()}
-        pageQuery={{ mtab: 'sessions', mfixture: '1' }}
-      />,
-    )
-    expect(await screen.findByText('Fixture')).toBeTruthy()
-    expect(screen.getByText('Flush card grid joints')).toBeTruthy()
-    expect(screen.getByText('Sessions table density')).toBeTruthy()
-    vi.unstubAllEnvs()
   })
 
   it('shows missing metrics as em dash, never fabricated', async () => {
@@ -293,4 +273,20 @@ it('draws provider quota windows as meters on Usage cards', async () => {
   expect(await screen.findByText('Codex')).toBeTruthy()
   expect(screen.getByRole('meter', { name: '5h' })).toBeTruthy()
   expect(within(screen.getByRole('meter', { name: '5h' }).parentElement!).getByText('40%')).toBeTruthy()
+})
+
+it('keeps header filters accessible for empty results and supports multiple provider selections', async () => {
+  const onPageQueryChange = vi.fn()
+  render(<MachineDetails reader={reader('multi-empty')} displayName="Mac" onSelectSession={vi.fn()}
+    pageQuery={{ mtab: 'sessions', magent: '["missing","codex"]', mq: 'no match' }} onPageQueryChange={onPageQueryChange} />)
+  await screen.findByRole('table')
+  await userEvent.click(screen.getByRole('button', { name: 'Provider options' }))
+  expect((screen.getByLabelText('codex') as HTMLInputElement).checked).toBe(true)
+  expect((screen.getByLabelText('missing') as HTMLInputElement).checked).toBe(true)
+  await userEvent.click(screen.getByLabelText('codex'))
+  expect(onPageQueryChange).toHaveBeenCalledWith(expect.objectContaining({ magent: '["missing"]' }))
+  await userEvent.keyboard('{Escape}')
+  await userEvent.click(screen.getByRole('button', { name: 'Title options' }))
+  await userEvent.clear(screen.getByRole('textbox', { name: 'Search sessions' }))
+  expect(onPageQueryChange).toHaveBeenCalledWith(expect.objectContaining({ mq: undefined }))
 })

@@ -50,6 +50,7 @@ pub fn build_node_state(options: NodeOptions) -> Result<NodeState, String> {
     let sessions: Arc<dyn SessionService> = real.clone();
     let hosts = Arc::new(
         HostRegistry::for_node(&options.identity, lifecycle)
+            .and_then(|hosts| hosts.with_native_readers(dir))
             .map_err(|e| format!("Node host: {e:?}"))?,
     );
     Ok(NodeState {

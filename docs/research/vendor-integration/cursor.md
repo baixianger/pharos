@@ -1,3 +1,7 @@
+---
+summary: Vendor integration sources and machine quota wiring, rechecked 2026-11-30.
+---
+
 # Cursor vendor integration (CLI `agent` + IDE Agent)
 
 Researched 2026-11-28, sources:
@@ -311,3 +315,7 @@ Overall: Cursor is already a **Step-1-adjacent** vendor for status (example + ma
 - `cli-config.json` notable non-secret settings: `approvalMode=allowlist`, `sandbox.mode=disabled`, `steering=true`, default model Auto / `modelId=default`
 - Cursor desktop app: not installed on this machine
 - Pharos hook example and CLI camelCase mapping: present on branch work as of this research; operations doc already tells operators to merge into `~/.cursor/hooks.json`
+
+## Machine quota wiring check — 2026-11-30
+
+Cursor documents account plan usage and limits. Pharos reuses the pinned community native-token/usage adapter; it requires the JavaScript bundle alongside the native reader. CLI presence accepts `agent` or `cursor-agent`; a limited daemon PATH is insufficient for detection. [Official reference](https://cursor.com/help/models-and-usage/usage-limits). Split Node now initializes both native readers using its private data root, matching the legacy combined-host setup. No vendor sign-in or renewal is performed by this change.

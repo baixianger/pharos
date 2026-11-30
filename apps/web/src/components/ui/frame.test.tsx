@@ -107,9 +107,7 @@ describe("frame primitives", () => {
     expect(hero.contains(screen.getByRole("navigation"))).toBe(true)
     expect(hero.contains(screen.getByRole("meter"))).toBe(true)
     expect(hero.contains(screen.getByText("Content"))).toBe(false)
-    expect(hero.nextElementSibling?.getAttribute("data-slot")).toBe(
-      "flush-card-grid"
-    )
+    expect(hero.parentElement?.nextElementSibling?.getAttribute("data-slot")).toBe("grid-card")
   })
 
   it("TabsInCard forces hard-edged tab chrome classes", () => {

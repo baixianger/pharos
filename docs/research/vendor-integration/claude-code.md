@@ -1,3 +1,7 @@
+---
+summary: Vendor integration sources and machine quota wiring, rechecked 2026-11-30.
+---
+
 # Claude Code (Anthropic CLI) — Pharos vendor integration research
 
 - **Date:** 2026-11-28
@@ -323,3 +327,7 @@ There is **no** Claude equivalent of Codex app-server that Pharos should adopt i
 | Delivery in | Managed: stream-json stdin + `--permission-prompt-tool stdio` (existing adapter). User TUI: weak (bg attach ≥2.1.285, MCP channel preview). No ACP. Do not use private sockets or tmux as primary |
 | Recommended path | Keep hooks + existing stdio adapter; add statusLine context %; prove Claude waiting_human after re-login; install hooks globally when ready |
 | Effort | Low–medium (status mostly done; context % is the main new slice) |
+
+## Machine quota wiring check — 2026-11-30
+
+Official costs documentation describes `/usage` for plan usage. Pharos already delegates its native usage read to the pinned Magpie Claude CLI reader; session-token sums do not supply five-hour or weekly limits. [Official reference](https://code.claude.com/docs/en/costs). Split Node now initializes both native readers using its private data root, matching the legacy combined-host setup. No vendor sign-in or renewal is performed by this change.

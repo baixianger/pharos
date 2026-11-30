@@ -45,6 +45,7 @@ import {
   StatusBadge,
   DataTable,
   DataTableSortButton,
+  DataTableHeaderFilter,
 } from "@/components/ui"
 
 function Sample({ name, children }: { name: string; children: ReactNode }) {
@@ -60,7 +61,7 @@ function Sample({ name, children }: { name: string; children: ReactNode }) {
 function TableSample({ variant }: { variant: "default" | "hard" }) {
   return (
     <T.Table variant={variant}>
-      <T.TableCaption>{variant}</T.TableCaption>
+      <T.TableCaption>{variant} · static example</T.TableCaption>
       <T.TableHeader>
         <T.TableRow>
           <T.TableHead>Provider</T.TableHead>
@@ -116,7 +117,7 @@ export function UiReferencePage() {
             <FlushCardGrid>
               <TabsInCard
                 variant={variant}
-                title={<C.CardTitle>Machine · hero</C.CardTitle>}
+                title={<C.CardTitle>Example · hero</C.CardTitle>}
                 metrics={
                   <MetricStack
                     rows={[{ label: "CPU", percent: 42, display: "42%" }]}
@@ -160,6 +161,9 @@ export function UiReferencePage() {
           </Tabs.Tabs>
         ))}
       </Sample>
+      <Sample name="DataTable header-filter (static example)">
+        <DataTableHeaderFilter label="Example" options={['One', 'Two']} selected={['One']} onSort={() => {}} onSelectionChange={() => {}} />
+      </Sample>
       <Sample name="Table / DataTable">
         {(["default", "hard"] as const).map((variant) => (
           <div key={variant} className="flex-1">
@@ -182,6 +186,7 @@ export function UiReferencePage() {
       <Sample name="MetricBar / MetricStack / StatusDot / StatusBadge">
         <MetricBar label="CPU" percent={42} display="42%" end={false} />
         <MetricBar label="Unknown" display="—" />
+        <MetricBar variant="quota" label="Example 5h" display="42%" percent={42} resetsAt="2026-11-30T18:00:00Z" end={false} />
         <MetricStack
           rows={[
             { label: "Memory", percent: 70, display: "7 GiB" },

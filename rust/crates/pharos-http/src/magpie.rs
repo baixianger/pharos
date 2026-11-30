@@ -523,7 +523,17 @@ fn native_unavailable(provider: &str, reason: &str) -> MachineProviderUsage {
     .into();
     row.provider = Some(provider.into());
     row.quota_kind = Some("subscription".into());
-    row.error = Some("No native account quota reading is available".into());
+    row.error = Some(match reason {
+        "native_sign_in_unavailable" => "Native sign-in unavailable",
+        "native_sign_in_changed" => "Account changed",
+        "native_access_refused" => "Access refused",
+        "native_quota_provider_unsupported" => "Quota unsupported",
+        "native_quota_not_read" => "Quota not refreshed",
+        "native_quota_reader_busy" => "Reader busy",
+        "native_quota_helper_unavailable" => "Native reader unavailable",
+        "native_quota_js_reader_not_installed" | "native_quota_js_reader_unavailable" => "Quota bundle unavailable",
+        _ => "Quota unavailable",
+    }.into());
     row
 }
 
@@ -999,6 +1009,27 @@ print(json.dumps(value))
             std::fs::read_to_string(profile.join("native/requests")).unwrap(),
             "True\nFalse\n"
         );
+    }
+
+    #[test]
+    fn native_provider_windows_preserve_percent_labels_and_resets() {
+        let now = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+        for provider in ["claude", "codex", "cursor", "antigravity"] {
+            let card: Quota = serde_json::from_value(json!({
+                "provider": provider, "name": provider, "kind": "subscription", "readAt": now,
+                "windows": [
+                    {"name": "5h", "used": 27.5, "resetsAt": "2026-12-01T10:00:00Z"},
+                    {"name": "Weekly", "used": 61, "resetsAt": "2026-12-04T10:00:00Z"}
+                ]
+            })).unwrap();
+            let mapped = map_quota(card);
+            assert_eq!(mapped.windows.len(), 2, "{provider}");
+            assert_eq!(mapped.windows[0].label, "5h");
+            assert_eq!(mapped.windows[0].used_percent, Some(27.5));
+            assert_eq!(mapped.windows[1].used_percent, Some(61.0));
+            assert_eq!(mapped.windows[1].resets_at.as_deref(), Some("2026-12-04T10:00:00Z"));
+            assert_eq!(mapped.observation.unwrap().status, "available");
+        }
     }
 
     #[test]

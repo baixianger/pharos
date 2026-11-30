@@ -1,3 +1,7 @@
+---
+summary: Vendor integration sources and machine quota wiring, rechecked 2026-11-30.
+---
+
 Researched 2026-11-28, sources:
 
 - Official hooks: https://learn.chatgpt.com/docs/hooks (fetched 2026-11-28)
@@ -323,3 +327,7 @@ Control from Pharos, if ever needed and only with the same approval rules: `turn
 ## What this note does not redo
 
 Already settled in-repo (see ADR-0016 companion, operations hook doc, hook wrapper, Codex adapter): fail-open `pharos hook --`, stdin field names, Step 1 event map, empty project `hooks.json`, Node id translation, app-server start/resume/steer/delivery, surface ingest of token usage and subagent items, and the rule that status never grants authorization. This file adds official 0.172-era hook trust, `session_id` vs `agent_id`, `thread.sessionId` vs `thread.id`, queue/inject semantics, the **last vs total** context formula, and a concrete sub-agent nesting plan.
+
+## Machine quota wiring check — 2026-11-30
+
+The official app-server reference exposes `account/rateLimits/read`. Account quota windows are separate from transcript token totals. Pharos reuses the existing pinned Magpie native-account quota reader; it must be installed beside the Node executable. [Official reference](https://developers.openai.com/codex/app-server/). Split Node now initializes both native readers using its private data root, matching the legacy combined-host setup. No vendor sign-in or renewal is performed by this change.

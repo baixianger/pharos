@@ -6,9 +6,9 @@ summary: The single shared UI catalogue lists every component, its props and nam
 
 Import from this directory. Base UI primitives own interaction; CVA owns named visual variants. Tokens live in tokens.ts and src/index.css. Pages compose these components without duplicating chrome. No copied third-party blocks.
 
-Card crosshair is a square, zero-padding grid cell with corner marks. GridCard composes that variant; FlushCardGrid owns the single outer border and zero gap. TabsInCard variant=default places the tab list in CardHeader of the first full-width grid cell. variant=hero places title and tabs together on the left and metrics on the right (stacked on narrow screens); its bottom border is shared with the flush content grid. The title, header and metrics slots own content only; hero spacing and square crosshair chrome live in TabsInCard. Use Tabs variant=flush and TabsList variant=in-card. Table variant=hard owns Machine table density and horizontal rules. Button/Toggle shape=square selects hard edges.
+Card crosshair is a square, zero-padding grid cell with corner marks. GridCard composes that variant; FlushCardGrid owns the single outer border and zero gap. TabsInCard variant=default places the tab list in CardHeader of the first full-width grid cell. variant=hero places title and tabs inside a dedicated bordered GridCard on the left and metrics on the right (stacked on narrow screens); content cells are sibling GridCards directly below its bottom border. The title, header and metrics slots own content only; hero spacing and square crosshair chrome live in TabsInCard. Use Tabs variant=flush and TabsList variant=in-card. Table variant=hard owns Machine table density and horizontal rules. Button/Toggle shape=square selects hard edges.
 
-/dev-ui-reference is lazy and gated by Vite DEV or VITE_PHAROS_UI_REFERENCE=1. /dev-sessions-table is gated by DEV or VITE_PHAROS_MACHINE_FIXTURE=1. Both use the authenticated production workspace shell. Dialogs, sheets, menus, tooltips and popovers are opened with their controls.
+/dev-ui-reference is lazy and gated by Vite DEV or VITE_PHAROS_UI_REFERENCE=1. It uses the authenticated production workspace shell. Machine fixture routes have been removed. Dialogs, sheets, menus, tooltips and popovers are opened with their controls.
 
 Props below are TypeScript signatures: React.ComponentProps selects native element props; Base UI *.Props selects the installed primitive contract. All wrappers forward the remaining props. VariantProps refers to the named axes listed per file.
 
@@ -618,3 +618,9 @@ Fixed visual style; any state/layout choices are listed in the props.
 ## Utilities and tests
 
 `index.ts` exports CrosshairFrame, FlushCardGrid, GridCard, MetricBar, MetricStack, StatusDot, StatusBadge, DataTable, DataTableSortButton, TabsInCard and their prop types, table class helpers and frameTokens. `tokens.ts` defines radius, border, borderWidth, gridGap, tableCellX/Y, tableHeader/Body/Num, rowHover/Rule. `frame.test.tsx` and `variants.test.tsx` verify grid composition, variants, and Base UI render composition. The Machine tests verify title, metrics and tabs share the hero through tab switches. TableActions (from table.tsx, children: ReactNode) keeps Open/Resume and other row actions on one line, allowing the enclosing table to scroll.
+
+### DataTable header-filter variant
+
+`DataTableHeaderFilter` uses a Base UI popover as the column control. Props: `label`, `active?`, `dir?`, `onSort(dir)`, `options?: string[]`, `selected?: string[]`, `onSelectionChange?(values)`, `search?`, `onSearchChange?(value)`. It provides explicit ascending/descending controls, multi-select values, active filter count and Clear filters. Keep headers visible for empty results. Machine Provider/Project/Status encode arrays in their existing URL keys; Title owns `mq` search.
+
+`MetricBar` accepts `variant="default" | "quota"` and `resetsAt?: string`. Quota rows show the supplied value and reset timestamp, or `—` when unknown. Never synthesize percentages from session totals.

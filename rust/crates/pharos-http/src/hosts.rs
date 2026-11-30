@@ -214,23 +214,19 @@ impl HostRegistry {
         }
         registry.local_host_id = identity.device_id;
         registry.hosts = RwLock::new(hosts);
-        registry.magpie = crate::magpie::MagpieQuotaClient::from_env(
-            mesh_dir
-                .parent()
-                .unwrap_or(mesh_dir)
-                .join("magpie-quota-reader"),
-        )?
-        .map(Arc::new);
-        registry.magpie_sessions = crate::magpie_sessions::MagpieSessionReader::from_env(
-            mesh_dir
-                .parent()
-                .unwrap_or(mesh_dir)
-                .join("magpie-session-reader"),
-        )
-        .map_err(ApiError::invalid_request)?
-        .map(Arc::new);
         registry.native_discovery_expected = true;
-        Ok(registry)
+        registry.with_native_readers(mesh_dir.parent().unwrap_or(mesh_dir))
+    }
+
+    /// Install the same native readers for split Node and legacy combined hosts.
+    /// Profiles are private to this Node's data root; credentials stay native.
+    pub(crate) fn with_native_readers(mut self, root: &Path) -> Result<Self, ApiError> {
+        self.magpie = crate::magpie::MagpieQuotaClient::from_env(root.join("magpie-quota-reader"))?
+            .map(Arc::new);
+        self.magpie_sessions = crate::magpie_sessions::MagpieSessionReader::from_env(
+            root.join("magpie-session-reader"),
+        ).map_err(ApiError::invalid_request)?.map(Arc::new);
+        Ok(self)
     }
 
     /// Configure this owner's local Magpie gateway without changing vendor or
@@ -1410,11 +1406,31 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(binary);
-        if candidate.is_file() {
+        if executable_file(&candidate) {
             return Some(candidate);
         }
     }
     None
+}
+
+// GUI/launchd processes often omit user and Homebrew directories from PATH.
+// Require an executable file, rather than treating a config directory as a CLI.
+fn installed_cli_in(home: &Path, binary: &str) -> bool {
+    let mut directories = vec![home.join(".local/bin"), home.join(".cargo/bin"),
+        PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
+    if binary == "agy" {
+        directories.push(PathBuf::from("/Applications/Antigravity.app/Contents/Resources/app/bin"));
+    }
+    directories.into_iter().any(|dir| executable_file(&dir.join(binary)))
+}
+
+fn executable_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| {
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 }
+        #[cfg(not(unix))]
+        { metadata.is_file() }
+    })
 }
 
 fn stat_any(paths: &[PathBuf]) -> bool {
@@ -1427,9 +1443,9 @@ fn probe_local_agents() -> Vec<AgentPresence> {
         &home,
         |bin| {
             if bin == "claude" {
-                crate::services::resolve_claude_executable().is_ok()
+                crate::services::resolve_claude_executable().is_ok() || installed_cli_in(&home, bin)
             } else {
-                find_in_path(bin).is_some()
+                find_in_path(bin).is_some() || installed_cli_in(&home, bin)
             }
         },
         |key| std::env::var_os(key).is_some_and(|v| !v.is_empty()),
@@ -1459,7 +1475,7 @@ fn probe_local_agents_with(
         home.join(".config/dsh/credentials.yaml"),
     ]);
 
-    let cursor_bin = bin_exists("agent");
+    let cursor_bin = bin_exists("agent") || bin_exists("cursor-agent");
     let cursor_auth = stat_any(&[
         home.join(".cursor/cli-config.json"),
         home.join(".cursor/auth.json"),
@@ -1690,6 +1706,57 @@ branch refs/heads/feat/p9
         std::fs::write(dir.path().join(".claude/projects"), b"not-a-directory").unwrap();
         let third = registry.discover_local_sessions(LOCAL_HOST_ID);
         assert!(third.stale_providers.contains(&"claude".to_string()));
+    }
+
+    #[test]
+    fn split_node_initializes_configured_native_readers() {
+        // Environment belongs to a fresh child, so parallel tests never race it.
+        const ROOT: &str = "PHAROS_TEST_NATIVE_READER_ROOT";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let identity = pharos_mesh::MeshNodeIdentity {
+                device_id: "test-owner".into(), display_name: "Test".into(),
+                trust_group_id: "test".into(), membership_epoch: 1,
+                signing_public_key_b64: "test".into(), roles: vec![],
+            };
+            let node = crate::node::build_node_state(crate::node::NodeOptions {
+                data_dir: PathBuf::from(root), identity,
+                session_adapter: crate::services::SessionAdapterChoice::None,
+            }).unwrap();
+            assert!(node.hosts.magpie.is_some(), "Node omitted quota reader");
+            assert!(node.hosts.magpie_sessions.is_some(), "Node omitted session reader");
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let helper = dir.path().join("reader");
+        std::fs::write(&helper, "not executed during initialization").unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "hosts::tests::split_node_initializes_configured_native_readers", "--nocapture"])
+            .env(ROOT, dir.path().join("node"))
+            .env("PHAROS_MAGPIE_READER", helper)
+            .env_remove("PHAROS_MAGPIE_URL").env_remove("MAGPIE_NO_ACCOUNTS")
+            .output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn cli_detection_checks_user_installations_and_cursor_alias() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TempDir::new().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["codex", "cursor-agent", "claude", "agy"] {
+            let path = bin.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            assert!(!executable_file(&path));
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let agents = probe_local_agents_with(home.path(), |name| installed_cli_in(home.path(), name), |_| false);
+        for provider in ["codex", "cursor-acp", "claude", "agy"] {
+            assert!(agents.iter().find(|row| row.provider == provider).unwrap().installed, "{provider}");
+        }
+        std::fs::create_dir(bin.join("agent")).unwrap();
+        assert!(!executable_file(&bin.join("agent")));
     }
 
     #[test]
