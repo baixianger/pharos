@@ -62,6 +62,25 @@ describe('MachineDetails', () => {
     expect(select).toHaveBeenCalledWith('m1', 's1')
   })
 
+  it('keeps the tab list inside the first content card under the poster', async () => {
+    render(<MachineDetails reader={reader('tabs-card')} displayName="Mac" onSelectSession={vi.fn()} />)
+    expect(await screen.findByRole('heading', { name: 'Mac' })).toBeTruthy()
+    const tablist = screen.getByRole('tablist')
+    const grid = tablist.closest('[data-slot="machine-card-grid"]')
+    expect(grid).toBeTruthy()
+    const cards = grid!.querySelectorAll('[data-slot="machine-card"]')
+    expect(cards.length).toBeGreaterThanOrEqual(1)
+    expect(cards[0]!.contains(tablist)).toBe(true)
+    const poster = screen.getByRole('heading', { name: 'Mac' }).closest('[data-slot="machine-frame"]')
+    expect(poster).toBeTruthy()
+    expect(grid!.contains(poster!)).toBe(false)
+    await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+    const tablistAfter = screen.getByRole('tablist')
+    const firstAfter = tablistAfter.closest('[data-slot="machine-card"]')
+    expect(firstAfter).toBeTruthy()
+    expect(tablistAfter.closest('[data-slot="machine-card-grid"]')?.querySelector('[data-slot="machine-card"]')).toBe(firstAfter)
+  })
+
   it('does not display a prior identity response after the scope changes', async () => {
     let resolve!: (v: MachineUsage) => void
     const first = reader('first')

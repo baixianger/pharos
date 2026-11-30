@@ -36,6 +36,10 @@ export type MachineSessionsTableProps = {
   onStopSession?: (session: LocalSession) => void
   /** When set, an empty filtered/result list does not claim "None". */
   suppressEmpty?: boolean
+  /** Render only the filter row (for flush card grid shells). */
+  filtersOnly?: boolean
+  /** Render only the table body (no outer frame; for flush card grid shells). */
+  tableOnly?: boolean
 }
 
 type Row = LocalSession & {
@@ -116,6 +120,8 @@ export function MachineSessionsTable({
   onSelectProject,
   onStopSession,
   suppressEmpty = false,
+  filtersOnly = false,
+  tableOnly = false,
 }: MachineSessionsTableProps) {
   const { key: sortKey, dir } = parseSort(filters.sort, filters.dir)
   const columns = parseColumns(filters.cols)
@@ -191,189 +197,208 @@ export function MachineSessionsTable({
     [projects],
   )
 
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-1 text-xs">
-          <span className="text-muted-foreground">Agent</span>
-          <select
-            className="border-border bg-background h-8 border px-2 text-xs"
-            aria-label="Filter agent"
-            value={filters.agent ?? ''}
-            onChange={e => onFiltersChange({ ...filters, agent: e.target.value || undefined })}
-          >
-            <option value="">All</option>
-            {agents.map(a => <option key={a} value={a}>{a}</option>)}
-          </select>
-        </label>
-        <label className="flex items-center gap-1 text-xs">
-          <span className="text-muted-foreground">Project</span>
-          <select
-            className="border-border bg-background h-8 max-w-40 border px-2 text-xs"
-            aria-label="Filter project"
-            value={filters.project ?? ''}
-            onChange={e => onFiltersChange({ ...filters, project: e.target.value || undefined })}
-          >
-            <option value="">All</option>
-            {projectOptions.map(p => <option key={p} value={p}>{p}</option>)}
-          </select>
-        </label>
-        <label className="flex items-center gap-1 text-xs">
-          <span className="text-muted-foreground">Status</span>
-          <select
-            className="border-border bg-background h-8 border px-2 text-xs"
-            aria-label="Filter status"
-            value={filters.status ?? ''}
-            onChange={e => onFiltersChange({ ...filters, status: e.target.value || undefined })}
-          >
-            <option value="">All</option>
-            <option value="running">running</option>
-            <option value="idle">idle</option>
-            <option value="waiting approval">waiting approval</option>
-            <option value="done">done</option>
-            <option value="error">error</option>
-          </select>
-        </label>
-        <Input
-          className="h-8 max-w-48 rounded-none text-xs"
-          aria-label="Search sessions"
-          placeholder="Search"
-          value={filters.q ?? ''}
-          onChange={e => onFiltersChange({ ...filters, q: e.target.value || undefined })}
-        />
-      </div>
+  const filtersRow = (
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="flex items-center gap-1 text-xs">
+        <span className="text-muted-foreground">Agent</span>
+        <select
+          className="border-border bg-background h-8 border px-2 text-xs"
+          aria-label="Filter agent"
+          value={filters.agent ?? ''}
+          onChange={e => onFiltersChange({ ...filters, agent: e.target.value || undefined })}
+        >
+          <option value="">All</option>
+          {agents.map(a => <option key={a} value={a}>{a}</option>)}
+        </select>
+      </label>
+      <label className="flex items-center gap-1 text-xs">
+        <span className="text-muted-foreground">Project</span>
+        <select
+          className="border-border bg-background h-8 max-w-40 border px-2 text-xs"
+          aria-label="Filter project"
+          value={filters.project ?? ''}
+          onChange={e => onFiltersChange({ ...filters, project: e.target.value || undefined })}
+        >
+          <option value="">All</option>
+          {projectOptions.map(p => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </label>
+      <label className="flex items-center gap-1 text-xs">
+        <span className="text-muted-foreground">Status</span>
+        <select
+          className="border-border bg-background h-8 border px-2 text-xs"
+          aria-label="Filter status"
+          value={filters.status ?? ''}
+          onChange={e => onFiltersChange({ ...filters, status: e.target.value || undefined })}
+        >
+          <option value="">All</option>
+          <option value="running">running</option>
+          <option value="idle">idle</option>
+          <option value="waiting approval">waiting approval</option>
+          <option value="done">done</option>
+          <option value="error">error</option>
+        </select>
+      </label>
+      <Input
+        className="h-8 max-w-48 rounded-none text-xs"
+        aria-label="Search sessions"
+        placeholder="Search"
+        value={filters.q ?? ''}
+        onChange={e => onFiltersChange({ ...filters, q: e.target.value || undefined })}
+      />
+    </div>
+  )
 
+  const tableBody = rows.length === 0 ? (
+    suppressEmpty ? null : (
+      <Empty className="py-8">
+        <EmptyHeader>
+          <EmptyTitle>None</EmptyTitle>
+        </EmptyHeader>
+      </Empty>
+    )
+  ) : (
+    <Table className="border-separate border-spacing-0">
+      <TableHeader>
+        <TableRow className="hover:bg-transparent">
+          {head('provider', 'Provider')}
+          {head('project', 'Project')}
+          {head('title', 'Title')}
+          {head('status', 'Status')}
+          {head('started', 'Started')}
+          {head('updated', 'Last active')}
+          {head('duration', 'Duration')}
+          {head('tokens', 'Tokens')}
+          {head('model', 'Model')}
+          {head('branch', 'Branch')}
+          {head('messages', 'Messages')}
+          {head('approvals', 'Approvals')}
+          {head('actions', '', false)}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map(row => (
+          <TableRow key={row.sessionId} className="hover:bg-muted/20">
+            {columns.includes('provider') ? (
+              <TableCell className="border-border border">
+                <span className="inline-flex items-center gap-1.5">
+                  <ProviderIcon provider={row.agentType} />
+                  <span className="text-xs">{row.agentType}</span>
+                </span>
+              </TableCell>
+            ) : null}
+            {columns.includes('project') ? (
+              <TableCell className="border-border max-w-36 truncate border text-xs">
+                {row.projectName || row.projectRemote ? (
+                  <button
+                    type="button"
+                    className="hover:underline"
+                    title={row.workspacePath}
+                    onClick={() => onSelectProject?.(row.projectRemote ?? row.projectName!)}
+                  >
+                    {row.projectName ?? row.projectRemote}
+                  </button>
+                ) : '—'}
+              </TableCell>
+            ) : null}
+            {columns.includes('title') ? (
+              <TableCell className="border-border max-w-48 truncate border" title={row.latestMessagePreview ?? row.title}>
+                {row.title || '—'}
+              </TableCell>
+            ) : null}
+            {columns.includes('status') ? (
+              <TableCell className="border-border border">
+                <span className="inline-flex items-center gap-1.5 text-xs">
+                  <span className={cn('size-1.5 shrink-0 rounded-full', statusDot(row.status))} aria-hidden />
+                  {statusLabel(row.status)}
+                  {row.inventoryStale ? ' · stale' : ''}
+                </span>
+              </TableCell>
+            ) : null}
+            {columns.includes('started') ? (
+              <TableCell className="border-border border text-xs tabular-nums" title={undefined}>—</TableCell>
+            ) : null}
+            {columns.includes('updated') ? (
+              <TableCell className="border-border border text-xs tabular-nums" title={new Date(row.updatedAt).toLocaleString()}>
+                {relative(row.updatedAt)}
+              </TableCell>
+            ) : null}
+            {columns.includes('duration') ? (
+              <TableCell className="border-border border text-xs">—</TableCell>
+            ) : null}
+            {columns.includes('tokens') ? (
+              <TableCell className="border-border border text-xs tabular-nums">
+                {row.tokensUsed != null ? row.tokensUsed.toLocaleString() : '—'}
+              </TableCell>
+            ) : null}
+            {columns.includes('model') ? (
+              <TableCell className="border-border max-w-28 truncate border text-xs" title={row.model}>{row.model ?? '—'}</TableCell>
+            ) : null}
+            {columns.includes('branch') ? (
+              <TableCell className="border-border max-w-28 truncate border text-xs">
+                {row.branch ? (row.worktree ? `${row.branch} · worktree` : row.branch) : '—'}
+              </TableCell>
+            ) : null}
+            {columns.includes('messages') ? (
+              <TableCell className="border-border border text-xs">—</TableCell>
+            ) : null}
+            {columns.includes('approvals') ? (
+              <TableCell className="border-border border text-xs">—</TableCell>
+            ) : null}
+            {columns.includes('actions') ? (
+              <TableCell className="border-border border">
+                <div className="flex flex-wrap items-center justify-end gap-1">
+                  <Button size="sm" variant="ghost" onClick={() => onSelectSession(row.nodeId, row.sessionId)}>Open</Button>
+                  {row.resumeCommand ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title={row.resumeCommand}
+                      onClick={() => onSelectSession(row.nodeId, row.sessionId)}
+                    >
+                      Resume
+                    </Button>
+                  ) : null}
+                  {onStopSession && toAgentDisplayState(row.status) === 'working' ? (
+                    confirmStop === row.sessionId ? (
+                      <>
+                        <Button size="sm" variant="destructive" onClick={() => { onStopSession(row); setConfirmStop(null) }}>Confirm</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setConfirmStop(null)}>Cancel</Button>
+                      </>
+                    ) : (
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmStop(row.sessionId)}>Stop</Button>
+                    )
+                  ) : null}
+                </div>
+              </TableCell>
+            ) : null}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
+
+  const status = (
+    <span className="sr-only" role="status">Sorted by {sortKey}, {dir === 'asc' ? 'ascending' : 'descending'}</span>
+  )
+
+  if (filtersOnly) return filtersRow
+  if (tableOnly) {
+    return (
+      <>
+        {tableBody}
+        {status}
+      </>
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-0">
+      <div className="border-border border-b p-3">{filtersRow}</div>
       <MachineFrame className="overflow-x-auto">
-        {rows.length === 0 ? (
-          suppressEmpty ? null : (
-            <Empty className="py-8">
-              <EmptyHeader>
-                <EmptyTitle>None</EmptyTitle>
-              </EmptyHeader>
-            </Empty>
-          )
-        ) : (
-          <Table className="border-separate border-spacing-0">
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {head('provider', 'Provider')}
-                {head('project', 'Project')}
-                {head('title', 'Title')}
-                {head('status', 'Status')}
-                {head('started', 'Started')}
-                {head('updated', 'Last active')}
-                {head('duration', 'Duration')}
-                {head('tokens', 'Tokens')}
-                {head('model', 'Model')}
-                {head('branch', 'Branch')}
-                {head('messages', 'Messages')}
-                {head('approvals', 'Approvals')}
-                {head('actions', '', false)}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map(row => (
-                <TableRow key={row.sessionId} className="hover:bg-muted/20">
-                  {columns.includes('provider') ? (
-                    <TableCell className="border-border border">
-                      <span className="inline-flex items-center gap-1.5">
-                        <ProviderIcon provider={row.agentType} />
-                        <span className="text-xs">{row.agentType}</span>
-                      </span>
-                    </TableCell>
-                  ) : null}
-                  {columns.includes('project') ? (
-                    <TableCell className="border-border max-w-36 truncate border text-xs">
-                      {row.projectName || row.projectRemote ? (
-                        <button
-                          type="button"
-                          className="hover:underline"
-                          title={row.workspacePath}
-                          onClick={() => onSelectProject?.(row.projectRemote ?? row.projectName!)}
-                        >
-                          {row.projectName ?? row.projectRemote}
-                        </button>
-                      ) : '—'}
-                    </TableCell>
-                  ) : null}
-                  {columns.includes('title') ? (
-                    <TableCell className="border-border max-w-48 truncate border" title={row.latestMessagePreview ?? row.title}>
-                      {row.title || '—'}
-                    </TableCell>
-                  ) : null}
-                  {columns.includes('status') ? (
-                    <TableCell className="border-border border">
-                      <span className="inline-flex items-center gap-1.5 text-xs">
-                        <span className={cn('size-1.5 shrink-0 rounded-full', statusDot(row.status))} aria-hidden />
-                        {statusLabel(row.status)}
-                        {row.inventoryStale ? ' · stale' : ''}
-                      </span>
-                    </TableCell>
-                  ) : null}
-                  {columns.includes('started') ? (
-                    <TableCell className="border-border border text-xs tabular-nums" title={undefined}>—</TableCell>
-                  ) : null}
-                  {columns.includes('updated') ? (
-                    <TableCell className="border-border border text-xs tabular-nums" title={new Date(row.updatedAt).toLocaleString()}>
-                      {relative(row.updatedAt)}
-                    </TableCell>
-                  ) : null}
-                  {columns.includes('duration') ? (
-                    <TableCell className="border-border border text-xs">—</TableCell>
-                  ) : null}
-                  {columns.includes('tokens') ? (
-                    <TableCell className="border-border border text-xs tabular-nums">
-                      {row.tokensUsed != null ? row.tokensUsed.toLocaleString() : '—'}
-                    </TableCell>
-                  ) : null}
-                  {columns.includes('model') ? (
-                    <TableCell className="border-border max-w-28 truncate border text-xs" title={row.model}>{row.model ?? '—'}</TableCell>
-                  ) : null}
-                  {columns.includes('branch') ? (
-                    <TableCell className="border-border max-w-28 truncate border text-xs">
-                      {row.branch ? (row.worktree ? `${row.branch} · worktree` : row.branch) : '—'}
-                    </TableCell>
-                  ) : null}
-                  {columns.includes('messages') ? (
-                    <TableCell className="border-border border text-xs">—</TableCell>
-                  ) : null}
-                  {columns.includes('approvals') ? (
-                    <TableCell className="border-border border text-xs">—</TableCell>
-                  ) : null}
-                  {columns.includes('actions') ? (
-                    <TableCell className="border-border border">
-                      <div className="flex flex-wrap items-center justify-end gap-1">
-                        <Button size="sm" variant="ghost" onClick={() => onSelectSession(row.nodeId, row.sessionId)}>Open</Button>
-                        {row.resumeCommand ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            title={row.resumeCommand}
-                            onClick={() => onSelectSession(row.nodeId, row.sessionId)}
-                          >
-                            Resume
-                          </Button>
-                        ) : null}
-                        {onStopSession && toAgentDisplayState(row.status) === 'working' ? (
-                          confirmStop === row.sessionId ? (
-                            <>
-                              <Button size="sm" variant="destructive" onClick={() => { onStopSession(row); setConfirmStop(null) }}>Confirm</Button>
-                              <Button size="sm" variant="ghost" onClick={() => setConfirmStop(null)}>Cancel</Button>
-                            </>
-                          ) : (
-                            <Button size="sm" variant="ghost" onClick={() => setConfirmStop(row.sessionId)}>Stop</Button>
-                          )
-                        ) : null}
-                      </div>
-                    </TableCell>
-                  ) : null}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
+        {tableBody}
       </MachineFrame>
-      <span className="sr-only" role="status">Sorted by {sortKey}, {dir === 'asc' ? 'ascending' : 'descending'}</span>
+      {status}
     </div>
   )
 }

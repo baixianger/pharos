@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   MachineReadError,
@@ -21,7 +21,7 @@ import {
 import type { MachinePageQuery, MachinePageTab } from '@/data/machine-page-query'
 import { subscribeMachineUsageLive } from '@/data/machine-usage-live'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
-import { MachineFrame } from '@/features/machine-frame'
+import { MachineCard, MachineCardGrid, MachineFrame } from '@/features/machine-frame'
 import { MachineMetricStack } from '@/features/machine-metric-stack'
 import { MachineSessionsTable, type MachineSessionsFilters } from '@/features/machine-sessions-table'
 import { ProviderIcon } from '@/features/provider-icon'
@@ -209,94 +209,118 @@ function MachineDetailsContent({
   const projectsValue = projects.state === 'ready' ? projects.value : undefined
 
   return (
-    <section className="flex min-w-0 flex-col gap-6" aria-label={displayName}>
-      <MachinePoster
-        displayName={displayName}
-        presence={presence}
-        usage={usageValue}
-        usageState={usage}
-      />
+    <section className="flex min-w-0 flex-col gap-0" aria-label={displayName}>
+      <div className="-mb-px">
+        <MachinePoster
+          displayName={displayName}
+          presence={presence}
+          usage={usageValue}
+          usageState={usage}
+        />
+      </div>
 
       <Tabs
         value={tab}
+        className="gap-0"
         onValueChange={value => {
           if (value === 'usage' || value === 'sessions' || value === 'projects') setTab(value)
         }}
       >
-        <TabsList>
-          <TabsTrigger value="usage">Usage</TabsTrigger>
-          <TabsTrigger value="sessions">Sessions</TabsTrigger>
-          {reader.projects ? <TabsTrigger value="projects">Projects</TabsTrigger> : null}
-        </TabsList>
+        <MachineCardGrid>
+          <MachineCard span={2} className="p-3">
+            <TabsList>
+              <TabsTrigger value="usage">Usage</TabsTrigger>
+              <TabsTrigger value="sessions">Sessions</TabsTrigger>
+              {reader.projects ? <TabsTrigger value="projects">Projects</TabsTrigger> : null}
+            </TabsList>
+          </MachineCard>
 
-        <TabsContent value="usage" className="flex flex-col gap-4">
-          <ResultView result={usage}>
-            {value => (
-              <UsageAgents
-                usage={value}
-                sessions={inventoryValue?.sessions ?? []}
-                onMore={agent => {
-                  setSessionFilters({ ...sessionFilters, agent })
-                }}
-                onSelectSession={onSelectSession}
-              />
-            )}
-          </ResultView>
-        </TabsContent>
-
-        <TabsContent value="sessions" className="flex flex-col gap-3">
-          <ResultView result={sessions}>
-            {value => (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <ToggleGroup
-                    type="single"
-                    size="sm"
-                    value={archive}
-                    variant="outline"
-                    aria-label="Archive"
-                    onValueChange={next => {
-                      if (next === 'include' || next === 'hide' || next === 'only') resetInventory(next)
-                    }}
-                  >
-                    <ToggleGroupItem value="include">All</ToggleGroupItem>
-                    <ToggleGroupItem value="hide">Active</ToggleGroupItem>
-                    <ToggleGroupItem value="only">Archived</ToggleGroupItem>
-                  </ToggleGroup>
-                  <Button size="sm" variant="ghost" onClick={() => resetInventory()}>Refresh</Button>
-                  {inventoryLabel(value) ? (
-                    <span className="text-muted-foreground text-xs">{inventoryLabel(value)}</span>
-                  ) : null}
-                </div>
-                <MachineSessionsTable
-                  sessions={value.sessions}
-                  projects={projectsValue?.projects ?? []}
-                  filters={sessionFilters}
-                  onFiltersChange={setSessionFilters}
+          {tab === 'usage' ? (
+            <ResultView result={usage} framed>
+              {value => (
+                <UsageAgents
+                  usage={value}
+                  sessions={inventoryValue?.sessions ?? []}
+                  onMore={agent => {
+                    setSessionFilters({ ...sessionFilters, agent })
+                  }}
                   onSelectSession={onSelectSession}
-                  onSelectProject={onSelectProject}
-                  suppressEmpty={Boolean(inventoryLabel(value))}
                 />
-                {Boolean(pageError) && (
-                  <Alert variant="destructive">
-                    <AlertTitle>
-                      {pageError instanceof MachineReadError && pageError.kind === 'snapshot-expired' ? 'Expired' : 'Unavailable'}
-                    </AlertTitle>
-                  </Alert>
-                )}
-                {value.nextCursor && !pageError ? (
-                  <Button variant="outline" disabled={loadingMore} onClick={() => void loadMore()}>
-                    {loadingMore ? 'Loading' : 'Load more'}
-                  </Button>
-                ) : null}
-              </>
-            )}
-          </ResultView>
-        </TabsContent>
+              )}
+            </ResultView>
+          ) : null}
 
-        {reader.projects ? (
-          <TabsContent value="projects">
-            <ResultView result={projects}>
+          {tab === 'sessions' ? (
+            <ResultView result={sessions} framed>
+              {value => (
+                <>
+                  <MachineCard span={2} className="flex flex-col gap-3 p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ToggleGroup
+                        type="single"
+                        size="sm"
+                        value={archive}
+                        variant="outline"
+                        aria-label="Archive"
+                        onValueChange={next => {
+                          if (next === 'include' || next === 'hide' || next === 'only') resetInventory(next)
+                        }}
+                      >
+                        <ToggleGroupItem value="include">All</ToggleGroupItem>
+                        <ToggleGroupItem value="hide">Active</ToggleGroupItem>
+                        <ToggleGroupItem value="only">Archived</ToggleGroupItem>
+                      </ToggleGroup>
+                      <Button size="sm" variant="ghost" onClick={() => resetInventory()}>Refresh</Button>
+                      {inventoryLabel(value) ? (
+                        <span className="text-muted-foreground text-xs">{inventoryLabel(value)}</span>
+                      ) : null}
+                    </div>
+                    <MachineSessionsTable
+                      sessions={value.sessions}
+                      projects={projectsValue?.projects ?? []}
+                      filters={sessionFilters}
+                      onFiltersChange={setSessionFilters}
+                      onSelectSession={onSelectSession}
+                      onSelectProject={onSelectProject}
+                      suppressEmpty={Boolean(inventoryLabel(value))}
+                      filtersOnly
+                    />
+                  </MachineCard>
+                  <MachineCard span={2} className="overflow-x-auto">
+                    <MachineSessionsTable
+                      sessions={value.sessions}
+                      projects={projectsValue?.projects ?? []}
+                      filters={sessionFilters}
+                      onFiltersChange={setSessionFilters}
+                      onSelectSession={onSelectSession}
+                      onSelectProject={onSelectProject}
+                      suppressEmpty={Boolean(inventoryLabel(value))}
+                      tableOnly
+                    />
+                  </MachineCard>
+                  {Boolean(pageError) ? (
+                    <MachineCard span={2} className="p-3">
+                      <Alert variant="destructive">
+                        <AlertTitle>
+                          {pageError instanceof MachineReadError && pageError.kind === 'snapshot-expired' ? 'Expired' : 'Unavailable'}
+                        </AlertTitle>
+                      </Alert>
+                    </MachineCard>
+                  ) : null}
+                  {value.nextCursor && !pageError ? (
+                    <MachineCard span={2} className="p-3">
+                      <Button variant="outline" disabled={loadingMore} onClick={() => void loadMore()}>
+                        {loadingMore ? 'Loading' : 'Load more'}
+                      </Button>
+                    </MachineCard>
+                  ) : null}
+                </>
+              )}
+            </ResultView>
+          ) : null}
+
+          {tab === 'projects' && reader.projects ? (
+            <ResultView result={projects} framed>
               {value => (
                 <Projects
                   value={value}
@@ -305,8 +329,8 @@ function MachineDetailsContent({
                 />
               )}
             </ResultView>
-          </TabsContent>
-        ) : null}
+          ) : null}
+        </MachineCardGrid>
       </Tabs>
     </section>
   )
@@ -385,15 +409,17 @@ function UsageAgents({
   const providers = usage.providers.filter(p => p.installed || p.windows.length > 0 || p.sessionCount)
   if (!providers.length) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>None</EmptyTitle>
-        </EmptyHeader>
-      </Empty>
+      <MachineCard span={2} className="p-6">
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>None</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      </MachineCard>
     )
   }
   return (
-    <div className="grid gap-4 md:grid-cols-2">
+    <>
       {providers.map(provider => {
         const agentKey = provider.provider ?? provider.name
         const latest = sessions
@@ -402,7 +428,7 @@ function UsageAgents({
           .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
           .slice(0, 3)
         return (
-          <MachineFrame key={provider.id} className="flex flex-col gap-3 p-4">
+          <MachineCard key={provider.id} className="flex flex-col gap-3 p-4">
             <div className="flex items-center gap-2">
               <ProviderIcon provider={provider.provider ?? provider.name} />
               <h2 className="min-w-0 truncate text-sm font-medium">{provider.name}</h2>
@@ -427,10 +453,10 @@ function UsageAgents({
             ) : (
               <p className="text-muted-foreground border-t border-border pt-2 text-xs">—</p>
             )}
-          </MachineFrame>
+          </MachineCard>
         )
       })}
-    </div>
+    </>
   )
 }
 
@@ -492,13 +518,13 @@ function Projects({
   const q = quality(value.observation)
   const state = q === 'Unavailable' ? 'Unavailable' : q === 'Stale' ? 'Stale' : q === 'Partial' ? 'Partial' : undefined
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
+    <>
+      <MachineCard span={2} className="flex items-center gap-2 p-3">
         {state ? <span className="text-muted-foreground text-xs">{state}</span> : null}
         <Button className="ms-auto" variant="ghost" size="sm" onClick={onRefresh}>Refresh</Button>
-      </div>
+      </MachineCard>
       {value.projects.length ? (
-        <MachineFrame className="overflow-x-auto">
+        <MachineCard span={2} className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
@@ -528,20 +554,34 @@ function Projects({
               ))}
             </TableBody>
           </Table>
-        </MachineFrame>
+        </MachineCard>
       ) : state ? null : (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>None</EmptyTitle>
-          </EmptyHeader>
-        </Empty>
+        <MachineCard span={2} className="p-6">
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>None</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        </MachineCard>
       )}
-    </div>
+    </>
   )
 }
 
-function ResultView<T>({ result, children }: { result: Result<T>; children: (value: T) => ReactNode }) {
-  if (result.state === 'loading') return <Skeleton className="h-24 w-full" aria-label="Loading" />
+function ResultView<T>({
+  result,
+  children,
+  framed = false,
+}: {
+  result: Result<T>
+  children: (value: T) => ReactNode
+  /** When true, loading/error states render as full-width flush cards. */
+  framed?: boolean
+}) {
+  if (result.state === 'loading') {
+    const skeleton = <Skeleton className="h-24 w-full" aria-label="Loading" />
+    return framed ? <MachineCard span={2} className="p-4">{skeleton}</MachineCard> : skeleton
+  }
   if (result.state === 'error') {
     const kind = result.error instanceof MachineReadError ? result.error.kind : 'http'
     const title = ({
@@ -553,13 +593,14 @@ function ResultView<T>({ result, children }: { result: Result<T>; children: (val
       'snapshot-expired': 'Unavailable',
       http: 'Unavailable',
     } as const)[kind]
-    return (
+    const empty = (
       <Empty>
         <EmptyHeader>
           <EmptyTitle>{title}</EmptyTitle>
         </EmptyHeader>
       </Empty>
     )
+    return framed ? <MachineCard span={2} className="p-6">{empty}</MachineCard> : empty
   }
   return children(result.value)
 }
