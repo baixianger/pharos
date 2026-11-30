@@ -52,6 +52,8 @@ export type MachinePageQuery = {
   msort?: string
   mdir?: 'asc' | 'desc'
   mcols?: string
+  /** DEV / screenshot fixture only (`1`). Ignored unless fixture build flag is on. */
+  mfixture?: string
 }
 
 const TABS = new Set<MachinePageTab>(['usage', 'sessions', 'projects'])
@@ -71,7 +73,8 @@ export function parseMachinePageQuery(search: Record<string, unknown>): MachineP
   const msort = typeof search.msort === 'string' && SORTS.has(search.msort) ? search.msort : undefined
   const mdir = search.mdir === 'asc' || search.mdir === 'desc' ? search.mdir : undefined
   const mcols = typeof search.mcols === 'string' && search.mcols.trim() ? search.mcols.trim() : undefined
-  return { mtab, magent, mproject, mstatus, mq, msort, mdir, mcols }
+  const mfixture = search.mfixture === '1' ? '1' : undefined
+  return { mtab, magent, mproject, mstatus, mq, msort, mdir, mcols, mfixture }
 }
 
 export function parseSort(msort?: string, mdir?: 'asc' | 'desc'): { key: MachineSessionsSortKey; dir: 'asc' | 'desc' } {

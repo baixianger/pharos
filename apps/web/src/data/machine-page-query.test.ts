@@ -21,6 +21,7 @@ describe('machine-page-query', () => {
       msort: 'title',
       mdir: 'asc',
       mcols: 'provider,title,status',
+      mfixture: undefined,
     })
   })
 
@@ -34,7 +35,13 @@ describe('machine-page-query', () => {
       msort: undefined,
       mdir: undefined,
       mcols: undefined,
+      mfixture: undefined,
     })
+  })
+
+  it('accepts screenshot fixture flag', () => {
+    expect(parseMachinePageQuery({ mfixture: '1' }).mfixture).toBe('1')
+    expect(parseMachinePageQuery({ mfixture: 'yes' }).mfixture).toBeUndefined()
   })
 
   it('defaults sort and columns', () => {

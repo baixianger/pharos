@@ -66,19 +66,19 @@ describe('MachineDetails', () => {
     render(<MachineDetails reader={reader('tabs-card')} displayName="Mac" onSelectSession={vi.fn()} />)
     expect(await screen.findByRole('heading', { name: 'Mac' })).toBeTruthy()
     const tablist = screen.getByRole('tablist')
-    const grid = tablist.closest('[data-slot="machine-card-grid"]')
+    const grid = tablist.closest('[data-slot="flush-card-grid"]')
     expect(grid).toBeTruthy()
-    const cards = grid!.querySelectorAll('[data-slot="machine-card"]')
+    const cards = grid!.querySelectorAll('[data-slot="grid-card"]')
     expect(cards.length).toBeGreaterThanOrEqual(1)
     expect(cards[0]!.contains(tablist)).toBe(true)
-    const poster = screen.getByRole('heading', { name: 'Mac' }).closest('[data-slot="machine-frame"]')
+    const poster = screen.getByRole('heading', { name: 'Mac' }).closest('[data-slot="crosshair-frame"]')
     expect(poster).toBeTruthy()
     expect(grid!.contains(poster!)).toBe(false)
     await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
     const tablistAfter = screen.getByRole('tablist')
-    const firstAfter = tablistAfter.closest('[data-slot="machine-card"]')
+    const firstAfter = tablistAfter.closest('[data-slot="grid-card"]')
     expect(firstAfter).toBeTruthy()
-    expect(tablistAfter.closest('[data-slot="machine-card-grid"]')?.querySelector('[data-slot="machine-card"]')).toBe(firstAfter)
+    expect(tablistAfter.closest('[data-slot="flush-card-grid"]')?.querySelector('[data-slot="grid-card"]')).toBe(firstAfter)
   })
 
   it('does not display a prior identity response after the scope changes', async () => {
@@ -196,6 +196,30 @@ describe('MachineDetails', () => {
     const titleHead = screen.getByRole('button', { name: /Title/ })
     await userEvent.click(titleHead)
     expect(onPageQueryChange).toHaveBeenCalledWith(expect.objectContaining({ msort: 'title' }))
+  })
+
+  it('injects screenshot fixture rows only when mfixture=1 is enabled', async () => {
+    vi.stubEnv('DEV', true)
+    const r = reader('fixture')
+    r.sessions = vi.fn().mockResolvedValue({
+      nodeId: 'm1',
+      inventoryStale: false,
+      staleProviders: [],
+      observation: { status: 'unavailable', source: 'node' },
+      sessions: [],
+    })
+    render(
+      <MachineDetails
+        reader={r}
+        displayName="Mac"
+        onSelectSession={vi.fn()}
+        pageQuery={{ mtab: 'sessions', mfixture: '1' }}
+      />,
+    )
+    expect(await screen.findByText('Fixture')).toBeTruthy()
+    expect(screen.getByText('Flush card grid joints')).toBeTruthy()
+    expect(screen.getByText('Sessions table density')).toBeTruthy()
+    vi.unstubAllEnvs()
   })
 
   it('shows missing metrics as em dash, never fabricated', async () => {

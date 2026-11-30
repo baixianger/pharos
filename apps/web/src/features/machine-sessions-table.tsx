@@ -3,6 +3,16 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  DataTableSortButton,
+  StatusBadge,
+  type StatusTone,
+  dataTableCellClass,
+  dataTableHeadClass,
+  dataTableNumClass,
+  dataTableRowClass,
+  frameTokens,
+} from '@/components/frame'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
 import type { DiscoveredProject, LocalSession } from '@/data/machine-read'
 import {
@@ -11,7 +21,6 @@ import {
   type MachineSessionsColumn,
   type MachineSessionsSortKey,
 } from '@/data/machine-page-query'
-import { MachineFrame } from '@/features/machine-frame'
 import { ProviderIcon } from '@/features/provider-icon'
 import { cn } from '@/lib/utils'
 
@@ -59,13 +68,13 @@ function relative(iso: string): string {
   return `${Math.floor(s / 86400)}d`
 }
 
-function statusDot(status: string): string {
+function statusTone(status: string): StatusTone {
   const d = toAgentDisplayState(status)
-  if (d === 'working') return 'bg-chart-2'
-  if (d === 'waiting_human') return 'bg-chart-4'
-  if (d === 'idle') return 'bg-muted-foreground/50'
-  if (d === 'offline') return 'bg-muted-foreground/30'
-  return 'bg-destructive'
+  if (d === 'working') return 'ok'
+  if (d === 'waiting_human') return 'warn'
+  if (d === 'idle') return 'idle'
+  if (d === 'offline') return 'muted'
+  return 'danger'
 }
 
 function statusLabel(status: string): string {
@@ -110,6 +119,8 @@ function compare(a: Row, b: Row, key: MachineSessionsSortKey): number {
     default: return 0
   }
 }
+
+const hardControl = cn(frameTokens.radius, 'border-border bg-background h-8 border px-2 text-xs')
 
 export function MachineSessionsTable({
   sessions,
@@ -170,23 +181,26 @@ export function MachineSessionsTable({
     }
   }
 
-  function head(col: MachineSessionsColumn, label: string, sortable = true) {
+  function head(col: MachineSessionsColumn, label: string, sortable = true, align: 'start' | 'end' = 'start') {
     if (!columns.includes(col)) return null
+    const alignClass = align === 'end' ? 'text-end' : 'text-start'
     if (!sortable || col === 'actions') {
-      return <TableHead key={col} className="border-border border">{label}</TableHead>
+      return (
+        <TableHead key={col} className={cn(dataTableHeadClass, alignClass, col === 'provider' && 'ps-4 sm:ps-6', col === 'actions' && 'pe-4 sm:pe-6')}>
+          {label}
+        </TableHead>
+      )
     }
     const active = sortKey === col
     return (
-      <TableHead key={col} className="border-border border p-0">
-        <button
-          type="button"
-          className={cn('hover:bg-muted/40 flex w-full items-center gap-1 px-2 py-2 text-start text-xs font-medium', active && 'text-foreground')}
-          aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      <TableHead key={col} className={cn(dataTableHeadClass, alignClass, col === 'provider' && 'ps-4 sm:ps-6')}>
+        <DataTableSortButton
+          label={label}
+          active={active}
+          dir={dir}
+          align={align}
           onClick={() => toggleSort(col as MachineSessionsSortKey)}
-        >
-          {label}
-          {active ? <span aria-hidden>{dir === 'asc' ? '↑' : '↓'}</span> : null}
-        </button>
+        />
       </TableHead>
     )
   }
@@ -202,7 +216,7 @@ export function MachineSessionsTable({
       <label className="flex items-center gap-1 text-xs">
         <span className="text-muted-foreground">Agent</span>
         <select
-          className="border-border bg-background h-8 border px-2 text-xs"
+          className={hardControl}
           aria-label="Filter agent"
           value={filters.agent ?? ''}
           onChange={e => onFiltersChange({ ...filters, agent: e.target.value || undefined })}
@@ -214,7 +228,7 @@ export function MachineSessionsTable({
       <label className="flex items-center gap-1 text-xs">
         <span className="text-muted-foreground">Project</span>
         <select
-          className="border-border bg-background h-8 max-w-40 border px-2 text-xs"
+          className={cn(hardControl, 'max-w-40')}
           aria-label="Filter project"
           value={filters.project ?? ''}
           onChange={e => onFiltersChange({ ...filters, project: e.target.value || undefined })}
@@ -226,7 +240,7 @@ export function MachineSessionsTable({
       <label className="flex items-center gap-1 text-xs">
         <span className="text-muted-foreground">Status</span>
         <select
-          className="border-border bg-background h-8 border px-2 text-xs"
+          className={hardControl}
           aria-label="Filter status"
           value={filters.status ?? ''}
           onChange={e => onFiltersChange({ ...filters, status: e.target.value || undefined })}
@@ -240,7 +254,7 @@ export function MachineSessionsTable({
         </select>
       </label>
       <Input
-        className="h-8 max-w-48 rounded-none text-xs"
+        className={cn('h-8 max-w-48 text-xs', frameTokens.radius)}
         aria-label="Search sessions"
         placeholder="Search"
         value={filters.q ?? ''}
@@ -258,37 +272,37 @@ export function MachineSessionsTable({
       </Empty>
     )
   ) : (
-    <Table className="border-separate border-spacing-0">
+    <Table className={cn('w-full', frameTokens.tableBody)}>
       <TableHeader>
-        <TableRow className="hover:bg-transparent">
+        <TableRow className="hover:bg-transparent border-0">
           {head('provider', 'Provider')}
           {head('project', 'Project')}
           {head('title', 'Title')}
           {head('status', 'Status')}
-          {head('started', 'Started')}
-          {head('updated', 'Last active')}
-          {head('duration', 'Duration')}
-          {head('tokens', 'Tokens')}
+          {head('started', 'Started', true, 'end')}
+          {head('updated', 'Last active', true, 'end')}
+          {head('duration', 'Duration', true, 'end')}
+          {head('tokens', 'Tokens', true, 'end')}
           {head('model', 'Model')}
           {head('branch', 'Branch')}
-          {head('messages', 'Messages')}
-          {head('approvals', 'Approvals')}
+          {head('messages', 'Messages', true, 'end')}
+          {head('approvals', 'Approvals', true, 'end')}
           {head('actions', '', false)}
         </TableRow>
       </TableHeader>
       <TableBody>
         {rows.map(row => (
-          <TableRow key={row.sessionId} className="hover:bg-muted/20">
+          <TableRow key={row.sessionId} className={dataTableRowClass}>
             {columns.includes('provider') ? (
-              <TableCell className="border-border border">
+              <TableCell className={cn(dataTableCellClass, 'ps-4 sm:ps-6')}>
                 <span className="inline-flex items-center gap-1.5">
                   <ProviderIcon provider={row.agentType} />
-                  <span className="text-xs">{row.agentType}</span>
+                  <span className="font-medium">{row.agentType}</span>
                 </span>
               </TableCell>
             ) : null}
             {columns.includes('project') ? (
-              <TableCell className="border-border max-w-36 truncate border text-xs">
+              <TableCell className={cn(dataTableCellClass, 'max-w-36 truncate')}>
                 {row.projectName || row.projectRemote ? (
                   <button
                     type="button"
@@ -302,57 +316,57 @@ export function MachineSessionsTable({
               </TableCell>
             ) : null}
             {columns.includes('title') ? (
-              <TableCell className="border-border max-w-48 truncate border" title={row.latestMessagePreview ?? row.title}>
+              <TableCell className={cn(dataTableCellClass, 'max-w-48 truncate')} title={row.latestMessagePreview ?? row.title}>
                 {row.title || '—'}
               </TableCell>
             ) : null}
             {columns.includes('status') ? (
-              <TableCell className="border-border border">
-                <span className="inline-flex items-center gap-1.5 text-xs">
-                  <span className={cn('size-1.5 shrink-0 rounded-full', statusDot(row.status))} aria-hidden />
+              <TableCell className={dataTableCellClass}>
+                <StatusBadge tone={statusTone(row.status)}>
                   {statusLabel(row.status)}
                   {row.inventoryStale ? ' · stale' : ''}
-                </span>
+                </StatusBadge>
               </TableCell>
             ) : null}
             {columns.includes('started') ? (
-              <TableCell className="border-border border text-xs tabular-nums" title={undefined}>—</TableCell>
+              <TableCell className={dataTableNumClass}>—</TableCell>
             ) : null}
             {columns.includes('updated') ? (
-              <TableCell className="border-border border text-xs tabular-nums" title={new Date(row.updatedAt).toLocaleString()}>
+              <TableCell className={dataTableNumClass} title={new Date(row.updatedAt).toLocaleString()}>
                 {relative(row.updatedAt)}
               </TableCell>
             ) : null}
             {columns.includes('duration') ? (
-              <TableCell className="border-border border text-xs">—</TableCell>
+              <TableCell className={dataTableNumClass}>—</TableCell>
             ) : null}
             {columns.includes('tokens') ? (
-              <TableCell className="border-border border text-xs tabular-nums">
-                {row.tokensUsed != null ? row.tokensUsed.toLocaleString() : '—'}
+              <TableCell className={dataTableNumClass}>
+                {row.tokensUsed != null ? <bdi className="font-medium">{row.tokensUsed.toLocaleString()}</bdi> : '—'}
               </TableCell>
             ) : null}
             {columns.includes('model') ? (
-              <TableCell className="border-border max-w-28 truncate border text-xs" title={row.model}>{row.model ?? '—'}</TableCell>
+              <TableCell className={cn(dataTableCellClass, 'max-w-28 truncate')} title={row.model}>{row.model ?? '—'}</TableCell>
             ) : null}
             {columns.includes('branch') ? (
-              <TableCell className="border-border max-w-28 truncate border text-xs">
+              <TableCell className={cn(dataTableCellClass, 'max-w-28 truncate')}>
                 {row.branch ? (row.worktree ? `${row.branch} · worktree` : row.branch) : '—'}
               </TableCell>
             ) : null}
             {columns.includes('messages') ? (
-              <TableCell className="border-border border text-xs">—</TableCell>
+              <TableCell className={dataTableNumClass}>—</TableCell>
             ) : null}
             {columns.includes('approvals') ? (
-              <TableCell className="border-border border text-xs">—</TableCell>
+              <TableCell className={dataTableNumClass}>—</TableCell>
             ) : null}
             {columns.includes('actions') ? (
-              <TableCell className="border-border border">
+              <TableCell className={cn(dataTableCellClass, 'pe-4 sm:pe-6')}>
                 <div className="flex flex-wrap items-center justify-end gap-1">
-                  <Button size="sm" variant="ghost" onClick={() => onSelectSession(row.nodeId, row.sessionId)}>Open</Button>
+                  <Button size="sm" variant="ghost" className={frameTokens.radius} onClick={() => onSelectSession(row.nodeId, row.sessionId)}>Open</Button>
                   {row.resumeCommand ? (
                     <Button
                       size="sm"
                       variant="ghost"
+                      className={frameTokens.radius}
                       title={row.resumeCommand}
                       onClick={() => onSelectSession(row.nodeId, row.sessionId)}
                     >
@@ -362,11 +376,11 @@ export function MachineSessionsTable({
                   {onStopSession && toAgentDisplayState(row.status) === 'working' ? (
                     confirmStop === row.sessionId ? (
                       <>
-                        <Button size="sm" variant="destructive" onClick={() => { onStopSession(row); setConfirmStop(null) }}>Confirm</Button>
-                        <Button size="sm" variant="ghost" onClick={() => setConfirmStop(null)}>Cancel</Button>
+                        <Button size="sm" variant="destructive" className={frameTokens.radius} onClick={() => { onStopSession(row); setConfirmStop(null) }}>Confirm</Button>
+                        <Button size="sm" variant="ghost" className={frameTokens.radius} onClick={() => setConfirmStop(null)}>Cancel</Button>
                       </>
                     ) : (
-                      <Button size="sm" variant="ghost" onClick={() => setConfirmStop(row.sessionId)}>Stop</Button>
+                      <Button size="sm" variant="ghost" className={frameTokens.radius} onClick={() => setConfirmStop(row.sessionId)}>Stop</Button>
                     )
                   ) : null}
                 </div>
@@ -395,9 +409,7 @@ export function MachineSessionsTable({
   return (
     <div className="flex flex-col gap-0">
       <div className="border-border border-b p-3">{filtersRow}</div>
-      <MachineFrame className="overflow-x-auto">
-        {tableBody}
-      </MachineFrame>
+      <div className="overflow-x-auto">{tableBody}</div>
       {status}
     </div>
   )

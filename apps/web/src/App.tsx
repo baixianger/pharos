@@ -765,6 +765,8 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
               msort: next.msort,
               mdir: next.mdir,
               mcols: next.mcols,
+              // Keep screenshot fixture flag across tab/filter writes (stale pageQuery may omit it).
+              mfixture: next.mfixture ?? (typeof prev.mfixture === 'string' ? prev.mfixture : undefined),
             }),
             replace: true,
           })
@@ -888,6 +890,11 @@ function ProductionWorkspace({ section = 'home', selection }: { section?: 'home'
     </SidebarProvider>
   )
 }
+const MachineSessionsFixtureGate =
+  import.meta.env.DEV || import.meta.env.VITE_PHAROS_MACHINE_FIXTURE === '1'
+    ? lazy(() => import('./dev/machine-sessions-fixture-page').then(m => ({ default: m.MachineSessionsFixturePage })))
+    : null
+
 function Page() {
   const { section } = useParams({ from: '/$section' })
   const selection = useSearch({ from: '/$section' })
@@ -895,6 +902,14 @@ function Page() {
   const navigate = useNavigate()
   const account = useContext(IdentityContext)!
   const invites = useContext(InvitationContext)
+  // Screenshot-only fixture route (bundled only when VITE_PHAROS_MACHINE_FIXTURE=1 / DEV).
+  if (section === 'dev-sessions-table' && MachineSessionsFixtureGate) {
+    return (
+      <Suspense fallback={<main className="p-6" role="status">Loading</main>}>
+        <MachineSessionsFixtureGate />
+      </Suspense>
+    )
+  }
   if (section === 'invite' && (!account.initialSettled || account.pending)) return <main className="p-6" role="status">Checking identity…</main>
   if (section === 'invite' && !account.identity && account.error) return <main className="p-6"><Alert variant="destructive"><AlertTitle>Identity unavailable</AlertTitle><AlertDescription>Verify your identity before accepting this invitation.</AlertDescription></Alert><Button onClick={() => void account.refresh()}>Retry identity</Button></main>
   if (section === 'invite') return <AcceptInvitationPage token={invites.token} signedIn={Boolean(account.identity)} uncertain={invites.acceptUncertain} onUncertain={() => invites.setAcceptUncertain(true)} onSignIn={() => void navigate({ to: '/$section', params: { section: 'login' }, search: {} })} onAccepted={() => { invites.clearToken(); void account.refresh(); void navigate({ to: '/$section', params: { section: 'login' }, search: {} }) }} />

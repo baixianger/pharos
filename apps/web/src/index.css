@@ -80,6 +80,12 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
+    /* Frame chrome (Machine page shared language) — always hard-edged. */
+    --frame-radius: 0;
+    --frame-border-width: 1px;
+    --frame-gap: 0px;
+    --frame-table-cell-x: 0.75rem;
+    --frame-table-cell-y: 0.75rem;
 }
 
 .dark {
@@ -114,6 +120,11 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+    --frame-radius: 0;
+    --frame-border-width: 1px;
+    --frame-gap: 0px;
+    --frame-table-cell-x: 0.75rem;
+    --frame-table-cell-y: 0.75rem;
 }
 
 @layer base {

@@ -16,6 +16,14 @@ Web UI must stay **label-dense, not prose-dense**.
 - Prefer showing the data (or nothing) over narrating the UI.
 - **No card abuse**: default to flat sections/lists; cards only when they wrap a real interaction. Borders/shadows that aren’t needed for interaction → remove.
 
+## Shared UI components (hard rule)
+- Reusable UI pieces (frames, card grids, metric bars, status dots/badges, table shells, tabs, etc.) live in **one UI directory** (`apps/web/src/components/ui/`), which is the single style reference: its README lists every component, its variants and props.
+- Visual tokens (border colour/width, radius, spacing) are defined **once** (Tailwind theme / CSS vars), not per page.
+- Pages **compose** these components; no page-local copies or re-styling. A new pattern needed by a page gets extracted there first, then used.
+- Component styles (e.g. card styles) are named **variants** of one component, stored centrally; pages pick a variant instead of restyling. New styles are added as new variants there.
+- Primitives are **Base UI** (`@base-ui/react`, shadcn `base-*` style). Never add Radix (`radix-ui` / `@radix-ui/*`).
+- Third-party blocks (shadcn.io etc.) are references only: rebuild them as our own components here; never commit copied source.
+
 ## Layout (current architecture)
 - `rust/` — Server, Node, CLI, protocol, adapters (source of truth for Core).
 - `apps/web` — Web UI (human client of Server/Node OpenAPI).
