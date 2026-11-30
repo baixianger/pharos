@@ -503,10 +503,11 @@ fn merge_machine_sessions_with_limit(
         });
     }
 
-    merged.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| a.session_id.cmp(&b.session_id))
+    merged.sort_by_cached_key(|session| {
+        (
+            std::cmp::Reverse(OffsetDateTime::parse(&session.updated_at, &Rfc3339).ok()),
+            session.session_id.clone(),
+        )
     });
 
     // The upstream limit alone does not bound the union with retained cache
@@ -514,7 +515,8 @@ fn merge_machine_sessions_with_limit(
     // at the shared wire limit instead of making the entire peer read fail.
     let mut seen = HashSet::new();
     merged.retain(|session| seen.insert(session.session_id.clone()));
-    let limited = limit.is_some_and(|limit| merged.len() > limit);
+    let total_sessions = limit.filter(|&limit| merged.len() > limit).map(|_| merged.len());
+    let limited = total_sessions.is_some();
     if let Some(limit) = limit {
         merged.truncate(limit);
     }
@@ -538,6 +540,7 @@ fn merge_machine_sessions_with_limit(
     }
 
     MachineSessionsResponse {
+        total_sessions,
         observation: Some(observation),
         machine_id: machine_id.to_string(),
         inventory_stale: any_stale || limited,
@@ -1597,6 +1600,7 @@ mod tests {
             detail: None,
         };
         let sessions = MachineSessionsResponse {
+            total_sessions: None,
             observation: None,
             machine_id: "local".into(),
             inventory_stale: false,

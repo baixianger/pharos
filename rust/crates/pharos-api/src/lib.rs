@@ -312,6 +312,9 @@ pub struct SessionSummary {
     pub tokens_used: Option<u64>,
 }
 
+/// Maximum serialized inventory body accepted on the Node stream.
+pub const MACHINE_INVENTORY_MAX_BYTES: usize = 512 * 1024;
+
 /// Combined live + discovered session listing for a single machine (`GET /api/v1/machines/{id}/sessions`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -323,6 +326,9 @@ pub struct MachineSessionsResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_providers: Vec<String>,
     pub sessions: Vec<SessionSummary>,
+    /// Number of rows observed before truncation, when rows were omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_sessions: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

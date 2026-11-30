@@ -14,6 +14,7 @@ use pharos_server::{
 };
 use pharos_server_http::{
     directory::directory_router,
+    node_stream::NodeStreamHub,
     server_identity::{
         ReadError,
         tenant_bridge::{IdentityTenantBridge, SessionAuthenticator},
@@ -157,8 +158,10 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let nodes_for_revoke = nodes.clone();
+    let streams = NodeStreamHub::new();
+    let directory_streams = streams.clone();
     let server = tokio::spawn(async move {
-        axum::serve(listener, directory_router(bridge, nodes))
+        axum::serve(listener, directory_router(bridge, nodes, directory_streams))
             .await
             .unwrap()
     });
@@ -187,6 +190,22 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
         .await
         .unwrap();
     assert_eq!(empty["nodes"][0]["presence"], "unknown");
+    let stream_seen = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    streams.mark_online(ta.as_str(), &node);
+    streams.upsert_machine_usage(ta.as_str(), &node, stream_seen * 1000, serde_json::from_value(serde_json::json!({
+        "machineId":"local", "displayName":"Mac Pro", "reachable":true,
+        "updatedAt":"2026-11-30T00:00:00Z"
+    })).unwrap()).unwrap();
+    let live: serde_json::Value = get("/nodes", "alice").send().await.unwrap().json().await.unwrap();
+    assert_eq!(live["nodes"][0]["presence"], "recent");
+    assert_eq!(live["nodes"][0]["displayName"], "Mac Pro");
+    assert!(live["nodes"][0]["lastSeenAt"].as_i64().unwrap() >= stream_seen);
+    streams.mark_offline(ta.as_str(), &node);
+    let disconnected: serde_json::Value = get("/nodes", "alice").send().await.unwrap().json().await.unwrap();
+    assert_eq!(disconnected["nodes"][0]["presence"], "stale");
+    assert_eq!(disconnected["nodes"][0]["lastSeenAt"], live["nodes"][0]["lastSeenAt"]);
+
     let write = |path: &str| client.put(format!("{base}{path}")).bearer_auth(&token);
     assert_eq!(
         write("/nodes/me/presence")

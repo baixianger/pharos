@@ -1,5 +1,6 @@
 //! Explicitly published directory. Discovery and execution remain on the Node.
 use crate::{
+    node_stream::NodeStreamHub,
     nodes::verify_node_membership,
     server_identity::{
         ReadError,
@@ -31,6 +32,7 @@ use std::{
 struct App<S, A> {
     bridge: Arc<IdentityTenantBridge<S, A>>,
     nodes: NodeStore,
+    streams: NodeStreamHub,
 }
 fn err(status: StatusCode, code: &str) -> Response {
     (
@@ -185,6 +187,7 @@ fn channels(rt: &TenantRuntime, p: &str, m: &str) -> Result<HashSet<String>, Res
 pub fn directory_router<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     bridge: Arc<IdentityTenantBridge<S, A>>,
     nodes: NodeStore,
+    streams: NodeStreamHub,
 ) -> Router {
     Router::new()
         .route("/api/v1/tenants/{tenant}/nodes", get(list_nodes::<S, A>))
@@ -200,7 +203,7 @@ pub fn directory_router<S: SessionAuthenticator, A: MembershipAuthority + Send +
             "/api/v1/tenants/{tenant}/sessions",
             get(list_sessions::<S, A>),
         )
-        .with_state(Arc::new(App { bridge, nodes }))
+        .with_state(Arc::new(App { bridge, nodes, streams }))
 }
 async fn heartbeat<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     State(s): State<Arc<App<S, A>>>,
@@ -426,12 +429,22 @@ async fn list_nodes<S: SessionAuthenticator, A: MembershipAuthority + Send + Syn
             Ok(x) => x.filter(|x| x.owner == n.principal && x.membership == n.membership_id),
             Err(_) => return unavailable(),
         };
-        let last = pres.as_ref().map(|x| x.last_seen);
+        let published_seen = pres.as_ref().map(|x| x.last_seen);
+        let stream = s.streams.directory_presence(&t, &n.node_id);
+        let last = published_seen.max(stream.as_ref().map(|(_, seen, _)| *seen));
+        let presence = match stream.as_ref() {
+            Some((true, seen, _)) if freshness(Some(*seen), now) == "recent" => "recent",
+            Some(_) if published_seen.is_none() => "stale",
+            _ => freshness(last, now),
+        };
+        let display_name = pres.map(|x| x.display_name)
+            .or_else(|| stream.and_then(|(_, _, name)| name))
+            .unwrap_or(n.local_node_id);
         out.push(DirectoryNode {
             node_id: n.node_id,
-            display_name: pres.map(|x| x.display_name).unwrap_or(n.local_node_id),
+            display_name,
             owner_principal_id: n.principal,
-            presence: freshness(last, now),
+            presence,
             last_seen_at: last,
         });
     }

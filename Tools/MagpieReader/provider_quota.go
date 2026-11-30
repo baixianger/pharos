@@ -4,9 +4,14 @@
 package provider
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"time"
 
 	"github.com/yetone/magpie/internal/settings"
@@ -29,7 +34,7 @@ func PharosNativeQuota(ctx context.Context, agent string) ([]Quota, error) {
 		// Codex itself to renew. A quota read never rotates or writes auth.
 		token, account, err := CodexSignInAsKept()
 		if err != nil {
-			return nil, errors.New("native_sign_in_unavailable")
+			return pharosCodexAppServerQuota(ctx)
 		}
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -37,7 +42,7 @@ func PharosNativeQuota(ctx context.Context, agent string) ([]Quota, error) {
 		}
 		p, ok := codexAccount(home)
 		if !ok {
-			return nil, errors.New("native_sign_in_unavailable")
+			return pharosCodexAppServerQuota(ctx)
 		}
 		q.User = p.Account.User
 		q.Plan, q.Windows, q.Resets, q.Balance, q.Held, err = codexWindows(ctx, token, account)
@@ -86,4 +91,120 @@ func PharosNativeQuota(ctx context.Context, agent string) ([]Quota, error) {
 	}
 	q = readNow(q)
 	return quotaReport([]SubscriptionQuota{q}, nil, nil, time.Now()), nil
+}
+
+// Let Codex resolve its native credentials when the pinned store reader cannot.
+// Only account metadata and usage are requested, via the local stdio transport.
+func pharosCodexAppServerQuota(ctx context.Context) ([]Quota, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "codex", "app-server", "--listen", "stdio://")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, errors.New("native_quota_read_failed")
+	}
+	defer input.Close()
+	output, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return nil, errors.New("native_quota_read_failed")
+	}
+	defer func() {
+		cancel()
+		_ = cmd.Wait()
+	}()
+	q, err := pharosReadCodexQuota(input, output)
+	if err != nil {
+		return nil, err
+	}
+	q = readNow(q)
+	return quotaReport([]SubscriptionQuota{q}, nil, nil, time.Now()), nil
+}
+
+func pharosReadCodexQuota(input io.Writer, output io.Reader) (SubscriptionQuota, error) {
+	q := SubscriptionQuota{Provider: "codex", Name: "Codex", Windows: []QuotaWindow{}}
+	readFailed := errors.New("native_quota_read_failed")
+	request := json.NewEncoder(input)
+	lines := bufio.NewScanner(io.LimitReader(output, 512*1024))
+	lines.Buffer(make([]byte, 4096), 256*1024)
+	rpc := func(id int, method string, params any, result any) error {
+		msg := map[string]any{"id": id, "method": method}
+		if params != nil {
+			msg["params"] = params
+		}
+		if request.Encode(msg) != nil {
+			return readFailed
+		}
+		for lines.Scan() {
+			var reply struct {
+				ID     int             `json:"id"`
+				Result json.RawMessage `json:"result"`
+			}
+			if json.Unmarshal(lines.Bytes(), &reply) != nil || reply.ID != id {
+				continue
+			}
+			if json.Unmarshal(reply.Result, result) != nil {
+				return readFailed
+			}
+			return nil
+		}
+		return readFailed
+	}
+	client := map[string]any{"clientInfo": map[string]string{"name": "pharos", "version": "1"}}
+	if err := rpc(1, "initialize", client, new(json.RawMessage)); err != nil {
+		return q, err
+	}
+	if request.Encode(map[string]string{"method": "initialized"}) != nil {
+		return q, readFailed
+	}
+	var identity struct {
+		Account struct {
+			Type string `json:"type"`
+		} `json:"account"`
+	}
+	if err := rpc(2, "account/read", map[string]bool{"refreshToken": false}, &identity); err != nil {
+		return q, err
+	}
+	if identity.Account.Type != "chatgpt" && identity.Account.Type != "personalAccessToken" {
+		return q, errors.New("native_sign_in_unavailable")
+	}
+	type window struct {
+		Used     *float64 `json:"usedPercent"`
+		Minutes  int64    `json:"windowDurationMins"`
+		ResetsAt int64    `json:"resetsAt"`
+	}
+	var usage struct {
+		RateLimits struct {
+			Primary   *window `json:"primary"`
+			Secondary *window `json:"secondary"`
+			Plan      string  `json:"planType"`
+		} `json:"rateLimits"`
+	}
+	if err := rpc(3, "account/rateLimits/read", nil, &usage); err != nil {
+		return q, err
+	}
+	q.Plan = usage.RateLimits.Plan
+	for i, w := range []*window{usage.RateLimits.Primary, usage.RateLimits.Secondary} {
+		if w == nil || w.Used == nil {
+			continue
+		}
+		label := []string{"Primary", "Secondary"}[i]
+		switch {
+		case w.Minutes > 0 && w.Minutes%1440 == 0:
+			label = fmt.Sprintf("%d days", w.Minutes/1440)
+		case w.Minutes > 0 && w.Minutes%60 == 0:
+			label = fmt.Sprintf("%d hours", w.Minutes/60)
+		case w.Minutes > 0:
+			label = fmt.Sprintf("%d min", w.Minutes)
+		}
+		window := QuotaWindow{Name: label, Used: *w.Used}
+		if w.ResetsAt > 0 {
+			reset := time.Unix(w.ResetsAt, 0).UTC()
+			window.ResetsAt = &reset
+		}
+		q.Windows = append(q.Windows, window)
+	}
+	if len(q.Windows) == 0 {
+		return q, readFailed
+	}
+	return q, nil
 }

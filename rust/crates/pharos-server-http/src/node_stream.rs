@@ -19,7 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use pharos_api::{CONTRACTS_VERSION, MachineSessionsResponse};
+use pharos_api::{CONTRACTS_VERSION, MACHINE_INVENTORY_MAX_BYTES, MachineSessionsResponse};
 use pharos_protocol::node_stream::{
     NodeCapabilityPolicySummary, NodeStreamClientFrame, NodeStreamServerFrame,
 };
@@ -47,7 +47,6 @@ const USAGE_RING_CAP: usize = 32;
 const USAGE_BROADCAST_CAP: usize = 16;
 /// Cadence advertised to the Node while at least one browser watches usage.
 const USAGE_WATCH_INTERVAL_MS: u64 = 3_000;
-const MACHINE_INVENTORY_MAX_BYTES: usize = 512 * 1024;
 const MACHINE_PROJECTS_MAX_BYTES: usize = 256 * 1024;
 use crate::connection_hub::{
     ConnectionHub, DEFAULT_HEARTBEAT_INTERVAL_MS, InboundHandler, InboundNodeFrame,
@@ -89,6 +88,7 @@ struct MachineInventoryRecord {
 struct HubInner {
     /// Online nodes currently holding a stream (advisory).
     online: HashSet<(String, String)>,
+    last_seen: HashMap<(String, String), i64>,
     /// Advisory policy summaries from Hello / PolicyUpdate.
     policies: HashMap<(String, String), NodeCapabilityPolicySummary>,
     /// Latest agent status: (tenant, node_id, pharos_session_id) → record.
@@ -151,7 +151,9 @@ impl NodeStreamHub {
 
     pub fn mark_online(&self, tenant: &str, node_id: &str) {
         if let Ok(mut g) = self.inner.lock() {
-            g.online.insert((tenant.to_owned(), node_id.to_owned()));
+            let key = (tenant.to_owned(), node_id.to_owned());
+            g.last_seen.insert(key.clone(), Self::now_ms() / 1000);
+            g.online.insert(key);
         }
     }
 
@@ -159,6 +161,29 @@ impl NodeStreamHub {
         if let Ok(mut g) = self.inner.lock() {
             g.online.remove(&(tenant.to_owned(), node_id.to_owned()));
         }
+    }
+
+    fn touch_node(&self, tenant: &str, node_id: &str) {
+        if let Ok(mut g) = self.inner.lock()
+            && let Some(last_seen) = g.last_seen.get_mut(&(tenant.to_owned(), node_id.to_owned()))
+        {
+            *last_seen = Self::now_ms() / 1000;
+        }
+    }
+
+    pub(crate) fn directory_presence(
+        &self,
+        tenant: &str,
+        node_id: &str,
+    ) -> Option<(bool, i64, Option<String>)> {
+        let g = self.inner.lock().ok()?;
+        let key = (tenant.to_owned(), node_id.to_owned());
+        let last_seen = *g.last_seen.get(&key)?;
+        let name = g.machine_usage.get(&key).map(|row| row.snapshot.display_name.trim())
+            .filter(|name| !name.is_empty() && *name != node_id && name.len() <= 200
+                && !name.chars().any(char::is_control))
+            .map(str::to_owned);
+        Some((g.online.contains(&key), last_seen, name))
     }
 
     pub fn set_policy(&self, tenant: &str, node_id: &str, summary: NodeCapabilityPolicySummary) {
@@ -344,6 +369,9 @@ impl NodeStreamHub {
             return Err(());
         }
         let mut parsed: MachineSessionsResponse = serde_json::from_value(inventory).map_err(|_| ())?;
+        if parsed.total_sessions.is_some_and(|total| total <= parsed.sessions.len()) {
+            return Err(());
+        }
         parsed.machine_id = node_id.to_owned();
         for session in &mut parsed.sessions {
             session.machine_id = node_id.to_owned();
@@ -887,6 +915,7 @@ async fn handle_socket(
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Skip the immediate first tick so Welcome is not followed by an instant Ping.
     heartbeat.tick().await;
+    let mut last_activity = tokio::time::Instant::now();
 
     loop {
         tokio::select! {
@@ -899,6 +928,9 @@ async fn handle_socket(
                 }
             }
             _ = heartbeat.tick() => {
+                if last_activity.elapsed() >= STATUS_STALE {
+                    break;
+                }
                 let ts = NodeStreamHub::now_ms();
                 if connections
                     .send_to_node(
@@ -925,6 +957,8 @@ async fn handle_socket(
                 let Ok(frame) = serde_json::from_str::<NodeStreamClientFrame>(&text) else {
                     continue;
                 };
+                last_activity = tokio::time::Instant::now();
+                business.touch_node(&binding.tenant, &binding.node_id);
                 if matches!(frame, NodeStreamClientFrame::Pong { .. }) {
                     continue;
                 }

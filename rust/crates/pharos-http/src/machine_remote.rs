@@ -183,6 +183,7 @@ impl MachineObservationHub {
             return Err(invalid_response());
         };
         Ok(MachineSessionsResponse {
+            total_sessions: None,
             machine_id,
             observation,
             inventory_stale,

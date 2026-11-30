@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MachineReadError, type MachineReader, type MachineUsage } from '@/data/machine-read'
+import { MachineReadError, parseMachineInventory, type MachineReader, type MachineUsage } from '@/data/machine-read'
 import { MachineDetails } from './machine-details'
 
 const at = '2026-11-23T12:00:00Z'
@@ -257,6 +257,8 @@ it('draws provider quota windows as meters on Usage cards', async () => {
       provider: 'codex',
       plan: 'Plus',
       balance: '$12',
+      sessionCount: 17,
+      tokensUsed: 250,
       installed: true,
       status: 'ok',
       windows: [{ label: '5h', usedPercent: 40, display: '40%' }, { label: 'Weekly', unlimited: true }],
@@ -270,7 +272,12 @@ it('draws provider quota windows as meters on Usage cards', async () => {
     }],
   })
   render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
-  expect(await screen.findByText('Codex')).toBeTruthy()
+  const codex = await screen.findByRole('heading', { name: 'Codex' })
+  const card = within(codex.parentElement!.parentElement!)
+  expect(card.getByText('Sessions 17')).toBeTruthy()
+  expect(card.getByText('Tokens 250')).toBeTruthy()
+  expect(card.getByRole('meter', { name: '5h' })).toBeTruthy()
+  expect(screen.getAllByRole('heading', { name: 'Codex' })).toHaveLength(1)
   expect(screen.getByRole('meter', { name: '5h' })).toBeTruthy()
   expect(within(screen.getByRole('meter', { name: '5h' }).parentElement!).getByText('40%')).toBeTruthy()
 })
@@ -289,4 +296,19 @@ it('keeps header filters accessible for empty results and supports multiple prov
   await userEvent.click(screen.getByRole('button', { name: 'Title options' }))
   await userEvent.clear(screen.getByRole('textbox', { name: 'Search sessions' }))
   expect(onPageQueryChange).toHaveBeenCalledWith(expect.objectContaining({ mq: undefined }))
+})
+
+
+it('renders the observed total for a truncated Server inventory', async () => {
+  const r = reader('truncated')
+  r.sessions = vi.fn().mockResolvedValue(parseMachineInventory({
+    machineId: 'm1',
+    inventoryStale: false,
+    totalSessions: 1248,
+    sessions: [{ machineId: 'm1', sessionId: 's1', title: 'Recent work', agentType: 'codex', status: 'idle', updatedAt: at }],
+  }, 'm1'))
+  render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
+  await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+  expect(await screen.findByText('Showing 1 of 1248')).toBeTruthy()
+  expect(screen.getByText('Recent work')).toBeTruthy()
 })

@@ -202,6 +202,10 @@ impl MagpieQuotaClient {
         })
     }
 
+    pub(crate) fn is_native(&self) -> bool {
+        matches!(self.transport, QuotaTransport::Native(_))
+    }
+
     /// Returns explicit unavailable/stale observations on gateway failure, so
     /// healthy hardware and other providers do not disappear with this source.
     pub async fn read(&self, refresh: bool) -> Vec<MachineProviderUsage> {

@@ -142,9 +142,14 @@ impl HostRegistry {
             return Err(ApiError::invalid_request("invalid Node device identity"));
         }
         let hostname = detect_hostname();
+        let display_name = node_display_name(
+            &identity.display_name,
+            &identity.device_id,
+            hostname.as_deref(),
+        );
         let local = HostDescriptor {
             host_id: identity.device_id.clone(),
-            display_name: identity.display_name.clone(),
+            display_name: display_name.to_owned(),
             hostname,
             platform: Some(std::env::consts::OS.to_string()),
             arch: Some(std::env::consts::ARCH.to_string()),
@@ -182,7 +187,11 @@ impl HostRegistry {
         let mut registry = Self::with_local_host();
         let mut local = registry.get_host(LOCAL_HOST_ID)?;
         local.host_id = identity.device_id.clone();
-        local.display_name = identity.display_name;
+        local.display_name = node_display_name(
+            &identity.display_name,
+            &identity.device_id,
+            local.hostname.as_deref(),
+        ).to_owned();
         local.roles = identity.roles;
         let mut hosts = HashMap::new();
         hosts.insert(local.host_id.clone(), local);
@@ -279,7 +288,11 @@ impl HostRegistry {
             ));
         }
         let mut local = self.get_host(LOCAL_HOST_ID)?;
-        local.display_name = identity.display_name.clone();
+        local.display_name = node_display_name(
+            &identity.display_name,
+            &identity.device_id,
+            local.hostname.as_deref(),
+        ).to_owned();
         local.roles = identity.roles.clone();
         let mut next = HashMap::new();
         next.insert(local.host_id.clone(), local);
@@ -372,6 +385,7 @@ impl HostRegistry {
         // This database's local discovery namespace is stable across enrollment.
         // Public owner IDs are assigned when merging; rewriting opaque Session
         // IDs here would disconnect archive/delete tombstones and bindings.
+        let mut failure_reason = "magpie_session_reader_not_installed".to_owned();
         if custom_root.is_none()
             && let Some(reader) = &self.magpie_sessions
         {
@@ -386,14 +400,11 @@ impl HostRegistry {
             if !unavailable {
                 return magpie;
             }
+            failure_reason = magpie.observation.and_then(|o| o.reason)
+                .unwrap_or_else(|| "magpie_session_reader_failed".into());
         }
         let mut scan = scan_local_sessions(LOCAL_HOST_ID, custom_root.as_deref(), &self.lifecycle);
         if custom_root.is_none() && self.native_discovery_expected {
-            let reason = if self.magpie_sessions.is_some() {
-                "magpie_session_reader_failed"
-            } else {
-                "magpie_session_reader_not_installed"
-            };
             scan.stale_providers.extend(
                 crate::magpie_sessions::PROVIDERS
                     .iter()
@@ -405,7 +416,7 @@ impl HostRegistry {
                 status: "partial".into(),
                 source: "legacy_bounded_session_scan".into(),
                 sampled_at: Some(rfc3339_now()),
-                reason: Some(reason.into()),
+                reason: Some(failure_reason),
             });
         }
         scan
@@ -1122,9 +1133,36 @@ pub(crate) async fn read_machine_usage(
         {
             observation.status = "stale".into();
         }
-        snapshot.providers.extend(accounts);
+        if client.is_native() {
+            merge_native_quota(&mut snapshot.providers, accounts);
+        } else {
+            snapshot.providers.extend(accounts);
+        }
     }
     Ok(snapshot)
+}
+
+fn merge_native_quota(
+    providers: &mut Vec<MachineProviderUsage>,
+    accounts: Vec<MachineProviderUsage>,
+) {
+    for mut account in accounts {
+        let id = match account.provider.as_deref() {
+            Some("cursor") => "cursor-acp",
+            Some("antigravity") => "agy",
+            Some(provider) => provider,
+            None => continue,
+        };
+        if let Some(row) = providers.iter_mut().find(|row| row.id == id) {
+            account.id.clone_from(&row.id);
+            account.installed |= row.installed;
+            account.session_count = row.session_count;
+            account.tokens_used = row.tokens_used;
+            *row = account;
+        } else {
+            providers.push(account);
+        }
+    }
 }
 
 fn rfc3339_now() -> String {
@@ -1140,6 +1178,17 @@ fn default_local_display_name() -> String {
         "This machine"
     }
     .into()
+}
+
+fn node_display_name<'a>(name: &'a str, id: &str, host: Option<&'a str>) -> &'a str {
+    let name = name.trim();
+    if name.is_empty() {
+        host.unwrap_or("Node")
+    } else if name == id || matches!(name, "Node" | "This Mac" | "This machine") {
+        host.unwrap_or(name)
+    } else {
+        name
+    }
 }
 
 fn detect_hostname() -> Option<String> {
@@ -1563,6 +1612,34 @@ fn probe_local_agents_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn node_display_uses_real_host_for_legacy_defaults_and_retains_custom_names() {
+        assert_eq!(node_display_name("This Mac", "id", Some("Mac Pro")), "Mac Pro");
+        assert_eq!(node_display_name("id", "id", Some("Mac Pro")), "Mac Pro");
+        assert_eq!(node_display_name("Workstation", "id", Some("Mac Pro")), "Workstation");
+    }
+
+    #[test]
+    fn merges_native_quota_and_discovered_usage_on_the_same_provider() {
+        let mut providers = vec![serde_json::from_value(serde_json::json!({
+            "id": "cursor-acp", "name": "Cursor", "provider": "cursor-acp",
+            "installed": true, "status": "connected", "sessionCount": 17, "tokensUsed": 250
+        })).unwrap()];
+        let accounts = vec![serde_json::from_value(serde_json::json!({
+            "id": "magpie:cursor:subscription", "name": "Cursor", "provider": "cursor",
+            "installed": false, "status": "connected",
+            "windows": [{"label": "Weekly", "usedPercent": 25}]
+        })).unwrap()];
+        merge_native_quota(&mut providers, accounts);
+        assert_eq!(providers.len(), 1);
+        let cursor = &providers[0];
+        assert_eq!(cursor.id, "cursor-acp");
+        assert!(cursor.installed);
+        assert_eq!(cursor.session_count, Some(17));
+        assert_eq!(cursor.tokens_used, Some(250));
+        assert_eq!(cursor.windows[0].used_percent, Some(25.0));
+    }
+
     use super::*;
     use tempfile::TempDir;
 
@@ -1582,6 +1659,7 @@ mod tests {
                 expires_at: Instant::now() - Duration::from_secs(1),
                 as_of: rfc3339_now(),
                 inventory: MachineSessionsResponse {
+                    total_sessions: None,
                     machine_id: owner.host_id.clone(),
                     observation: None,
                     inventory_stale: false,

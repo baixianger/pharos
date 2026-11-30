@@ -32,7 +32,7 @@ export type LocalSession = {
   resumeCommand?: string
   provenance?: string
 }
-export type MachineInventory = { nodeId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean }
+export type MachineInventory = { nodeId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean; totalSessions?: number }
 /** Project location discovered on a Node from session workspaces (ADR-0003). Display metadata only. */
 export type DiscoveredProject = { path: string; name: string; remoteKey?: string; remoteUrl?: string; branch?: string; kind: 'git' | 'worktree' | 'folder'; sessionCount: number; lastActiveAt?: string; agentTypes: string[] }
 export type MachineProjects = { nodeId: string; observation?: MachineObservation; projects: DiscoveredProject[] }
@@ -158,7 +158,9 @@ export function parseMachineInventory(value: unknown, expectedNodeId: string): M
   const nextCursor = paginated ? (x.nextCursor === null ? null : nonblank(x.nextCursor)) : undefined
   const sourceComplete = paginated ? boolean(x.sourceComplete) : undefined
   if (nextCursor && sessions.length === 0) return invalid()
-  return { nodeId, inventoryStale: boolean(x.inventoryStale), staleProviders: (x.staleProviders ?? []).map(nonblank), observation: observation(x.observation), sessions, snapshotId, asOf, nextCursor, sourceComplete }
+  const totalSessions = optionalNumber(x.totalSessions)
+  if (totalSessions !== undefined && (!Number.isSafeInteger(totalSessions) || totalSessions <= sessions.length)) return invalid()
+  return { nodeId, inventoryStale: boolean(x.inventoryStale), staleProviders: (x.staleProviders ?? []).map(nonblank), observation: observation(x.observation), sessions, snapshotId, asOf, nextCursor, sourceComplete, totalSessions }
 }
 export function parseMachineProjects(value: unknown, expectedNodeId: string): MachineProjects {
   const x = object(value); const nodeId = wireNodeId(x)

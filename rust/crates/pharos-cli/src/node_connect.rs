@@ -1353,6 +1353,33 @@ fn flush_machine_usage(
     Ok(())
 }
 
+/// The owner listing is already newest first. Budget the exact JSON size of
+/// that prefix so older rows cannot displace newer ones or reject the report.
+fn bounded_machine_inventory(
+    mut inventory: pharos_api::MachineSessionsResponse,
+    node_id: &str,
+) -> Result<Value, String> {
+    let rows = std::mem::take(&mut inventory.sessions);
+    inventory.machine_id = node_id.to_owned();
+    let total = inventory.total_sessions.unwrap_or(rows.len()).max(rows.len());
+    inventory.total_sessions = Some(total);
+    let mut bytes = serde_json::to_vec(&inventory).map_err(|error| error.to_string())?.len();
+    for mut row in rows {
+        row.machine_id = node_id.to_owned();
+        let size = serde_json::to_vec(&row).map_err(|error| error.to_string())?.len()
+            + usize::from(!inventory.sessions.is_empty());
+        if bytes + size > pharos_api::MACHINE_INVENTORY_MAX_BYTES {
+            break;
+        }
+        bytes += size;
+        inventory.sessions.push(row);
+    }
+    if inventory.sessions.len() == total {
+        inventory.total_sessions = None;
+    }
+    serde_json::to_value(inventory).map_err(|error| error.to_string())
+}
+
 /// Session inventory and discovered projects. Slow path only — not the live usage watch.
 fn flush_machine_inventory_and_projects(
     owner: &OwnerEndpoint,
@@ -1360,22 +1387,15 @@ fn flush_machine_inventory_and_projects(
     ws: &mut WsClient,
 ) -> Result<(), String> {
     let observed_at_ms = mirror_observed_at_ms();
-    if let Ok(mut inventory) = call_owner_json(
+    if let Ok(inventory) = call_owner_json(
         owner,
         "GET",
         &["api", "v1", "machines", "local", "sessions"],
         None,
-    ) {
-        if let Some(obj) = inventory.as_object_mut() {
-            obj.insert("machineId".into(), json!(enrolled_node_id));
-            if let Some(sessions) = obj.get_mut("sessions").and_then(|v| v.as_array_mut()) {
-                for session in sessions {
-                    if let Some(s) = session.as_object_mut() {
-                        s.insert("machineId".into(), json!(enrolled_node_id));
-                    }
-                }
-            }
-        }
+    ) && let Ok(inventory) = serde_json::from_value(inventory)
+        .map_err(|error| error.to_string())
+        .and_then(|inventory| bounded_machine_inventory(inventory, enrolled_node_id))
+    {
         ws.send_json(&NodeStreamClientFrame::MachineInventory {
             observed_at_ms,
             inventory,
@@ -1968,6 +1988,39 @@ mod tests {
     use axum::Router;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn inventory_mirror_keeps_newest_prefix_within_wire_budget() {
+        let sessions: Vec<_> = (0..1000)
+            .rev()
+            .map(|index| json!({
+                "sessionId": index.to_string(),
+                "machineId": "local",
+                "agentType": "codex",
+                "workspacePath": "/work",
+                "title": "quoted \" title".repeat(75),
+                "status": "idle",
+                "updatedAt": "2026-11-30T00:00:00Z",
+                "avatarSeed": "seed"
+            }))
+            .collect();
+        let inventory = serde_json::from_value(json!({
+            "machineId": "local",
+            "inventoryStale": false,
+            "sessions": sessions,
+            "totalSessions": 1200
+        })).unwrap();
+        let value = bounded_machine_inventory(inventory, "enrolled").unwrap();
+        let size = serde_json::to_vec(&value).unwrap().len();
+        let rows = value["sessions"].as_array().unwrap();
+        assert_eq!(value["totalSessions"], 1200);
+        assert!(size <= pharos_api::MACHINE_INVENTORY_MAX_BYTES);
+        assert!(!rows.is_empty() && rows.len() < sessions.len());
+        for (row, source) in rows.iter().zip(sessions) {
+            assert_eq!(row["sessionId"], source["sessionId"]);
+            assert_eq!(row["machineId"], "enrolled");
+        }
+    }
 
     #[test]
     fn rfc6455_websocket_accept_vector() {

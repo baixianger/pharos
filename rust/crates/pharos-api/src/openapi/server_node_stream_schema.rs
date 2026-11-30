@@ -188,7 +188,8 @@ pub(super) fn install(doc: &mut Value) {
                 "snapshotId": {"type": "string"},
                 "asOf": {"type": "string"},
                 "nextCursor": {"type": ["string", "null"]},
-                "sourceComplete": {"type": "boolean"}
+                "sourceComplete": {"type": "boolean"},
+                "totalSessions": {"type": "integer", "minimum": 1, "description": "Rows observed before truncation. Present only when rows were omitted."}
             },
             "description": "Mirrored local session inventory page. Never prompt/tool payloads."
         }),

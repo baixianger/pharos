@@ -667,6 +667,7 @@ function percentDisplay(value?: number): string {
 
 function inventoryLabel(value: MachineInventory): string | undefined {
   const q = quality(value.observation)
+  if (value.totalSessions !== undefined) return `Showing ${value.sessions.length} of ${value.totalSessions}`
   if (q === 'Unavailable') return 'Unavailable'
   if (q === 'Partial' || value.sourceComplete === false) return 'Partial'
   if (value.inventoryStale || q === 'Stale') return 'Stale'
