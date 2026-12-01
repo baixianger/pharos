@@ -7,7 +7,7 @@ fn receipt_is_read_only_bound_to_actor_and_exact_dispatch() {
  let channel=store.hosted_create_channel(&actor,"channel","c").unwrap();let thread=store.hosted_create_thread(&actor,&channel.channel_id,"thread","t").unwrap();
  let task=store.hosted_create_task(&actor,&channel.channel_id,&thread.thread_id,"task","work","required").unwrap();
  let expires=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64+600;
- let mut grant=HostedGrant{id:"grant".into(),node_id:"node".into(),owner_principal:"user".into(),member_key:actor.member_key(),channel_id:channel.channel_id.clone(),session_ref:"opaque".into(),project_ref:None,expires,revision:1,enabled:true};
+ let mut grant=HostedGrant{id:"grant".into(),node_id:"node".into(),owner_principal:"user".into(),member_key:actor.member_key(),channel_id:channel.channel_id.clone(),session_ref:"opaque".into(),project_ref:None,expires,revision:1,enabled:true,allowed_operations:vec!["session.send".into()]};
  store.hosted_publish_grant(&actor,&grant).unwrap();
  let inspect=|| {let c=rusqlite::Connection::open(dir.path().join("tenant.sqlite")).unwrap();c.query_row("SELECT (SELECT COUNT(*) FROM hosted_attempts),(SELECT COUNT(*) FROM hosted_operations),(SELECT COUNT(*) FROM hosted_outbox),(SELECT state FROM hosted_tasks WHERE thread_id=?1),(SELECT revision FROM hosted_tasks WHERE thread_id=?1)",[&thread.thread_id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).unwrap()};
  let before=inspect();
@@ -38,7 +38,7 @@ fn terminal_receipt_replays_after_expiry_and_uncertain_recovery() {
  let channel=store.hosted_create_channel(&actor,"channel","c").unwrap();let thread=store.hosted_create_thread(&actor,&channel.channel_id,"thread","t").unwrap();
  let task=store.hosted_create_task(&actor,&channel.channel_id,&thread.thread_id,"task","work","required").unwrap();
  let expires=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64+600;
- let grant=HostedGrant{id:"grant".into(),node_id:"node".into(),owner_principal:"user".into(),member_key:actor.member_key(),channel_id:channel.channel_id.clone(),session_ref:"opaque".into(),project_ref:None,expires,revision:1,enabled:true};
+ let grant=HostedGrant{id:"grant".into(),node_id:"node".into(),owner_principal:"user".into(),member_key:actor.member_key(),channel_id:channel.channel_id.clone(),session_ref:"opaque".into(),project_ref:None,expires,revision:1,enabled:true,allowed_operations:vec!["session.send".into()]};
  store.hosted_publish_grant(&actor,&grant).unwrap();
  let op=store.hosted_dispatch(&actor,&channel.channel_id,&thread.thread_id,"dispatch","node","grant",task.revision).unwrap();
  let command=store.hosted_claim("node",&actor).unwrap().unwrap();

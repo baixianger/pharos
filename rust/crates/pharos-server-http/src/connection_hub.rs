@@ -125,6 +125,18 @@ impl MemoryConnectionHub {
         Some(f())
     }
 
+    /// Run a synchronous dispatch check while the selected connection cannot be replaced.
+    pub fn with_node<T>(
+        &self,
+        tenant: &str,
+        node_id: &str,
+        f: impl FnOnce(&mpsc::UnboundedSender<NodeStreamServerFrame>) -> T,
+    ) -> Option<T> {
+        let g = self.inner.lock().ok()?;
+        let (_, sender) = g.outbound.get(&Self::key(tenant, node_id))?;
+        Some(f(sender))
+    }
+
     pub fn unregister_with(
         &self,
         tenant: &str,

@@ -1011,12 +1011,17 @@ fn execute_node_policy(mut args: Vec<String>) -> Result<Value, String> {
     use crate::node_policy::Capability;
     if args.is_empty() {
         return Err(
-            "node policy show|allow-root|revoke-root|enable|disable [--path ABS] [--capability CAP] [--policy-file ABS]"
+            "node policy show|allow-root|revoke-root|enable|disable [CAP|--capability CAP] [--path ABS] [--policy-file ABS]"
                 .into(),
         );
     }
     let sub = args.remove(0);
     let mut opts = HashMap::new();
+    if matches!(sub.as_str(), "enable" | "disable")
+        && args.first().is_some_and(|arg| !arg.starts_with("--"))
+    {
+        opts.insert("--capability".to_string(), args.remove(0));
+    }
     let mut it = args.into_iter();
     while let Some(k) = it.next() {
         if !k.starts_with("--") || opts.contains_key(&k) {
@@ -1341,6 +1346,34 @@ mod recovery_tests {
         assert_eq!(
             fs::metadata(&policy_file).unwrap().permissions().mode() & 0o777,
             0o600
+        );
+
+        let desktop = execute_node(args(&[
+            "policy",
+            "enable",
+            "desktop.control",
+            "--policy-file",
+            &pf,
+        ]))
+        .unwrap();
+        assert!(
+            desktop["enabled"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "desktop.control")
+        );
+        assert!(
+            execute_node(args(&[
+                "policy",
+                "enable",
+                "desktop.control",
+                "--capability",
+                "shell.exec",
+                "--policy-file",
+                &pf
+            ]))
+            .is_err()
         );
 
         // `enable` / `disable` toggle `shell.exec` explicitly.

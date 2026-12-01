@@ -39,15 +39,17 @@ pub enum Capability {
     SessionCreate,
     SessionChat,
     ShellExec,
+    DesktopControl,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 5] = [
+    pub const ALL: [Capability; 6] = [
         Capability::FsBrowse,
         Capability::ProjectCreate,
         Capability::SessionCreate,
         Capability::SessionChat,
         Capability::ShellExec,
+        Capability::DesktopControl,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -57,6 +59,7 @@ impl Capability {
             Capability::SessionCreate => "session.create",
             Capability::SessionChat => "session.chat",
             Capability::ShellExec => "shell.exec",
+            Capability::DesktopControl => "desktop.control",
         }
     }
 

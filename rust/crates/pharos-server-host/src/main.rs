@@ -9,7 +9,7 @@ use std::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-local-invitation-v3 DATA_ROOT NEW_IDENTITY_BACKUP NEW_INVITATION_BACKUP --old-binaries-stopped\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
+        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-local-invitation-v3 DATA_ROOT NEW_IDENTITY_BACKUP NEW_INVITATION_BACKUP --old-binaries-stopped\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
     );
     std::process::exit(2)
 }
@@ -365,8 +365,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             maintenance_commands::migrate_nodes(&root, &backup)?;
             println!("Node store upgraded; existing Node credentials require re-enrollment");
         }
-        Some("migrate-collaboration") => return Err("choose migrate-collaboration-v3 or migrate-collaboration-v4; each requires a new backup".into()),
-        Some("migrate-collaboration-v3" | "migrate-collaboration-v4") => {
+        Some("migrate-collaboration") => return Err("choose migrate-collaboration-v3, migrate-collaboration-v4 or migrate-collaboration-v5; each requires a new backup".into()),
+        Some("migrate-collaboration-v3" | "migrate-collaboration-v4" | "migrate-collaboration-v5") => {
             let root = PathBuf::from(argument(&mut args));
             let tenant = argument(&mut args)
                 .into_string()
@@ -377,8 +377,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if command.to_str() == Some("migrate-collaboration-v3") {
                 maintenance_commands::migrate_chat(&root, &tenant, &backup)?;
-            } else {
+            } else if command.to_str() == Some("migrate-collaboration-v4") {
                 maintenance_commands::migrate_chat_v4(&root, &tenant, &backup)?;
+            } else {
+                maintenance_commands::migrate_chat_v5(&root, &tenant, &backup)?;
             }
             println!("Collaboration store migrated; backup retained");
         }

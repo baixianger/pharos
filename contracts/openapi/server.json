@@ -526,8 +526,14 @@
         "additionalProperties": false,
         "properties": {
           "allowedOperations": {
-            "const": [
-              "session.send"
+            "enum": [
+              [
+                "session.send"
+              ],
+              [
+                "session.send",
+                "desktop.control"
+              ]
             ]
           },
           "channelId": {
@@ -1258,7 +1264,8 @@
           "project.create",
           "session.create",
           "session.chat",
-          "shell.exec"
+          "shell.exec",
+          "desktop.control"
         ],
         "type": "string"
       },
@@ -1314,6 +1321,84 @@
           "challengeId",
           "nonce",
           "expiresAt"
+        ],
+        "type": "object"
+      },
+      "NodeDesktopControlArtifact": {
+        "properties": {
+          "byteSize": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "byteSize"
+        ],
+        "type": "object"
+      },
+      "NodeDesktopControlRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "items": {
+              "description": "At most 4096 UTF-8 bytes.",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "command": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeoutMs": {
+            "maximum": 120000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "type": "object"
+      },
+      "NodeDesktopControlResult": {
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/NodeDesktopControlArtifact"
+          },
+          "durationMs": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exitCode": {
+            "type": "integer"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stdoutJson": {},
+          "timedOut": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "exitCode",
+          "stdout",
+          "stderr",
+          "durationMs",
+          "timedOut",
+          "truncated"
         ],
         "type": "object"
       },

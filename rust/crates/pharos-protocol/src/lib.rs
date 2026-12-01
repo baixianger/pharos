@@ -243,7 +243,7 @@ pub enum AdapterKind {
     Acp,
     Grokbot,
     /// Claude Code (Agent SDK / CLI control protocol). Additive to the frozen
-    /// kind list; the `pharos-web` adapter roster uses the `claude` label.
+    /// kind list; the `pharos-daemon` adapter roster uses the `claude` label.
     Claude,
     /// OpenCode (`opencode run --format json`). Additive to the frozen kind list.
     #[serde(rename = "opencode")]

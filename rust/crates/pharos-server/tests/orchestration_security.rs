@@ -640,6 +640,11 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
         fn is_admin(&self, _: &str, _: &str, _: &str) -> bool {
             false
         }
+        fn desktop_control(&self, tenant: &str, node: &str, owner: &str, member_key: &str, operation: &str, request: pharos_protocol::node_stream::NodeDesktopControlRequest) -> Result<pharos_protocol::node_stream::NodeDesktopControlResult, pharos_server::agents::DesktopControlError> {
+            assert_eq!((tenant, node, owner, operation, request.command.as_str()), ("tenant-a", "node", "owner", "desktop-op", "version"));
+            assert!(!member_key.is_empty());
+            Ok(pharos_protocol::node_stream::NodeDesktopControlResult { exit_code: 0, stdout: "{}".into(), stdout_json: Some(json!({})), stderr: String::new(), duration_ms: 1, timed_out: false, truncated: false, artifact: None })
+        }
     }
     struct Script {
         thread: String,
@@ -963,10 +968,13 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
         expires: expiry,
         revision: 1,
         enabled: true,
+        allowed_operations: vec!["session.send".into()],
     };
     store.publish_grant(&owner, &grant).unwrap();
+    let request = pharos_protocol::node_stream::NodeDesktopControlRequest { command: "version".into(), args: vec![], timeout_ms: None };
+    assert_eq!(business.operate_desktop(&binding, "denied", "node", "g", request), pharos_server::superagent::ToolOutcome::Complete("desktop grant denied".into()));
     let discovered = business.list_execution_targets(&binding).unwrap();
-    assert_eq!(discovered, json!({"targets":[{"nodeId":"node","grantId":"g","revision":1}]}));
+    assert_eq!(discovered, json!({"targets":[{"nodeId":"node","grantId":"g","revision":1,"allowedOperations":["session.send"]}]}));
     {
         use pharos_server::superagent::{BusinessPort, Call, ToolOutcome};
         let scope = Scope {
@@ -1007,6 +1015,16 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
         };
         assert_eq!(port.execute(&scope, "foreign-thread", &foreign_thread), ToolOutcome::Complete("authorization rejected".into()));
     }
+    let mut desktop_grant = grant.clone();
+    desktop_grant.id = "desktop-grant".into();
+    desktop_grant.allowed_operations.push("desktop.control".into());
+    store.publish_grant(&owner, &desktop_grant).unwrap();
+    let request = pharos_protocol::node_stream::NodeDesktopControlRequest { command: "version".into(), args: vec![], timeout_ms: None };
+    let result = business.operate_desktop(&binding, "desktop-op", "node", "desktop-grant", request);
+    assert!(matches!(result, pharos_server::superagent::ToolOutcome::Complete(value) if value.contains("\"exitCode\":0")));
+    desktop_grant.enabled = false;
+    desktop_grant.revision = 2;
+    store.publish_grant(&owner, &desktop_grant).unwrap();
     let mut disabled = grant.clone();
     disabled.enabled = false;
     disabled.revision = 2;
@@ -2846,4 +2864,38 @@ fn automatic_compaction_requires_high_reported_context_usage() {
         drop(coordinator);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn desktop_tool_enforces_source_and_argument_boundaries() {
+    use pharos_server::superagent::{BusinessPort, Call, ToolOutcome};
+    struct DesktopBusiness { calls: usize }
+    impl ChannelBusiness for DesktopBusiness {
+        fn authorize_history(&mut self, _: &Binding) -> bool { true }
+        fn authorize_direct(&mut self, _: &Binding, _: &pharos_server::superagent::DirectOwner) -> bool { true }
+        fn read_thread(&mut self, _: &Binding, _: &str) -> Result<Value, ()> { Err(()) }
+        fn create_task(&mut self, _: &Binding, _: &str, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+        fn dispatch_task(&mut self, _: &Binding, _: &str, _: &str, _: &str, _: &str, _: i64) -> Result<Value, ()> { Err(()) }
+        fn publish_message(&mut self, _: &Binding, _: &str, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+        fn request_human_review(&mut self, _: &Binding, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+        fn operate_desktop(&mut self, _: &Binding, _: &str, _: &str, _: &str, request: pharos_protocol::node_stream::NodeDesktopControlRequest) -> ToolOutcome {
+            self.calls += 1;
+            ToolOutcome::Complete(json!({"command":request.command}).to_string())
+        }
+    }
+    let binding = Binding { tenant:"tenant-a".into(), channel:"channel".into(), principal:"principal".into(), member_instance:"member".into(), agent:"agent".into(), model_ref:"model".into(), model_config_revision:"v1".into(), max_steps:3, max_tools:3, budget_ms:60000, human_input_allow_members:false, human_input_max_wait_seconds:86400 };
+    let scope = Scope { tenant:binding.tenant.clone(), channel:binding.channel.clone(), principal:binding.principal.clone(), member_instance:binding.member_instance.clone(), agent:binding.agent.clone(), model_ref:"model\0v1".into() };
+    let call = Call { id:"call".into(), name:"operate_desktop".into(), arguments:json!({"nodeId":"n","grantId":"g","command":"version","args":[]}).to_string() };
+    let mut business = DesktopBusiness { calls: 0 };
+    let mut port = orchestration::AuthorizedPort { binding:&binding, business:&mut business, direct_owner:None, direct_consent:None, direct_created_threads:vec![], channel_main_source:None, guest_source:true };
+    assert_eq!(port.execute(&scope, "guest", &call), ToolOutcome::Complete("guest execution unavailable".into()));
+    port.guest_source = false;
+    let owner = pharos_server::superagent::DirectOwner { principal:"principal".into(), member_instance:"member".into() };
+    port.direct_owner = Some(&owner);
+    assert_eq!(port.execute(&scope, "direct", &call), ToolOutcome::Complete("authorization rejected".into()));
+    port.direct_owner = None;
+    let invalid = Call { arguments:json!({"nodeId":"n","grantId":"g","command":"version","args":[],"extra":true}).to_string(), ..call.clone() };
+    assert_eq!(port.execute(&scope, "invalid", &invalid), ToolOutcome::Complete("invalid arguments".into()));
+    assert_eq!(port.execute(&scope, "valid", &call), ToolOutcome::Complete(json!({"command":"version"}).to_string()));
+    assert_eq!(business.calls, 1);
 }

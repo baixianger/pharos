@@ -7,7 +7,7 @@ pub(super) fn install(doc: &mut Value) {
         "NodeCapability".into(),
         json!({
             "type": "string",
-            "enum": ["fs.browse", "project.create", "session.create", "session.chat", "shell.exec"]
+            "enum": ["fs.browse", "project.create", "session.create", "session.chat", "shell.exec", "desktop.control"]
         }),
     );
     schemas.insert(
@@ -286,6 +286,47 @@ pub(super) fn install(doc: &mut Value) {
                 "args": {"type": "array", "items": {"type": "string"}},
                 "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 120000},
                 "maxOutputBytes": {"type": "integer", "minimum": 1, "maximum": 1048576}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeDesktopControlRequest".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command"],
+            "properties": {
+                "command": {"type": "string", "minLength": 1},
+                "args": {"type": "array", "maxItems": 64, "items": {"type": "string", "description": "At most 4096 UTF-8 bytes."}},
+                "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 120000}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeDesktopControlArtifact".into(),
+        json!({
+            "type": "object",
+            "required": ["path", "byteSize"],
+            "properties": {
+                "path": {"type": "string"},
+                "byteSize": {"type": "integer", "minimum": 0}
+            }
+        }),
+    );
+    schemas.insert(
+        "NodeDesktopControlResult".into(),
+        json!({
+            "type": "object",
+            "required": ["exitCode", "stdout", "stderr", "durationMs", "timedOut", "truncated"],
+            "properties": {
+                "exitCode": {"type": "integer"},
+                "stdout": {"type": "string"},
+                "stdoutJson": {},
+                "stderr": {"type": "string"},
+                "durationMs": {"type": "integer", "minimum": 0},
+                "timedOut": {"type": "boolean"},
+                "truncated": {"type": "boolean"},
+                "artifact": {"$ref": "#/components/schemas/NodeDesktopControlArtifact"}
             }
         }),
     );

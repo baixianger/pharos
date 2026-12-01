@@ -125,6 +125,7 @@ pub struct HostedGrant {
     pub channel_id: String,
     pub session_ref: String,
     pub project_ref: Option<String>,
+    pub allowed_operations: Vec<String>,
     pub expires: i64,
     pub revision: i64,
     pub enabled: bool,
@@ -271,6 +272,7 @@ impl SqliteChatStore {
             || !valid(&g.id, 256)
             || !valid(&g.node_id, 256)
             || !valid(&g.session_ref, 512)
+            || !valid_grant_operations(&g.allowed_operations)
             || g.revision < 1
             || (g.enabled && g.expires <= now()?)
         {
@@ -278,8 +280,27 @@ impl SqliteChatStore {
         }
         let mut c = self.lock()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version < 5
+            && g.allowed_operations
+                .iter()
+                .any(|op| op == "desktop.control")
+        {
+            return Err(ChatError::InvalidRequest(
+                "desktop.control requires collaboration schema v5".into(),
+            ));
+        }
         auth(&tx, owner, &g.channel_id, false)?;
         let existing:Option<(String,String,String,String,Option<String>,i64,i64,bool)>=tx.query_row("SELECT owner_principal,member_key,channel_id,session_ref,project_ref,expires,revision,enabled FROM hosted_grants WHERE node_id=?1 AND id=?2",params![g.node_id,g.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional()?;
+        let desktop: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hosted_grant_desktop WHERE node_id=?1 AND grant_id=?2)",
+            params![g.node_id, g.id],
+            |r| r.get(0),
+        )?;
+        let wants_desktop = g
+            .allowed_operations
+            .iter()
+            .any(|op| op == "desktop.control");
         if let Some((p, m, c, s, project, expires, rev, enabled)) = existing {
             if p != g.owner_principal
                 || m != g.member_key
@@ -289,7 +310,8 @@ impl SqliteChatStore {
                     && (s != g.session_ref
                         || project != g.project_ref
                         || expires != g.expires
-                        || enabled != g.enabled))
+                        || enabled != g.enabled
+                        || desktop != wants_desktop))
             {
                 return Err(conflict());
             }
@@ -298,20 +320,47 @@ impl SqliteChatStore {
             }
         }
         tx.execute("INSERT INTO hosted_grants VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(node_id,id) DO UPDATE SET session_ref=excluded.session_ref,project_ref=excluded.project_ref,expires=excluded.expires,revision=excluded.revision,enabled=excluded.enabled",params![g.id,g.node_id,g.owner_principal,g.member_key,g.channel_id,g.session_ref,g.project_ref,g.expires,g.revision,g.enabled])?;
+        tx.execute(
+            "DELETE FROM hosted_grant_desktop WHERE node_id=?1 AND grant_id=?2",
+            params![g.node_id, g.id],
+        )?;
+        if wants_desktop {
+            tx.execute(
+                "INSERT INTO hosted_grant_desktop(node_id,grant_id) VALUES(?1,?2)",
+                params![g.node_id, g.id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
     /// Read a previously committed operation without dispatching. A missing
     /// receipt is a point-in-time observation, not proof of noncommit.
-    pub fn hosted_dispatch_receipt(&self, actor:&ChatActor, channel:&str, thread:&str, key:&str, node:&str, grant:&str, expected:i64) -> Result<Option<String>> {
-        if expected<=0 {return Err(ChatError::InvalidRequest("revision".into()))}
-        let mut c=self.lock()?;
-        let tx=c.transaction()?;
-        auth(&tx,actor,channel,false)?;
-        let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM hosted_tasks WHERE thread_id=?1 AND channel_id=?2)",params![thread,channel],|r|r.get(0))?;
-        if !exists {return Err(not_found())}
-        let payload=serde_json::json!([channel,thread,node,grant,expected]).to_string();
-        replay(&tx,&actor.member_key(),key,"dispatch",&payload)
+    pub fn hosted_dispatch_receipt(
+        &self,
+        actor: &ChatActor,
+        channel: &str,
+        thread: &str,
+        key: &str,
+        node: &str,
+        grant: &str,
+        expected: i64,
+    ) -> Result<Option<String>> {
+        if expected <= 0 {
+            return Err(ChatError::InvalidRequest("revision".into()));
+        }
+        let mut c = self.lock()?;
+        let tx = c.transaction()?;
+        auth(&tx, actor, channel, false)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hosted_tasks WHERE thread_id=?1 AND channel_id=?2)",
+            params![thread, channel],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(not_found());
+        }
+        let payload = serde_json::json!([channel, thread, node, grant, expected]).to_string();
+        replay(&tx, &actor.member_key(), key, "dispatch", &payload)
     }
     pub fn hosted_dispatch(
         &self,
@@ -462,8 +511,12 @@ impl SqliteChatStore {
         // Started work is never re-leased. A durable terminal receipt from the
         // same epoch remains authoritative after a worker restart or lease expiry.
         let terminal_after_start = matches!(kind, "completed" | "failed")
-            && (state == "started" || (state == "uncertain" && matches!(old.as_deref(), None | Some("outcome_unknown"))));
-        if (expires < now()? && !(kind == "uncertain" && state == "started") && !terminal_after_start)
+            && (state == "started"
+                || (state == "uncertain"
+                    && matches!(old.as_deref(), None | Some("outcome_unknown"))));
+        if (expires < now()?
+            && !(kind == "uncertain" && state == "started")
+            && !terminal_after_start)
             || !((state == "leased" && kind == "started")
                 || terminal_after_start
                 || (state == "started" && matches!(kind, "uncertain" | "cancelled")))
@@ -561,7 +614,7 @@ impl SqliteChatStore {
 impl SqliteChatStore {
     pub fn hosted_grant(&self, node: &str, id: &str) -> Result<HostedGrant> {
         let c = self.lock()?;
-        c.query_row("SELECT id,node_id,owner_principal,member_key,channel_id,session_ref,project_ref,expires,revision,enabled FROM hosted_grants WHERE node_id=?1 AND id=?2",params![node,id],|r|Ok(HostedGrant{id:r.get(0)?,node_id:r.get(1)?,owner_principal:r.get(2)?,member_key:r.get(3)?,channel_id:r.get(4)?,session_ref:r.get(5)?,project_ref:r.get(6)?,expires:r.get(7)?,revision:r.get(8)?,enabled:r.get(9)?})).optional()?.ok_or_else(not_found)
+        c.query_row("SELECT id,node_id,owner_principal,member_key,channel_id,session_ref,project_ref,expires,revision,enabled,EXISTS(SELECT 1 FROM hosted_grant_desktop d WHERE d.node_id=hosted_grants.node_id AND d.grant_id=hosted_grants.id) FROM hosted_grants WHERE node_id=?1 AND id=?2",params![node,id],|r|Ok(HostedGrant{id:r.get(0)?,node_id:r.get(1)?,owner_principal:r.get(2)?,member_key:r.get(3)?,channel_id:r.get(4)?,session_ref:r.get(5)?,project_ref:r.get(6)?,expires:r.get(7)?,revision:r.get(8)?,enabled:r.get(9)?,allowed_operations:grant_operations(r.get(10)?)})).optional()?.ok_or_else(not_found)
     }
     pub fn hosted_execution_targets(
         &self,
@@ -570,7 +623,7 @@ impl SqliteChatStore {
     ) -> Result<Vec<HostedGrant>> {
         let c = self.lock()?;
         auth(&c, actor, channel, false)?;
-        let mut q=c.prepare("SELECT g.id,g.node_id,g.owner_principal,g.member_key,g.channel_id,g.session_ref,g.project_ref,g.expires,g.revision,g.enabled FROM hosted_grants g JOIN channel_memberships m ON m.channel_id=g.channel_id AND m.member_id=g.member_key WHERE g.channel_id=?1 AND m.deleted=0 AND g.enabled=1 AND g.expires>?2 ORDER BY g.node_id,g.id")?;
+        let mut q=c.prepare("SELECT g.id,g.node_id,g.owner_principal,g.member_key,g.channel_id,g.session_ref,g.project_ref,g.expires,g.revision,g.enabled,EXISTS(SELECT 1 FROM hosted_grant_desktop d WHERE d.node_id=g.node_id AND d.grant_id=g.id) FROM hosted_grants g JOIN channel_memberships m ON m.channel_id=g.channel_id AND m.member_id=g.member_key WHERE g.channel_id=?1 AND m.deleted=0 AND g.enabled=1 AND g.expires>?2 ORDER BY g.node_id,g.id")?;
         let rows = q.query_map(params![channel, now()?], |r| {
             Ok(HostedGrant {
                 id: r.get(0)?,
@@ -583,6 +636,7 @@ impl SqliteChatStore {
                 expires: r.get(7)?,
                 revision: r.get(8)?,
                 enabled: r.get(9)?,
+                allowed_operations: grant_operations(r.get(10)?),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -765,4 +819,16 @@ impl SqliteChatStore {
         drop(c);
         self.hosted_task(actor, channel, thread)
     }
+}
+
+fn grant_operations(desktop: bool) -> Vec<String> {
+    let mut operations = vec!["session.send".to_string()];
+    if desktop {
+        operations.push("desktop.control".to_string());
+    }
+    operations
+}
+
+fn valid_grant_operations(operations: &[String]) -> bool {
+    operations == ["session.send"] || operations == ["session.send", "desktop.control"]
 }

@@ -1,14 +1,77 @@
 ---
-summary: pharos serve owns one host daemon; pairing updates its routes, and the Swift hosted workspace uses a separate ephemeral Web session.
+summary: One pharos CLI supplies the host daemon, Node role, Server connection, and worker.
 ---
 
 # CLI and daemon
 
-## Hosted workspace
+## Install and run
 
-In the Swift app, choose **Workspace → Open Hosted Workspace…** and enter the hosted server's origin. The window uses the server's Web login, tenant and Channel interface; it does not use the local daemon's owner token. Enter an HTTPS origin, or an HTTP loopback origin for a local test server. The window starts with no default server.
+Install the `pharos` CLI once. It supplies the combined API/WS daemon
+(`pharos serve`), the standalone Node role (`pharos serve --role node`),
+the Server connection (`pharos node connect`) and the worker
+(`pharos node-worker`).
 
-The hosted window uses a separate in-memory WebKit data store. Choosing **New session** or connecting again starts a fresh session; the hosted login is not saved across app launches. Network failures can be retried in the window. External HTTPS links selected by the user open in the system browser. A hosted login that requires an embedded cross-origin identity page or popup may not work in this window.
+```sh
+cargo install --locked --path rust/crates/pharos-cli
+pharos serve --addr 127.0.0.1:18790 \
+  --data-dir "$HOME/Library/Application Support/Pharos" \
+  --session-adapter claude
+```
+
+This combined mode reuses the platform data directory and allows the local API
+without an owner token on loopback. Add `--owner-token-file` for bearer
+authentication. The product Web UI is served by Server. The [S4 static UI
+archive](../archive/pharos-web-s4/) preserves the retired implementation.
+
+## Desktop control
+
+Super Agent's `operate_desktop` tool calls Server, which sends the typed
+`desktop.control` operation over the Node stream. The `pharos node connect`
+process starts `agent-desktop` directly with the approved command and its
+argument array. The Node returns bounded output and keeps screenshot files in
+its private desktop artifact directory.
+
+Enable the capability in the same Node policy file used by `pharos node connect`.
+
+```sh
+pharos node policy enable desktop.control --policy-file /absolute/private/node-policy.json
+pharos node policy show --policy-file /absolute/private/node-policy.json
+```
+
+The Node owner publishes or extends a Channel grant with
+`PUT /api/v1/tenants/{tenantId}/nodes/me/grants/{grantId}`. Use the enrolled
+Node's bearer credential. Include `desktop.control` in `allowedOperations`
+with `session.send`. Use a separate grant ID for desktop control when
+`pharos node-worker` already publishes a Session grant. For an existing API
+grant, keep its Channel and raise its revision. Use revision 1 for a new grant
+and set `expiresAt` to a future Unix timestamp in seconds.
+
+```json
+{
+  "channelId": "CHANNEL_ID",
+  "sessionRef": "OWNER_SESSION_REF",
+  "allowedOperations": ["session.send", "desktop.control"],
+  "expiresAt": 1800000000,
+  "revision": 1,
+  "enabled": true
+}
+```
+
+Existing v4 collaboration stores can continue to serve their existing grants.
+Before publishing a desktop grant on one, use the Server host's offline
+migration with a new backup path in a private directory.
+
+```sh
+pharos-server-host migrate-collaboration-v5 /absolute/server-root TENANT_ID \
+  /absolute/private/collaboration-v4-backup.sqlite3 --old-binaries-stopped
+```
+
+The Node finds `agent-desktop` on its executable search path, with
+`/opt/homebrew/bin/agent-desktop` as a fallback. Set
+`PHAROS_AGENT_DESKTOP_BIN` in the Node's launch environment to select an
+absolute executable path. On macOS, Screen Recording, Accessibility, and
+Automation permissions apply to the responsible process for
+`pharos node connect`, typically its launching terminal or app. The `permissions` operation reads permission status.
 
 ## Best-effort agent hooks
 
@@ -24,7 +87,7 @@ For a Codex hook, configure an asynchronous command, a harness deadline, and a s
 
 `pharos session status` posts a display-only observation to `POST /api/v1/sessions/status` with `{ "vendorSessionId", "state", "hookEventName"?, "vendor"? }`. It never carries prompt or tool payloads. Without explicit `--session`/`--state`, it reads non-TTY stdin (or `--from-hook-stdin`) and maps `hook_event_name` to `idle|working|waiting_human|offline|unknown`. Node later translates `vendorSessionId` via the local binding table and drops unbound sessions. Through `pharos hook --`, failure or timeout remains silent and exit 0. Vendor maps: [ADR-0016 companion](adr/0016-vendor-hook-status-mapping.md). Zero-touch global examples and verify: [agent-status-hooks](operations/agent-status-hooks.md), `examples/hooks/`, `Scripts/verify_agent_status_hooks.py`. This documentation does not enable project hooks.
 
-The Rust Core owns Machines, Sessions, Channels and child Threads. Agents operate it through the CLI or API. Web and Swift UI are human clients of the same Core and state. The daemon does not require either UI.
+The Rust Core owns Machines, Sessions, Channels and child Threads. Agents operate it through the CLI or API. Web and iOS are human clients of the same Core and state. The daemon does not require either UI.
 
 Build and start:
 
@@ -40,11 +103,10 @@ pharos machine list --owner-token-file /private/path/owner-token
 pharos session get --session peer:OWNER:SESSION --owner-token-file /private/path/owner-token
 ```
 
-`PHAROS_ADDR`, `PHAROS_DATA_DIR` and `PHAROS_SESSION_ADAPTER` configure the headless entry. Web asset configuration is ignored. `/health` stays public; API routes retain the existing bearer/scoped-member authorization. `/` and `/workspace.html` do not expose a UI. Provider actions use the explicitly selected adapter; unsupported actions still fail.
+`PHAROS_ADDR`, `PHAROS_DATA_DIR` and `PHAROS_SESSION_ADAPTER` configure the headless entry. `/health` stays public; API routes retain the existing bearer/scoped-member authorization. `/` and `/workspace.html` do not expose a UI. Provider actions use the explicitly selected adapter; unsupported actions still fail.
 
-The daemon acquires a fixed Unix host lock at `/tmp/me.pai.pharos.daemon.lock` before opening application data or starting provider/mesh work. The file contains no credentials. It is independent of HOME, TMPDIR, listener ports and data directories. The shared Mesh Core lease guards `pharos serve`, legacy `pharos-web` and diagnostic `pharos-mesh-node serve`. A second production daemon exits with `already running`; changing these options cannot bypass ownership. Never delete the lock file: replacing its inode would defeat mutual exclusion. The OS releases the lock after a crash. The implementation uses [Rust File locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock); executable acceptance separately proves refusal, crash recovery and identity retention on the tested host.
+The daemon acquires a fixed Unix host lock at `/tmp/me.pai.pharos.daemon.lock` before opening application data or starting provider/mesh work. The file contains no credentials. It is independent of HOME, TMPDIR, listener ports and data directories. The shared Mesh Core lease guards `pharos serve` and diagnostic `pharos-mesh-node serve`. A second production daemon exits with `already running`; changing these options cannot bypass ownership. Never delete the lock file: replacing its inode would defeat mutual exclusion. The OS releases the lock after a crash. The implementation uses [Rust File locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock); executable acceptance separately proves refusal, crash recovery and identity retention on the tested host.
 
-The existing `pharos-web` executable delegates to the same startup and ownership path. It cannot run alongside `pharos serve`. A future `pharos web` should attach the human interface to the existing daemon; that UI entry is not implemented by this change. Unit/library router fixtures are not extra production daemons.
 
 Ship `pharos-magpie-reader`, its license and the existing `pharos-magpie-quota-js/` assets beside the executable to retain native discovery/quota functionality. Keep their provenance and licenses. Do not transfer provider credentials between hosts.
 

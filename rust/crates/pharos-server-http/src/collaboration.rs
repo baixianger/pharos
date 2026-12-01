@@ -2,24 +2,24 @@
 mod collaboration_write;
 // Hosted collaboration API. Every operation resolves live tenant membership.
 use crate::server_identity::{
-    tenant_bridge::{IdentityTenantBridge, SessionAuthenticator},
     ReadError,
+    tenant_bridge::{IdentityTenantBridge, SessionAuthenticator},
 };
 use axum::{
-    body::{to_bytes, Body},
+    Json, Router,
+    body::{Body, to_bytes},
     extract::{Path, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
-    Json, Router,
 };
 use pharos_server::{
+    Error, TenantId, TenantRuntime,
     collaboration::{ChatActor, ChatActorKind, Grant, HostedAuthorOrigin},
     nodes::NodeStore,
     tenant_access::{AccessError, MembershipAuthority},
-    Error, TenantId, TenantRuntime,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
 struct App<S, A> {
     bridge: Arc<IdentityTenantBridge<S, A>>,
@@ -193,8 +193,22 @@ pub fn collaboration_router<
     host_lease: Arc<pharos_server::maintenance::HostLease>,
     local_authority: pharos_server::identity::LocalSessionAuthority,
 ) -> Router {
-    let write_app = Arc::new(App { bridge: bridge.clone(), nodes: nodes.clone(), origins: origins.clone() });
-    let writes = collaboration_write::routes(Arc::new(collaboration_write::LocalWrites { app:write_app, ledger:pharos_server::business::BusinessLedger::open_local(host_lease,local_authority.clone()), authority:local_authority }), origins.clone());
+    let write_app = Arc::new(App {
+        bridge: bridge.clone(),
+        nodes: nodes.clone(),
+        origins: origins.clone(),
+    });
+    let writes = collaboration_write::routes(
+        Arc::new(collaboration_write::LocalWrites {
+            app: write_app,
+            ledger: pharos_server::business::BusinessLedger::open_local(
+                host_lease,
+                local_authority.clone(),
+            ),
+            authority: local_authority,
+        }),
+        origins.clone(),
+    );
     Router::new()
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/agents/{agent}",
@@ -343,7 +357,9 @@ async fn grant<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + '
     if serde_json::from_value::<pharos_api::hosted::PublishGrant>(v.clone()).is_err() {
         return err(StatusCode::BAD_REQUEST, "invalidRequest");
     }
-    if v.get("allowedOperations") != Some(&json!(["session.send"])) {
+    if v.get("allowedOperations") != Some(&json!(["session.send"]))
+        && v.get("allowedOperations") != Some(&json!(["session.send", "desktop.control"]))
+    {
         return err(StatusCode::BAD_REQUEST, "unsupported");
     }
     let channel = match text(&v, "channelId") {
@@ -375,6 +391,8 @@ async fn grant<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + '
                 channel_id: channel.into(),
                 session_ref: session.into(),
                 project_ref: project,
+                allowed_operations: serde_json::from_value(v["allowedOperations"].clone())
+                    .expect("validated operations"),
                 expires,
                 revision,
                 enabled,
@@ -385,17 +403,55 @@ async fn grant<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + '
         Err(e) => failure(e),
     }
 }
-async fn dispatch_receipt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
-    State(s): State<Arc<App<S, A>>>, Path((t, th)): Path<(String, String)>, h: HeaderMap, b: Body,
+async fn dispatch_receipt<
+    S: SessionAuthenticator,
+    A: MembershipAuthority + Send + Sync + 'static,
+>(
+    State(s): State<Arc<App<S, A>>>,
+    Path((t, th)): Path<(String, String)>,
+    h: HeaderMap,
+    b: Body,
 ) -> Response {
-    let (p,r)=match user(&s,&h,&t,None).await {Ok(v)=>v,Err(e)=>return e};
-    if !origin(&h,&s.origins){return err(StatusCode::FORBIDDEN,"forbidden")}
-    let k=match key(&h){Some(v)=>v,None=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
-    let v=match body(&h,b).await {Ok(v)=>v,Err(e)=>return e};
-    let v:pharos_api::hosted::DispatchTask=match serde_json::from_value(v){Ok(v)=>v,Err(_)=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
-    let store=match r.collaboration(){Ok(v)=>v,Err(e)=>return failure(e)};
-    let channel=match store.thread_channel(&th){Ok(v)=>v,Err(e)=>return failure(e)};
-    match store.dispatch_receipt(&p,k,&channel,&th,&v.node_id,&v.grant_id,v.expected_revision){Ok(Some(id))=>success(json!({"operationId":id,"dispatchAcceptance":"accepted"})),Ok(None)=>err(StatusCode::NOT_FOUND,"notFound"),Err(e)=>failure(e)}
+    let (p, r) = match user(&s, &h, &t, None).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    if !origin(&h, &s.origins) {
+        return err(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let k = match key(&h) {
+        Some(v) => v,
+        None => return err(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let v = match body(&h, b).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let v: pharos_api::hosted::DispatchTask = match serde_json::from_value(v) {
+        Ok(v) => v,
+        Err(_) => return err(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let store = match r.collaboration() {
+        Ok(v) => v,
+        Err(e) => return failure(e),
+    };
+    let channel = match store.thread_channel(&th) {
+        Ok(v) => v,
+        Err(e) => return failure(e),
+    };
+    match store.dispatch_receipt(
+        &p,
+        k,
+        &channel,
+        &th,
+        &v.node_id,
+        &v.grant_id,
+        v.expected_revision,
+    ) {
+        Ok(Some(id)) => success(json!({"operationId":id,"dispatchAcceptance":"accepted"})),
+        Ok(None) => err(StatusCode::NOT_FOUND, "notFound"),
+        Err(e) => failure(e),
+    }
 }
 async fn dispatch<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     State(s): State<Arc<App<S, A>>>,
@@ -915,8 +971,16 @@ async fn cancel<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 
 
 /// Deliberately partial PostgreSQL human-only write router for isolated testing.
 /// It does not enable the full Host and does not mount any other operation.
-pub async fn postgres_human_write_router(authority:pharos_server::identity::PgSessionAuthority, origins:HashSet<String>) -> Result<Router, &'static str> {
-    let identity=authority.checked_store();
-    let ledger=pharos_server::business::BusinessLedger::open_postgres(&identity).await.map_err(|_| "business unavailable")?;
-    Ok(collaboration_write::routes(Arc::new(collaboration_write::PgWrites { authority, ledger }), origins))
+pub async fn postgres_human_write_router(
+    authority: pharos_server::identity::PgSessionAuthority,
+    origins: HashSet<String>,
+) -> Result<Router, &'static str> {
+    let identity = authority.checked_store();
+    let ledger = pharos_server::business::BusinessLedger::open_postgres(&identity)
+        .await
+        .map_err(|_| "business unavailable")?;
+    Ok(collaboration_write::routes(
+        Arc::new(collaboration_write::PgWrites { authority, ledger }),
+        origins,
+    ))
 }

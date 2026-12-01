@@ -21,7 +21,9 @@ use axum::{
 };
 use pharos_api::{CONTRACTS_VERSION, MACHINE_INVENTORY_MAX_BYTES, MachineSessionsResponse};
 use pharos_protocol::node_stream::{
-    NodeCapabilityPolicySummary, NodeStreamClientFrame, NodeStreamServerFrame,
+    NodeCapability, NodeCapabilityPolicySummary, NodeDesktopControlRequest,
+    NodeDesktopControlResult, NodeOperationKind, NodeStreamClientFrame, NodeStreamErrorCode,
+    NodeStreamServerFrame,
 };
 use pharos_protocol::session_intent::{
     MachineProjectsSnapshot, MachineSystemMetrics, MachineUsageSnapshot,
@@ -37,7 +39,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 
 pub const STATUS_STALE: Duration = Duration::from_secs(120);
 /// Mirrored machine usage older than this is served with observation.status=stale.
@@ -114,6 +116,8 @@ struct HubInner {
     last_seen: HashMap<(String, String), i64>,
     /// Advisory policy summaries from Hello / PolicyUpdate.
     policies: HashMap<(String, String), NodeCapabilityPolicySummary>,
+    pending_operations:
+        HashMap<(String, String, String), Option<oneshot::Sender<NodeStreamClientFrame>>>,
     /// Latest agent status: (tenant, node_id, pharos_session_id) → record.
     statuses: HashMap<(String, String, String), StatusRecord>,
     /// Latest machine usage: (tenant, node_id) → record.
@@ -139,9 +143,123 @@ pub struct NodeStreamHub {
     usage_fanout: Arc<Mutex<()>>,
 }
 
+/// A transport outcome after a separately authorized Server operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeOperationBridgeError {
+    NodeOffline,
+    BindingMismatch,
+    CapabilityDisabled,
+    DuplicateOperation,
+    InvalidResult,
+    NodeRejected {
+        code: Option<NodeStreamErrorCode>,
+        message: Option<String>,
+    },
+    /// Delivery may have happened. The caller must not automatically retry.
+    OutcomeUnknown,
+}
+
+struct PendingOperation {
+    hub: NodeStreamHub,
+    key: (String, String, String),
+}
+
+impl Drop for PendingOperation {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.hub.inner.lock() {
+            inner.pending_operations.remove(&self.key);
+        }
+    }
+}
+
 impl NodeStreamHub {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Send an already authorized operation once over the authenticated Node stream.
+    /// Grant checks and durable unknown-outcome fencing belong to the caller.
+    pub async fn desktop_control(
+        &self,
+        connections: &MemoryConnectionHub,
+        tenant: &str,
+        node_id: &str,
+        owner_principal: &str,
+        owner_membership: &str,
+        operation_id: &str,
+        request: NodeDesktopControlRequest,
+    ) -> Result<NodeDesktopControlResult, NodeOperationBridgeError> {
+        let key = (
+            tenant.to_owned(),
+            node_id.to_owned(),
+            operation_id.to_owned(),
+        );
+        let (sender, receiver) = oneshot::channel();
+        let frame = NodeStreamServerFrame::Dispatch {
+            operation_id: operation_id.to_owned(),
+            idempotency_key: operation_id.to_owned(),
+            kind: NodeOperationKind::DesktopControl,
+            payload: serde_json::to_value(request)
+                .map_err(|_| NodeOperationBridgeError::InvalidResult)?,
+        };
+        connections
+            .with_node(tenant, node_id, |outbound| {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .map_err(|_| NodeOperationBridgeError::OutcomeUnknown)?;
+                let node_key = (tenant.to_owned(), node_id.to_owned());
+                if !inner.online.contains(&node_key) {
+                    return Err(NodeOperationBridgeError::NodeOffline);
+                }
+                if inner.mirror_bindings.get(&node_key)
+                    != Some(&(owner_principal.to_owned(), owner_membership.to_owned()))
+                {
+                    return Err(NodeOperationBridgeError::BindingMismatch);
+                }
+                if !inner.policies.get(&node_key).is_some_and(|policy| {
+                    policy
+                        .enabled_capabilities
+                        .contains(&NodeCapability::DesktopControl)
+                }) {
+                    return Err(NodeOperationBridgeError::CapabilityDisabled);
+                }
+                if inner.pending_operations.contains_key(&key) {
+                    return Err(NodeOperationBridgeError::DuplicateOperation);
+                }
+                inner.pending_operations.insert(key.clone(), Some(sender));
+                if outbound.send(frame).is_err() {
+                    inner.pending_operations.remove(&key);
+                    return Err(NodeOperationBridgeError::NodeOffline);
+                }
+                Ok(())
+            })
+            .ok_or(NodeOperationBridgeError::NodeOffline)??;
+        let _pending = PendingOperation {
+            hub: self.clone(),
+            key,
+        };
+        let receipt = tokio::time::timeout(Duration::from_secs(130), receiver)
+            .await
+            .map_err(|_| NodeOperationBridgeError::OutcomeUnknown)?
+            .map_err(|_| NodeOperationBridgeError::OutcomeUnknown)?;
+        match receipt {
+            NodeStreamClientFrame::OperationReceipt {
+                ok: true,
+                result: Some(value),
+                ..
+            } => serde_json::from_value(value).map_err(|_| NodeOperationBridgeError::InvalidResult),
+            NodeStreamClientFrame::OperationReceipt {
+                ok: false,
+                error_code,
+                error_message,
+                ..
+            } => Err(NodeOperationBridgeError::NodeRejected {
+                code: error_code,
+                message: error_message,
+            }),
+            _ => Err(NodeOperationBridgeError::InvalidResult),
+        }
     }
 
     fn now_ms() -> i64 {
@@ -180,6 +298,11 @@ impl NodeStreamHub {
             let key = (binding.tenant.clone(), binding.node_id.clone());
             let identity = (binding.principal.clone(), binding.membership_id.clone());
             if g.mirror_bindings.get(&key) != Some(&identity) {
+                for ((tenant, node, _), sender) in &mut g.pending_operations {
+                    if tenant == &binding.tenant && node == &binding.node_id {
+                        sender.take();
+                    }
+                }
                 g.policies.remove(&key);
                 g.machine_usage.remove(&key);
                 g.machine_inventory.remove(&key);
@@ -220,6 +343,11 @@ impl NodeStreamHub {
     pub fn mark_offline(&self, tenant: &str, node_id: &str) {
         if let Ok(mut g) = self.inner.lock() {
             g.online.remove(&(tenant.to_owned(), node_id.to_owned()));
+            for ((pending_tenant, pending_node, _), sender) in &mut g.pending_operations {
+                if pending_tenant == tenant && pending_node == node_id {
+                    sender.take();
+                }
+            }
         }
     }
 
@@ -821,10 +949,32 @@ impl NodeStreamHub {
                     snapshot,
                 )
                 .is_ok(),
+            receipt @ NodeStreamClientFrame::OperationReceipt { .. } => {
+                let NodeStreamClientFrame::OperationReceipt {
+                    ref operation_id, ..
+                } = receipt
+                else {
+                    unreachable!()
+                };
+                let key = (
+                    binding.tenant.clone(),
+                    binding.node_id.clone(),
+                    operation_id.clone(),
+                );
+                if let Ok(mut inner) = self.inner.lock() {
+                    if let Some(sender) = inner
+                        .pending_operations
+                        .get_mut(&key)
+                        .and_then(Option::take)
+                    {
+                        let _ = sender.send(receipt);
+                    }
+                }
+                true
+            }
             NodeStreamClientFrame::Pong { .. }
             | NodeStreamClientFrame::OperationAck { .. }
-            | NodeStreamClientFrame::StreamChunk { .. }
-            | NodeStreamClientFrame::OperationReceipt { .. } => true,
+            | NodeStreamClientFrame::StreamChunk { .. } => true,
         }
     }
 }
@@ -1189,6 +1339,7 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
         &binding.node_id,
         outbound_tx.clone(),
         || {
+            business.bind_mirror(&binding);
             business.mark_online(&binding.tenant, &binding.node_id);
         },
     ) else {
@@ -1725,6 +1876,100 @@ async fn get_machine_projects<
 mod tests {
     use super::*;
     use pharos_protocol::node_stream::{NODE_STREAM_PROTOCOL_VERSION, NodeCapability};
+
+    #[tokio::test]
+    async fn desktop_bridge_checks_capability_and_correlates_authenticated_receipt() {
+        let hub = NodeStreamHub::new();
+        let connections = MemoryConnectionHub::new();
+        let (sender, mut outbound) = tokio::sync::mpsc::unbounded_channel();
+        connections.register_node("tenant", "node", sender).unwrap();
+        let binding = NodeBinding {
+            tenant: "tenant".into(),
+            principal: "p".into(),
+            node_id: "node".into(),
+            local_node_id: "local".into(),
+            membership_id: "m".into(),
+        };
+        hub.bind_mirror(&binding);
+        hub.mark_online("tenant", "node");
+        let request = NodeDesktopControlRequest {
+            command: "version".into(),
+            args: vec![],
+            timeout_ms: None,
+        };
+        assert_eq!(
+            hub.desktop_control(
+                &connections,
+                "tenant",
+                "node",
+                "p",
+                "m",
+                "op",
+                request.clone()
+            )
+            .await,
+            Err(NodeOperationBridgeError::CapabilityDisabled)
+        );
+        hub.set_policy(
+            "tenant",
+            "node",
+            NodeCapabilityPolicySummary {
+                authorized_roots: vec![],
+                enabled_capabilities: vec![NodeCapability::DesktopControl],
+                enabled_agents: vec![],
+                updated_at_ms: 0,
+            },
+        );
+        assert_eq!(
+            hub.desktop_control(
+                &connections,
+                "tenant",
+                "node",
+                "other",
+                "m",
+                "op",
+                request.clone()
+            )
+            .await,
+            Err(NodeOperationBridgeError::BindingMismatch)
+        );
+        assert_eq!(
+            hub.desktop_control(
+                &connections,
+                "tenant",
+                "node",
+                "p",
+                "old-membership",
+                "op",
+                request.clone()
+            )
+            .await,
+            Err(NodeOperationBridgeError::BindingMismatch)
+        );
+        let request_future =
+            hub.desktop_control(&connections, "tenant", "node", "p", "m", "op", request);
+        let node_future = async {
+            let frame = outbound.recv().await.unwrap();
+            assert!(matches!(frame, NodeStreamServerFrame::Dispatch {
+                kind: NodeOperationKind::DesktopControl, ref operation_id, ..
+            } if operation_id == "op"));
+            let receipt = NodeStreamClientFrame::OperationReceipt {
+                operation_id: "op".into(),
+                ok: true,
+                result: Some(
+                    json!({"exitCode":0,"stdout":"1.3.1","stderr":"", "durationMs":2,"timedOut":false,"truncated":false}),
+                ),
+                error_code: None,
+                error_message: None,
+            };
+            let mut other = binding.clone();
+            other.node_id = "other".into();
+            assert!(hub.apply_client_frame(&other, receipt.clone()));
+            assert!(hub.apply_client_frame(&binding, receipt));
+        };
+        let (result, ()) = tokio::join!(request_future, node_future);
+        assert_eq!(result.unwrap().stdout, "1.3.1");
+    }
 
     #[test]
     fn origin_check_accepts_same_origin_get_without_origin_by_host_only() {

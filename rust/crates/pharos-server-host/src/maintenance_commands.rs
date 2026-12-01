@@ -44,6 +44,14 @@ pub fn migrate_chat_v4(root: &Path, tenant: &str, backup: &Path) -> Result<(), B
     Ok(())
 }
 
+pub fn migrate_chat_v5(root: &Path, tenant: &str, backup: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let lease = pharos_server::maintenance::ExclusiveMaintenanceLease::acquire(root)?;
+    let id = pharos_server::TenantId::parse(tenant)?;
+    let catalog = pharos_server::TenantCatalog::open(root.join("catalog"))?;
+    catalog.resolve(&id)?.migrate_collaboration_v5_offline(backup, &lease)?;
+    Ok(())
+}
+
 pub fn migrate_native_human(root: &Path, tenant: &str, backup: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let lease = pharos_server::maintenance::ExclusiveMaintenanceLease::acquire(root)?;
     let id = pharos_server::TenantId::parse(tenant)?;

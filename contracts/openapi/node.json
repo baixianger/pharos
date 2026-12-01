@@ -1976,12 +1976,12 @@
     },
     "securitySchemes": {
       "PharosOwnerBearer": {
-        "description": "Configured pharos-web owner token only; api_router has no bearer middleware.",
+        "description": "Configured pharos-daemon owner token only; api_router has no bearer middleware.",
         "scheme": "bearer",
         "type": "http"
       },
       "PharosOwnerQueryToken": {
-        "description": "Alternative to Authorization only when pharos-web owner token is configured.",
+        "description": "Alternative to Authorization only when pharos-daemon owner token is configured.",
         "in": "query",
         "name": "token",
         "type": "apiKey"
@@ -2743,7 +2743,7 @@
                 }
               }
             },
-            "description": "unauthorized: configured pharos-web authentication rejected the request"
+            "description": "unauthorized: configured pharos-daemon authentication rejected the request"
           },
           "403": {
             "content": {
@@ -2803,7 +2803,7 @@
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": []
           },
-          "pharos_web_with_token": {
+          "pharos_daemon_with_token": {
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": [
               {
@@ -2814,7 +2814,7 @@
               }
             ]
           },
-          "pharos_web_without_token": {
+          "pharos_daemon_without_token": {
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": []
           }
@@ -2891,7 +2891,7 @@
                 }
               }
             },
-            "description": "unauthorized: configured pharos-web authentication rejected the request"
+            "description": "unauthorized: configured pharos-daemon authentication rejected the request"
           },
           "403": {
             "content": {
@@ -2951,7 +2951,7 @@
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": []
           },
-          "pharos_web_with_token": {
+          "pharos_daemon_with_token": {
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": [
               {
@@ -2962,7 +2962,7 @@
               }
             ]
           },
-          "pharos_web_without_token": {
+          "pharos_daemon_without_token": {
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": []
           }
@@ -3050,7 +3050,7 @@
                 }
               }
             },
-            "description": "unauthorized: configured pharos-web authentication rejected the request"
+            "description": "unauthorized: configured pharos-daemon authentication rejected the request"
           },
           "403": {
             "content": {
@@ -3110,7 +3110,7 @@
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": []
           },
-          "pharos_web_with_token": {
+          "pharos_daemon_with_token": {
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": [
               {
@@ -3121,7 +3121,7 @@
               }
             ]
           },
-          "pharos_web_without_token": {
+          "pharos_daemon_without_token": {
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": []
           }
@@ -3207,7 +3207,7 @@
                 }
               }
             },
-            "description": "unauthorized: configured pharos-web authentication rejected the request"
+            "description": "unauthorized: configured pharos-daemon authentication rejected the request"
           },
           "403": {
             "content": {
@@ -3267,7 +3267,7 @@
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": []
           },
-          "pharos_web_with_token": {
+          "pharos_daemon_with_token": {
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": [
               {
@@ -3278,7 +3278,7 @@
               }
             ]
           },
-          "pharos_web_without_token": {
+          "pharos_daemon_without_token": {
             "ownerCheck": "reject any x-pharos-member-token header",
             "security": []
           }

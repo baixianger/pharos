@@ -152,6 +152,16 @@ pub trait ChannelBusiness {
         grant: &str,
         revision: i64,
     ) -> std::result::Result<Value, ()>;
+    fn operate_desktop(
+        &mut self,
+        _binding: &Binding,
+        _operation: &str,
+        _node: &str,
+        _grant: &str,
+        _request: pharos_protocol::node_stream::NodeDesktopControlRequest,
+    ) -> ToolOutcome {
+        ToolOutcome::Complete("desktop operation unavailable".into())
+    }
     fn publish_message(
         &mut self,
         binding: &Binding,
@@ -296,7 +306,7 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
     }
     fn execute(&mut self, scope: &Scope, operation: &str, call: &Call) -> ToolOutcome {
         let b = self.binding;
-        if self.guest_source && matches!(call.name.as_str(), "create_task" | "dispatch_task" | "list_execution_targets") {
+        if self.guest_source && matches!(call.name.as_str(), "create_task" | "dispatch_task" | "list_execution_targets" | "operate_desktop") {
             return ToolOutcome::Complete("guest execution unavailable".into());
         }
         if scope.tenant != b.tenant
@@ -368,6 +378,26 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
                         .zip(v["revision"].as_i64().filter(|n| *n > 0))
                 })
                 .map(|(((t, n), g), r)| self.business.dispatch_task(b, operation, t, n, g, r)),
+            "operate_desktop" => {
+                let request = args(&["nodeId", "grantId", "command", "args"])
+                    .and_then(|v| {
+                        let node = arg(v, "nodeId", 512)?;
+                        let grant = arg(v, "grantId", 256)?;
+                        let command = arg(v, "command", 128)?;
+                        let args = v["args"].as_array()?;
+                        if args.len() > 64 { return None; }
+                        let args = args.iter().map(|arg| {
+                            arg.as_str().filter(|s| s.len() <= 4096 && !s.contains('\0')).map(str::to_owned)
+                        }).collect::<Option<Vec<_>>>()?;
+                        Some((node, grant, pharos_protocol::node_stream::NodeDesktopControlRequest {
+                            command: command.to_owned(), args, timeout_ms: None,
+                        }))
+                    });
+                return match request {
+                    Some((node, grant, request)) => self.business.operate_desktop(b, operation, node, grant, request),
+                    None => ToolOutcome::Complete("invalid arguments".into()),
+                };
+            }
             "publish_message" => args(&["threadId", "body"])
                 .and_then(|v| arg(v, "threadId", 256).zip(message_body(&v["body"], 16384)))
                 .map(|(t, s)| self.business.publish_message(b, operation, t, s)),
@@ -1048,7 +1078,7 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
     fn list_execution_targets(&mut self, b: &Binding) -> std::result::Result<Value, ()> {
         let actor = self.actor(b, "task.dispatch")?;
         let targets = self.store.execution_targets(&actor, &b.channel).map_err(|_| ())?;
-        Ok(json!({"targets":targets.into_iter().map(|g| json!({"nodeId":g.node_id,"grantId":g.id,"revision":g.revision})).collect::<Vec<_>>()}))
+        Ok(json!({"targets":targets.into_iter().map(|g| json!({"nodeId":g.node_id,"grantId":g.id,"revision":g.revision,"allowedOperations":g.allowed_operations})).collect::<Vec<_>>()}))
     }
     fn create_task(
         &mut self,
@@ -1079,6 +1109,29 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
             .dispatch(&actor, operation, &b.channel, thread, node, grant, revision)
             .map_err(|_| ())?;
         Ok(json!({"operationId":id}))
+    }
+    fn operate_desktop(
+        &mut self,
+        b: &Binding,
+        operation: &str,
+        node: &str,
+        grant: &str,
+        request: pharos_protocol::node_stream::NodeDesktopControlRequest,
+    ) -> ToolOutcome {
+        let authorized = self.actor(b, "task.dispatch").and_then(|actor| {
+            let targets = self.store.execution_targets(&actor, &b.channel).map_err(|_| ())?;
+            targets.into_iter().find(|g| g.node_id == node && g.id == grant
+                && g.allowed_operations.iter().any(|op| op == "desktop.control")).ok_or(())
+        });
+        let Ok(grant) = authorized else {
+            return ToolOutcome::Complete("desktop grant denied".into());
+        };
+        match self.authority.desktop_control(&b.tenant, node, &grant.owner_principal, &grant.member_key, operation, request) {
+            Ok(result) => ToolOutcome::Complete(json!({"ok": true, "result": result}).to_string()),
+            Err(crate::agents::DesktopControlError::Rejected(reason)) => ToolOutcome::Complete(reason),
+            Err(crate::agents::DesktopControlError::Unavailable) => ToolOutcome::Complete("desktop operation unavailable".into()),
+            Err(crate::agents::DesktopControlError::Unknown) => ToolOutcome::Unknown,
+        }
     }
     fn publish_message(
         &mut self,

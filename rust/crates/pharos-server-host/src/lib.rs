@@ -690,6 +690,15 @@ async fn router_inner(
         sessions: BetterAuthSessions(auth.clone()),
         tenants: access,
     });
+    let node_streams = pharos_server_http::node_stream::NodeStreamHub::new();
+    let node_connections = Arc::new(pharos_server_http::connection_hub::MemoryConnectionHub::new());
+    #[cfg(feature = "worker")]
+    let desktop = worker::DesktopBridge {
+        hub: node_streams.clone(),
+        connections: node_connections.clone(),
+        nodes: nodes.clone(),
+        runtime: tokio::runtime::Handle::current(),
+    };
     #[cfg(feature = "worker")]
     let (worker_router, surface_router) = match config.worker.clone() {
         Some(worker_config) => {
@@ -742,13 +751,14 @@ async fn router_inner(
             #[cfg(test)]
             let router = if let Some(factory) = config.test_model_factory.clone() {
                 worker::start_with_test_factory(
-                    worker_config.clone(), bridge.clone(), config.worker_cancelled.clone(),
+                    worker_config.clone(), bridge.clone(), desktop.clone(), config.worker_cancelled.clone(),
                     availability, worker_lease.clone(), config.worker_tasks.clone(), webhook_key.clone(), move |binding, cancelled| factory(binding, cancelled),
                 ).await?
             } else if config.scripted_worker {
                 worker::start_scripted(
                     worker_config.clone(),
                     bridge.clone(),
+                    desktop.clone(),
                     config.worker_cancelled.clone(),
                     availability,
                     worker_lease.clone(),
@@ -760,6 +770,7 @@ async fn router_inner(
                 worker::start(
                     worker_config.clone(),
                     bridge.clone(),
+                    desktop.clone(),
                     config.worker_cancelled.clone(),
                     availability,
                     worker_lease.clone(),
@@ -772,6 +783,7 @@ async fn router_inner(
             let router = worker::start(
                 worker_config.clone(),
                 bridge.clone(),
+                desktop.clone(),
                 config.worker_cancelled.clone(),
                 availability,
                 worker_lease.clone(),
@@ -857,9 +869,6 @@ async fn router_inner(
     let static_files =
         ServeDir::new(&web_root).fallback(ServeFile::new(web_root.join("index.html")));
     let ready_root = root.clone();
-    let node_streams = pharos_server_http::node_stream::NodeStreamHub::new();
-    let node_connections =
-        Arc::new(pharos_server_http::connection_hub::MemoryConnectionHub::new());
     let app = Router::new()
         .nest(
             "/auth",

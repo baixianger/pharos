@@ -54,6 +54,29 @@ pub struct User<'a> {
 pub trait Authority {
     fn membership_current(&self, tenant: &str, principal: &str, membership: &str) -> bool;
     fn is_admin(&self, tenant: &str, principal: &str, membership: &str) -> bool;
+
+    /// Dispatch an already authorized, durably fenced desktop operation.
+    fn desktop_control(
+        &self,
+        _tenant: &str,
+        _node: &str,
+        _owner: &str,
+        _owner_member_key: &str,
+        _operation: &str,
+        _request: pharos_protocol::node_stream::NodeDesktopControlRequest,
+    ) -> std::result::Result<pharos_protocol::node_stream::NodeDesktopControlResult, DesktopControlError> {
+        Err(DesktopControlError::Unavailable)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopControlError {
+    /// The operation was rejected before dispatch and has a definite outcome.
+    Rejected(String),
+    /// The operation could have reached the Node and must not be retried.
+    Unknown,
+    /// The bridge is unavailable before dispatch.
+    Unavailable,
 }
 pub struct Registry {
     db: Connection,

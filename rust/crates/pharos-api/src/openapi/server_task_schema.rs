@@ -38,7 +38,7 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "HostedGrant",
-            json!({"type":"object","additionalProperties":false,"required":["channelId","sessionRef","allowedOperations","expiresAt","revision","enabled"],"properties":{"channelId":{"type":"string"},"sessionRef":{"type":"string"},"projectRef":{"type":["string","null"]},"allowedOperations":{"const":["session.send"]},"expiresAt":{"type":"integer","format":"int64","minimum":-9223372036854775808i64,"maximum":9223372036854775807i64},"revision":{"type":"integer","format":"int64","minimum":-9223372036854775808i64,"maximum":9223372036854775807i64},"enabled":{"type":"boolean"}}}),
+            json!({"type":"object","additionalProperties":false,"required":["channelId","sessionRef","allowedOperations","expiresAt","revision","enabled"],"properties":{"channelId":{"type":"string"},"sessionRef":{"type":"string"},"projectRef":{"type":["string","null"]},"allowedOperations":{"enum":[["session.send"],["session.send","desktop.control"]]},"expiresAt":{"type":"integer","format":"int64","minimum":-9223372036854775808i64,"maximum":9223372036854775807i64},"revision":{"type":"integer","format":"int64","minimum":-9223372036854775808i64,"maximum":9223372036854775807i64},"enabled":{"type":"boolean"}}}),
         ),
         (
             "HostedReceipt",
@@ -408,8 +408,8 @@ mod tests {
             false
         );
         assert_eq!(
-            doc["components"]["schemas"]["HostedGrant"]["properties"]["allowedOperations"]["const"],
-            json!(["session.send"])
+            doc["components"]["schemas"]["HostedGrant"]["properties"]["allowedOperations"]["enum"],
+            json!([["session.send"], ["session.send", "desktop.control"]])
         );
         assert!(
             doc["paths"]["/api/v1/tenants/{tenantId}/channels"]["post"]["requestBody"]["content"]

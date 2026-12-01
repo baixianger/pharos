@@ -35,6 +35,7 @@ fn cancellation_failure_report_is_fenced_idempotent_and_never_overwrites_complet
         channel_id: channel.channel_id.clone(),
         session_ref: "opaque".into(),
         project_ref: None,
+        allowed_operations: vec!["session.send".into()],
         expires: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -138,7 +139,14 @@ fn cancellation_failure_report_is_fenced_idempotent_and_never_overwrites_complet
     assert_eq!(reported.revision, requested.revision);
     drop(store);
     let store = SqliteChatStore::open_tenant(&dir.path().join("tenant.sqlite"), "tenant").unwrap();
-    assert_eq!(store.hosted_task(&actor, &channel.channel_id, &thread.thread_id).unwrap().cancel_status.as_deref(), Some("not_authorized"));
+    assert_eq!(
+        store
+            .hosted_task(&actor, &channel.channel_id, &thread.thread_id)
+            .unwrap()
+            .cancel_status
+            .as_deref(),
+        Some("not_authorized")
+    );
     store
         .hosted_receipt(
             "node",

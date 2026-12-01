@@ -275,3 +275,25 @@ impl RigModelPort {
         Ok((turn, usage))
     }
 }
+
+#[cfg(test)]
+mod desktop_receipt_tests {
+    use super::*;
+    use rig_core::completion::message::AssistantContent;
+
+    #[test]
+    fn large_desktop_receipt_survives_tool_message_serialization() {
+        let turn = completed_turn(AssistantMessage::new(vec![AssistantContent::tool_call(
+            "desktop-call",
+            "operate_desktop".try_into().unwrap(),
+            serde_json::json!({"nodeId":"n","grantId":"g","command":"snapshot","args":[]}),
+        )]))
+        .unwrap();
+        let call = &turn.calls[0];
+        let receipt = serde_json::json!({"stdout":"x".repeat(256 * 1024)}).to_string();
+        let message = result_message(call, &receipt).unwrap();
+        let parsed: Message = serde_json::from_str(&message).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), message);
+        assert!(message.contains(&"x".repeat(256 * 1024)));
+    }
+}

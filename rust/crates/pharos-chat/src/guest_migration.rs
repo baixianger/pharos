@@ -58,12 +58,13 @@ fn validate(c: &Connection, tenant: &str) -> Result<u8> {
     if invalid {
         return Err(fail("invalid chat provenance relationships"));
     }
-    for variant in 1..=5 {
+    for variant in 1..=6 {
         if (variant == 1 && version != 1)
             || (variant == 2 && version != 2)
             || (variant == 3 && version != 2)
             || (variant == 4 && version != 3)
             || (variant == 5 && version != 4)
+            || (variant == 6 && version != 5)
         {
             continue;
         }
@@ -85,8 +86,11 @@ fn validate(c: &Connection, tenant: &str) -> Result<u8> {
             expected.execute_batch(include_str!("guest_v3_schema.sql"))?;
             expected.execute_batch(include_str!("guest_v3_fair.sql"))?
         }
-        if variant == 5 {
+        if variant >= 5 {
             expected.execute_batch(crate::human_requests::V4_SCHEMA)?;
+        }
+        if variant >= 6 {
+            expected.execute_batch(crate::store::HOSTED_V5_SCHEMA)?;
         }
         if schema(c)? == schema(&expected)? {
             return Ok(variant);
@@ -306,6 +310,88 @@ fn migrate_v4_inner(
     Ok(())
 }
 
+impl SqliteChatStore {
+    /// Explicit offline v4-to-v5 migration. Caller holds the exclusive maintenance lease.
+    pub fn migrate_tenant_v4_to_v5(path: &Path, tenant: &str, backup: &Path) -> Result<()> {
+        migrate_v5_inner(path, tenant, backup, || {})
+    }
+}
+fn migrate_v5_inner(
+    path: &Path,
+    tenant: &str,
+    backup: &Path,
+    before_commit: impl FnOnce(),
+) -> Result<()> {
+    if !path.is_absolute() || !backup.is_absolute() || path == backup || tenant.is_empty() {
+        return Err(fail("invalid migration paths"));
+    }
+    let meta = fs::symlink_metadata(path).map_err(|e| fail(&e.to_string()))?;
+    if !meta.file_type().is_file() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(fail("invalid database permissions"));
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        match fs::symlink_metadata(name) {
+            Ok(m) if !m.file_type().is_file() || m.permissions().mode() & 0o077 != 0 => {
+                return Err(fail("invalid database sidecar"));
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(fail(&e.to_string())),
+        }
+    }
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    let variant = validate(&db, tenant)?;
+    if variant != 5 {
+        return Err(fail("expected exact v4 source"));
+    }
+    let parent = backup
+        .parent()
+        .ok_or_else(|| fail("invalid backup parent"))?;
+    let parent_meta = fs::symlink_metadata(parent).map_err(|e| fail(&e.to_string()))?;
+    if !parent_meta.file_type().is_dir() || parent_meta.permissions().mode() & 0o077 != 0 {
+        return Err(fail("invalid backup parent permissions"));
+    }
+    let backup_str = backup.to_str().ok_or_else(|| fail("invalid backup path"))?;
+    let created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(backup)
+        .map_err(|e| fail(&e.to_string()))?;
+    created.sync_all().map_err(|e| fail(&e.to_string()))?;
+    drop(created);
+    db.execute("VACUUM INTO ?1", [backup_str])?;
+    File::open(backup)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| fail(&e.to_string()))?;
+    File::open(parent)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| fail(&e.to_string()))?;
+    let saved = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if validate(&saved, tenant)? != variant {
+        return Err(fail("backup schema mismatch"));
+    }
+    drop(saved);
+    db.execute("ATTACH DATABASE ?1 AS saved", [backup_str])?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if validate(&tx, tenant)? != variant {
+        return Err(fail("source changed before migration"));
+    }
+    equal_tables(&tx)?;
+    tx.execute_batch(crate::store::HOSTED_V5_SCHEMA)?;
+    tx.pragma_update(None, "user_version", 5_i64)?;
+    if validate(&tx, tenant)? != 6 {
+        return Err(fail("migration validation failed"));
+    }
+    before_commit();
+    tx.commit()?;
+    db.execute("DETACH DATABASE saved", [])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,6 +524,76 @@ mod tests {
             .unwrap();
         assert_eq!(text, "History");
     }
+    #[test]
+    fn v4_to_v5_preserves_grants_without_desktop_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("chat.sqlite3");
+        let store = SqliteChatStore::initialize_tenant(&path, "tenant").unwrap();
+        let owner = crate::ChatActor {
+            kind: crate::ChatActorKind::User,
+            actor_id: "owner".into(),
+            owner_principal_id: "owner".into(),
+            membership_instance: "membership".into(),
+            session_ref: None,
+        };
+        let channel = store
+            .hosted_create_channel(&owner, "channel", "test")
+            .unwrap();
+        let grant = crate::HostedGrant {
+            id: "grant".into(),
+            node_id: "node".into(),
+            owner_principal: "owner".into(),
+            member_key: owner.member_key(),
+            channel_id: channel.channel_id,
+            session_ref: "session".into(),
+            project_ref: None,
+            allowed_operations: vec!["session.send".into()],
+            expires: i64::MAX,
+            revision: 1,
+            enabled: true,
+        };
+        store.hosted_publish_grant(&owner, &grant).unwrap();
+        drop(store);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE hosted_grant_desktop; PRAGMA user_version=4;")
+            .unwrap();
+        drop(db);
+        let backup = dir.path().join("backup.sqlite3");
+        SqliteChatStore::migrate_tenant_v4_to_v5(&path, "tenant", &backup).unwrap();
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(validate(&db, "tenant").unwrap(), 6);
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM hosted_grant_desktop", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0);
+        let saved = Connection::open(&backup).unwrap();
+        assert_eq!(validate(&saved, "tenant").unwrap(), 5);
+        drop(db);
+        let store = SqliteChatStore::open_tenant(&path, "tenant").unwrap();
+        assert_eq!(
+            store
+                .hosted_grant("node", "grant")
+                .unwrap()
+                .allowed_operations,
+            ["session.send"]
+        );
+        let mut upgraded = grant;
+        upgraded.allowed_operations.push("desktop.control".into());
+        assert!(store.hosted_publish_grant(&owner, &upgraded).is_err());
+        upgraded.revision += 1;
+        store.hosted_publish_grant(&owner, &upgraded).unwrap();
+        assert_eq!(
+            store
+                .hosted_grant("node", "grant")
+                .unwrap()
+                .allowed_operations,
+            ["session.send", "desktop.control"]
+        );
+    }
+
     #[test]
     fn v3_to_v4_backup_preserves_data_and_rejects_unknown_schema() {
         let dir = tempfile::tempdir().unwrap();

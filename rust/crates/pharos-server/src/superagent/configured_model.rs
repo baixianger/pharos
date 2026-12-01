@@ -102,7 +102,7 @@ impl ConfiguredModel {
         } else {
             serde_json::json!({"kind":"file","path":config.credential_ref})
         };
-        let value=serde_json::json!({"version":1,"provider":"opencode-go","endpoint":"https://opencode.ai/inference/go/openai/v1","model":config.model,"instructions":config.instructions,"tools":"pharos-channel-tools-v4","humanInputAllowMembers":config.human_input_allow_members,"humanInputMaxWaitSeconds":config.human_input_max_wait_seconds,"credentialRef":credential,"budgetMs":config.budget_ms}).to_string();
+        let value=serde_json::json!({"version":1,"provider":"opencode-go","endpoint":"https://opencode.ai/inference/go/openai/v1","model":config.model,"instructions":config.instructions,"tools":"pharos-channel-tools-v5","humanInputAllowMembers":config.human_input_allow_members,"humanInputMaxWaitSeconds":config.human_input_max_wait_seconds,"credentialRef":credential,"budgetMs":config.budget_ms}).to_string();
         let digest = hex::encode(Sha256::digest(value.as_bytes()));
         Ok(Self {
             config,
@@ -164,7 +164,7 @@ impl ConfiguredModel {
         Ok(value.to_owned())
     }
     fn model(&self, session: &str) -> Result<super::rig_adapter::RigModelPort, String> {
-        use rig_core::{completion::ToolDefinition, providers::openai::OpenAIConfig};
+        use rig_core::providers::openai::OpenAIConfig;
         let credential = self.resolve_credential()?;
         let mut headers = rig_reqwest::reqwest::header::HeaderMap::new();
         headers.insert(
@@ -180,76 +180,7 @@ impl ConfiguredModel {
         let provider = OpenAIConfig::new(credential)
             .with_base_url("https://opencode.ai/inference/go/openai/v1")
             .connect(rig_reqwest::ReqwestClient::from(http));
-        let mut tools = Vec::new();
-        for (name, description, properties, required) in [
-            (
-                "request_human_input",
-                "Request a human response in the current authorized thread",
-                serde_json::json!({
-                    "threadId":{"type":"string","minLength":1,"maxLength":256},
-                    "kind":{"type":"string","enum":["approval","clarification","choice"]},
-                    "question":{"type":"string","minLength":1,"maxLength":8192},
-                    "options":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","minLength":1,"maxLength":1024}},"required":["id","label"],"additionalProperties":false}}
-                }),
-                vec!["threadId", "kind", "question", "options"],
-            ),
-            (
-                "read_channel_message",
-                "Read an authorized channel message",
-                serde_json::json!({"messageId":{"type":"string"}}),
-                vec!["messageId"],
-            ),
-            (
-                "reply_channel_message",
-                "Reply to the current authorized channel message",
-                serde_json::json!({"messageId":{"type":"string"},"body":{"type":"string"}}),
-                vec!["messageId", "body"],
-            ),
-            (
-                "create_thread",
-                "Create an authorized channel thread",
-                serde_json::json!({"title":{"type":"string"}}),
-                vec!["title"],
-            ),
-            (
-                "read_thread",
-                "Read an authorized thread",
-                serde_json::json!({"threadId":{"type":"string"}}),
-                vec!["threadId"],
-            ),
-            (
-                "create_task",
-                "Create a bounded task",
-                serde_json::json!({"threadId":{"type":"string"},"objective":{"type":"string"}}),
-                vec!["threadId", "objective"],
-            ),
-            (
-                "list_execution_targets",
-                "List authorized execution targets for the current channel",
-                serde_json::json!({}),
-                vec![],
-            ),
-            (
-                "dispatch_task",
-                "Dispatch an authorized task",
-                serde_json::json!({"threadId":{"type":"string"},"nodeId":{"type":"string"},"grantId":{"type":"string"},"revision":{"type":"integer"}}),
-                vec!["threadId", "nodeId", "grantId", "revision"],
-            ),
-            (
-                "publish_message",
-                "Publish to an authorized thread",
-                serde_json::json!({"threadId":{"type":"string"},"body":{"type":"string"}}),
-                vec!["threadId", "body"],
-            ),
-            (
-                "request_human_review",
-                "Request a human review",
-                serde_json::json!({"threadId":{"type":"string"}}),
-                vec!["threadId"],
-            ),
-        ] {
-            tools.push(ToolDefinition::new(name.try_into().map_err(|_|"invalid tool definition")?,description,serde_json::json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})));
-        }
+        let mut tools = tool_definitions()?;
         if self.summary_mode { tools.clear(); }
         Ok(super::rig_adapter::RigModelPort {
             model: provider.chat(self.config.model.clone()).erase(),
@@ -265,6 +196,85 @@ impl ConfiguredModel {
             timeout: std::time::Duration::from_millis((self.config.budget_ms as u64).min(60_000)),
         })
     }
+}
+fn tool_definitions() -> Result<Vec<rig_core::completion::ToolDefinition>, String> {
+    let mut tools = Vec::new();
+    for (name, description, properties, required) in [
+        (
+            "request_human_input",
+            "Request a human response in the current authorized thread",
+            serde_json::json!({
+                "threadId":{"type":"string","minLength":1,"maxLength":256},
+                "kind":{"type":"string","enum":["approval","clarification","choice"]},
+                "question":{"type":"string","minLength":1,"maxLength":8192},
+                "options":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","minLength":1,"maxLength":1024}},"required":["id","label"],"additionalProperties":false}}
+            }),
+            vec!["threadId", "kind", "question", "options"],
+        ),
+        (
+            "read_channel_message",
+            "Read an authorized channel message",
+            serde_json::json!({"messageId":{"type":"string"}}),
+            vec!["messageId"],
+        ),
+        (
+            "reply_channel_message",
+            "Reply to the current authorized channel message",
+            serde_json::json!({"messageId":{"type":"string"},"body":{"type":"string"}}),
+            vec!["messageId", "body"],
+        ),
+        (
+            "create_thread",
+            "Create an authorized channel thread",
+            serde_json::json!({"title":{"type":"string"}}),
+            vec!["title"],
+        ),
+        (
+            "read_thread",
+            "Read an authorized thread",
+            serde_json::json!({"threadId":{"type":"string"}}),
+            vec!["threadId"],
+        ),
+        (
+            "create_task",
+            "Create a bounded task",
+            serde_json::json!({"threadId":{"type":"string"},"objective":{"type":"string"}}),
+            vec!["threadId", "objective"],
+        ),
+        (
+            "list_execution_targets",
+            "List authorized execution targets for the current channel",
+            serde_json::json!({}),
+            vec![],
+        ),
+        (
+            "dispatch_task",
+            "Dispatch an authorized task",
+            serde_json::json!({"threadId":{"type":"string"},"nodeId":{"type":"string"},"grantId":{"type":"string"},"revision":{"type":"integer"}}),
+            vec!["threadId", "nodeId", "grantId", "revision"],
+        ),
+        (
+            "operate_desktop",
+            "Operate the desktop of an authorized Node",
+            serde_json::json!({"nodeId":{"type":"string","minLength":1,"maxLength":512},"grantId":{"type":"string","minLength":1,"maxLength":256},"command":{"type":"string","minLength":1,"maxLength":128},"args":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}}}),
+            vec!["nodeId", "grantId", "command", "args"],
+        ),
+        (
+            "publish_message",
+            "Publish to an authorized thread",
+            serde_json::json!({"threadId":{"type":"string"},"body":{"type":"string"}}),
+            vec!["threadId", "body"],
+        ),
+        (
+            "request_human_review",
+            "Request a human review",
+            serde_json::json!({"threadId":{"type":"string"}}),
+            vec!["threadId"],
+        ),
+    ] {
+        tools.push(rig_core::completion::ToolDefinition::new(name.try_into().map_err(|_|"invalid tool definition")?,description,serde_json::json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})));
+    }
+    Ok(tools)
 }
 impl ModelPort for ConfiguredModel {
     fn set_run(&mut self, run: &str) -> Result<(), String> {
@@ -374,6 +384,15 @@ mod tests {
     }
     fn model(c: ModelConfig) -> ConfiguredModel {
         ConfiguredModel::new(c, Arc::new(AtomicBool::new(false))).unwrap()
+    }
+    #[test]
+    fn desktop_tool_schema_requires_all_arguments() {
+        let tools = tool_definitions().unwrap();
+        let tool = tools.iter().find(|tool| tool.name.as_str() == "operate_desktop").unwrap();
+        let schema = &tool.parameters;
+        assert_eq!(schema["required"], serde_json::json!(["nodeId", "grantId", "command", "args"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"]["args"]["type"], "array");
     }
     #[test]
     fn digest_is_bound_to_owned_configuration_and_reference() {

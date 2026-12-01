@@ -22,6 +22,107 @@ use std::{
 
 type Bridge = IdentityTenantBridge<BetterAuthSessions, IdentityMembership>;
 
+#[derive(Clone)]
+pub(crate) struct DesktopBridge {
+    pub hub: pharos_server_http::node_stream::NodeStreamHub,
+    pub connections: Arc<pharos_server_http::connection_hub::MemoryConnectionHub>,
+    pub nodes: pharos_server::nodes::NodeStore,
+    pub runtime: tokio::runtime::Handle,
+}
+
+struct DesktopAuthority {
+    live: LiveAuthority<BetterAuthSessions, IdentityMembership>,
+    desktop: Option<DesktopBridge>,
+}
+
+impl pharos_server::agents::Authority for DesktopAuthority {
+    fn membership_current(&self, tenant: &str, principal: &str, membership: &str) -> bool {
+        pharos_server::agents::Authority::membership_current(
+            &self.live, tenant, principal, membership,
+        )
+    }
+
+    fn is_admin(&self, tenant: &str, principal: &str, membership: &str) -> bool {
+        pharos_server::agents::Authority::is_admin(&self.live, tenant, principal, membership)
+    }
+
+    fn desktop_control(
+        &self,
+        tenant: &str,
+        node: &str,
+        owner: &str,
+        owner_member_key: &str,
+        operation: &str,
+        request: pharos_protocol::node_stream::NodeDesktopControlRequest,
+    ) -> Result<
+        pharos_protocol::node_stream::NodeDesktopControlResult,
+        pharos_server::agents::DesktopControlError,
+    > {
+        use pharos_server::agents::DesktopControlError;
+        use pharos_server_http::node_stream::NodeOperationBridgeError;
+        let desktop = self
+            .desktop
+            .as_ref()
+            .ok_or(DesktopControlError::Unavailable)?;
+        let binding = desktop.nodes.active_binding(tenant, node).map_err(|_| {
+            DesktopControlError::Rejected("Node enrollment is unavailable or ambiguous".into())
+        })?;
+        let actor = pharos_server::collaboration::ChatActor {
+            kind: pharos_server::collaboration::ChatActorKind::User,
+            actor_id: binding.principal.clone(),
+            owner_principal_id: binding.principal.clone(),
+            membership_instance: binding.membership_id.clone(),
+            session_ref: None,
+        };
+        if binding.principal != owner || actor.member_key() != owner_member_key {
+            return Err(DesktopControlError::Rejected(
+                "Node enrollment does not match the grant owner".into(),
+            ));
+        }
+        desktop
+            .runtime
+            .block_on(pharos_server_http::nodes::verify_node_membership(
+                &self.live.bridge.tenants,
+                &binding,
+            ))
+            .map_err(|_| {
+                DesktopControlError::Rejected("Node owner membership is no longer current".into())
+            })?;
+        desktop
+            .runtime
+            .block_on(desktop.hub.desktop_control(
+                desktop.connections.as_ref(),
+                tenant,
+                node,
+                &binding.principal,
+                &binding.membership_id,
+                operation,
+                request,
+            ))
+            .map_err(|error| match error {
+                NodeOperationBridgeError::NodeOffline => {
+                    DesktopControlError::Rejected("Node is offline".into())
+                }
+                NodeOperationBridgeError::BindingMismatch => DesktopControlError::Rejected(
+                    "Node stream does not match the grant owner".into(),
+                ),
+                NodeOperationBridgeError::CapabilityDisabled => {
+                    DesktopControlError::Rejected("Node does not enable desktop.control".into())
+                }
+                NodeOperationBridgeError::NodeRejected { code, message } => {
+                    DesktopControlError::Rejected(
+                        message
+                            .or_else(|| code.map(|code| code.as_str().to_owned()))
+                            .unwrap_or_else(|| "Node rejected desktop.control".into()),
+                    )
+                }
+                NodeOperationBridgeError::DuplicateOperation
+                | NodeOperationBridgeError::InvalidResult
+                | NodeOperationBridgeError::OutcomeUnknown => DesktopControlError::Unknown,
+            })
+    }
+}
+
 #[cfg(test)]
 pub(crate) type TestModelFactory = Arc<dyn Fn(&WorkerBinding, Arc<std::sync::atomic::AtomicBool>) -> Result<TestModel, &'static str> + Send + Sync>;
 #[cfg(test)]
@@ -411,7 +512,7 @@ impl WorkerBinding {
         // An unknown `model_ref` never reaches here in production (configuration
         // validation rejects it); the fallback keeps test fixtures unchanged.
         let provider = model_provider(&self.model_ref).unwrap_or(&MODEL_PROVIDERS[0]);
-        let fingerprint=serde_json::json!({"provider":provider.name,"endpoint":provider.endpoint,"model":self.model,"instructions":self.instructions,"tools":"pharos-channel-tools-v4", "humanInputAllowMembers":self.human_input_allow_members, "humanInputMaxWaitSeconds":self.human_input_max_wait_seconds}).to_string();
+        let fingerprint=serde_json::json!({"provider":provider.name,"endpoint":provider.endpoint,"model":self.model,"instructions":self.instructions,"tools":"pharos-channel-tools-v5", "humanInputAllowMembers":self.human_input_allow_members, "humanInputMaxWaitSeconds":self.human_input_max_wait_seconds}).to_string();
         Binding {
             tenant: self.tenant.clone(),
             channel: self.channel.clone(),
@@ -434,6 +535,15 @@ impl WorkerBinding {
         bridge: Arc<Bridge>,
         model: &mut M,
     ) -> Result<Vec<(String, String)>, &'static str> {
+        self.run_ready_with_desktop(bridge, model, None)
+    }
+
+    fn run_ready_with_desktop<M: ModelPort>(
+        &self,
+        bridge: Arc<Bridge>,
+        model: &mut M,
+        desktop: Option<DesktopBridge>,
+    ) -> Result<Vec<(String, String)>, &'static str> {
         let tenant = TenantId::parse(&self.tenant).map_err(|_| "invalid worker binding")?;
         let (_, runtime) = bridge
             .tenants
@@ -449,7 +559,10 @@ impl WorkerBinding {
         let verifier = crate::superagent_surface::GuestSourceVerifier {
             bridge: bridge.clone(),
         };
-        let authority = LiveAuthority { bridge };
+        let authority = DesktopAuthority {
+            live: LiveAuthority { bridge },
+            desktop,
+        };
         let mut business = SharedChannelBusiness {
             store: &store,
             registry: &registry,
@@ -620,6 +733,12 @@ impl WorkerBinding {
                 "Dispatch an authorized task",
                 serde_json::json!({"threadId":{"type":"string"},"nodeId":{"type":"string"},"grantId":{"type":"string"},"revision":{"type":"integer"}}),
                 vec!["threadId", "nodeId", "grantId", "revision"],
+            ),
+            (
+                "operate_desktop",
+                "Operate the desktop of an authorized Node",
+                serde_json::json!({"nodeId":{"type":"string","minLength":1,"maxLength":512},"grantId":{"type":"string","minLength":1,"maxLength":256},"command":{"type":"string","minLength":1,"maxLength":128},"args":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}}}),
+                vec!["nodeId", "grantId", "command", "args"],
             ),
             (
                 "publish_message",
@@ -1272,6 +1391,7 @@ async fn dynamic_generic_webhook(
 pub(crate) async fn start(
     config: WorkerConfig,
     bridge: Arc<Bridge>,
+    desktop: DesktopBridge,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     availability: Vec<pharos_server::superagent_surface::LiveAvailability>,
     lease: Option<Arc<crate::worker_lease::WorkerLease>>,
@@ -1293,6 +1413,7 @@ pub(crate) async fn start(
     start_with_factory(
         config,
         bridge,
+        desktop,
         cancelled,
         availability,
         lease,
@@ -1835,6 +1956,7 @@ pub(crate) fn tick_due_cron_routines(
 async fn start_with_factory<M, F>(
     config: WorkerConfig,
     bridge: Arc<Bridge>,
+    desktop: DesktopBridge,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     availability: Vec<pharos_server::superagent_surface::LiveAvailability>,
     lease: Option<Arc<crate::worker_lease::WorkerLease>>,
@@ -1884,6 +2006,7 @@ where
     for (binding, availability) in config.bindings.iter().zip(availability) {
         let binding = binding.clone();
         let bridge = bridge.clone();
+        let desktop = desktop.clone();
         let interval = config.poll_seconds;
         let factory = factory.clone();
         let cancelled = cancelled.clone();
@@ -1910,6 +2033,7 @@ where
                 let task_cancelled = cancelled.clone();
                 let operation_lease = _lease.clone();
                 let key = routine_key.clone();
+                let desktop = desktop.clone();
                 let result = tokio::task::spawn_blocking(move || {
                     let _lease = operation_lease;
                     if let Ok(now) = now_millis() {
@@ -1919,7 +2043,7 @@ where
                         inner: factory(&b, task_cancelled.clone())?,
                         cancelled: task_cancelled,
                     };
-                    b.run_ready(shared, &mut model)
+                    b.run_ready_with_desktop(shared, &mut model, Some(desktop))
                 })
                 .await;
                 if matches!(result, Ok(Ok(_)))
@@ -1953,6 +2077,7 @@ where
 pub(crate) async fn start_with_test_factory<M, F>(
     config: WorkerConfig,
     bridge: Arc<Bridge>,
+    desktop: DesktopBridge,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     availability: Vec<pharos_server::superagent_surface::LiveAvailability>,
     lease: Option<Arc<crate::worker_lease::WorkerLease>>,
@@ -1965,7 +2090,10 @@ where
     F: Fn(&WorkerBinding, Arc<std::sync::atomic::AtomicBool>) -> Result<M, &'static str>
         + Send + Sync + 'static,
 {
-    start_with_factory(config, bridge, cancelled, availability, lease, tasks, webhook_key, factory).await
+    start_with_factory(
+        config, bridge, desktop, cancelled, availability, lease, tasks, webhook_key, factory,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -4398,15 +4526,17 @@ impl ModelPort for WebhookScript {
 pub(crate) async fn start_scripted(
     config: WorkerConfig,
     bridge: Arc<Bridge>,
+    desktop: DesktopBridge,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     availability: Vec<pharos_server::superagent_surface::LiveAvailability>,
     lease: Option<Arc<crate::worker_lease::WorkerLease>>,
     tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     webhook_key: pharos_server::webhooks_store::WebhookSecretKey,
 ) -> Result<axum::Router, &'static str> {
-    start_with_factory(config, bridge, cancelled, availability, lease, tasks, webhook_key, |_, _| {
-        Ok(WebhookScript(0))
-    })
+    start_with_factory(
+        config, bridge, desktop, cancelled, availability, lease, tasks, webhook_key,
+        |_, _| Ok(WebhookScript(0)),
+    )
     .await
 }
 

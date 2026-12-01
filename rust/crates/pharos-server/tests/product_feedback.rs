@@ -574,6 +574,7 @@ fn private_intake_uses_approved_source_and_canonical_task() {
         channel_id: channel.channel_id.clone(),
         session_ref: "session".into(),
         project_ref: None,
+        allowed_operations: vec!["session.send".into()],
         expires: (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -709,11 +710,11 @@ fn private_intake_uses_approved_source_and_canonical_task() {
     ));
     // Build an exact v3 historical database in this disposable test root,
     // migrate it offline and exercise the real consumer on that same dataset.
-    // The original v4 fixture is retained alongside the migration backup.
+    // The original v5 fixture is retained alongside the migration backup.
     drop(store);
     let canonical_path = root.join("tenants/maintenance/collaboration.sqlite3");
     let v3_path = root.join("tenants/maintenance/synthetic-v3.sqlite3");
-    let original = root.join("tenants/maintenance/original-v4.sqlite3");
+    let original = root.join("tenants/maintenance/original-v5.sqlite3");
     let live = rusqlite::Connection::open(&canonical_path).unwrap();
     live.execute("VACUUM INTO ?1", [v3_path.to_str().unwrap()])
         .unwrap();
@@ -724,7 +725,7 @@ fn private_intake_uses_approved_source_and_canonical_task() {
         std::fs::set_permissions(&v3_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     let historical = rusqlite::Connection::open(&v3_path).unwrap();
-    historical.execute_batch("DROP TRIGGER human_request_identity_immutable; DROP TRIGGER human_request_view_immutable_update; DROP TRIGGER human_request_view_immutable_delete; DROP TABLE human_request_views; ALTER TABLE human_requests DROP COLUMN initiator_membership_id; ALTER TABLE human_requests DROP COLUMN initiator_principal_id; PRAGMA user_version=3;").unwrap();
+    historical.execute_batch("DROP TABLE hosted_grant_desktop; DROP TRIGGER human_request_identity_immutable; DROP TRIGGER human_request_view_immutable_update; DROP TRIGGER human_request_view_immutable_delete; DROP TABLE human_request_views; ALTER TABLE human_requests DROP COLUMN initiator_membership_id; ALTER TABLE human_requests DROP COLUMN initiator_principal_id; PRAGMA user_version=3;").unwrap();
     drop(historical);
     std::fs::rename(&canonical_path, &original).unwrap();
     std::fs::rename(&v3_path, &canonical_path).unwrap();

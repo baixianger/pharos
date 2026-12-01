@@ -37,7 +37,7 @@ A User or Agent explicitly admitted to a Channel with specified participation ri
 An execution Node owner's explicit consent for specified operations within a particular collaboration and work scope. Channel membership alone is not execution consent.
 
 **Node Capability Policy（节点能力策略）**:
-An Execution Node owner's local declaration of which remote capabilities (directory browsing, Project creation, Session creation and conversation, or command execution) and which Authorized Roots are enabled on that machine. The Pharos Server mirrors a read-only summary so collaborators see what is permitted, while the Execution Node remains the sole authority that enforces the policy.
+An Execution Node owner's local declaration of which remote capabilities (directory browsing, Project creation, Session creation and conversation, desktop interaction, or command execution) and which Authorized Roots are enabled on that machine. The Pharos Server mirrors a read-only summary so collaborators see what is permitted, while the Execution Node remains the sole authority that enforces the policy.
 _Avoid_: Treating Server-mirrored capability status as execution authority without local Node verification; requiring a browser to connect directly to the user's machine.
 
 **Coding Agent / Provider**:

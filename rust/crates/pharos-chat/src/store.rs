@@ -13,6 +13,7 @@ use crate::error::ChatError;
 use crate::reply::REPLY_ONCE_SCOPE_LOCAL;
 
 pub(crate) const HOSTED_SCHEMA: &str = "CREATE TABLE hosted_tenant_metadata (tenant_id TEXT PRIMARY KEY NOT NULL) STRICT; CREATE TABLE hosted_actors (member_key TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, actor_id TEXT NOT NULL, owner_principal_id TEXT NOT NULL, membership_instance TEXT NOT NULL, session_ref TEXT) STRICT; CREATE TABLE hosted_message_authors (message_id TEXT PRIMARY KEY NOT NULL REFERENCES chat_messages(id),member_key TEXT NOT NULL REFERENCES hosted_actors(member_key),session_ref TEXT) STRICT; CREATE TABLE hosted_roles (channel_id TEXT NOT NULL REFERENCES channels(id), member_key TEXT NOT NULL REFERENCES hosted_actors(member_key), role TEXT NOT NULL, PRIMARY KEY(channel_id,member_key)) STRICT; CREATE TABLE hosted_channel_owners (channel_id TEXT PRIMARY KEY NOT NULL REFERENCES channels(id), member_id TEXT NOT NULL) STRICT; CREATE TABLE hosted_tasks (thread_id TEXT PRIMARY KEY NOT NULL REFERENCES chat_threads(id),channel_id TEXT NOT NULL REFERENCES channels(id),objective TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,result TEXT,review_policy TEXT NOT NULL) STRICT; CREATE TABLE hosted_grants (id TEXT NOT NULL,node_id TEXT NOT NULL,owner_principal TEXT NOT NULL,member_key TEXT NOT NULL,channel_id TEXT NOT NULL REFERENCES channels(id),session_ref TEXT NOT NULL,project_ref TEXT,expires INTEGER NOT NULL,revision INTEGER NOT NULL,enabled INTEGER NOT NULL,PRIMARY KEY(node_id,id)) STRICT; CREATE TABLE hosted_attempts (operation_id TEXT PRIMARY KEY NOT NULL,thread_id TEXT NOT NULL REFERENCES hosted_tasks(thread_id),channel_id TEXT NOT NULL REFERENCES channels(id),node_id TEXT NOT NULL,grant_id TEXT NOT NULL,grant_revision INTEGER NOT NULL,session_ref TEXT NOT NULL,project_ref TEXT,state TEXT NOT NULL,lease_epoch INTEGER NOT NULL,lease_expires INTEGER NOT NULL,result TEXT) STRICT; CREATE TABLE hosted_operations (actor TEXT NOT NULL,key TEXT NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,result_id TEXT NOT NULL,PRIMARY KEY(actor,key)) STRICT; CREATE TABLE hosted_reviews (id TEXT PRIMARY KEY NOT NULL,thread_id TEXT NOT NULL REFERENCES hosted_tasks(thread_id),revision INTEGER NOT NULL,result_digest TEXT NOT NULL,actor TEXT NOT NULL,approved INTEGER NOT NULL) STRICT; CREATE TABLE hosted_outbox_cursors (channel_id TEXT NOT NULL REFERENCES channels(id), consumer_key TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(channel_id,consumer_key)) STRICT; CREATE TABLE hosted_outbox (sequence INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL, event_kind TEXT NOT NULL, entity_id TEXT NOT NULL, origin_actor TEXT, created_at REAL NOT NULL, UNIQUE(event_kind,entity_id)) STRICT;";
+pub(crate) const HOSTED_V5_SCHEMA: &str = "CREATE TABLE hosted_grant_desktop (node_id TEXT NOT NULL, grant_id TEXT NOT NULL, PRIMARY KEY(node_id,grant_id), FOREIGN KEY(node_id,grant_id) REFERENCES hosted_grants(node_id,id) ON DELETE CASCADE) STRICT;";
 
 /// Default human member ID automatically seeded in every Channel.
 pub const DEFAULT_HUMAN_MEMBER_ID: &str = "human";
@@ -84,8 +85,9 @@ impl SqliteChatStore {
         pharos_store_schema::migrate_chat_v3(&mut conn)?;
         let tx = conn.transaction()?;
         tx.pragma_update(None, "application_id", 0x50484348_i64)?;
-        tx.pragma_update(None, "user_version", 4_i64)?;
+        tx.pragma_update(None, "user_version", 5_i64)?;
         tx.execute_batch(HOSTED_SCHEMA)?;
+        tx.execute_batch(HOSTED_V5_SCHEMA)?;
         tx.execute_batch(crate::human_requests::SCHEMA)?;
         tx.execute_batch(crate::guest_channel::SCHEMA)?;
         tx.execute_batch(crate::guest_discovery_fair::SCHEMA)?;
@@ -97,7 +99,14 @@ impl SqliteChatStore {
     }
     /// Open an explicitly initialized tenant database without mutating its schema.
     pub fn open_tenant(path: &Path, tenant: &str) -> Result<Self, ChatError> {
-        Self::open_tenant_version(path, tenant, 4)
+        match Self::open_tenant_version(path, tenant, 5) {
+            Ok(store) => Ok(store),
+            Err(_) => {
+                let store = Self::open_tenant_version(path, tenant, 4)?;
+                store.lock()?.execute_batch("CREATE TEMP TABLE hosted_grant_desktop (node_id TEXT NOT NULL, grant_id TEXT NOT NULL, PRIMARY KEY(node_id,grant_id)) STRICT;")?;
+                Ok(store)
+            }
+        }
     }
     /// Explicit offline migration; validates the entire v1 schema and identity first.
     #[cfg(test)]
@@ -188,6 +197,9 @@ impl SqliteChatStore {
             if has_files_memory {
                 expected.execute_batch(pharos_store_schema::FILES_MEMORY_DDL)?;
             }
+        }
+        if expected_version >= 5 {
+            expected.execute_batch(HOSTED_V5_SCHEMA)?;
         }
         fn schema(c: &Connection) -> Result<Vec<(String, String, String)>, ChatError> {
             let mut q=c.prepare("SELECT type,name,coalesce(sql,'') FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")?;
@@ -645,6 +657,7 @@ mod hosted_open_tests {
             channel_id: channel.channel_id.clone(),
             session_ref: "opaque".into(),
             project_ref: None,
+            allowed_operations: vec!["session.send".into()],
             expires: expiry,
             revision: 1,
             enabled: true,
@@ -1131,19 +1144,47 @@ mod human_schema_migration_tests {
 
 #[cfg(test)]
 mod membership_baseline_tests {
- use super::*;
- use crate::{ChatActor,ChatActorKind};
- #[test]
- fn actual_sqlite_owner_add_remove_and_rejoined_member_denial() {
-  let dir=tempfile::tempdir().unwrap();let store=SqliteChatStore::initialize_tenant(&dir.path().join("chat.sqlite"),"fixture-tenant").unwrap();
-  let actor=|p:&str,m:&str|ChatActor{kind:ChatActorKind::User,actor_id:p.into(),owner_principal_id:p.into(),membership_instance:m.into(),session_ref:None};
-  let owner=actor("owner","owner-instance");let member=actor("member","member-instance");let rejoined=actor("member","new-instance");
-  let ch=store.hosted_create_channel(&owner,"Fixture","owner-key").unwrap().channel_id;
-  assert!(store.hosted_threads(&member,&ch).is_err());
-  store.hosted_set_member(&owner,&ch,&member,"member",true).unwrap();
-  assert!(store.hosted_threads(&member,&ch).is_ok());assert!(store.hosted_threads(&rejoined,&ch).is_err());
-  assert!(store.hosted_set_member(&member,&ch,&owner,"member",false).is_err());
-  assert!(store.hosted_set_member(&owner,&ch,&owner,"member",false).is_err());
-  store.hosted_set_member(&owner,&ch,&member,"member",false).unwrap();assert!(store.hosted_threads(&member,&ch).is_err());
- }
+    use super::*;
+    use crate::{ChatActor, ChatActorKind};
+    #[test]
+    fn actual_sqlite_owner_add_remove_and_rejoined_member_denial() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            SqliteChatStore::initialize_tenant(&dir.path().join("chat.sqlite"), "fixture-tenant")
+                .unwrap();
+        let actor = |p: &str, m: &str| ChatActor {
+            kind: ChatActorKind::User,
+            actor_id: p.into(),
+            owner_principal_id: p.into(),
+            membership_instance: m.into(),
+            session_ref: None,
+        };
+        let owner = actor("owner", "owner-instance");
+        let member = actor("member", "member-instance");
+        let rejoined = actor("member", "new-instance");
+        let ch = store
+            .hosted_create_channel(&owner, "Fixture", "owner-key")
+            .unwrap()
+            .channel_id;
+        assert!(store.hosted_threads(&member, &ch).is_err());
+        store
+            .hosted_set_member(&owner, &ch, &member, "member", true)
+            .unwrap();
+        assert!(store.hosted_threads(&member, &ch).is_ok());
+        assert!(store.hosted_threads(&rejoined, &ch).is_err());
+        assert!(
+            store
+                .hosted_set_member(&member, &ch, &owner, "member", false)
+                .is_err()
+        );
+        assert!(
+            store
+                .hosted_set_member(&owner, &ch, &owner, "member", false)
+                .is_err()
+        );
+        store
+            .hosted_set_member(&owner, &ch, &member, "member", false)
+            .unwrap();
+        assert!(store.hosted_threads(&member, &ch).is_err());
+    }
 }

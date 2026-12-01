@@ -19,15 +19,18 @@ pub enum NodeCapability {
     SessionChat,
     #[serde(rename = "shell.exec")]
     ShellExec,
+    #[serde(rename = "desktop.control")]
+    DesktopControl,
 }
 
 impl NodeCapability {
-    pub const ALL: [NodeCapability; 5] = [
+    pub const ALL: [NodeCapability; 6] = [
         NodeCapability::FsBrowse,
         NodeCapability::ProjectCreate,
         NodeCapability::SessionCreate,
         NodeCapability::SessionChat,
         NodeCapability::ShellExec,
+        NodeCapability::DesktopControl,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -37,6 +40,7 @@ impl NodeCapability {
             NodeCapability::SessionCreate => "session.create",
             NodeCapability::SessionChat => "session.chat",
             NodeCapability::ShellExec => "shell.exec",
+            NodeCapability::DesktopControl => "desktop.control",
         }
     }
 
@@ -69,9 +73,24 @@ pub enum NodeOperationKind {
     SessionChat,
     #[serde(rename = "shell.exec")]
     ShellExec,
+    #[serde(rename = "desktop.control")]
+    DesktopControl,
 }
 
 impl NodeOperationKind {
+    pub const ALL: [NodeOperationKind; 6] = [
+        NodeOperationKind::FsBrowse,
+        NodeOperationKind::ProjectCreate,
+        NodeOperationKind::SessionCreate,
+        NodeOperationKind::SessionChat,
+        NodeOperationKind::ShellExec,
+        NodeOperationKind::DesktopControl,
+    ];
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == raw)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             NodeOperationKind::FsBrowse => "fs.browse",
@@ -79,6 +98,7 @@ impl NodeOperationKind {
             NodeOperationKind::SessionCreate => "session.create",
             NodeOperationKind::SessionChat => "session.chat",
             NodeOperationKind::ShellExec => "shell.exec",
+            NodeOperationKind::DesktopControl => "desktop.control",
         }
     }
 
@@ -89,8 +109,42 @@ impl NodeOperationKind {
             NodeOperationKind::SessionCreate => NodeCapability::SessionCreate,
             NodeOperationKind::SessionChat => NodeCapability::SessionChat,
             NodeOperationKind::ShellExec => NodeCapability::ShellExec,
+            NodeOperationKind::DesktopControl => NodeCapability::DesktopControl,
         }
     }
+}
+
+/// Bounded direct invocation of agent-desktop on the Node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeDesktopControlRequest {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeDesktopControlResult {
+    pub exit_code: i32,
+    pub stdout: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdout_json: Option<serde_json::Value>,
+    pub stderr: String,
+    pub duration_ms: u64,
+    pub timed_out: bool,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<NodeDesktopArtifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeDesktopArtifact {
+    pub path: String,
+    pub byte_size: u64,
 }
 
 /// Stable error codes returned by the Node and mapped to HTTP status codes by the Server.
@@ -264,6 +318,11 @@ mod tests {
                 "session.chat",
             ),
             (
+                NodeCapability::DesktopControl,
+                NodeOperationKind::DesktopControl,
+                "desktop.control",
+            ),
+            (
                 NodeCapability::ShellExec,
                 NodeOperationKind::ShellExec,
                 "shell.exec",
@@ -272,6 +331,7 @@ mod tests {
         for (cap, kind, expected) in cases {
             assert_eq!(cap.as_str(), expected);
             assert_eq!(kind.as_str(), expected);
+            assert_eq!(NodeOperationKind::parse(expected), Some(kind));
             assert_eq!(kind.required_capability(), cap);
             assert_eq!(NodeCapability::parse(expected), Some(cap));
             assert_eq!(serde_json::to_value(cap).unwrap(), json!(expected));

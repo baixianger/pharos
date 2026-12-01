@@ -10,15 +10,17 @@ use crate::node_policy::{Capability, CapabilityPolicy, PolicyError};
 use crate::tenant_commands::{default_node_policy_path, load_or_default_policy, private_read};
 use base64::Engine as _;
 use pharos_protocol::node_stream::{
-    NODE_STREAM_PROTOCOL_VERSION, NodeCapability, NodeCapabilityPolicySummary, NodeOperationKind,
-    NodeStreamClientFrame, NodeStreamErrorCode, NodeStreamServerFrame,
+    NODE_STREAM_PROTOCOL_VERSION, NodeCapability, NodeCapabilityPolicySummary, NodeDesktopArtifact,
+    NodeDesktopControlRequest, NodeDesktopControlResult, NodeOperationKind, NodeStreamClientFrame,
+    NodeStreamErrorCode, NodeStreamServerFrame,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -655,6 +657,11 @@ fn run_single_session(
                             continue;
                         }
                         let policy_file = config.policy_file.clone();
+                        let desktop_dir = config
+                            .device_file
+                            .parent()
+                            .unwrap_or(Path::new("/"))
+                            .join("desktop-artifacts");
                         let audit = audit.clone();
                         let owner = owner.cloned();
                         let node_id = identity.node_id.clone();
@@ -671,6 +678,7 @@ fn run_single_session(
                                     &operation_id,
                                     kind,
                                     &payload,
+                                    &desktop_dir,
                                 )
                                 .unwrap_or_else(|err| {
                                     error_receipt(
@@ -719,6 +727,7 @@ fn execute_dispatch(
     operation_id: &str,
     kind: NodeOperationKind,
     payload: &Value,
+    desktop_dir: &Path,
 ) -> Result<NodeStreamClientFrame, String> {
     match kind {
         NodeOperationKind::FsBrowse => Ok(handle_fs_browse(policy, audit, operation_id, payload)),
@@ -740,7 +749,440 @@ fn execute_dispatch(
             payload,
         )),
         NodeOperationKind::ShellExec => handle_shell_exec(policy, audit, ws, operation_id, payload),
+        NodeOperationKind::DesktopControl => Ok(handle_desktop_control(
+            policy,
+            audit,
+            operation_id,
+            payload,
+            desktop_dir,
+        )),
     }
+}
+
+const DESKTOP_OUTPUT_LIMIT: usize = 256 * 1024;
+const DESKTOP_COMMANDS: &[&str] = &[
+    "snapshot",
+    "find",
+    "screenshot",
+    "get",
+    "is",
+    "click",
+    "double-click",
+    "triple-click",
+    "right-click",
+    "type",
+    "set-value",
+    "clear",
+    "focus",
+    "select",
+    "toggle",
+    "check",
+    "uncheck",
+    "expand",
+    "collapse",
+    "scroll",
+    "scroll-to",
+    "press",
+    "hover",
+    "drag",
+    "mouse-move",
+    "mouse-click",
+    "mouse-wheel",
+    "launch",
+    "close-app",
+    "list-windows",
+    "list-displays",
+    "list-apps",
+    "focus-window",
+    "resize-window",
+    "move-window",
+    "minimize",
+    "maximize",
+    "restore",
+    "list-surfaces",
+    "open-system-surface",
+    "list-notifications",
+    "wait",
+    "status",
+    "permissions",
+    "version",
+    "clipboard-get",
+    "clipboard-set",
+];
+
+fn desktop_binary() -> Result<PathBuf, String> {
+    let candidate = if let Some(value) = std::env::var_os("PHAROS_AGENT_DESKTOP_BIN") {
+        PathBuf::from(value)
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join("agent-desktop"))
+            .find(|path| executable_file(path))
+            .unwrap_or_else(|| PathBuf::from("/opt/homebrew/bin/agent-desktop"))
+    };
+    if !candidate.is_absolute() || !executable_file(&candidate) {
+        return Err("agent-desktop binary must be an absolute executable file".into());
+    }
+    fs::canonicalize(candidate).map_err(|e| format!("cannot resolve agent-desktop: {e}"))
+}
+
+fn executable_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+fn handle_desktop_control(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    operation_id: &str,
+    payload: &Value,
+    desktop_dir: &Path,
+) -> NodeStreamClientFrame {
+    handle_desktop_control_with_binary(policy, audit, operation_id, payload, desktop_dir, None)
+}
+
+fn handle_desktop_control_with_binary(
+    policy: &CapabilityPolicy,
+    audit: &AuditLog,
+    operation_id: &str,
+    payload: &Value,
+    desktop_dir: &Path,
+    binary_override: Option<&Path>,
+) -> NodeStreamClientFrame {
+    let request: NodeDesktopControlRequest = match serde_json::from_value(payload.clone()) {
+        Ok(request) => request,
+        Err(_) => {
+            return desktop_denied(
+                audit,
+                operation_id,
+                "",
+                NodeStreamErrorCode::InvalidRequest,
+                "invalid desktop request",
+            );
+        }
+    };
+    if !policy.allows(Capability::DesktopControl) {
+        return desktop_denied(
+            audit,
+            operation_id,
+            &request.command,
+            NodeStreamErrorCode::CapabilityDisabled,
+            "desktop.control is disabled",
+        );
+    }
+    if !DESKTOP_COMMANDS.contains(&request.command.as_str())
+        || request.args.len() > 64
+        || request.args.iter().any(|arg| {
+            arg.len() > 4096
+                || arg.contains('\0')
+                || [
+                    "--request",
+                    "--guide",
+                    "--trace",
+                    "--screenshot",
+                    "--help",
+                    "--session",
+                    "--agent-id",
+                ]
+                .iter()
+                .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
+                || arg == "-h"
+        })
+        || request
+            .timeout_ms
+            .is_some_and(|timeout| timeout == 0 || timeout > 120_000)
+    {
+        return desktop_denied(
+            audit,
+            operation_id,
+            &request.command,
+            NodeStreamErrorCode::InvalidRequest,
+            "desktop command or arguments are not allowed",
+        );
+    }
+    if request.command == "launch"
+        && request.args.iter().any(|arg| {
+            ["--arg", "--env", "--cwd", "--cdp"]
+                .iter()
+                .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
+        })
+    {
+        return desktop_denied(
+            audit,
+            operation_id,
+            &request.command,
+            NodeStreamErrorCode::InvalidRequest,
+            "launch arguments are not allowed",
+        );
+    }
+    // Screenshot accepts only these options. The Node chooses the output path.
+    if request.command == "screenshot" {
+        let mut args = request.args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--app" | "--window-id" | "--screen" => {
+                    if args.next().is_none_or(|value| value.starts_with('-')) {
+                        return desktop_denied(
+                            audit,
+                            operation_id,
+                            &request.command,
+                            NodeStreamErrorCode::InvalidRequest,
+                            "invalid screenshot options",
+                        );
+                    }
+                }
+                "--verbose" | "-v" | "--headed" => {}
+                _ => {
+                    return desktop_denied(
+                        audit,
+                        operation_id,
+                        &request.command,
+                        NodeStreamErrorCode::InvalidRequest,
+                        "screenshot paths are chosen by the Node",
+                    );
+                }
+            }
+        }
+    }
+    let binary = match binary_override
+        .map(|path| {
+            if path.is_absolute() && executable_file(path) {
+                Ok(path.to_path_buf())
+            } else {
+                Err("invalid agent-desktop binary".to_string())
+            }
+        })
+        .unwrap_or_else(desktop_binary)
+    {
+        Ok(binary) => binary,
+        Err(error) => {
+            return desktop_denied(
+                audit,
+                operation_id,
+                &request.command,
+                NodeStreamErrorCode::ExecutionFailed,
+                &error,
+            );
+        }
+    };
+    let artifact_path = if request.command == "screenshot" {
+        if let Err(error) = DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(desktop_dir)
+        {
+            return desktop_denied(
+                audit,
+                operation_id,
+                &request.command,
+                NodeStreamErrorCode::ExecutionFailed,
+                &error.to_string(),
+            );
+        }
+        let dir = match fs::canonicalize(desktop_dir) {
+            Ok(dir)
+                if fs::symlink_metadata(desktop_dir).is_ok_and(|meta| {
+                    meta.is_dir()
+                        && !meta.file_type().is_symlink()
+                        && meta.permissions().mode() & 0o077 == 0
+                }) =>
+            {
+                dir
+            }
+            _ => {
+                return desktop_denied(
+                    audit,
+                    operation_id,
+                    &request.command,
+                    NodeStreamErrorCode::ExecutionFailed,
+                    "invalid desktop artifact directory",
+                );
+            }
+        };
+        let name = format!(
+            "screenshot-{}-{}.png",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        Some(dir.join(name))
+    } else {
+        None
+    };
+    if audit
+        .record(&AuditEvent {
+            actor: operation_id,
+            capability: Capability::DesktopControl.as_str(),
+            subject: &request.command,
+            decision: Decision::Allowed,
+            reason: None,
+        })
+        .is_err()
+    {
+        return error_receipt(
+            operation_id,
+            NodeStreamErrorCode::ExecutionFailed,
+            "audit log write failed",
+        );
+    }
+    let started = Instant::now();
+    let mut command = Command::new(binary);
+    command.arg(&request.command).args(&request.args);
+    if let Some(path) = &artifact_path {
+        command.arg(path);
+    }
+    command.process_group(0);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    for key in ["HOME", "USER", "TMPDIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = match command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return error_receipt(
+                operation_id,
+                NodeStreamErrorCode::ExecutionFailed,
+                format!("spawn failed: {error}"),
+            );
+        }
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pipes: [(&str, Option<Box<dyn Read + Send>>); 2] = [
+        (
+            "stdout",
+            child
+                .stdout
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        ),
+        (
+            "stderr",
+            child
+                .stderr
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        ),
+    ];
+    for (name, pipe) in pipes {
+        if let Some(mut pipe) = pipe {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let mut truncated = false;
+                let mut buffer = [0u8; 8192];
+                while let Ok(count) = pipe.read(&mut buffer) {
+                    if count == 0 {
+                        break;
+                    }
+                    let take = count.min(DESKTOP_OUTPUT_LIMIT.saturating_sub(bytes.len()));
+                    bytes.extend_from_slice(&buffer[..take]);
+                    truncated |= take < count;
+                }
+                let _ = tx.send((name, bytes, truncated));
+            });
+        }
+    }
+    drop(tx);
+    let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(30_000));
+    let (exit_code, timed_out) = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break (status.code().unwrap_or(-1), false),
+            Ok(None) if started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Ok(None) => {
+                // The operation owns its process group, including child helpers.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                break (-1, true);
+            }
+            Err(error) => {
+                return error_receipt(
+                    operation_id,
+                    NodeStreamErrorCode::ExecutionFailed,
+                    error.to_string(),
+                );
+            }
+        }
+    };
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut truncated = false;
+    for _ in 0..2 {
+        if let Ok((name, bytes, was_truncated)) = rx.recv_timeout(Duration::from_millis(100)) {
+            let mut value = String::from_utf8_lossy(&bytes).into_owned();
+            if value.len() > DESKTOP_OUTPUT_LIMIT {
+                let mut end = DESKTOP_OUTPUT_LIMIT;
+                while !value.is_char_boundary(end) {
+                    end -= 1;
+                }
+                value.truncate(end);
+                truncated = true;
+            }
+            if name == "stdout" {
+                stdout = value;
+            } else {
+                stderr = value;
+            }
+            truncated |= was_truncated;
+        }
+    }
+    let artifact = artifact_path.and_then(|path| {
+        fs::symlink_metadata(&path)
+            .ok()
+            .filter(|meta| meta.is_file() && !meta.file_type().is_symlink())
+            .map(|meta| NodeDesktopArtifact {
+                path: path.to_string_lossy().into_owned(),
+                byte_size: meta.len(),
+            })
+    });
+    let mut result = NodeDesktopControlResult {
+        exit_code,
+        stdout_json: serde_json::from_str(&stdout).ok(),
+        stdout,
+        stderr,
+        duration_ms: started.elapsed().as_millis() as u64,
+        timed_out,
+        truncated,
+        artifact,
+    };
+    // JSON escaping and parsed JSON can duplicate output. Keep the receipt below the stream frame limit.
+    if serde_json::to_vec(&result).map_or(true, |bytes| bytes.len() > 3 * 1024 * 1024) {
+        result.stdout_json = None;
+    }
+    ok_receipt(
+        operation_id,
+        serde_json::to_value(result).expect("desktop result serializes"),
+    )
+}
+
+fn desktop_denied(
+    audit: &AuditLog,
+    operation_id: &str,
+    subject: &str,
+    code: NodeStreamErrorCode,
+    reason: &str,
+) -> NodeStreamClientFrame {
+    let _ = audit.record(&AuditEvent {
+        actor: operation_id,
+        capability: Capability::DesktopControl.as_str(),
+        subject,
+        decision: Decision::Denied,
+        reason: Some(reason),
+    });
+    error_receipt(operation_id, code, reason)
 }
 
 fn authorize_and_audit(
@@ -1790,6 +2232,7 @@ fn to_node_capability(cap: Capability) -> NodeCapability {
         Capability::SessionCreate => NodeCapability::SessionCreate,
         Capability::SessionChat => NodeCapability::SessionChat,
         Capability::ShellExec => NodeCapability::ShellExec,
+        Capability::DesktopControl => NodeCapability::DesktopControl,
     }
 }
 
@@ -2616,5 +3059,109 @@ mod tests {
         assert_eq!(audit_rows[4]["decision"], "denied");
         assert_eq!(audit_rows[5]["actor"], "op-shell-ok");
         assert_eq!(audit_rows[5]["decision"], "allowed");
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    fn receipt(frame: NodeStreamClientFrame) -> (bool, Option<Value>, Option<NodeStreamErrorCode>) {
+        match frame {
+            NodeStreamClientFrame::OperationReceipt {
+                ok,
+                result,
+                error_code,
+                ..
+            } => (ok, result, error_code),
+            _ => panic!("expected receipt"),
+        }
+    }
+
+    #[test]
+    fn desktop_policy_validation_execution_and_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("agent-desktop");
+        fs::write(&binary, "#!/bin/sh\ncase \"$1\" in\nversion) printf '{\"version\":\"fake\"}' ;;\nwait) sleep 1 ;;\nsnapshot) head -c 300000 /dev/zero | tr '\\000' x ;;\nscreenshot) shift; printf png > \"$1\" ;;\nesac\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let audit_path = dir.path().join("audit.jsonl");
+        let audit = AuditLog::open(&audit_path).unwrap();
+        let mut policy = CapabilityPolicy::with_defaults(&[]).unwrap();
+        let artifacts = dir.path().join("artifacts");
+        let call = |policy: &CapabilityPolicy, payload: Value| {
+            receipt(handle_desktop_control_with_binary(
+                policy,
+                &audit,
+                "op",
+                &payload,
+                &artifacts,
+                Some(&binary),
+            ))
+        };
+        assert_eq!(
+            call(&policy, json!({"command":"version"})).2,
+            Some(NodeStreamErrorCode::CapabilityDisabled)
+        );
+        policy.enable(Capability::DesktopControl);
+        for payload in [
+            json!({"command":"sandbox"}),
+            json!({"command":"permissions","args":["--request"]}),
+            json!({"command":"permissions","args":["--guide"]}),
+            json!({"command":"screenshot","args":["/tmp/escape.png"]}),
+            json!({"command":"launch","args":["--env=SECRET=value"]}),
+            json!({"command":"snapshot","args":["--session", "foreign"]}),
+        ] {
+            assert_eq!(
+                call(&policy, payload).2,
+                Some(NodeStreamErrorCode::InvalidRequest)
+            );
+        }
+        let (_, result, _) = call(&policy, json!({"command":"version"}));
+        assert_eq!(result.unwrap()["stdoutJson"]["version"], "fake");
+        let (_, result, _) = call(&policy, json!({"command":"wait","timeoutMs":20}));
+        assert_eq!(result.unwrap()["timedOut"], true);
+        let (_, result, _) = call(&policy, json!({"command":"snapshot"}));
+        let result = result.unwrap();
+        assert_eq!(result["truncated"], true);
+        assert_eq!(
+            result["stdout"].as_str().unwrap().len(),
+            DESKTOP_OUTPUT_LIMIT
+        );
+        let (_, result, _) = call(&policy, json!({"command":"screenshot"}));
+        let result = result.unwrap();
+        let path = PathBuf::from(result["artifact"]["path"].as_str().unwrap());
+        assert!(path.starts_with(fs::canonicalize(&artifacts).unwrap()));
+        assert_eq!(result["artifact"]["byteSize"], 3);
+        let rows: Vec<Value> = fs::read_to_string(audit_path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 11);
+        assert_eq!(rows[0]["decision"], "denied");
+        assert_eq!(rows[7]["capability"], "desktop.control");
+        assert_eq!(rows[7]["decision"], "allowed");
+    }
+
+    #[test]
+    #[ignore = "requires local agent-desktop and macOS permissions"]
+    fn real_agent_desktop_permissions_and_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = AuditLog::open(&dir.path().join("audit.jsonl")).unwrap();
+        let mut policy = CapabilityPolicy::with_defaults(&[]).unwrap();
+        policy.enable(Capability::DesktopControl);
+        for command in ["permissions", "version"] {
+            let (ok, result, error) = receipt(handle_desktop_control(
+                &policy,
+                &audit,
+                command,
+                &json!({"command":command}),
+                &dir.path().join("artifacts"),
+            ));
+            assert!(ok, "{error:?}");
+            let result = result.unwrap();
+            println!("{command}: {}", result["stdout"]);
+            assert_eq!(result["exitCode"], 0);
+        }
     }
 }
