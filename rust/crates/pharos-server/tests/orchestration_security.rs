@@ -274,6 +274,151 @@ impl ChannelBusiness for Business {
         Err(())
     }
 }
+
+#[test]
+fn authorized_port_validates_multiline_text_and_tool_arguments() {
+    use pharos_server::superagent::{BusinessPort, Call, ToolOutcome};
+
+    struct TextBusiness;
+    impl ChannelBusiness for TextBusiness {
+        fn authorize_history(&mut self, _: &Binding) -> bool {
+            true
+        }
+        fn read_thread(&mut self, _: &Binding, _: &str) -> Result<Value, ()> {
+            Err(())
+        }
+        fn create_task(
+            &mut self,
+            _: &Binding,
+            _: &str,
+            thread: &str,
+            objective: &str,
+        ) -> Result<Value, ()> {
+            Ok(json!({"threadId": thread, "objective": objective}))
+        }
+        fn dispatch_task(
+            &mut self,
+            _: &Binding,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: i64,
+        ) -> Result<Value, ()> {
+            Err(())
+        }
+        fn publish_message(
+            &mut self,
+            _: &Binding,
+            _: &str,
+            thread: &str,
+            body: &str,
+        ) -> Result<Value, ()> {
+            Ok(json!({"threadId": thread, "body": body}))
+        }
+        fn reply_channel_message(
+            &mut self,
+            _: &Binding,
+            _: &str,
+            message: &str,
+            body: &str,
+        ) -> Result<Value, ()> {
+            Ok(json!({"messageId": message, "body": body}))
+        }
+        fn request_human_review(&mut self, _: &Binding, _: &str, _: &str) -> Result<Value, ()> {
+            Err(())
+        }
+    }
+
+    let binding = Binding {
+        tenant: "tenant-a".into(),
+        channel: "channel".into(),
+        principal: "principal".into(),
+        member_instance: "member".into(),
+        agent: "agent".into(),
+        model_ref: "model".into(),
+        model_config_revision: "v1".into(),
+        max_steps: 3,
+        max_tools: 3,
+        budget_ms: 60_000,
+        human_input_allow_members: false,
+        human_input_max_wait_seconds: 86400,
+    };
+    let scope = Scope {
+        tenant: binding.tenant.clone(),
+        channel: binding.channel.clone(),
+        principal: binding.principal.clone(),
+        member_instance: binding.member_instance.clone(),
+        agent: binding.agent.clone(),
+        model_ref: "model\0v1".into(),
+    };
+    let mut port = orchestration::AuthorizedPort {
+        binding: &binding,
+        business: &mut TextBusiness,
+        direct_owner: None,
+        direct_consent: None,
+        direct_created_threads: vec![],
+        channel_main_source: Some("message"),
+        guest_source: false,
+    };
+    let mut execute = |name: &str, arguments: Value| {
+        let call = Call {
+            id: "call".into(),
+            name: name.into(),
+            arguments: arguments.to_string(),
+        };
+        port.execute(&scope, "operation", &call)
+    };
+
+    let text = "First line\r\n\tSecond line";
+    for (name, args) in [
+        (
+            "publish_message",
+            json!({"threadId": "thread", "body": text}),
+        ),
+        (
+            "create_task",
+            json!({"threadId": "thread", "objective": text}),
+        ),
+        (
+            "reply_channel_message",
+            json!({"messageId": "message", "body": text}),
+        ),
+    ] {
+        let expected = ToolOutcome::Complete(json!({"ok": true, "result": args}).to_string());
+        assert_eq!(execute(name, args), expected, "{name}");
+    }
+
+    for args in [
+        json!({"threadId": "thread"}),
+        json!({"threadId": "thread", "body": "text", "extra": true}),
+        json!({"threadId": "thread\nother", "body": "text"}),
+        json!({"threadId": "thread", "body": false}),
+        json!({"threadId": "thread", "body": "text\0"}),
+        json!({"threadId": "thread", "body": "x".repeat(16_385)}),
+    ] {
+        assert_eq!(
+            execute("publish_message", args),
+            ToolOutcome::Complete("invalid arguments".into())
+        );
+    }
+    assert_eq!(
+        execute("unknown_tool", json!({})),
+        ToolOutcome::Complete("invalid or unsupported tool".into())
+    );
+    assert_eq!(
+        execute("read_thread", json!({"threadId": "thread"})),
+        ToolOutcome::Complete("read failed".into())
+    );
+    assert_eq!(
+        execute(
+            "dispatch_task",
+            json!({"threadId": "thread", "nodeId": "node", "grantId": "grant", "revision": 1}),
+        ),
+        ToolOutcome::Unknown
+    );
+}
+
 #[test]
 fn membership_mismatch_is_rejected_before_model() {
     let root = std::env::temp_dir().join(format!("pharos-orchestration-{}", uuid::Uuid::new_v4()));

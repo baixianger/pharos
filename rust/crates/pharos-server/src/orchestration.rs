@@ -341,41 +341,40 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
         let Ok(v): std::result::Result<Value, _> = serde_json::from_str(&call.arguments) else {
             return ToolOutcome::Complete("invalid arguments".into());
         };
+        let args = |keys: &[&str]| exact_keys(&v, keys).then_some(&v);
         let outcome = match call.name.as_str() {
-            "create_thread" if exact_keys(&v, &["title"]) => {
-                arg(&v, "title", 200).map(|title| self.business.create_thread(b, operation, title))
-            }
-            "read_thread" if exact_keys(&v, &["threadId"]) => {
-                arg(&v, "threadId", 256).map(|t| self.business.read_thread(b, t))
-            }
-            "read_channel_message" if exact_keys(&v, &["messageId"]) => {
-                arg(&v, "messageId", 256).map(|id| self.business.read_channel_message(b, id))
-            }
-            "reply_channel_message" if exact_keys(&v, &["messageId", "body"]) => {
-                arg(&v, "messageId", 256)
-                    .zip(message_body(&v["body"], 16384))
-                    .filter(|(id, _)| self.channel_main_source == Some(*id))
-                    .map(|(id, body)| self.business.reply_channel_message(b, operation, id, body))
-            }
-            "list_execution_targets" if exact_keys(&v, &[]) => {
-                Some(self.business.list_execution_targets(b))
-            }
-            "create_task" if exact_keys(&v, &["threadId", "objective"]) => arg(&v, "threadId", 256)
-                .zip(arg(&v, "objective", 16384))
+            "create_thread" => args(&["title"])
+                .and_then(|v| arg(v, "title", 200))
+                .map(|title| self.business.create_thread(b, operation, title)),
+            "read_thread" => args(&["threadId"])
+                .and_then(|v| arg(v, "threadId", 256))
+                .map(|t| self.business.read_thread(b, t)),
+            "read_channel_message" => args(&["messageId"])
+                .and_then(|v| arg(v, "messageId", 256))
+                .map(|id| self.business.read_channel_message(b, id)),
+            "reply_channel_message" => args(&["messageId", "body"])
+                .and_then(|v| arg(v, "messageId", 256).zip(message_body(&v["body"], 16384)))
+                .filter(|(id, _)| self.channel_main_source == Some(*id))
+                .map(|(id, body)| self.business.reply_channel_message(b, operation, id, body)),
+            "list_execution_targets" => args(&[]).map(|_| self.business.list_execution_targets(b)),
+            "create_task" => args(&["threadId", "objective"])
+                .and_then(|v| arg(v, "threadId", 256).zip(message_body(&v["objective"], 16384)))
                 .map(|(t, o)| self.business.create_task(b, operation, t, o)),
-            "dispatch_task" if exact_keys(&v, &["threadId", "nodeId", "grantId", "revision"]) => {
-                arg(&v, "threadId", 256)
-                    .zip(arg(&v, "nodeId", 512))
-                    .zip(arg(&v, "grantId", 256))
-                    .zip(v["revision"].as_i64().filter(|n| *n > 0))
-                    .map(|(((t, n), g), r)| self.business.dispatch_task(b, operation, t, n, g, r))
-            }
-            "publish_message" if exact_keys(&v, &["threadId", "body"]) => arg(&v, "threadId", 256)
-                .zip(arg(&v, "body", 16384))
+            "dispatch_task" => args(&["threadId", "nodeId", "grantId", "revision"])
+                .and_then(|v| {
+                    arg(v, "threadId", 256)
+                        .zip(arg(v, "nodeId", 512))
+                        .zip(arg(v, "grantId", 256))
+                        .zip(v["revision"].as_i64().filter(|n| *n > 0))
+                })
+                .map(|(((t, n), g), r)| self.business.dispatch_task(b, operation, t, n, g, r)),
+            "publish_message" => args(&["threadId", "body"])
+                .and_then(|v| arg(v, "threadId", 256).zip(message_body(&v["body"], 16384)))
                 .map(|(t, s)| self.business.publish_message(b, operation, t, s)),
-            "request_human_review" if exact_keys(&v, &["threadId"]) => arg(&v, "threadId", 256)
+            "request_human_review" => args(&["threadId"])
+                .and_then(|v| arg(v, "threadId", 256))
                 .map(|t| self.business.request_human_review(b, operation, t)),
-            _ => None,
+            _ => return ToolOutcome::Complete("invalid or unsupported tool".into()),
         };
         match outcome {
             Some(Ok(result)) if call.name == "request_human_review" => {
@@ -389,7 +388,7 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
                 ToolOutcome::Unknown
             }
             Some(Err(())) => ToolOutcome::Complete("read failed".into()),
-            None => ToolOutcome::Complete("invalid or unsupported tool".into()),
+            None => ToolOutcome::Complete("invalid arguments".into()),
         }
     }
 }
