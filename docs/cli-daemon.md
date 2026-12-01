@@ -69,9 +69,34 @@ pharos-server-host migrate-collaboration-v5 /absolute/server-root TENANT_ID \
 The Node finds `agent-desktop` on its executable search path, with
 `/opt/homebrew/bin/agent-desktop` as a fallback. Set
 `PHAROS_AGENT_DESKTOP_BIN` in the Node's launch environment to select an
-absolute executable path. On macOS, Screen Recording, Accessibility, and
-Automation permissions apply to the responsible process for
-`pharos node connect`, typically its launching terminal or app. The `permissions` operation reads permission status.
+absolute executable path. On macOS, Screen Recording, Accessibility, and Automation are attributed to the
+**responsible process** of `pharos node connect`, not to the ad-hoc `pharos` or
+`agent-desktop` binaries. Both of those binaries are ad-hoc signed, so they do
+not show up as their own apps in System Settings.
+
+Verified 2026-12-01 on macOS 27.2 (temporary test, not a deployment):
+
+- `pharos node connect` was a child of the existing tmux server. That server
+  had been started on 2026-11-27. The process environment had
+  `__CFBundleIdentifier=com.anysphere.sand`.
+- System Settings listed only Terminal under Screen & System Audio Recording.
+  Node and agent-desktop were not listed, and nothing prompted to add them.
+- `permissions` still reported Accessibility and Screen Recording granted.
+  Finder and Ego Lite screenshots through `operate_desktop` worked.
+- Temporary testing can keep using that inherited Terminal grant.
+- Do not add the ad-hoc `pharos` binary with the + button. Its code identity
+  changes on every rebuild (the 2026-12-01 binary was
+  `pharos-31d9a303d86f995e`), so the list entry would not reliably match the
+  next build.
+- `operate_desktop` rejects `--request` and `--guide`. The Node does not write
+  the TCC database and cannot turn the system toggle on.
+
+After real deployment the Node must not sit under Terminal. A Developer ID
+signed Node app with a stable bundle ID, itself the parent that starts
+`agent-desktop`, is what macOS should put in the list so the user can enable
+it. How that request and first-run prompt should work is in
+[desktop design, Install and first-run](desktop/design.md#install-and-first-run-flow).
+The `permissions` operation only reads permission status.
 
 ## Best-effort agent hooks
 

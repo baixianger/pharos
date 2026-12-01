@@ -114,7 +114,18 @@ Owner already holds a paid **Apple Developer Program** membership. Pipeline desi
 
 1. Onboarding: sign in / enroll with the Server.
 2. **Capability checklist** (permission tiers): user explicitly ticks each capability; unticked stays disabled.
-3. OS-level permissions (macOS Full Disk Access, Accessibility, etc.) **cannot** be granted programmatically — prompt with deep links to System Settings at first use.
+3. OS-level permissions (macOS Full Disk Access, Accessibility, Screen Recording, etc.) **cannot** be granted programmatically. The app cannot write itself into the TCC list or turn the toggle on. Prompt at first use of that capability, not from Super Agent `operate_desktop`.
+
+   **macOS Screen Recording and Accessibility for the deployed Node** (direction from 2026-12-01; not implemented):
+
+   - Today the debug Node inherits the launching Terminal’s Screen Recording grant. That is acceptable only as a temporary test. See [cli-daemon, Desktop control](../cli-daemon.md#desktop-control).
+   - Deployed Node is a Developer ID signed app with a stable bundle ID. It is the responsible parent that starts `agent-desktop`. macOS should then attribute Screen Recording and Accessibility to that Node app, not to Terminal. `agent-desktop` as a child of that app should not need its own row.
+   - If some other app or a terminal still launches the Node, the grant may land on that launcher instead. LaunchAgent / the signed app must be the responsible process.
+   - Node itself requests the permission the first time desktop control needs it (`CGRequestScreenCaptureAccess` / the Accessibility prompt option, or the equivalent agent-desktop request from the Node process — not through `operate_desktop`, which rejects `--request` and `--guide`).
+   - On **macOS 27.2**, an app that calls `CGRequestScreenCaptureAccess()` is expected to get a system prompt and to appear in System Settings → Privacy & Security → Screen & System Audio Recording, toggle **off**. The user only turns the toggle on. Do not send them to the + button as the primary path.
+   - On **macOS 27.3 beta 2**, reports say that call shows no prompt and does not add the app to the list. The user has to click **+** under Screen & System Audio Recording (not “System Audio Recording Only”) and choose the Node app. Dragging into the pane may not work. Detect the OS version and, on that behavior, show a guide that names the exact + and the app to choose.
+   - Accessibility on macOS 27 may be listed as Device Control and Data Access. Same rule: request, then the user enables; do not assume a row always appears.
+   - Ad-hoc or unsigned local builds must not be the thing the user adds to the list.
 4. **Headless** machines: same flow as interactive terminal prompts, plus **non-interactive flags** for automation (explicit opt-in per capability).
 5. **Uninstall** cleanly removes the service units and leaves no orphan LaunchAgent/systemd/Windows service.
 
