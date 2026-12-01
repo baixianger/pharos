@@ -55,9 +55,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let owner_token = std::str::from_utf8(&owner_token)?.trim();
     let resolver =
         pharos_http::node_directory_mapping::owner_router(state.clone(), mapping, enrollment)?;
-    let app = pharos_web::node_daemon::with_node_owner_directory_auth(
+    let app = pharos_daemon::node_daemon::with_node_owner_directory_auth(
         pharos_http::node_router(state).merge(resolver),
-        pharos_web::AuthToken::new(owner_token)?,
+        pharos_daemon::AuthToken::new(owner_token)?,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     println!(

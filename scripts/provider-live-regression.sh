@@ -2,7 +2,7 @@
 # Opt-in per-provider live regression suite (t256u part 2).
 #
 # NEVER part of the default gates. It needs live vendor CLIs, a built
-# `pharos-web` binary, and (for dsh) a real dsh Host. It induces each supported
+# `pharos` CLI, and (for dsh) a real dsh Host. It induces each supported
 # agent-initiated dialog type through Pharos, answers it via the real API, and
 # verifies the answer was delivered on the provider's real channel. On success it
 # records CLI version + date + evidence into docs/providers/live-evidence.json
@@ -16,7 +16,7 @@
 #   PHAROS_LIVE_PROVIDER          space/comma list (default: codex dsh cursor-acp claude agy)
 #   PHAROS_LIVE_PORT              loopback port for the spawned server (default 8899;
 #                                 :3080 and :8787 are refused; never touch the user's DSH Host)
-#   PHAROS_LIVE_WEB_BIN           pharos-web binary (default rust/target/debug/pharos-web)
+#   PHAROS_LIVE_CLI_BIN           pharos binary (default rust/target/debug/pharos)
 #   PHAROS_LIVE_SCRATCH           evidence root (default ~/personal/pharos-msg-test/provider-live-regression)
 #   PHAROS_LIVE_TIMEOUT           seconds to wait for a dialog / final answer (default 240)
 #   PHAROS_LIVE_API_TIMEOUT       seconds for each HTTP API call (default 120; was 30,
@@ -36,7 +36,7 @@
 # - Codex approval evidence reuses the existing `codex_hitl_live` gate
 #   (PHAROS_RUST_SESSION_HITL_LIVE=1); it does not fork a conflicting gate.
 # - Cursor argv has no request/reply channel and is skipped by design; cursor-acp
-#   is induced through pharos-web. On the Mac mini, cursor-agent may be blocked
+#   is induced through pharos serve. On the Mac mini, cursor-agent may be blocked
 #   by a locked login keychain — set PHAROS_CURSOR_AGENT_EXECUTABLE to a stdio
 #   wrapper that talks to a signed-in box `cursor-agent acp` (never unlock the
 #   mini keychain).
@@ -56,7 +56,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUST_DIR="$ROOT/rust"
 SIDECAR="$ROOT/docs/providers/live-evidence.json"
-WEB_BIN="${PHAROS_LIVE_WEB_BIN:-$RUST_DIR/target/debug/pharos-web}"
+CLI_BIN="${PHAROS_LIVE_CLI_BIN:-$RUST_DIR/target/debug/pharos}"
 SCRATCH_BASE="${PHAROS_LIVE_SCRATCH:-$HOME/personal/pharos-msg-test/provider-live-regression}"
 PORT="${PHAROS_LIVE_PORT:-8899}"
 TIMEOUT="${PHAROS_LIVE_TIMEOUT:-240}"
@@ -100,9 +100,9 @@ if ! command -v curl >/dev/null 2>&1; then
   echo "curl is required for readiness checks" >&2
   exit 2
 fi
-if [[ ! -x "$WEB_BIN" ]]; then
-  echo "pharos-web binary not found at $WEB_BIN" >&2
-  echo "build it first: (cd rust && cargo build -p pharos-web)" >&2
+if [[ ! -x "$CLI_BIN" ]]; then
+  echo "pharos binary not found at $CLI_BIN" >&2
+  echo "build it first: (cd rust && cargo build -p pharos-cli)" >&2
   exit 2
 fi
 
@@ -122,7 +122,7 @@ fi
 
 echo "== provider live regression =="
 echo "root:    $ROOT"
-echo "web:     $WEB_BIN"
+echo "cli:     $CLI_BIN"
 echo "scratch: $SCRATCH_BASE"
 echo "date:    $DATE (Europe/Copenhagen)"
 echo "update:  $UPDATE"
@@ -230,17 +230,17 @@ drive_provider_via_pharos() {
       mkdir -p "$outdir/dsh-home"
       PHAROS_DSH_HOME="${PHAROS_DSH_HOME:-$outdir/dsh-home}" \
       PHAROS_DSH_WORKSPACE="$workspace" \
-        "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+        "$CLI_BIN" serve --addr "127.0.0.1:$port" --data-dir "$data_dir" \
         --session-adapter "$provider" >>"$server_log" 2>&1 &
       pid=$!
       ;;
     claude)
       if [[ -n "${PHAROS_CLAUDE_BIN:-}" ]]; then
         PHAROS_CLAUDE_BIN="$PHAROS_CLAUDE_BIN" \
-          "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+          "$CLI_BIN" serve --addr "127.0.0.1:$port" --data-dir "$data_dir" \
           --session-adapter "$provider" >>"$server_log" 2>&1 &
       else
-        "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+        "$CLI_BIN" serve --addr "127.0.0.1:$port" --data-dir "$data_dir" \
           --session-adapter "$provider" >>"$server_log" 2>&1 &
       fi
       pid=$!
@@ -248,23 +248,23 @@ drive_provider_via_pharos() {
     codex)
       mkdir -p "$outdir/codex-home"
       PHAROS_CODEX_HOME="${PHAROS_CODEX_HOME:-$outdir/codex-home}" \
-        "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+        "$CLI_BIN" serve --addr "127.0.0.1:$port" --data-dir "$data_dir" \
         --session-adapter "$provider" >>"$server_log" 2>&1 &
       pid=$!
       ;;
     cursor-acp)
       if [[ -n "${PHAROS_CURSOR_AGENT_EXECUTABLE:-}" ]]; then
         PHAROS_CURSOR_AGENT_EXECUTABLE="$PHAROS_CURSOR_AGENT_EXECUTABLE" \
-          "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+          "$CLI_BIN" serve --addr "127.0.0.1:$port" --data-dir "$data_dir" \
           --session-adapter "$provider" >>"$server_log" 2>&1 &
       else
-        "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+        "$CLI_BIN" serve --addr "127.0.0.1:$port" --data-dir "$data_dir" \
           --session-adapter "$provider" >>"$server_log" 2>&1 &
       fi
       pid=$!
       ;;
     *)
-      "$WEB_BIN" --addr "127.0.0.1:$port" --data-dir "$data_dir" \
+      "$CLI_BIN" serve --addr "127.0.0.1:$port" --data-dir "$data_dir" \
         --session-adapter "$provider" >>"$server_log" 2>&1 &
       pid=$!
       ;;
@@ -284,7 +284,7 @@ drive_provider_via_pharos() {
     waits=$((waits + 1))
   done
   if [[ "$ready" != "1" ]]; then
-    echo "pharos-web failed to start for $provider (see $server_log)" >&2
+    echo "pharos serve failed to start for $provider (see $server_log)" >&2
     tail -40 "$server_log" >&2 || true
     cleanup_server "$pid"
     return 1
@@ -524,8 +524,8 @@ for provider in $REQUESTED; do
       echo "    codex approval round-trip: OK"
     else
       # The human-proxy live test is a separate gate (needs codex-code-mode-host).
-      # Do not skip the product path: induce dialogs through pharos-web anyway.
-      echo "    codex_hitl_live: FAILED (see $outdir/codex-hitl-live.log); continuing with pharos-web" >&2
+      # Do not skip the product path: induce dialogs through pharos serve anyway.
+      echo "    codex_hitl_live: FAILED (see $outdir/codex-hitl-live.log); continuing with pharos serve" >&2
     fi
   fi
 
@@ -548,7 +548,7 @@ Do not ask for any real secrets.'
     prompt='Use your native request-permission / question tools if you have them: ask a single-choice question with options "alpha" and "beta", and request approval for a harmless command. After I answer, reply with the exact text PHAROS_LIVE_OK and nothing else.'
   fi
 
-  echo "    inducing dialogs through pharos-web (port $PORT) ..."
+  echo "    inducing dialogs through pharos serve (port $PORT) ..."
   set +e
   drive_provider_via_pharos "$provider" "$PORT" "$outdir" "$prompt"
   drove=$?

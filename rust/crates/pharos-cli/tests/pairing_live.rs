@@ -63,9 +63,9 @@ async fn server(
 ) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = pharos_web::api_router_with_token(
+    let app = pharos_daemon::api_router_with_token(
         state.clone(),
-        Some(pharos_web::AuthToken::new(TOKEN).unwrap()),
+        Some(pharos_daemon::AuthToken::new(TOKEN).unwrap()),
     );
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let handle = tokio::spawn(async move {

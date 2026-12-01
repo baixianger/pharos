@@ -1,4 +1,4 @@
-//! Real S2-backed Session service for `pharos-web`.
+//! Real S2-backed Session service for `pharos-daemon`.
 //!
 //! Wraps [`pharos_session::AdapterSessionService`] over a `dyn SessionAdapter`:
 //!
@@ -47,7 +47,7 @@ use super::{EventBus, SessionService};
 
 /// Honest error message for live actions when no vendor adapter was configured.
 pub const NO_ADAPTER_MESSAGE: &str =
-    "no live session adapter configured; restart pharos-web with --session-adapter codex";
+    "no live session adapter configured; restart pharos serve with --session-adapter codex";
 
 /// Session service backed by the S2 adapter service (live) or by a durable
 /// goals store only (unconfigured).
@@ -2153,11 +2153,11 @@ fn known_agent_names(supported: &[String]) -> Vec<String> {
 }
 
 fn machine_id() -> String {
-    std::env::var("PHAROS_WEB_MACHINE_ID")
+    std::env::var("PHAROS_MACHINE_ID")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "pharos-web-host".into())
+        .unwrap_or_else(|| "pharos-daemon-host".into())
 }
 
 /// Map the S2 service error surface onto the frozen HTTP contract errors.

@@ -205,10 +205,9 @@ async fn serve() -> Server {
         )
         .unwrap(),
     );
-    let (addr, server) = pharos_web::serve_ephemeral_with_token(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pharos-web/testdata/static"),
+    let (addr, server) = pharos_daemon::serve_ephemeral_with_token(
         state.clone(),
-        Some(pharos_web::AuthToken::new(OWNER).unwrap()),
+        Some(pharos_daemon::AuthToken::new(OWNER).unwrap()),
     )
     .await
     .unwrap();
@@ -417,10 +416,9 @@ async fn generated_wake_reply_instruction_is_actually_executed_and_scope_checked
         pharos_http::services::thread_delivery::wake_member_token_file_path(&data, &claimed);
     std::fs::create_dir_all(token_file.parent().unwrap()).unwrap();
     private_file(&token_file, &capability);
-    let (addr, server) = pharos_web::serve_ephemeral_with_token(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pharos-web/testdata/static"),
+    let (addr, server) = pharos_daemon::serve_ephemeral_with_token(
         state,
-        Some(pharos_web::AuthToken::new(OWNER).unwrap()),
+        Some(pharos_daemon::AuthToken::new(OWNER).unwrap()),
     )
     .await
     .unwrap();

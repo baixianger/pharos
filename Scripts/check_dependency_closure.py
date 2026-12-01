@@ -6,7 +6,7 @@ import sys
 
 FORBIDDEN = {
     "tenant": ("rig-", "pharos-session", "pharos-codex-adapter", "pharos-adapter-", "pharos-agent-", "async-openai", "anthropic", "openai"),
-    "client": ("rig-", "pharos-chat", "pharos-server", "pharos-session", "pharos-http", "pharos-web", "pharos-mesh", "pharos-codex-adapter", "pharos-adapter-", "pharos-agent-", "async-openai", "anthropic", "openai", "rusqlite", "libsqlite3-sys", "sqlite-wasm-rs", "sqlx-sqlite"),
+    "client": ("rig-", "pharos-chat", "pharos-server", "pharos-session", "pharos-http", "pharos-daemon", "pharos-mesh", "pharos-codex-adapter", "pharos-adapter-", "pharos-agent-", "async-openai", "anthropic", "openai", "rusqlite", "libsqlite3-sys", "sqlite-wasm-rs", "sqlx-sqlite"),
 }
 
 

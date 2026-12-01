@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use pharos_api::{ApprovalKind, ApprovalRequest, ClientEvent};
-use pharos_web::{persistent_app_state, serve_ephemeral};
+use pharos_daemon::{persistent_app_state, serve_ephemeral};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -39,15 +39,12 @@ async fn snapshot(base: &str) -> Value {
 
 #[tokio::test]
 async fn pending_approval_survives_restart_and_is_decided_once() {
-    let webui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static");
     let dir = TempDir::new().expect("tempdir");
 
     // --- First process: approval arrives via the WS event bus + approval tap ---
     let state = persistent_app_state(dir.path()).expect("first state");
     let events = state.events.clone();
-    let (addr, handle) = serve_ephemeral(webui.clone(), state)
-        .await
-        .expect("first server");
+    let (addr, handle) = serve_ephemeral(state).await.expect("first server");
     let base = format!("http://{addr}");
     events.publish(ClientEvent::ApprovalRequired {
         approval: approval(APPROVAL_ID),
@@ -78,7 +75,7 @@ async fn pending_approval_survives_restart_and_is_decided_once() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let restarted = persistent_app_state(dir.path()).expect("restarted state");
-    let (addr, handle) = serve_ephemeral(webui, restarted.clone())
+    let (addr, handle) = serve_ephemeral(restarted.clone())
         .await
         .expect("restarted server");
     let base = format!("http://{addr}");
@@ -175,7 +172,7 @@ async fn pending_approval_survives_restart_and_is_decided_once() {
     // the same operation fence (already covered above over HTTP).
     assert!(
         dir.path()
-            .join(pharos_web::PENDING_APPROVALS_FILE)
+            .join(pharos_daemon::PENDING_APPROVALS_FILE)
             .is_file(),
         "approval store file must exist in the data dir"
     );
@@ -185,7 +182,7 @@ async fn pending_approval_survives_restart_and_is_decided_once() {
 async fn corrupt_approval_store_fails_loudly_instead_of_resetting() {
     let dir = TempDir::new().expect("tempdir");
     std::fs::write(
-        dir.path().join(pharos_web::PENDING_APPROVALS_FILE),
+        dir.path().join(pharos_daemon::PENDING_APPROVALS_FILE),
         b"{ definitely not json",
     )
     .expect("write corrupt store");
@@ -194,6 +191,6 @@ async fn corrupt_approval_store_fails_loudly_instead_of_resetting() {
     };
     assert!(error.contains("pending approval store"), "error: {error}");
     // The corrupt bytes are preserved for inspection, never silently replaced.
-    let raw = std::fs::read(dir.path().join(pharos_web::PENDING_APPROVALS_FILE)).expect("read");
+    let raw = std::fs::read(dir.path().join(pharos_daemon::PENDING_APPROVALS_FILE)).expect("read");
     assert_eq!(raw.as_slice(), b"{ definitely not json".as_slice());
 }

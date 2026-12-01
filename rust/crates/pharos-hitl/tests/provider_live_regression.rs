@@ -6,7 +6,7 @@
 //! stays hermetic and fast.
 //!
 //! The end-to-end dialog induction itself is driven by
-//! `scripts/provider-live-regression.sh`, which starts `pharos-web` with one
+//! `scripts/provider-live-regression.sh`, which starts `pharos serve` with one
 //! live adapter per provider, induces each supported dialog type through the
 //! real API, answers it, and verifies the provider channel accepted the answer.
 //! For Codex it reuses the existing `codex_hitl_live` round-trip
@@ -67,7 +67,7 @@ const TARGETS: &[Target] = &[
         display: "DeepSeek Harness (dsh)",
         bins: &["/opt/homebrew/bin/dsh", "dsh"],
         version_args: &["--version"],
-        dialog_test: "pharos-web --session-adapter dsh through the live script \
+        dialog_test: "pharos serve --session-adapter dsh through the live script \
                      (user-questions/request + approval/request on the real $events/result channel)",
     },
     Target {
@@ -79,7 +79,7 @@ const TARGETS: &[Target] = &[
             "/Users/pai/.local/bin/cursor-agent",
         ],
         version_args: &["--version"],
-        dialog_test: "pharos-web --session-adapter cursor-acp through the live script \
+        dialog_test: "pharos serve --session-adapter cursor-acp through the live script \
                      (cursor/ask_question + session/request_permission via agent acp)",
     },
     Target {
@@ -87,7 +87,7 @@ const TARGETS: &[Target] = &[
         display: "Claude Code",
         bins: &["claude", "/opt/homebrew/bin/claude"],
         version_args: &["--version"],
-        dialog_test: "pharos-web --session-adapter claude through the live script \
+        dialog_test: "pharos serve --session-adapter claude through the live script \
                      (control_request AskUserQuestion via PHAROS_CLAUDE_BIN)",
     },
     Target {
@@ -95,7 +95,7 @@ const TARGETS: &[Target] = &[
         display: "Antigravity (agy)",
         bins: &["agy", "/opt/homebrew/bin/agy"],
         version_args: &["--version"],
-        dialog_test: "pharos-web --session-adapter agy through the live script \
+        dialog_test: "pharos serve --session-adapter agy through the live script \
                      (session/request_permission only; question elicitation stays gated)",
     },
 ];

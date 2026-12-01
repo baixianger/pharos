@@ -35,14 +35,14 @@ print('Python JSON Schema matched', len(boundary), 'real Rust boundary results')
 auth = json.loads(Path(os.environ['PHAROS_KANBAN_AUTH_SAMPLES']).read_text())
 for sample in auth:
     validator(sample['schema']).validate(sample['body'])
-print('Validated', len(auth), 'configured and token-free pharos-web responses')
+print('Validated', len(auth), 'configured and token-free Pharos daemon responses')
 path = '/api/v1/channels/{channelId}/kanban'
 for item_path, method in [(path, 'get'), (path, 'post'), (path + '/{cardId}', 'patch'), (path + '/{cardId}', 'delete')]:
     op = doc['paths'][item_path][method]
     assert op['security'] == []
     assert protected['paths'][item_path][method]['security'] == [{'PharosOwnerBearer': []}, {'PharosOwnerQueryToken': []}]
     assert op['x-pharos-auth-profiles']['api_router']['security'] == []
-    assert len(op['x-pharos-auth-profiles']['pharos_web_with_token']['security']) == 2
+    assert len(op['x-pharos-auth-profiles']['pharos_daemon_with_token']['security']) == 2
 codes = {400:'invalidRequest', 403:'forbiddenAdminAction', 404:'conversationNotFound', 500:'backendError', 502:'operationFailed'}
 for code, error in codes.items():
     schema = doc['paths'][path]['get']['responses'][str(code)]['content']['application/json']['schema']['$ref'].split('/')[-1]

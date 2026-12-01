@@ -9,21 +9,17 @@
 
 #[path = "../../../test-support/chat_fixture.rs"]
 mod chat_fixture;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
+use pharos_daemon::{AuthToken, serve_ephemeral, serve_ephemeral_with_token};
 use pharos_http::AppState;
 use pharos_http::services::{RealOptions, build_real_app_state};
-use pharos_web::{AuthToken, serve_ephemeral, serve_ephemeral_with_token};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 /// Keep every HTTP request bounded so a broken server fails instead of hanging.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-
-fn webui() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static")
-}
 
 fn real_state(data_dir: &Path) -> AppState {
     build_real_app_state(RealOptions::new(data_dir)).expect("build real app state")
@@ -88,7 +84,7 @@ async fn get_text(client: &reqwest::Client, url: String) -> (StatusCode, String)
 #[tokio::test]
 async fn real_services_expose_no_fake_data() {
     let data_dir = tempfile::tempdir().expect("tempdir");
-    let (addr, handle) = serve_ephemeral(webui(), real_state(data_dir.path()))
+    let (addr, handle) = serve_ephemeral(real_state(data_dir.path()))
         .await
         .expect("serve ephemeral");
     let base = format!("http://{addr}");
@@ -177,13 +173,12 @@ async fn real_services_expose_no_fake_data() {
 #[tokio::test]
 async fn real_thread_roundtrip_persists_across_restart() {
     let data_dir = tempfile::tempdir().expect("tempdir");
-    let webui_dir = webui();
     let client = client();
 
     let message_id: String;
     let channel_id: String;
     {
-        let (addr, handle) = serve_ephemeral(webui_dir.clone(), real_state(data_dir.path()))
+        let (addr, handle) = serve_ephemeral(real_state(data_dir.path()))
             .await
             .expect("serve ephemeral");
         let base = format!("http://{addr}");
@@ -282,7 +277,7 @@ async fn real_thread_roundtrip_persists_across_restart() {
 
     // Brand-new AppState over the SAME data dir must see the persisted thread.
     let restarted_state = real_state_with_retry(data_dir.path()).await;
-    let (addr, handle) = serve_ephemeral(webui_dir, restarted_state)
+    let (addr, handle) = serve_ephemeral(restarted_state)
         .await
         .expect("serve after restart");
     let base = format!("http://{addr}");
@@ -326,10 +321,9 @@ async fn real_thread_roundtrip_persists_across_restart() {
 async fn bearer_token_auth_over_real_http() {
     let data_dir = tempfile::tempdir().expect("tempdir");
     let token = AuthToken::new("integration-token-123").expect("token");
-    let (addr, handle) =
-        serve_ephemeral_with_token(webui(), real_state(data_dir.path()), Some(token))
-            .await
-            .expect("serve ephemeral with token");
+    let (addr, handle) = serve_ephemeral_with_token(real_state(data_dir.path()), Some(token))
+        .await
+        .expect("serve ephemeral with token");
     let base = format!("http://{addr}");
     let client = client();
 
@@ -391,16 +385,11 @@ async fn bearer_token_auth_over_real_http() {
         .expect("request");
     assert_eq!(response.status(), StatusCode::OK);
 
-    // Static UI assets stay public so the page can load and surface the 401.
-    let (status, index) = get_text(&client, format!("{base}/")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        index.contains("fixture.js"),
-        "index.html must be served without auth"
-    );
-    let (status, js) = get_text(&client, format!("{base}/fixture.js")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!js.is_empty());
+    // The daemon serves no static UI.
+    let (status, _) = get_text(&client, format!("{base}/")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = get_text(&client, format!("{base}/fixture.js")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     handle.abort();
     let _ = handle.await;
@@ -410,7 +399,7 @@ async fn bearer_token_auth_over_real_http() {
 async fn github_webhook_bypasses_bearer_auth_but_requires_hmac() {
     let dir = tempfile::tempdir().expect("tempdir");
     let token = AuthToken::new("top-secret-bearer").expect("token");
-    let (addr, handle) = serve_ephemeral_with_token(webui(), real_state(dir.path()), Some(token))
+    let (addr, handle) = serve_ephemeral_with_token(real_state(dir.path()), Some(token))
         .await
         .expect("serve ephemeral with token");
     let base = format!("http://{addr}");
@@ -503,7 +492,7 @@ async fn gate_e_member_token_negative_isolation_and_remote_unsupported() {
     );
 
     let admin_token = AuthToken::new("gate-e-admin-bearer").expect("token");
-    let (addr, handle) = serve_ephemeral_with_token(webui(), state, Some(admin_token))
+    let (addr, handle) = serve_ephemeral_with_token(state, Some(admin_token))
         .await
         .expect("serve ephemeral with token");
     let base = format!("http://{addr}");

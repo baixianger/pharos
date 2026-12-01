@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 default = ["daemon"]
-daemon = ["dep:pharos-web"]
+daemon = ["dep:pharos-daemon"]
 
 [[test]]
 name = "headless_daemon"
@@ -33,7 +33,7 @@ required-features = ["daemon"]
 
 [dependencies]
 pharos-api = { workspace = true }
-pharos-web = { workspace = true, optional = true }
+pharos-daemon = { workspace = true, optional = true }
 pharos-protocol = { workspace = true }
 serde_json = { workspace = true }
 ureq = { version = "2.12", features = ["json"] }

@@ -164,7 +164,7 @@ pub fn node_router(state: NodeState) -> Router {
 }
 
 /// Build the HTTP/WS API router without the unauthenticated GitHub webhook route
-/// so `pharos-web` can mount Bearer auth only on this router while keeping
+/// so `pharos-daemon` can mount Bearer auth only on this router while keeping
 /// `/api/v1/github/webhooks` gated by mandatory HMAC-SHA256 verification.
 pub fn api_router_without_webhook(state: AppState) -> Router {
     Router::new()
@@ -421,7 +421,7 @@ pub fn github_webhook_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Build the complete HTTP/WS API router (no static Web UI — that lives in `pharos-web`).
+/// Build the complete HTTP/WS API router.
 pub fn api_router(state: AppState) -> Router {
     api_router_without_webhook(state.clone()).merge(github_webhook_router(state))
 }

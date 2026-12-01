@@ -1,10 +1,9 @@
 //! RFC-007 Stream S4 — HTTP/WS API layer.
 //!
 //! Mounts `pharos-api` routes and DTOs. Handlers call S1 (Thread) / S2 (Session)
-//! service traits. The default `pharos-web` binary wires the real durable
+//! service traits. The `pharos serve` daemon wires the real durable
 //! backends ([`services::build_real_app_state`]); the clearly named **fake**
-//! services in [`services::fake`] remain for tests and the explicit `--fake`
-//! flag. Pending-approval snapshots are durable via [`FileApprovalService`]
+//! services in [`services::fake`] remain for tests. Pending-approval snapshots are durable via [`FileApprovalService`]
 //! regardless of which backend mode is selected.
 
 pub mod agent_status;

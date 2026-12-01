@@ -6,6 +6,8 @@ summary: Historical backend design RFC-007-rust-backend.md; current Rust CLI/API
 >
 > **Abandoned client shape (do not revive):** a Node-local web server wrapped by a macOS SwiftUI + WKWebView app is retired. Current human clients are **apps/web** and **apps/ios**; future desktop is Tauri (`docs/desktop/`). Diagrams below that show `macOS Pharos.app` / WKWebView are historical inventory of the pre-migration tree.
 
+> **2026-12-01:** The S4 web binary was retired. The `pharos-daemon` library powers `pharos serve`, and the [S4 static UI is archived](../archive/pharos-web-s4/).
+
 # RFC-007: Unified Rust Backend (inventory & plan)
 
 **2026-11-17 design amendment (target, not yet implemented):** Collaboration now means a Channel main stream plus real child Threads. `@` selects recipients independently of destination. The [Channel + Thread design](2026-11-17_channel-thread-design.md) and [implementation plan](superpowers/plans/2026-11-17-channel-thread-implementation.md) govern this migration. Older group-level “Thread” examples below describe the v0.1 contract; they do not describe new child Threads or prove migration completion.

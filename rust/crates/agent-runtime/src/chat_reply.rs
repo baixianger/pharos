@@ -120,10 +120,9 @@ mod tests {
                 },
             )
             .unwrap();
-        let (addr, server) = pharos_web::serve_ephemeral_with_token(
-            pharos_web::resolve_webui_dir(None).unwrap(),
+        let (addr, server) = pharos_daemon::serve_ephemeral_with_token(
             state.clone(),
-            Some(pharos_web::AuthToken::new("non-secret-runtime-owner-fixture").unwrap()),
+            Some(pharos_daemon::AuthToken::new("non-secret-runtime-owner-fixture").unwrap()),
         )
         .await
         .unwrap();

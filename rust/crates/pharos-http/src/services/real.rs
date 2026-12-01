@@ -1,7 +1,6 @@
 //! Compose the real S1/S2 backends into the S4 [`AppState`].
 //!
-//! Used by the `pharos-web` binary by default; `--fake` keeps the in-memory
-//! fakes for explicit offline demos and tests.
+//! Used by the `pharos serve` daemon.
 //!
 //! Data layout under the Host data dir (PHASE0 conventions):
 //!
@@ -16,8 +15,8 @@
 //!   attachments/<id>        # raw attachment bytes
 //! ```
 //!
-//! The web-endpoint stores are file-backed here: `--fake` mode still persists
-//! them through `pharos_web::persistent_app_state` (only S1/S2 are fake).
+//! The API stores are file-backed here: fake mode still persists
+//! them through `pharos_daemon::persistent_app_state` (only S1/S2 are fake).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -146,7 +145,7 @@ pub fn build_real_app_state(options: RealOptions) -> Result<AppState, RealServic
         threads,
         sessions,
         events,
-        // `pharos-web`'s real_app_state replaces this with the durable file
+        // `pharos-daemon`'s real_app_state replaces this with the durable file
         // approval store; the HTTP crate itself stays data-dir agnostic here.
         Arc::new(InMemoryApprovalService::new()),
         Arc::new(InMemoryQuestionService::new()),

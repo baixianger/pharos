@@ -417,7 +417,7 @@ def run_live_session_probe(
     log_dir: Path,
     confirm_live: bool,
     allow_version_bump: bool,
-    web_bin: Path,
+    cli_bin: Path,
     live_timeout: int,
 ) -> dict[str, Any]:
     pid = check["provider"]
@@ -460,11 +460,11 @@ def run_live_session_probe(
             ),
         }
 
-    if not web_bin.is_file() or not os.access(web_bin, os.X_OK):
+    if not cli_bin.is_file() or not os.access(cli_bin, os.X_OK):
         return {
             **base_result,
             "status": "blocked",
-            "reason": f"pharos-web binary missing at {web_bin}; build with cargo build -p pharos-web",
+            "reason": f"pharos binary missing at {cli_bin}; build with cargo build -p pharos-cli",
         }
 
     adapter_choice = prov_entry.get("sessionAdapterChoice")
@@ -472,7 +472,7 @@ def run_live_session_probe(
         return {
             **base_result,
             "status": "skipped",
-            "reason": "provider has no SessionAdapterChoice wired in pharos-web",
+            "reason": "provider has no SessionAdapterChoice wired in pharos serve",
         }
 
     probe_dir = log_dir / f"live-{pid}"
@@ -500,7 +500,8 @@ def run_live_session_probe(
         env["PHAROS_CURSOR_AGENT_EXECUTABLE"] = version_info["binaryPath"]
 
     cmd = [
-        str(web_bin),
+        str(cli_bin),
+        "serve",
         "--addr",
         f"127.0.0.1:{port}",
         "--data-dir",
@@ -530,7 +531,7 @@ def run_live_session_probe(
         "sessionAfterGetNativeId": None,
         "nativeIdConsistent": False,
         "serverExitCode": None,
-        "serverBinarySha256": hashlib.sha256(web_bin.read_bytes()).hexdigest(),
+        "serverBinarySha256": hashlib.sha256(cli_bin.read_bytes()).hexdigest(),
         "error": None,
     }
 
@@ -560,7 +561,7 @@ def run_live_session_probe(
                 time.sleep(0.3)
 
             if not ready:
-                probe_record["error"] = "pharos-web failed to become healthy"
+                probe_record["error"] = "pharos serve failed to become healthy"
             else:
                 marker = f"PHAROS_REG_{pid.upper().replace('-', '_')}_{uuid.uuid4().hex[:8]}"
                 probe_record["marker"] = marker
@@ -850,10 +851,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     allow_version_bump = bool(
         args.allow_version_bump or os.environ.get("PHAROS_LIVE_ALLOW_VERSION_BUMP") == "1"
     )
-    web_bin = Path(
-        args.web_bin
-        or os.environ.get("PHAROS_LIVE_WEB_BIN")
-        or (REPO_ROOT / "rust" / "target" / "debug" / "pharos-web")
+    cli_bin = Path(
+        args.cli_bin
+        or os.environ.get("PHAROS_LIVE_CLI_BIN")
+        or (REPO_ROOT / "rust" / "target" / "debug" / "pharos")
     )
 
     results: list[dict[str, Any]] = []
@@ -868,7 +869,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 log_dir=out_dir,
                 confirm_live=confirm_live,
                 allow_version_bump=allow_version_bump,
-                web_bin=web_bin,
+                cli_bin=cli_bin,
                 live_timeout=args.live_timeout,
             )
         else:
@@ -1364,7 +1365,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow live probes to run when installed CLI differs from baselineVersion",
     )
-    p_run.add_argument("--web-bin", help="Path to built pharos-web binary for live probes")
+    p_run.add_argument("--cli-bin", help="Path to built pharos binary for live probes")
     p_run.add_argument("--live-timeout", type=int, default=90, help="Seconds per live turn (default: 90)")
     p_run.add_argument("--strict-blocked", action="store_true", help="Exit 2 if any check is blocked")
     p_run.set_defaults(func=cmd_run)

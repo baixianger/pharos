@@ -30,10 +30,10 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
         let db = Path::new(db.ok_or("database path required")?);
         let backup = Path::new(backup.ok_or("new backup path required")?);
         match kind {
-            "migrate-lifecycle" => pharos_web::migrate_node_lifecycle_v1(db, backup),
-            "migrate-lifecycle-v2" => pharos_web::migrate_node_lifecycle_v2(db, backup),
-            "migrate-approvals" => pharos_web::migrate_approval_v1(db, backup),
-            "migrate-questions" => pharos_web::migrate_question_v1(db, backup),
+            "migrate-lifecycle" => pharos_daemon::migrate_node_lifecycle_v1(db, backup),
+            "migrate-lifecycle-v2" => pharos_daemon::migrate_node_lifecycle_v2(db, backup),
+            "migrate-approvals" => pharos_daemon::migrate_approval_v1(db, backup),
+            "migrate-questions" => pharos_daemon::migrate_question_v1(db, backup),
             _ => unreachable!(),
         }
     })();

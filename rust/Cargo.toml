@@ -21,7 +21,7 @@ members = [
     "crates/pharos-cli",
     # S4 web-api
     "crates/pharos-http",
-    "crates/pharos-web",
+    "crates/pharos-daemon",
     # S5b / S5c / S5d adapters
     "crates/pharos-adapter-dsh",
     "crates/pharos-adapter-agy",
@@ -50,7 +50,7 @@ pharos-surface-probe = { path = "crates/pharos-surface-probe" }
 pharos-chat = { path = "crates/pharos-chat" }
 pharos-grokbot = { path = "crates/pharos-grokbot" }
 pharos-http = { path = "crates/pharos-http" }
-pharos-web = { path = "crates/pharos-web" }
+pharos-daemon = { path = "crates/pharos-daemon" }
 pharos-adapter-dsh = { path = "crates/pharos-adapter-dsh" }
 pharos-adapter-agy = { path = "crates/pharos-adapter-agy" }
 pharos-adapter-cursor = { path = "crates/pharos-adapter-cursor" }

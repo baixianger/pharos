@@ -416,7 +416,6 @@ fn endpoint(options: &Options, request: &Request) -> Result<Url, String> {
 pub(crate) fn base_url(data_dir: Option<&str>, base_url: Option<&str>) -> Result<Url, String> {
     let data = data_dir
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("PHAROS_WEB_DATA_DIR").map(PathBuf::from))
         .or_else(|| std::env::var_os("PHAROS_DATA_DIR").map(PathBuf::from))
         .unwrap_or_else(super::default_data_dir);
     let base = base_url

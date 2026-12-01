@@ -1,5 +1,5 @@
 //! End-to-end HTTP tests for the rust/web-endpoints routes served by the real
-//! `pharos-web` HTTP stack over real sockets and a real `tempfile` data dir.
+//! `pharos-daemon` HTTP stack over real sockets and a real `tempfile` data dir.
 //!
 //! Coverage:
 //! - fake/production-composition mode (`persistent_app_state`: fake S1/S2,
@@ -17,7 +17,6 @@
 //! errors are covered by the adapter-shaped test at the bottom.
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +26,9 @@ use pharos_api::{
     ResolveApprovalRequest, SendSessionMessageRequest, SessionActivityStatus, SessionProgress,
     SessionSummary, SteerSessionRequest, TurnStatus,
 };
+use pharos_daemon::{
+    AuthToken, persistent_app_state, real_app_state, serve_ephemeral, serve_ephemeral_with_token,
+};
 use pharos_http::AppState;
 use pharos_http::services::SessionAdapterChoice;
 use pharos_http::services::fake::ids as fake_ids;
@@ -34,10 +36,6 @@ use pharos_http::services::{
     InMemoryApprovalService, InMemoryAttachmentService, InMemoryMemberSettingsService,
     InMemoryQuestionService, SessionConfigView, SessionService, SqliteChatStore,
     UploadedAttachment,
-};
-use pharos_web::{
-    AuthToken, persistent_app_state, real_app_state, serve_ephemeral,
-    serve_ephemeral_with_token,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -47,10 +45,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// SHA-256 of `b"hello world"` (used for deterministic attachment/avatar checks).
 const HELLO_WORLD_SHA256: &str = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
 
-fn webui() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static")
-}
-
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -58,7 +52,7 @@ fn client() -> reqwest::Client {
         .expect("http client")
 }
 
-/// Minimal standard base64 encoder (no crate dependency in pharos-web).
+/// Minimal standard base64 encoder (no crate dependency in pharos-daemon).
 fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -208,7 +202,6 @@ async fn shutdown(handle: tokio::task::JoinHandle<()>) {
 #[tokio::test]
 async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
     let data_dir = tempfile::tempdir().expect("tempdir");
-    let webui_dir = webui();
     let client = client();
     let thread = fake_ids::CHANNEL;
     let session = fake_ids::SESSION;
@@ -216,9 +209,7 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
     let (attachment_id, avatar_sha);
     {
         let state = fixture_state(data_dir.path());
-        let (addr, handle) = serve_ephemeral(webui_dir.clone(), state)
-            .await
-            .expect("serve ephemeral");
+        let (addr, handle) = serve_ephemeral(state).await.expect("serve ephemeral");
         let base = format!("http://{addr}");
 
         // --- thread members before any binding -----------------------------
@@ -494,7 +485,7 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
         }
         opened.expect("reopened persistent state")
     };
-    let (addr, handle) = serve_ephemeral(webui_dir, state)
+    let (addr, handle) = serve_ephemeral(state)
         .await
         .expect("serve ephemeral after restart");
     let base = format!("http://{addr}");
@@ -555,9 +546,7 @@ async fn fake_mode_web_endpoints_round_trip_and_restart_persistence() {
 async fn web_endpoints_reject_invalid_input_and_missing_records() {
     let data_dir = tempfile::tempdir().expect("tempdir");
     let state = fixture_state(data_dir.path());
-    let (addr, handle) = serve_ephemeral(webui(), state)
-        .await
-        .expect("serve ephemeral");
+    let (addr, handle) = serve_ephemeral(state).await.expect("serve ephemeral");
     let base = format!("http://{addr}");
     let client = client();
     let thread = fake_ids::CHANNEL;
@@ -1106,9 +1095,7 @@ async fn unsupported_adapter_capabilities_answer_honest_502() {
         .await
         .expect("seed attachment");
     let state = Arc::try_unwrap(state).unwrap_or_else(|_| panic!("unique state"));
-    let (addr, handle) = serve_ephemeral(webui(), state)
-        .await
-        .expect("serve ephemeral");
+    let (addr, handle) = serve_ephemeral(state).await.expect("serve ephemeral");
     let base = format!("http://{addr}");
     let client = client();
 
@@ -1229,7 +1216,7 @@ async fn bearer_token_protects_new_web_routes() {
     let data_dir = tempfile::tempdir().expect("tempdir");
     let state = real_app_state(data_dir.path(), SessionAdapterChoice::None).expect("real state");
     let token = AuthToken::new("web-endpoints-token").expect("token");
-    let (addr, handle) = serve_ephemeral_with_token(webui(), state, Some(token))
+    let (addr, handle) = serve_ephemeral_with_token(state, Some(token))
         .await
         .expect("serve ephemeral with token");
     let base = format!("http://{addr}");
@@ -1367,7 +1354,6 @@ async fn bearer_token_protects_new_web_routes() {
 #[tokio::test]
 async fn real_mode_member_and_avatar_persist_across_restart() {
     let data_dir = tempfile::tempdir().expect("tempdir");
-    let webui_dir = webui();
     let client = client();
     let avatar_bytes = b"real-mode-avatar-bytes".to_vec();
 
@@ -1375,9 +1361,7 @@ async fn real_mode_member_and_avatar_persist_across_restart() {
     {
         let state =
             real_app_state(data_dir.path(), SessionAdapterChoice::None).expect("real state");
-        let (addr, handle) = serve_ephemeral(webui_dir.clone(), state)
-            .await
-            .expect("serve ephemeral");
+        let (addr, handle) = serve_ephemeral(state).await.expect("serve ephemeral");
         let base = format!("http://{addr}");
 
         let (status, member) = patch_json(
@@ -1440,7 +1424,7 @@ async fn real_mode_member_and_avatar_persist_across_restart() {
         }
         opened.expect("reopened real state")
     };
-    let (addr, handle) = serve_ephemeral(webui_dir, state)
+    let (addr, handle) = serve_ephemeral(state)
         .await
         .expect("serve ephemeral after restart");
     let base = format!("http://{addr}");
@@ -1465,7 +1449,7 @@ fn corrupt_member_settings_store_is_refused_by_real_app_state() {
     let data_dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(data_dir.path().join("member-settings.json"), b"{ not json")
         .expect("write corrupt store");
-    let error = match pharos_web::real_app_state(data_dir.path(), SessionAdapterChoice::None) {
+    let error = match pharos_daemon::real_app_state(data_dir.path(), SessionAdapterChoice::None) {
         Ok(_) => panic!("corrupt member-settings store must be a hard error"),
         Err(error) => error,
     };

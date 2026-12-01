@@ -610,7 +610,7 @@
               "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-agy/probe.json",
               "reachability": "local_artifact",
               "kind": "real_provider",
-              "note": "2026-11-19 isolated pharos-web probe on agy 1.5.12 (model gemini-3.8-flash-low) completed with exact marker PHAROS_REG_AGY_35250565, consistent nativeId 13bfb805-e9ac-4e1a-a092-2007f40fecac, historyCount 1, and clean server exit 0. Default model remains quota-bounded."
+              "note": "2026-11-19 isolated S4 daemon probe on agy 1.5.12 (model gemini-3.8-flash-low) completed with exact marker PHAROS_REG_AGY_35250565, consistent nativeId 13bfb805-e9ac-4e1a-a092-2007f40fecac, historyCount 1, and clean server exit 0. Default model remains quota-bounded."
             },
             {
               "path": "internal/evidence/2026-11-16_agy_cli_restart_final.json",
@@ -841,7 +841,7 @@
               "path": "internal/evidence/2026-11-19_provider-regression/live-probes/live-cursor-acp/probe.json",
               "reachability": "local_artifact",
               "kind": "real_provider",
-              "note": "2026-11-19 isolated pharos-web probe on cursor-agent 2026.11.13-eacade1 completed with exact marker PHAROS_REG_CURSOR_ACP_8221a3f9, consistent nativeId e9a66510-d9d8-4151-85c9-413f85151c19, historyCount 1, and clean server exit 0."
+              "note": "2026-11-19 isolated S4 daemon probe on cursor-agent 2026.11.13-eacade1 completed with exact marker PHAROS_REG_CURSOR_ACP_8221a3f9, consistent nativeId e9a66510-d9d8-4151-85c9-413f85151c19, historyCount 1, and clean server exit 0."
             },
             {
               "path": "internal/evidence/2026-11-18_real-agent-thread-roundtrip/cursor-acp-live-3/roundtrip/independent-inspection.json",
@@ -2124,7 +2124,7 @@
       "transport": "json-rpc-stdio",
       "capability": "session",
       "tier": "live_probe",
-      "probeKind": "pharos_web_session_roundtrip"
+      "probeKind": "pharos_daemon_session_roundtrip"
     },
     {
       "id": "dsh.session.unit_and_mock",
@@ -2172,7 +2172,7 @@
       "transport": "event-waterfall",
       "capability": "session",
       "tier": "live_probe",
-      "probeKind": "pharos_web_session_roundtrip"
+      "probeKind": "pharos_daemon_session_roundtrip"
     },
     {
       "id": "agy.session.unit_and_surface",
@@ -2210,7 +2210,7 @@
       "transport": "acp-stdio",
       "capability": "session",
       "tier": "live_probe",
-      "probeKind": "pharos_web_session_roundtrip"
+      "probeKind": "pharos_daemon_session_roundtrip"
     },
     {
       "id": "cursor-acp.session.unit_and_surface",
@@ -2248,7 +2248,7 @@
       "transport": "acp-stdio",
       "capability": "session",
       "tier": "live_probe",
-      "probeKind": "pharos_web_session_roundtrip"
+      "probeKind": "pharos_daemon_session_roundtrip"
     },
     {
       "id": "cursor.session.argv_contract",
@@ -2316,7 +2316,7 @@
       "transport": "tool-callback",
       "capability": "session",
       "tier": "live_probe",
-      "probeKind": "pharos_web_session_roundtrip"
+      "probeKind": "pharos_daemon_session_roundtrip"
     },
     {
       "id": "opencode.session.http_version_and_protocol",
@@ -2524,7 +2524,7 @@
       "transport": "argv",
       "capability": "session",
       "tier": "live_probe",
-      "probeKind": "pharos_web_session_roundtrip"
+      "probeKind": "pharos_daemon_session_roundtrip"
     },
     {
       "id": "shared.session.mesh_tcp_transport",
@@ -2612,7 +2612,7 @@
       "transport": "all",
       "capability": "channel_thread",
       "tier": "offline_contract",
-      "cargoPackage": "pharos-web",
+      "cargoPackage": "pharos-daemon",
       "cargoTarget": "lib",
       "testFilter": "paired_chat_defers"
     },
@@ -2782,7 +2782,7 @@
       "transport": "all",
       "capability": "machines_inventory_quota",
       "tier": "offline_contract",
-      "cargoPackage": "pharos-web",
+      "cargoPackage": "pharos-daemon",
       "cargoTarget": "test:pairing_auth",
       "testFilter": ""
     },

@@ -42,7 +42,7 @@ list_and_run pharos-server-http native_human ephemeral_http_both_card_shapes_are
 test -s "$PHAROS_NATIVE_DUAL_RECEIPTS"
 test "$(stat -c '%a' "$native_private")" = 700
 test "$(stat -c '%a' "$PHAROS_NATIVE_DUAL_RECEIPTS")" = 600
-cargo build --locked -p pharos-web --example node_hitl_bridge_fixture --example node_directory_bridge_fixture -j 1
+cargo build --locked -p pharos-daemon --example node_hitl_bridge_fixture --example node_directory_bridge_fixture -j 1
 export PHAROS_TEST_HITL_CLI="$CARGO_TARGET_DIR/debug/pharos"
 export PHAROS_TEST_HITL_NODE_EXAMPLE="$CARGO_TARGET_DIR/debug/examples/node_hitl_bridge_fixture"
 export PHAROS_TEST_DIRECTORY_CLI="$PHAROS_TEST_HITL_CLI"

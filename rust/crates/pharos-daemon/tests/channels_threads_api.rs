@@ -7,8 +7,8 @@ use pharos_chat::{
     ChatService, ConversationRef, MemberSessionTarget, SendChatMessageRequest, SenderIdentity,
     SqliteChatStore,
 };
+use pharos_daemon::{AuthToken, serve_ephemeral_with_token};
 use pharos_http::{RealOptions, build_real_app_state};
-use pharos_web::{AuthToken, serve_ephemeral_with_token};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -81,13 +81,10 @@ async fn fixture() -> Fixture {
         .unwrap()
         .unwrap();
     let child_token = store.issue_chat_wake_token(&child, &claim, 600.0).unwrap();
-    let (addr, server) = serve_ephemeral_with_token(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static"),
-        state.clone(),
-        Some(AuthToken::new(OWNER).unwrap()),
-    )
-    .await
-    .unwrap();
+    let (addr, server) =
+        serve_ephemeral_with_token(state.clone(), Some(AuthToken::new(OWNER).unwrap()))
+            .await
+            .unwrap();
     Fixture {
         _root: root,
         state,
@@ -290,11 +287,8 @@ async fn rebind_while_reply_body_is_awaited_rechecks_capability_inside_write() {
         release_body.notified().await;
         Ok::<Bytes, std::convert::Infallible>(Bytes::from(payload))
     }));
-    let app = pharos_web::app_router_with_token(
-        f.state.clone(),
-        &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static"),
-        Some(AuthToken::new(OWNER).unwrap()),
-    );
+    let app =
+        pharos_daemon::api_router_with_token(f.state.clone(), Some(AuthToken::new(OWNER).unwrap()));
     let request = Request::builder()
         .method("POST")
         .uri(format!(

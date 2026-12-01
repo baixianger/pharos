@@ -33,7 +33,7 @@ python3 -m unittest Tests.Contracts.test_openapi
 
 四个 Kanban 操作的 `complete` 表示已描述并验证当前字段、实际部署认证、成功与可达错误以及额外 wire 限制；并非通用 JSON Schema 校验等价于 HTTP/serde 解析。`position` 接受有符号 64 位的整数 JSON token，`1.0` 与 `1e0` 会返回 400，即使 JSON Schema 的数学整数接受 `1.0`。请求上限和 `application/*+json` 后缀等限制记录在 `x-pharos-wire-constraints`；通用 schema validator 不能单独验证这些限制。`x-pharos-wire-validation-equivalence: false` 明确此边界。
 
-`current.json` 描述无 bearer middleware 的 Bare profile；`protected.json` 描述启用 owner token 的 Protected profile。两者由同一 Rust 生成器显式选 profile 生成；pharos-web 按实际 token 配置返回对应 `/openapi.json`。受保护 profile 接受 bearer header 或 token query，Bare profile 的标准 OpenAPI security 为空；两者都不赋予 Channel member token 管理权限。Node-only router 未提供这些 Channel Kanban 端点。
+`current.json` 描述无 bearer middleware 的 Bare profile；`protected.json` 描述启用 owner token 的 Protected profile。两者由同一 Rust 生成器显式选 profile 生成；`pharos serve` 按实际 token 配置返回对应 `/openapi.json`。受保护 profile 接受 bearer header 或 token query，Bare profile 的标准 OpenAPI security 为空；两者都不赋予 Channel member token 管理权限。Node-only router 未提供这些 Channel Kanban 端点。
 
 当前自动检查证明：JSON artifact 与生成器一致、已发布 HTTP 返回与生成器一致（运行测试后才算验收）、操作 ID 唯一、路径参数匹配、内部 `$ref` 可解析，以及不完整契约不误报完整。结构脚本不是完整 OAS validator，也不证明 handler 行为、授权和全量路由覆盖。现有 HTTP router route inventory 测试必须保留；新 route 与对应 contract/test 同提交。
 

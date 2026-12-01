@@ -85,7 +85,7 @@ async fn main() -> Result<(), Error> {
     let origin = config["browserOrigin"].as_str().ok_or("origin required")?;
     let expected_prompt = config["expectedPrompt"].as_str().filter(|s| !s.is_empty() && *s != "SYNTHETIC_SEED_HISTORY").ok_or("synthetic prompt required")?;
     let token = private_file(&root.join("owner-token"))?;
-    let owner = pharos_web::AuthToken::new(token.trim())?;
+    let owner = pharos_daemon::AuthToken::new(token.trim())?;
     let node_dir = root.join("node"); let discovery = root.join("empty-discovery"); let workspace = root.join("workspace");
     std::fs::create_dir(&node_dir)?; std::fs::create_dir(&discovery)?; std::fs::create_dir(&workspace)?;
     let identity = pharos_mesh::MeshNodeIdentity { device_id: "fixture-owner".into(), display_name: "Synthetic fixture".into(), trust_group_id: "fixture".into(), membership_epoch: 1, signing_public_key_b64: String::new(), roles: vec!["session-host".into()] };
@@ -107,7 +107,7 @@ async fn main() -> Result<(), Error> {
     let address = listener.local_addr()?;
     if address.port() == 18790 { return Err("reserved port".into()); }
     let view = HistoryView { session: session.session_id.clone(), mode: Arc::new(std::sync::atomic::AtomicU8::new(0)) };
-    let app = pharos_web::auth::with_node_browser_streams(pharos_http::node_router(node.clone()), owner, node.clone(), origin)?
+    let app = pharos_daemon::auth::with_node_browser_streams(pharos_http::node_router(node.clone()), owner, node.clone(), origin)?
         .layer(axum::middleware::from_fn_with_state(view.clone(), history_projection));
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let mut server = tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(async { let _ = stop_rx.await; }).await });

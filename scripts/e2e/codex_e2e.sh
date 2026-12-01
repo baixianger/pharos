@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real Codex 0.167 end-to-end: pharos-web (real durable services) + agent-runtime
+# Real Codex 0.167 end-to-end: Pharos daemon (real durable services) + agent-runtime
 # (pharos-meshd) + a REAL Codex turn, then final_answer -> replyOnce write-back ->
 # HTTP read -> web restart persistence.
 #
@@ -39,7 +39,7 @@ RUNTIME_DIR="$RUN_DIR/runtime"
 SOCKET_DIR="$RUN_DIR/socket"
 CODEX_WORK="$RUN_DIR/codex-work"
 SOCKET="$SOCKET_DIR/agent-runtime.sock"
-WEB_LOG="$RUN_DIR/pharos-web.log"
+WEB_LOG="$RUN_DIR/pharos-daemon.log"
 MESH_LOG="$RUN_DIR/pharos-meshd.log"
 WEB_PID=""
 MESH_PID=""
@@ -99,13 +99,13 @@ say "node: $(node --version 2>/dev/null || echo '<not found>')"
 
 # ---------------------------------------------------------------- 1. binaries
 need_build=0
-for bin in pharos-web pharos-meshd pharos-codex-adapter; do
+for bin in pharos pharos-meshd pharos-codex-adapter; do
   [ -x "$BIN_DIR/$bin" ] || { need_build=1; say "missing binary: $BIN_DIR/$bin"; }
 done
 if [ "${PHAROS_E2E_BUILD:-}" = "1" ] || [ "$need_build" = "1" ]; then
   say "== building under /tmp/pharos-livee2e-cargo.lock (CARGO_BUILD_JOBS=3) =="
   if ! flock /tmp/pharos-livee2e-cargo.lock -c \
-    "cd '$RUST_DIR' && CARGO_BUILD_JOBS=3 cargo build -p pharos-web -p pharos-agent-runtime -p pharos-codex-adapter" \
+    "cd '$RUST_DIR' && CARGO_BUILD_JOBS=3 cargo build -p pharos-cli -p pharos-agent-runtime -p pharos-codex-adapter" \
     >"$RUN_DIR/cargo-build.log" 2>&1; then
     tail -40 "$RUN_DIR/cargo-build.log" || true
     fail "cargo build failed (log: $RUN_DIR/cargo-build.log)"
@@ -152,7 +152,7 @@ wait_socket() {
 }
 
 start_web() {
-  setsid "$BIN_DIR/pharos-web" \
+  setsid "$BIN_DIR/pharos" serve \
     --addr "127.0.0.1:$PORT" \
     --data-dir "$DATA_DIR" \
     --session-adapter codex \
@@ -161,13 +161,13 @@ start_web() {
 }
 
 # ---------------------------------------------------------------- 3. start web
-say "== starting pharos-web (real mode, --session-adapter codex) =="
+say "== starting Pharos daemon (real mode, --session-adapter codex) =="
 start_web
 if ! wait_health; then
   tail -30 "$WEB_LOG" 2>/dev/null || true
-  fail "pharos-web did not become healthy on 127.0.0.1:$PORT"
+  fail "Pharos daemon did not become healthy on 127.0.0.1:$PORT"
 fi
-say "pharos-web pid=$WEB_PID healthy"
+say "Pharos daemon pid=$WEB_PID healthy"
 
 # ---------------------------------------------------------------- 4. start runtime
 say "== starting pharos-meshd (thread-data-dir=$DATA_DIR/mesh) =="
@@ -322,13 +322,13 @@ if [ "$REPLY_FOUND" = "1" ] && [ "${REPLY_COUNT:-0}" -eq 1 ] && [ -n "${REPLY_TE
     RESULT="FAIL"
     EXIT_CODE=3
   fi
-  # Restart pharos-web on the same data dir; the reply must still be there.
-  say "== restarting pharos-web on the same data dir =="
+  # Restart Pharos daemon on the same data dir; the reply must still be there.
+  say "== restarting Pharos daemon on the same data dir =="
   kill_tree "$WEB_PID"
   WEB_PID=""
   start_web
   if ! wait_health; then
-    fail "pharos-web did not become healthy after restart"
+    fail "Pharos daemon did not become healthy after restart"
   fi
   MSGS_RESTART=$(curl -fsS --max-time 5 "$(api "/api/v1/threads/$CODEX_THREAD/messages")" 2>/dev/null || echo '[]')
   RESTART_COUNT=$(echo "$MSGS_RESTART" | jq --arg t "$CODEX_THREAD" --arg m "$MESSAGE_ID" \

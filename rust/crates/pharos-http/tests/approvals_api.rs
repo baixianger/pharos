@@ -81,7 +81,7 @@ fn state_with(approvals: Arc<dyn ApprovalService>) -> AppState {
     AppState::with_approvals(threads, sessions, events, approvals)
 }
 
-/// Real file-backed store, as `pharos-web` wires it in production.
+/// Real file-backed store, as `pharos-daemon` wires it in production.
 fn file_state(store_path: &Path) -> AppState {
     let approvals: Arc<dyn ApprovalService> =
         Arc::new(FileApprovalService::open(store_path).expect("open durable approval store"));

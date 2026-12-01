@@ -1,6 +1,6 @@
 //! Owned, provider-disabled HTTP/store acceptance. No real Agent is executed.
+use pharos_daemon::{AuthToken, serve_ephemeral_with_token};
 use pharos_http::{RealOptions, build_real_app_state};
-use pharos_web::{AuthToken, resolve_webui_dir, serve_ephemeral_with_token};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 const OWNER: &str = "non-secret-local-acceptance-fixture";
@@ -34,13 +34,9 @@ async fn main() {
     let state =
         build_real_app_state(RealOptions::new(&data)).expect("owned provider-disabled state");
     let mut events = state.events.subscribe();
-    let (addr, server) = serve_ephemeral_with_token(
-        resolve_webui_dir(None).unwrap(),
-        state,
-        Some(AuthToken::new(OWNER).unwrap()),
-    )
-    .await
-    .unwrap();
+    let (addr, server) = serve_ephemeral_with_token(state, Some(AuthToken::new(OWNER).unwrap()))
+        .await
+        .unwrap();
     let base = format!("http://{addr}");
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))

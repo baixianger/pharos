@@ -64,9 +64,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let refs = LocalHitlGrants::new(&grant_path, node_id.clone())?
         .references(&state, &binding)
         .await?;
-    let router = pharos_web::auth::with_node_owner_auth(
+    let router = pharos_daemon::auth::with_node_owner_auth(
         pharos_http::node_hitl_grants::owner_bridge(state, grant_path, node_id)?,
-        pharos_web::AuthToken::new("synthetic-owner-token")?,
+        pharos_daemon::AuthToken::new("synthetic-owner-token")?,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     println!(

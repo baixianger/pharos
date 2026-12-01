@@ -4,11 +4,11 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use pharos_daemon::{AuthToken, api_router_with_token};
 use pharos_http::{
     AppState, EventBus, FakeSessionService, SqliteChatStore,
     services::LifecycleChannelKanbanService,
 };
-use pharos_web::{AuthToken, api_router_with_token};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;

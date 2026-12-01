@@ -8,6 +8,8 @@ Retired historical work-record content lives in git (`git show cca8b7d9d5e16d51a
 
 ## Progress log
 
+Current runtime uses the one `pharos` CLI for `serve`, `serve --role node`, `node connect`, and `node-worker`. See [CLI and daemon](cli-daemon.md) for startup and the S4 static UI archive.
+
 ### 2026-11-29 — Baseline merge (`baseline-2026-11-29`)
 
 - **Tag:** `baseline-2026-11-29` → `09a200c655510e2e4768e5b208eb94740a24e8ea` (annotated).

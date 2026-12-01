@@ -70,14 +70,14 @@ jobs:
       - name: Node role configuration and authenticated local fixture
         working-directory: rust
         run: |
-          cargo test --locked -p pharos-web --lib node_daemon::tests -- --list | tee "$RUNNER_TEMP/node-daemon-tests.txt"
+          cargo test --locked -p pharos-daemon --lib node_daemon::tests -- --list | tee "$RUNNER_TEMP/node-daemon-tests.txt"
           for test in cancelled_control_open_holds_fence_until_close cancelled_startup_runs_provider_cleanup rejects_unsafe_token_files_and_legacy_roots authenticated_node_fixture_keeps_node_database_and_joins; do
             grep -Fx "node_daemon::tests::$test: test" "$RUNNER_TEMP/node-daemon-tests.txt"
           done
-          cargo test --locked -p pharos-web --lib daemon::node_role_tests -- --list | tee "$RUNNER_TEMP/node-role-tests.txt"
+          cargo test --locked -p pharos-daemon --lib daemon::node_role_tests -- --list | tee "$RUNNER_TEMP/node-role-tests.txt"
           grep -F 'daemon::node_role_tests::' "$RUNNER_TEMP/node-role-tests.txt"
-          cargo test --locked -p pharos-web --lib node_daemon::tests
-          cargo test --locked -p pharos-web --lib daemon::node_role_tests
+          cargo test --locked -p pharos-daemon --lib node_daemon::tests
+          cargo test --locked -p pharos-daemon --lib daemon::node_role_tests
           cargo test --locked -p pharos-mesh --test node_configuration_fence
           cargo test --locked -p pharos-cli --test node_client
       - name: Node Session composition
@@ -136,7 +136,7 @@ jobs:
           PHAROS_KANBAN_AUTH_SAMPLES: ${{ runner.temp }}/kanban-auth-samples.json
           PHAROS_KANBAN_WEB_BINDINGS: ${{ runner.temp }}/kanban-web-bindings.json
         run: |
-          cargo test --locked -p pharos-web --test kanban_contract_auth
+          cargo test --locked -p pharos-daemon --test kanban_contract_auth
           test -s "$PHAROS_KANBAN_AUTH_SAMPLES"
           test -s "$PHAROS_KANBAN_WEB_BINDINGS"
       - uses: actions/setup-python@v5
@@ -173,7 +173,7 @@ jobs:
         run: cargo test --locked -p pharos-http --lib router::tests::phase_a_b_transactional_wake_read_ack_approval_replay_and_github_webhook
       - name: Daemon shutdown with pending HTTP
         working-directory: rust
-        run: cargo test --locked -p pharos-web --lib tests::signal_cleans_up_despite_pending_http
+        run: cargo test --locked -p pharos-daemon --lib tests::signal_cleans_up_despite_pending_http
       - name: CLI default build flavor
         working-directory: rust
         run: cargo test --locked -p pharos-cli --test build_flavor

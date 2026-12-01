@@ -1,5 +1,5 @@
 //! S1/S2 service traits consumed by HTTP handlers, plus the real
-//! implementations used by the default `pharos-web` binary.
+//! implementations used by the `pharos serve` daemon.
 //!
 //! - [`real`] — durable `pharos-chat` / `pharos-session` backed services
 //!   (default binary wiring).

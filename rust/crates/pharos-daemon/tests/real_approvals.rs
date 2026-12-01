@@ -11,24 +11,18 @@
 //!    with it), while `/health` stays unauthenticated.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use pharos_api::{ApprovalKind, ApprovalRequest, ClientEvent};
-use pharos_http::services::SessionAdapterChoice;
-use pharos_web::{
-    AuthToken, PENDING_APPROVALS_FILE, real_app_state, serve_ephemeral,
-    serve_with_token,
+use pharos_daemon::{
+    AuthToken, PENDING_APPROVALS_FILE, real_app_state, serve_ephemeral, serve_with_token,
 };
+use pharos_http::services::SessionAdapterChoice;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const APPROVAL_ID: &str = "integrate-dsh3-real-pending";
 const SESSION_ID: &str = "real-session-1";
-
-fn webui() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/static")
-}
 
 fn approval(approval_id: &str) -> ApprovalRequest {
     ApprovalRequest {
@@ -87,7 +81,7 @@ async fn real_mode_pending_approval_survives_restart() {
     assert!(dir.path().join("mesh/goals.sqlite3").is_file());
 
     let events = state.events.clone();
-    let (addr, handle) = serve_ephemeral(webui(), state).await.expect("first server");
+    let (addr, handle) = serve_ephemeral(state).await.expect("first server");
     let base = format!("http://{addr}");
     events.publish(ClientEvent::ApprovalRequired {
         approval: approval(APPROVAL_ID),
@@ -112,9 +106,7 @@ async fn real_mode_pending_approval_survives_restart() {
     tokio::time::sleep(Duration::from_millis(150)).await;
 
     let restarted = real_state_with_retry(dir.path());
-    let (addr, handle) = serve_ephemeral(webui(), restarted)
-        .await
-        .expect("restarted server");
+    let (addr, handle) = serve_ephemeral(restarted).await.expect("restarted server");
     let base = format!("http://{addr}");
 
     let after_restart = snapshot(&base).await;
@@ -157,11 +149,11 @@ async fn approvals_routes_require_bearer_on_non_loopback_bind() {
 
     // Without a token a public bind is refused outright (defense in depth).
     assert!(
-        pharos_web::validate_bind(addr, None).is_err(),
+        pharos_daemon::validate_bind(addr, None).is_err(),
         "non-loopback bind without a token must be refused"
     );
 
-    let server = tokio::spawn(serve_with_token(addr, webui(), state, Some(token.clone())));
+    let server = tokio::spawn(serve_with_token(addr, state, Some(token.clone())));
     let base = format!("http://127.0.0.1:{}", addr.port());
 
     // Wait for the listener to come up.

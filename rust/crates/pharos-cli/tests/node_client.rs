@@ -20,9 +20,9 @@ async fn cli_reads_node_machine_and_discovered_session() {
     })
     .unwrap();
     state.hosts.set_discovery_root(&discovery_fixture_root);
-    let app = pharos_web::auth::with_node_owner_auth(
+    let app = pharos_daemon::auth::with_node_owner_auth(
         pharos_http::node_router(state),
-        pharos_web::AuthToken::new("node-fixture-token").unwrap(),
+        pharos_daemon::AuthToken::new("node-fixture-token").unwrap(),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

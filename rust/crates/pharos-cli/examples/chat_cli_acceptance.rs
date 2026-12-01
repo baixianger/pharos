@@ -1,7 +1,7 @@
 //! Owned CLI + real backend-process restart acceptance, with simulated Sessions.
 //! Usage: cargo run -p pharos-cli --example chat_cli_acceptance -- NEW_OUTPUT ABSOLUTE_CLI
+use pharos_daemon::{AuthToken, serve_ephemeral_with_token};
 use pharos_http::{RealOptions, build_real_app_state};
-use pharos_web::{AuthToken, resolve_webui_dir, serve_ephemeral_with_token};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -145,13 +145,9 @@ async fn serve(output: &Path, generation: &str) {
             }
         }
     });
-    let (addr, server) = serve_ephemeral_with_token(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pharos-web/testdata/static"),
-        state,
-        Some(AuthToken::new(OWNER).unwrap()),
-    )
-    .await
-    .unwrap();
+    let (addr, server) = serve_ephemeral_with_token(state, Some(AuthToken::new(OWNER).unwrap()))
+        .await
+        .unwrap();
     write_json(
         &output.join("ready.json"),
         &json!({"generation":generation,"pid":std::process::id(),"baseUrl":format!("http://{addr}")}),

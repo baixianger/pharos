@@ -100,13 +100,13 @@ python3 Scripts/provider-regression.py run --version bumped
 ### 4. Run explicit opt-in live session probes
 
 Live probes are **never** run by default. They require `--mode live` plus
-`--confirm-live` (or `PHAROS_LIVE_REGRESSION=1`), a built `pharos-web` binary,
+`--confirm-live` (or `PHAROS_LIVE_REGRESSION=1`), a built `pharos` binary,
 and isolated temporary directories (never touching default user data or ports
 `:3080` / `:8787`).
 
 ```bash
-# Build pharos-web first:
-cargo build --manifest-path rust/Cargo.toml -p pharos-web
+# Build the CLI first
+cargo build --manifest-path rust/Cargo.toml -p pharos-cli
 
 # Probe one provider on a newly upgraded CLI (explicit version bump opt-in):
 python3 Scripts/provider-regression.py run \

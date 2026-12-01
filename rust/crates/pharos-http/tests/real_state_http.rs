@@ -247,7 +247,7 @@ async fn real_inventory_and_projects_never_fabricate_data() {
 fn real_options_can_select_codex_adapter_without_connecting() {
     // Only exercises option plumbing; connecting a live adapter is opt-in at
     // runtime and intentionally not done in unit tests.
-    let options = RealOptions::new("/tmp/pharos-web-test")
+    let options = RealOptions::new("/tmp/pharos-daemon-test")
         .with_session_adapter(SessionAdapterChoice::parse("codex").unwrap());
     assert_eq!(options.session_adapter, SessionAdapterChoice::Codex);
 }

@@ -15,7 +15,6 @@ pub struct DaemonOptions {
     pub session_adapter: String,
     pub fake: bool,
     pub token: Option<String>,
-    pub webui_dir: Option<PathBuf>,
 }
 
 #[derive(Parser)]
@@ -30,7 +29,15 @@ struct HeadlessArgs {
     data_dir: Option<PathBuf>,
     #[arg(long, env = "PHAROS_SESSION_ADAPTER", default_value = "none")]
     session_adapter: String,
-    /// Private owner token file; required for Node and non-loopback combined listeners.
+    /// Bearer token for the combined daemon API.
+    #[arg(
+        long,
+        env = "PHAROS_TOKEN",
+        hide_env_values = true,
+        conflicts_with = "owner_token_file"
+    )]
+    token: Option<String>,
+    /// Private owner token file; required for Node. Combined listeners may use --token.
     #[arg(long)]
     owner_token_file: Option<PathBuf>,
     /// Runtime role; combined is the default. Node requires a private owner
@@ -47,6 +54,11 @@ struct HeadlessArgs {
 
 fn validate_headless_args(args: &HeadlessArgs) -> Result<(), &'static str> {
     if args.role == "node" {
+        if args.token.is_some() {
+            return Err(
+                "--token / PHAROS_TOKEN is for combined mode; use --owner-token-file for Node",
+            );
+        }
         if args.node_data_dir.is_none() {
             return Err("--node-data-dir is required for --role node");
         }
@@ -109,7 +121,8 @@ pub fn run_cli(arguments: Vec<String>) -> std::process::ExitCode {
         let token = args
             .owner_token_file
             .map(std::fs::read_to_string)
-            .transpose()?;
+            .transpose()?
+            .or(args.token);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
@@ -119,7 +132,6 @@ pub fn run_cli(arguments: Vec<String>) -> std::process::ExitCode {
             session_adapter: args.session_adapter,
             fake: false,
             token,
-            webui_dir: None,
         }))
     })();
     match result {
@@ -138,7 +150,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), Error> {
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
         .try_init();
     // Single data dir for Thread replica, goals and the pending-approval store.
-    // `--data-dir`/PHAROS_WEB_DATA_DIR win; PHAROS_DATA_DIR is legacy compat.
+    // The explicit data directory and PHAROS_DATA_DIR take precedence.
     let data_dir = crate::resolve_data_dir(options.data_dir)?;
 
     // A blank token is a configuration error, not "no auth".
@@ -202,14 +214,13 @@ pub async fn run(options: DaemonOptions) -> Result<(), Error> {
 
     tracing::info!(
         addr = %options.addr,
-        headless = options.webui_dir.is_none(),
         data_dir = %data_dir.display(),
         fake = options.fake,
         auth = token.is_some(),
         "Pharos daemon listening"
     );
 
-    let result = crate::serve_selected(options.addr, options.webui_dir, state, token).await;
+    let result = crate::serve_with_token(options.addr, state, token).await;
     let mesh_result = match machine_mesh {
         Some(controller) => controller
             .shutdown()

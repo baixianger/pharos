@@ -78,7 +78,7 @@ Node 使用预先授予、范围明确且有有效期的本地授权检查直接
 | `rust/crates/pharos-cli` | CLI 应用入口，保留 Rust workspace 路径 | 纯 client 构建与 daemon feature 分开；normal dependency closure 不含 provider/chat。 |
 | `pharos-api`、`pharos-protocol` | HTTP DTO/OpenAPI 与内部 wire types | OpenAPI 生成器不依赖 provider；ACP/mesh 保持自己协议版本与映射。 |
 | `pharos-http` | HTTP/auth/WS adapters | 移出 provider construction、数据库 construction 和 agent loop；调用注入的 module。 |
-| `pharos-web` | 当前混合的 assets + daemon composition | 后续分成静态 Web adapter 与 `pharos-daemon` 组合根；不能让纯 Client 因静态 assets 带上整个后台。 |
+| `pharos-daemon` | `pharos serve` 的 API/WS 组合库 | S4 静态 UI 已归档于 [archive/pharos-web-s4](../../archive/pharos-web-s4/)，产品 Web 由 Server 提供。 |
 | `pharos-session`、provider adapter crates | Node 的原生会话能力；新 `pharos-node` 组合 | 保留 provider 具体能力与原生身份；Channel Kanban 从 lifecycle store 移出。 |
 | `pharos-chat`、schema | Server 协作领域；新 `pharos-server` 组合 | 权限与本租户变更保持同事务；任务/HumanRequest/outbox 随领域接入。 |
 | 暂无独立 SuperAgent module | 先 `pharos-server::superagent`，复杂度成立再独立 `pharos-superagent` crate | 私有 scheduler/checkpoint/memory/tools/model adapter；不提前造一堆透传 crate。 |

@@ -304,7 +304,10 @@ async fn run_with_lease(
     // Bind hosted control to the server ID derived from this daemon's actual
     // signing key, not its different local UUID or a request-supplied ID.
     let owner_router = compose_hosted_directory(
-        pharos_http::node_router(state.clone()), state.clone(), &options.data_dir, &identity,
+        pharos_http::node_router(state.clone()),
+        state.clone(),
+        &options.data_dir,
+        &identity,
         std::env::var_os("PHAROS_NODE_HITL_GRANT_FILE"),
         std::env::var_os("PHAROS_NODE_DIRECTORY_GRANT_FILE"),
         std::env::var_os("PHAROS_NODE_DIRECTORY_GRANT_DIR"),
@@ -504,7 +507,13 @@ async fn require_machine_origin(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if request.headers().get_all(axum::http::header::AUTHORIZATION).iter().count() != 1 {
+    if request
+        .headers()
+        .get_all(axum::http::header::AUTHORIZATION)
+        .iter()
+        .count()
+        != 1
+    {
         return (axum::http::StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error":{"code":"unauthorized","message":"missing or invalid bearer token"}}))).into_response();
     }
     let values = request.headers().get_all(axum::http::header::ORIGIN);
@@ -514,7 +523,11 @@ async fn require_machine_origin(
         _ => false,
     };
     if !accepted {
-        return (axum::http::StatusCode::FORBIDDEN, axum::Json(serde_json::json!({"error":{"code":"forbidden"}}))).into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({"error":{"code":"forbidden"}})),
+        )
+            .into_response();
     }
     next.run(request).await
 }
@@ -524,9 +537,17 @@ async fn directory_no_store(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let path = request.uri().path();
-    let parts:Vec<_> = path.split('/').collect();
-    let interrupt = matches!(parts.as_slice(), ["", "api", "v1", "sessions", _, "interrupt-request"] | ["", "api", "v1", "sessions", _, "interrupt-operations", _]);
-    let sensitive = interrupt || matches!(path, "/api/v1/node/directory/resolve" | "/api/v1/node/directory/resolve-node");
+    let parts: Vec<_> = path.split('/').collect();
+    let interrupt = matches!(
+        parts.as_slice(),
+        ["", "api", "v1", "sessions", _, "interrupt-request"]
+            | ["", "api", "v1", "sessions", _, "interrupt-operations", _]
+    );
+    let sensitive = interrupt
+        || matches!(
+            path,
+            "/api/v1/node/directory/resolve" | "/api/v1/node/directory/resolve-node"
+        );
     let mut response = next.run(request).await;
     if sensitive {
         response.headers_mut().insert(
@@ -552,16 +573,29 @@ fn compose_hosted_directory(
         return Err("single-file directory grants require explicit import into PHAROS_NODE_DIRECTORY_GRANT_DIR".into());
     }
     if hitl_path.is_some() || mapping_path.is_some() || device_path.is_some() {
-        let device_path = device_path.ok_or("hosted Node binding requires PHAROS_NODE_DEVICE_FILE")?;
+        let device_path =
+            device_path.ok_or("hosted Node binding requires PHAROS_NODE_DEVICE_FILE")?;
         let binding = hosted_enrollment(data_dir, identity, device_path.into())?;
-        let machine_router = pharos_http::node_directory_mapping::owner_node_router(state.clone(), binding.clone())?
-            .layer(axum::middleware::from_fn_with_state(browser_origin, require_machine_origin));
+        let machine_router =
+            pharos_http::node_directory_mapping::owner_node_router(state.clone(), binding.clone())?
+                .layer(axum::middleware::from_fn_with_state(
+                    browser_origin,
+                    require_machine_origin,
+                ));
         router = router.merge(machine_router);
         if let Some(path) = hitl_path {
-            router = router.merge(pharos_http::node_hitl_grants::owner_bridge_scoped(state.clone(), path.into(), &binding)?);
+            router = router.merge(pharos_http::node_hitl_grants::owner_bridge_scoped(
+                state.clone(),
+                path.into(),
+                &binding,
+            )?);
         }
         if let Some(path) = mapping_path {
-            router = router.merge(pharos_http::node_directory_mapping::owner_router(state, path.into(), binding)?);
+            router = router.merge(pharos_http::node_directory_mapping::owner_router(
+                state,
+                path.into(),
+                binding,
+            )?);
         }
     }
     Ok(router)
@@ -605,23 +639,92 @@ mod tests {
     #[tokio::test]
     async fn interrupt_routes_require_owner_and_are_never_cacheable() {
         use tower::ServiceExt;
-        let tmp=tempfile::tempdir().unwrap();let root=tmp.path().join("node");prepare_root(&root).unwrap();
-        let identity=pharos_mesh::load_or_init_node_control(&root,"fixture").unwrap();
-        let state=pharos_http::build_node_state(NodeOptions {data_dir:root,identity,session_adapter:SessionAdapterChoice::None}).unwrap();
-        let owner=with_node_owner_directory_auth(pharos_http::node_router(state.clone()),crate::AuthToken::new("fixture-token").unwrap());
-        let browser=with_node_browser_directory_auth(pharos_http::node_router(state.clone()),crate::AuthToken::new("fixture-token").unwrap(),state,"https://ui.example").unwrap();
-        let mut auth_cases=Vec::new();
-        for app in [owner,browser] { for (method,path) in [("POST","/api/v1/sessions/s/interrupt-request"),("GET","/api/v1/sessions/s/interrupt-operations/op")] {
-            let denied=app.clone().oneshot(Request::builder().method(method).uri(path).header("origin","https://ui.example").body(Body::empty()).unwrap()).await.unwrap();
-            assert_eq!(denied.status(),StatusCode::UNAUTHORIZED);
-            assert_eq!(denied.headers().get(axum::http::header::CACHE_CONTROL).unwrap(),"no-store");
-            let bytes=axum::body::to_bytes(denied.into_body(),16384).await.unwrap();
-            auth_cases.push(serde_json::json!({"method":method.to_ascii_lowercase(),"status":401,"body":serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()}));
-            let allowed=app.clone().oneshot(Request::builder().method(method).uri(path).header("origin","https://ui.example").header("authorization","Bearer fixture-token").header("content-type","application/json").body(Body::from(if method=="POST" {r#"{"requestId":"r","interruptOperationId":"op"}"#} else {""})).unwrap()).await.unwrap();
-            assert_ne!(allowed.status(),StatusCode::UNAUTHORIZED);
-            assert_eq!(allowed.headers().get(axum::http::header::CACHE_CONTROL).unwrap(),"no-store");
-        }}
-        if let Some(path)=std::env::var_os("PHAROS_R03_WIRE_EVIDENCE_DIR") {std::fs::write(std::path::PathBuf::from(path).join("interrupt-auth-wire.json"),serde_json::to_vec(&auth_cases).unwrap()).unwrap();}
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("node");
+        prepare_root(&root).unwrap();
+        let identity = pharos_mesh::load_or_init_node_control(&root, "fixture").unwrap();
+        let state = pharos_http::build_node_state(NodeOptions {
+            data_dir: root,
+            identity,
+            session_adapter: SessionAdapterChoice::None,
+        })
+        .unwrap();
+        let owner = with_node_owner_directory_auth(
+            pharos_http::node_router(state.clone()),
+            crate::AuthToken::new("fixture-token").unwrap(),
+        );
+        let browser = with_node_browser_directory_auth(
+            pharos_http::node_router(state.clone()),
+            crate::AuthToken::new("fixture-token").unwrap(),
+            state,
+            "https://ui.example",
+        )
+        .unwrap();
+        let mut auth_cases = Vec::new();
+        for app in [owner, browser] {
+            for (method, path) in [
+                ("POST", "/api/v1/sessions/s/interrupt-request"),
+                ("GET", "/api/v1/sessions/s/interrupt-operations/op"),
+            ] {
+                let denied = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(path)
+                            .header("origin", "https://ui.example")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+                assert_eq!(
+                    denied
+                        .headers()
+                        .get(axum::http::header::CACHE_CONTROL)
+                        .unwrap(),
+                    "no-store"
+                );
+                let bytes = axum::body::to_bytes(denied.into_body(), 16384)
+                    .await
+                    .unwrap();
+                auth_cases.push(serde_json::json!({"method":method.to_ascii_lowercase(),"status":401,"body":serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()}));
+                let allowed = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(path)
+                            .header("origin", "https://ui.example")
+                            .header("authorization", "Bearer fixture-token")
+                            .header("content-type", "application/json")
+                            .body(Body::from(if method == "POST" {
+                                r#"{"requestId":"r","interruptOperationId":"op"}"#
+                            } else {
+                                ""
+                            }))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_ne!(allowed.status(), StatusCode::UNAUTHORIZED);
+                assert_eq!(
+                    allowed
+                        .headers()
+                        .get(axum::http::header::CACHE_CONTROL)
+                        .unwrap(),
+                    "no-store"
+                );
+            }
+        }
+        if let Some(path) = std::env::var_os("PHAROS_R03_WIRE_EVIDENCE_DIR") {
+            std::fs::write(
+                std::path::PathBuf::from(path).join("interrupt-auth-wire.json"),
+                serde_json::to_vec(&auth_cases).unwrap(),
+            )
+            .unwrap();
+        }
     }
 
     #[tokio::test]

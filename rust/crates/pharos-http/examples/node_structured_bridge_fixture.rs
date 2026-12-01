@@ -185,7 +185,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let refs = LocalHitlGrants::new(&grant_path, node_id.clone())?
         .references(&state, &binding)
         .await?;
-    // This fixture-only bearer guard is not evidence about pharos-web middleware.
+    // This fixture-only bearer guard is not evidence about pharos-daemon middleware.
     let router = pharos_http::node_hitl_grants::owner_bridge(state, grant_path, node_id)?.layer(
         axum::middleware::from_fn(
             |req: axum::extract::Request, next: axum::middleware::Next| async move {

@@ -73,8 +73,8 @@ pub(crate) fn install(doc: &mut Value, profile: super::OpenApiAuthProfile) {
         .unwrap()
         .entry("securitySchemes")
         .or_insert_with(|| json!({}));
-    schemes["PharosOwnerBearer"] = json!({"type":"http","scheme":"bearer","description":"Configured pharos-web owner token only; api_router has no bearer middleware."});
-    schemes["PharosOwnerQueryToken"] = json!({"type":"apiKey","in":"query","name":"token","description":"Alternative to Authorization only when pharos-web owner token is configured."});
+    schemes["PharosOwnerBearer"] = json!({"type":"http","scheme":"bearer","description":"Configured pharos-daemon owner token only; api_router has no bearer middleware."});
+    schemes["PharosOwnerQueryToken"] = json!({"type":"apiKey","in":"query","name":"token","description":"Alternative to Authorization only when pharos-daemon owner token is configured."});
     for (path, method, response, request) in [
         (
             "/api/v1/channels/{channelId}/kanban",
@@ -112,13 +112,13 @@ pub(crate) fn install(doc: &mut Value, profile: super::OpenApiAuthProfile) {
                 json!([{"PharosOwnerBearer":[]}, {"PharosOwnerQueryToken":[]}])
             }
         };
-        op["x-pharos-auth-profiles"] = json!({"api_router":{"security":[],"ownerCheck":"reject any x-pharos-member-token header"},"pharos_web_with_token":{"security":[{"PharosOwnerBearer":[]},{"PharosOwnerQueryToken":[]}],"ownerCheck":"reject any x-pharos-member-token header"},"pharos_web_without_token":{"security":[],"ownerCheck":"reject any x-pharos-member-token header"}});
+        op["x-pharos-auth-profiles"] = json!({"api_router":{"security":[],"ownerCheck":"reject any x-pharos-member-token header"},"pharos_daemon_with_token":{"security":[{"PharosOwnerBearer":[]},{"PharosOwnerQueryToken":[]}],"ownerCheck":"reject any x-pharos-member-token header"},"pharos_daemon_without_token":{"security":[],"ownerCheck":"reject any x-pharos-member-token header"}});
         op["x-pharos-wire-validation-equivalence"] = json!(false);
         op["parameters"].as_array_mut().unwrap().push(json!({"name":"X-Pharos-Member-Token","in":"header","required":false,"schema":{"type":"string"},"description":"Presence is rejected with 403 after body extraction and any outer authentication; member credentials cannot administer Kanban."}));
         let error = |description: &str, schema: &str| json!({"description":description,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{schema}")}}}});
         op["responses"] = json!({"200":{"description":"Current card or board","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}},
             "400":error("invalidRequest: malformed JSON, too large, wrong content type, or invalid title/status", "ChannelKanbanInvalidRequest"),
-            "401":{"description":"unauthorized: configured pharos-web authentication rejected the request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ChannelKanbanUnauthorized"}}}},
+            "401":{"description":"unauthorized: configured pharos-daemon authentication rejected the request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ChannelKanbanUnauthorized"}}}},
             "403":error("forbiddenAdminAction: member-token header is present", "ChannelKanbanForbidden"),
             "404":error("conversationNotFound or a configured service's not-found error", "ChannelKanbanNotFound"),
             "409":error("Conflict returned by the configured service", "ChannelKanbanConflict"),

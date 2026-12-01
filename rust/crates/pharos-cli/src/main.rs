@@ -3,13 +3,13 @@
 use std::env;
 use std::process::ExitCode;
 mod chat_commands;
-mod human_commands;
 mod hook;
-#[cfg(feature = "daemon")]
-mod node_store_commands;
+mod human_commands;
 mod node_audit;
 mod node_connect;
 mod node_policy;
+#[cfg(feature = "daemon")]
+mod node_store_commands;
 mod node_worker;
 mod owner_api;
 mod pairing_commands;
@@ -17,21 +17,21 @@ mod session_commands;
 mod tenant_commands;
 
 fn main() -> ExitCode {
-    let raw_args: Vec<String> = env::args().skip(1).collect();
-    if raw_args.first().map(String::as_str) == Some("hook") {
-        return hook::run(&raw_args[1..]);
-    }
-    if hook::is_retired_hook(&raw_args) {
-        return hook::retired();
-    }
     #[cfg(feature = "daemon")]
-    match pharos_web::daemon::run_guarded_child_if_requested() {
+    match pharos_daemon::daemon::run_guarded_child_if_requested() {
         Ok(true) => return ExitCode::SUCCESS,
         Ok(false) => {}
         Err(error) => {
             eprintln!("Pharos provider child: {error}");
             return ExitCode::FAILURE;
         }
+    }
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("hook") {
+        return hook::run(&raw_args[1..]);
+    }
+    if hook::is_retired_hook(&raw_args) {
+        return hook::retired();
     }
     let mut args = raw_args;
     if args.is_empty() {
@@ -71,7 +71,7 @@ fn main() -> ExitCode {
 
 #[cfg(feature = "daemon")]
 fn run_serve(args: Vec<String>) -> ExitCode {
-    pharos_web::daemon::run_cli(args)
+    pharos_daemon::daemon::run_cli(args)
 }
 
 #[cfg(not(feature = "daemon"))]
@@ -99,7 +99,9 @@ fn usage(detail: &str) -> ExitCode {
 }
 
 fn print_usage() {
-    eprintln!("pharos human-request list|create|decide --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID --channel ID; create/decide: --body-file ABS or --stdin true and --idempotency-key KEY");
+    eprintln!(
+        "pharos human-request list|create|decide --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID --channel ID; create/decide: --body-file ABS or --stdin true and --idempotency-key KEY"
+    );
     eprintln!("pharos hook -- <pharos CLI arguments>: silent, bounded best-effort invocation");
     eprintln!(
         "pharos --version (-V): CLI component version; archive release/source identity is in MANIFEST.json"
@@ -118,7 +120,7 @@ fn print_usage() {
     );
     eprintln!("    {}", node_connect::HELP);
     eprintln!(
-        "pharos node policy show|allow-root|revoke-root|enable|disable [--path ABS] [--capability CAP] [--policy-file ABS]"
+        "pharos node policy show|allow-root|revoke-root|enable|disable [--path ABS] [CAP|--capability CAP] [--policy-file ABS]"
     );
     eprintln!(
         "pharos node-directory grant|presence|publish|unpublish|revoke|import --device-file PATH --node-dir PATH [options]; run pharos node-directory --help for details"

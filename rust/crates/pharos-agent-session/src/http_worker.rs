@@ -1203,6 +1203,8 @@ fn launch(spec: &WorkerSpec, slot: &SharedGroup) -> io::Result<RunningServer> {
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_DATA_HOME", home.join("data"));
     }
+    // Keep daemon credentials out of providers, including stale launch environments.
+    command.env_remove("PHAROS_TOKEN");
     command.env_remove("PHAROS_WEB_TOKEN");
     for (source, destination) in &spec.env_aliases {
         if std::env::var_os(destination).is_none()

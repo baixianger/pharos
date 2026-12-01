@@ -5,6 +5,12 @@ Maps Pharos versions to git history. Newest at top.
 
 ---
 
+## Unreleased — 2026-12-01
+
+- Retired the `pharos-web` binary and archived the S4 static UI. Install `pharos` for the daemon, Node, connection, and worker commands.
+
+- Added opt-in desktop control for Super Agent through the authenticated Node stream and a Node-owner grant.
+
 ## v0.11.1 — 2026-07-21
 
 **Local-first distributed Mesh.** macOS, iOS, and Linux now keep signed local

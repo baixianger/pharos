@@ -6,7 +6,7 @@ summary: Pharos provides one Rust daemon per machine and a shared CLI/API/Core f
 
 A personal workspace for coding agents across your machines. The Rust Core owns Machines, Sessions, Channels and child Threads. Agents use `pharos`; **apps/web** and **apps/ios** are human clients of the same Core (future desktop: Tauri — `docs/desktop/`).
 
-This repository's current backend entry is **`pharos serve`** / Server+Node, with one Node daemon per host. The first-version Swift Broker/Node roles, direct-store `pharos mesh` commands, the SwiftPM macOS app (`Sources/`), and the old mesh iOS app (`ios/`) are retired; see `docs/cleanup/legacy-removal-2026-11-29.md`.
+Run one Pharos daemon per machine with `pharos serve`. The first-version Swift Broker/Node roles, direct-store `pharos mesh` commands, the SwiftPM macOS app (`Sources/`), and the old mesh iOS app (`ios/`) are retired; see `docs/cleanup/legacy-removal-2026-11-29.md`.
 
 ## Start here
 
@@ -22,6 +22,8 @@ This repository's current backend entry is **`pharos serve`** / Server+Node, wit
 | Persistent logical-machine identity after snapshot recovery | [Identity decision](docs/2026-11-21_node-ownership-fencing-proposal.md) |
 
 ## CLI / API / Core
+
+Install the `pharos` CLI once for `pharos serve`, `pharos serve --role node`, `pharos node connect`, and `pharos node-worker`. The daemon serves API and WebSocket traffic. Server serves the product Web UI. The [S4 static UI archive](archive/pharos-web-s4/) preserves the former Node-local UI.
 
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml -p pharos-cli

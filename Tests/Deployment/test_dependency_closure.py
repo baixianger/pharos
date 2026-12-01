@@ -18,7 +18,7 @@ class DependencyClosureTest(unittest.TestCase):
                 self.assertEqual(providers, violations(profile, tree))
 
     def test_client_backend_roots_are_rejected(self):
-        backend = ["pharos-chat", "pharos-http", "pharos-mesh", "pharos-server", "pharos-web"]
+        backend = ["pharos-chat", "pharos-daemon", "pharos-http", "pharos-mesh", "pharos-server"]
         tree = "pharos-cli v0.1.0\n" + "".join(f"{name} v0.1.0\n" for name in backend)
         self.assertEqual(backend, violations("client", tree))
 

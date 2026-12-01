@@ -1,4 +1,4 @@
-//! Minimal bearer-token auth for non-loopback `pharos-web` binds.
+//! Minimal bearer-token auth for non-loopback `pharos-daemon` binds.
 //!
 //! The web server is local-first: binds are restricted to loopback unless the
 //! operator supplies a token (see [`crate::validate_bind`]). When a token is

@@ -27,5 +27,7 @@ Legacy Swift macOS app / SwiftPM / old `ios/` mesh client removed 2026-11-29
 (`docs/cleanup/legacy-removal-2026-11-29.md`).
 
 ## Build / run
+
+Install the `pharos` CLI once for `pharos serve`, `pharos serve --role node`, `pharos node connect`, and `pharos node-worker`. The daemon serves API/WS. Server serves the product Web UI. The former S4 UI is archived at [archive/pharos-web-s4](archive/pharos-web-s4/).
 - `cargo build --locked --manifest-path rust/Cargo.toml -p pharos-cli`
 - `cd apps/web && npm ci && npm test && npm run build`

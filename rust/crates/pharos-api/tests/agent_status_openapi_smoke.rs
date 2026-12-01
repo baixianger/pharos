@@ -28,3 +28,25 @@ fn agent_status_openapi_paths_present() {
         "agentStatus"
     );
 }
+
+#[test]
+fn desktop_control_node_stream_schema_is_typed() {
+    let server = pharos_api::server_openapi_json();
+    let schemas = &server["components"]["schemas"];
+    assert!(
+        schemas["NodeCapability"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "desktop.control")
+    );
+    let request = &schemas["NodeDesktopControlRequest"];
+    assert_eq!(request["required"], serde_json::json!(["command"]));
+    assert_eq!(request["properties"]["timeoutMs"]["maximum"], 120000);
+    let result = &schemas["NodeDesktopControlResult"];
+    assert_eq!(
+        result["properties"]["artifact"]["$ref"],
+        "#/components/schemas/NodeDesktopControlArtifact"
+    );
+    assert_eq!(result["properties"]["timedOut"]["type"], "boolean");
+}

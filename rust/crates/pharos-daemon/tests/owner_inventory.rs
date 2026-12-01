@@ -49,9 +49,9 @@ async fn owner_inventory_pages_archive_and_preserves_changed_snapshot() {
     .await
     .unwrap();
     node.sessions = fake.clone();
-    let app = pharos_web::auth::with_node_owner_auth(
+    let app = pharos_daemon::auth::with_node_owner_auth(
         pharos_http::node_router(node),
-        pharos_web::AuthToken::new("fixture-owner").unwrap(),
+        pharos_daemon::AuthToken::new("fixture-owner").unwrap(),
     );
     let get = |uri: String, owner: bool| {
         let mut req = Request::builder().uri(uri);

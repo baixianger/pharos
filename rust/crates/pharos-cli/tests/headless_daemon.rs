@@ -28,7 +28,6 @@ fn command(home: &Path, lock: &Path) -> Command {
     cmd.env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
-        .env("PHAROS_WEBUI_DIR", home.join("missing-web-files"))
         // Shared lock path so a second profile still hits host exclusivity,
         // while staying off the production /tmp/me.pai.pharos.daemon.lock.
         .env("PHAROS_TEST_DAEMON_LOCK", lock);
@@ -155,6 +154,46 @@ fn one_host_daemon_serves_without_ui_rejects_other_profiles_and_recovers_after_e
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+#[test]
+fn loopback_daemon_accepts_owner_client_bearer_without_configured_token() {
+    let home = tempfile::tempdir().unwrap();
+    let lock = home.path().join("daemon.lock");
+    let data = home.path().join("data");
+    let port = port();
+    let mut child = Owned(
+        command(home.path(), &lock)
+            .args([
+                "serve",
+                "--addr",
+                &format!("127.0.0.1:{port}"),
+                "--data-dir",
+            ])
+            .arg(&data)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "daemon exited before health"
+        );
+        if ureq::get(&format!("{base}/health")).call().is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "daemon did not become healthy");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let response = ureq::get(&format!("{base}/api/v1/sessions/status/outbound"))
+        .set("Authorization", "Bearer owner-client-token")
+        .call()
+        .unwrap();
+    assert_eq!(response.status(), 200);
 }
 
 #[test]

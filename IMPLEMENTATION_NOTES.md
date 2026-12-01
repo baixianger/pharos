@@ -58,7 +58,7 @@ Checkout: `/workspace/pharos/2026-11-12_r4`
   to the method name; Claude `control_request` is deliberately left to the
   question path.
 - Opt-in live regression: `scripts/provider-live-regression.sh`
-  (`PHAROS_LIVE_REGRESSION=1`) starts `pharos-web` per installed provider,
+  (`PHAROS_LIVE_REGRESSION=1`) starts `pharos serve` per installed provider,
   induces each supported dialog through the real API, answers it, verifies the
   `PHAROS_LIVE_OK` round-trip, records CLI version/date/evidence under
   `~/personal/pharos-msg-test/provider-live-regression/<date>/<provider>/`,
@@ -339,10 +339,10 @@ fixes v1-migration ordering so it runs before the approval store is opened.
 
 ```
 pharos-web --data-dir <dir> --session-adapter dsh       # dsh Host (needs $events clientId)
-pharos-web --data-dir <dir> --session-adapter codex     # on-request approvals by default
-pharos-web --data-dir <dir> --session-adapter cursor-acp
-pharos-web --data-dir <dir> --session-adapter claude    # fails clearly while CLI is absent
-pharos-web --data-dir <dir> --session-adapter agy
+pharos serve --data-dir <dir> --session-adapter codex     # on-request approvals by default
+pharos serve --data-dir <dir> --session-adapter cursor-acp
+pharos serve --data-dir <dir> --session-adapter claude    # fails clearly while CLI is absent
+pharos serve --data-dir <dir> --session-adapter agy
 ```
 
 Hydration: `GET /api/v1/sessions/{id}/interactions` → `{approvals, questions}`.

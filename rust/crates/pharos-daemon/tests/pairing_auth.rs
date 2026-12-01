@@ -28,9 +28,9 @@ async fn pairing_routes_require_owner_bearer_not_member_or_relay_headers() {
             "fixture-agent",
         )
         .unwrap();
-    let app = pharos_web::api_router_with_token(
+    let app = pharos_daemon::api_router_with_token(
         state,
-        Some(pharos_web::AuthToken::new("owned-owner-token").unwrap()),
+        Some(pharos_daemon::AuthToken::new("owned-owner-token").unwrap()),
     );
     for (method, path) in [
         ("GET", "status"),

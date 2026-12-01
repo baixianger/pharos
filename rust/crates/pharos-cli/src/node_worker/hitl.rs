@@ -629,14 +629,14 @@ mod tests {
             pharos_http::node_hitl_grants::LocalHitlGrants::new(&grant_path, "n").unwrap();
         let refs = rt.block_on(authority.references(&node, &binding)).unwrap();
         let reference = serde_json::to_value(&refs[0]).unwrap();
-        let app = pharos_web::auth::with_node_owner_auth(
+        let app = pharos_daemon::auth::with_node_owner_auth(
             pharos_http::node_hitl_grants::owner_bridge(
                 node.clone(),
                 grant_path.clone(),
                 "n".into(),
             )
             .unwrap(),
-            pharos_web::AuthToken::new("synthetic-owner").unwrap(),
+            pharos_daemon::AuthToken::new("synthetic-owner").unwrap(),
         );
         let listener = rt
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))

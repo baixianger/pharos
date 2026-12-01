@@ -34,13 +34,15 @@ Web UI must stay **label-dense, not prose-dense**.
 Legacy Swift macOS (`Sources/`), old mesh iOS (`ios/`), and SwiftPM packaging were removed 2026-11-29; inventory in `docs/cleanup/legacy-removal-2026-11-29.md`.
 
 ## Build / run
+
+Install the `pharos` CLI once for `pharos serve`, `pharos serve --role node`, `pharos node connect`, and `pharos node-worker`. The daemon serves API/WS. Server serves the product Web UI. The former S4 UI is archived at [archive/pharos-web-s4](archive/pharos-web-s4/).
 - Rust: `cargo build --locked --manifest-path rust/Cargo.toml -p pharos-cli`
 - Web: `cd apps/web && npm ci && npm test && npm run build`
 - OpenAPI: `Scripts/export_openapi.sh` (and `--check`); see `docs/api/openapi-workflow.md`.
 
 
 ## Dev loop on the MacBook Pro (hard rule)
-- The dev stack runs on this Pro: Server (`pharos-server-host serve`, 127.0.0.1:52256, root `.tmp/pharos-tailscale`, see its `STATUS.txt`), Node daemon (`pharos-web`, 127.0.0.1:18790) plus `pharos node connect` to the Server, and the web dist served by the Server.
+- The dev stack runs on this Pro: Server (`pharos-server-host serve`, 127.0.0.1:52256, root `.tmp/pharos-tailscale`, see its `STATUS.txt`), Node daemon (`pharos serve`, 127.0.0.1:18790) plus `pharos node connect` to the Server, and the web dist served by the Server.
 - **Test against the real stack only.** No fixture pages, fixture routes or fixture data for verification or screenshots; data comes from the real Node/Server APIs. Missing data shows "—", never fake numbers.
 - **Need a Node or Server change? Compile and redeploy on this Pro** (it has plenty of capacity): `cargo build` the binaries, restart Server / Node / `node connect`, rebuild `apps/web` (Homebrew Node: `PATH=/opt/homebrew/bin:$PATH`) and redeploy the dist. Verify Node presence is online and `/usage`, `/inventory` return fresh data before calling a change done.
 - Tailscale may be off: use **127.0.0.1** only. The Server validates the Host header (400 otherwise); browser/curl checks go through a local Host-rewrite proxy (see `.tmp/headless/*shots*.mjs`). Never disable the Host check and never touch Tailscale config.

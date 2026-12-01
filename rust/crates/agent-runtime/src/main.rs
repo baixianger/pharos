@@ -139,7 +139,7 @@ impl Options {
 }
 
 fn default_chat_data_dir() -> PathBuf {
-    if let Some(value) = env::var_os("PHAROS_WEB_DATA_DIR") {
+    if let Some(value) = env::var_os("PHAROS_DATA_DIR") {
         return PathBuf::from(value);
     }
     env::var_os("HOME")
