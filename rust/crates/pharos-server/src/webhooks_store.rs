@@ -14,6 +14,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit, Payload},
 };
+use chrono::{Datelike, TimeZone};
 use rand::{RngCore, rngs::OsRng};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -472,7 +473,7 @@ pub struct ClaimedRoutine {
     pub scheduled_slot_ms: i64,
 }
 
-/// Parsed 5-field standard UTC cron schedule: `minute hour dom month dow`.
+/// Parsed 5-field standard wall-clock cron schedule: `minute hour dom month dow`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CronSchedule {
     minutes: [bool; 60],
@@ -662,6 +663,84 @@ pub fn next_fire_ms(expr: &str, after_ms: i64) -> std::result::Result<i64, Webho
             return Ok(cur_min * 60_000);
         }
         cur_min += 1;
+    }
+    Err(WebhooksError::Invalid(
+        "no matching cron fire time within 366 days".into(),
+    ))
+}
+
+/// Trim and validate against the bundled IANA database, preserving the supplied name.
+fn normalize_timezone(timezone: Option<&str>) -> std::result::Result<&str, WebhooksError> {
+    let name = timezone.unwrap_or("UTC").trim();
+    let name = if name.is_empty() { "UTC" } else { name };
+    name.parse::<chrono_tz::Tz>()
+        .map_err(|_| WebhooksError::Invalid("invalid IANA timezone".into()))?;
+    Ok(name)
+}
+
+/// Next UTC instant strictly after `after_ms`, interpreting cron as local wall time.
+/// Spring gaps resolve to the first valid local minute after the gap on the same
+/// date (02:30 -> 03:00, not 03:30). Overlaps use only the earlier UTC occurrence;
+/// once it has passed, the later occurrence is never eligible. Resolve afresh with
+/// the bundled IANA DST rules on every call, including claims and timezone edits.
+pub fn next_fire_ms_in_tz(
+    expr: &str,
+    timezone: &str,
+    after_ms: i64,
+) -> std::result::Result<i64, WebhooksError> {
+    let name = normalize_timezone(Some(timezone))?;
+    if name == "UTC" {
+        return next_fire_ms(expr, after_ms);
+    }
+    let tz: chrono_tz::Tz = name
+        .parse()
+        .map_err(|_| WebhooksError::Invalid("invalid IANA timezone".into()))?;
+    let sched = CronSchedule::parse(expr)?;
+    let after = chrono::DateTime::from_timestamp_millis(after_ms)
+        .ok_or_else(|| WebhooksError::Invalid("cron timestamp out of range".into()))?;
+    let end_ms = after_ms.saturating_add(366 * 86_400_000);
+    let mut date = after.with_timezone(&tz).date_naive();
+    // Include both endpoint dates; UTC filtering enforces the 366-day bound.
+    for _ in 0..=367 {
+        if sched.matches_day(
+            date.month() as u8,
+            date.day() as u8,
+            date.weekday().num_days_from_sunday() as u8,
+        ) {
+            let mut next = None;
+            for hour in 0..24 {
+                if !sched.hours[hour] {
+                    continue;
+                }
+                for minute in 0..60 {
+                    if !sched.minutes[minute] {
+                        continue;
+                    }
+                    let mut local = date.and_hms_opt(hour as u32, minute as u32, 0).unwrap();
+                    // A missing date has no valid time on that day and is skipped.
+                    let instant = loop {
+                        if let Some(instant) = tz.from_local_datetime(&local).earliest() {
+                            break Some(instant.timestamp_millis());
+                        }
+                        match local.checked_add_signed(chrono::TimeDelta::minutes(1)) {
+                            Some(later) if later.date() == date => local = later,
+                            _ => break None,
+                        }
+                    };
+                    if let Some(ms) = instant {
+                        if ms > after_ms && ms <= end_ms {
+                            next = Some(next.map_or(ms, |prev: i64| prev.min(ms)));
+                        }
+                    }
+                }
+            }
+            if let Some(ms) = next {
+                return Ok(ms);
+            }
+        }
+        date = date
+            .succ_opt()
+            .ok_or_else(|| WebhooksError::Invalid("cron date out of range".into()))?;
     }
     Err(WebhooksError::Invalid(
         "no matching cron fire time within 366 days".into(),
@@ -1290,10 +1369,7 @@ impl WebhooksStore {
         if let Some(tref) = req.trigger_ref {
             validate_id(tref, "trigger_ref")?;
         }
-        let tz = req.timezone.unwrap_or("UTC");
-        if tz != "UTC" {
-            return Err(WebhooksError::Invalid("only UTC timezone supported".into()));
-        }
+        let tz = normalize_timezone(req.timezone)?;
 
         let (cron_expr, next_run_at_ms) = if req.trigger_kind == "cron" {
             let expr = req
@@ -1301,7 +1377,7 @@ impl WebhooksStore {
                 .ok_or_else(|| WebhooksError::Invalid("cron_expr required".into()))?
                 .trim()
                 .to_owned();
-            let next = next_fire_ms(&expr, req.now_ms)?;
+            let next = next_fire_ms_in_tz(&expr, tz, req.now_ms)?;
             (Some(expr), if req.enabled { Some(next) } else { None })
         } else {
             if req.cron_expr.is_some() {
@@ -1405,16 +1481,14 @@ impl WebhooksStore {
             }
             cur.trigger_ref = tref.map(str::to_owned);
         }
+        let mut schedule_changed = false;
         if let Some(tz) = req.timezone {
-            if tz != "UTC" {
-                return Err(WebhooksError::Invalid("only UTC timezone supported".into()));
-            }
-            cur.timezone = tz.to_owned();
+            cur.timezone = normalize_timezone(Some(tz))?.to_owned();
+            schedule_changed = true;
         }
         if let Some(inst) = req.instruction {
             cur.instruction = validate_instruction(inst)?;
         }
-        let mut schedule_changed = false;
         if let Some(expr) = req.cron_expr {
             if cur.trigger_kind != "cron" {
                 return Err(WebhooksError::Invalid(
@@ -1435,7 +1509,7 @@ impl WebhooksStore {
         if cur.trigger_kind == "cron" && schedule_changed {
             cur.next_run_at_ms = if cur.enabled {
                 let expr = cur.cron_expr.as_deref().ok_or(WebhooksError::Unavailable)?;
-                Some(next_fire_ms(expr, req.now_ms)?)
+                Some(next_fire_ms_in_tz(expr, &cur.timezone, req.now_ms)?)
             } else {
                 None
             };
@@ -1515,7 +1589,7 @@ impl WebhooksStore {
             let next_ms = routine
                 .cron_expr
                 .as_deref()
-                .and_then(|expr| next_fire_ms(expr, now_ms).ok());
+                .and_then(|expr| next_fire_ms_in_tz(expr, &routine.timezone, now_ms).ok());
             let updated = tx.execute(
                 "UPDATE channel_routines
                  SET last_run_at_ms = ?1, next_run_at_ms = ?2
@@ -2050,6 +2124,214 @@ mod tests {
 
         // Immediate retry at same timestamp claims nothing!
         assert!(store.claim_due_routines(first_slot).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cron_iana_weekdays_and_europe_dst_offsets() {
+        let cases = [
+            (
+                "30 9 * * 1-5",
+                "America/New_York",
+                "2026-03-05T00:00:00Z",
+                1772721000000,
+            ),
+            (
+                "30 9 * * 1-5",
+                "America/New_York",
+                "2026-03-06T14:30:00Z",
+                1773063000000,
+            ),
+            (
+                "30 9 * * 1-5",
+                "America/New_York",
+                "2026-10-30T00:00:00Z",
+                1793367000000,
+            ),
+            (
+                "30 9 * * 1-5",
+                "America/New_York",
+                "2026-11-02T00:00:00Z",
+                1793629800000,
+            ),
+            (
+                "0 8 * * *",
+                "Europe/Copenhagen",
+                "2026-03-28T00:00:00Z",
+                1774681200000,
+            ),
+            (
+                "0 8 * * *",
+                "Europe/Copenhagen",
+                "2026-03-29T00:00:00Z",
+                1774764000000,
+            ),
+            (
+                "0 8 * * *",
+                "Europe/Copenhagen",
+                "2026-10-24T00:00:00Z",
+                1792821600000,
+            ),
+            (
+                "0 8 * * *",
+                "Europe/Copenhagen",
+                "2026-10-25T00:00:00Z",
+                1792911600000,
+            ),
+        ];
+        for (expr, tz, after, expected) in cases {
+            let after = chrono::DateTime::parse_from_rfc3339(after)
+                .unwrap()
+                .timestamp_millis();
+            assert_eq!(
+                next_fire_ms_in_tz(expr, tz, after).unwrap(),
+                expected,
+                "{expr} {tz} {after}"
+            );
+        }
+    }
+
+    #[test]
+    fn cron_iana_gaps_and_first_overlap_only() {
+        for (tz, expr, after, first, next, second) in [
+            (
+                "America/New_York",
+                "30 2 * * *",
+                1772953140000,
+                1772953200000,
+                1773037800000,
+                None,
+            ),
+            (
+                "Europe/Copenhagen",
+                "30 2 * * *",
+                1774745940000,
+                1774746000000,
+                1774830600000,
+                None,
+            ),
+            (
+                "America/New_York",
+                "30 1 * * *",
+                1793509200000,
+                1793511000000,
+                1793601000000,
+                Some(1793514600000),
+            ),
+            (
+                "Europe/Copenhagen",
+                "30 2 * * *",
+                1792886400000,
+                1792888200000,
+                1792978200000,
+                Some(1792891800000),
+            ),
+        ] {
+            assert_eq!(next_fire_ms_in_tz(expr, tz, after).unwrap(), first, "{tz}");
+            assert_eq!(next_fire_ms_in_tz(expr, tz, first).unwrap(), next, "{tz}");
+            if let Some(second) = second {
+                assert_eq!(
+                    next_fire_ms_in_tz(expr, tz, second).unwrap(),
+                    next,
+                    "{tz} repeated hour"
+                );
+            }
+        }
+    }
+
+    fn cron_timezone_create<'a>(timezone: Option<&'a str>, now_ms: i64) -> CreateRoutineRequest<'a> {
+        CreateRoutineRequest {
+            channel_id: "chan-tz",
+            name: "Timezone check",
+            trigger_kind: "cron",
+            trigger_ref: None,
+            cron_expr: Some("30 9 * * 1-5"),
+            timezone,
+            instruction: "Check tasks.",
+            enabled: true,
+            created_by: "user-1",
+            now_ms,
+        }
+    }
+
+    fn cron_timezone_patch(timezone: Option<&str>, now_ms: i64) -> UpdateRoutineRequest<'_> {
+        UpdateRoutineRequest {
+            name: None,
+            trigger_ref: None,
+            cron_expr: None,
+            timezone,
+            instruction: None,
+            enabled: None,
+            now_ms,
+        }
+    }
+
+    #[test]
+    fn cron_timezone_defaults_validation_patch_and_claim() {
+        let (_dir, rt) = temp_runtime();
+        let key = WebhookSecretKey::derive_from_host_secret("host-secret-fixture");
+        let mut store = WebhooksStore::open_or_init(&rt, key).unwrap();
+        let t0 = 1772668800000; // 2026-03-05T00:00:00Z
+        for tz in [
+            None,
+            Some(""),
+            Some(" \t "),
+            Some("UTC"),
+            Some(" UTC "),
+            Some("Etc/UTC"),
+        ] {
+            let r = store.create_routine(cron_timezone_create(tz, t0)).unwrap();
+            assert_eq!(
+                r.timezone,
+                if tz == Some("Etc/UTC") {
+                    "Etc/UTC"
+                } else {
+                    "UTC"
+                }
+            );
+            assert_eq!(r.next_run_at_ms, Some(t0 + 9 * 3600000 + 30 * 60000));
+            store.delete_routine("chan-tz", &r.routine_id).unwrap();
+        }
+        let r = store
+            .create_routine(cron_timezone_create(None, t0))
+            .unwrap();
+        for bad in ["Not/AZone", "UTC-5", "GMT+1"] {
+            assert!(matches!(
+                store.create_routine(cron_timezone_create(Some(bad), t0)),
+                Err(WebhooksError::Invalid(_))
+            ));
+            assert!(matches!(
+                store.update_routine("chan-tz", &r.routine_id, cron_timezone_patch(Some(bad), t0)),
+                Err(WebhooksError::Invalid(_))
+            ));
+        }
+        // Names are accepted exactly when the bundled IANA database recognizes them.
+        assert_eq!(
+            normalize_timezone(Some("EST")).is_ok(),
+            "EST".parse::<chrono_tz::Tz>().is_ok()
+        );
+        let patched = store
+            .update_routine(
+                "chan-tz",
+                &r.routine_id,
+                cron_timezone_patch(Some(" America/New_York "), t0),
+            )
+            .unwrap();
+        assert_eq!(patched.timezone, "America/New_York");
+        assert_eq!(patched.next_run_at_ms, Some(1772721000000));
+        assert_eq!(store.list_routines("chan-tz").unwrap()[0], patched);
+        let thursday = store.claim_due_routines(1772721000000).unwrap();
+        assert_eq!(thursday.len(), 1);
+        assert_eq!(thursday[0].routine.next_run_at_ms, Some(1772807400000));
+        // Claim Friday's pre-DST slot; Monday must use the new EDT offset.
+        let claims = store.claim_due_routines(1772807400000).unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].routine.next_run_at_ms, Some(1773063000000));
+        assert!(store.claim_due_routines(1772807400000).unwrap().is_empty());
+        let reset = store
+            .update_routine("chan-tz", &r.routine_id, cron_timezone_patch(Some(" "), t0))
+            .unwrap();
+        assert_eq!(reset.timezone, "UTC");
+        assert_eq!(reset.next_run_at_ms, Some(t0 + 34200000));
     }
 
     #[test]

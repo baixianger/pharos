@@ -571,9 +571,55 @@ struct UpdateRoutineHttp {
     #[serde(default)]
     trigger_ref: Option<Option<String>>,
     cron_expr: Option<String>,
+    #[serde(default, deserialize_with = "routine_timezone_patch")]
     timezone: Option<String>,
     instruction: Option<String>,
     enabled: Option<bool>,
+}
+
+// Missing patch field preserves the current timezone; explicit null resets to UTC.
+fn routine_timezone_patch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Some(
+        Option::<String>::deserialize(deserializer)?.unwrap_or_default(),
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn cron_timezone_patch_null_and_omission() {
+    let missing: UpdateRoutineHttp = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(missing.timezone, None);
+    for value in [serde_json::Value::Null, json!(""), json!("UTC")] {
+        let patch: UpdateRoutineHttp = serde_json::from_value(json!({"timezone": value})).unwrap();
+        assert!(patch.timezone.is_some());
+        assert_eq!(
+            patch
+                .timezone
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("UTC"),
+            "UTC"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cron_timezone_create_null_and_invalid_error_mapping() {
+    for payload in [
+        json!({"name":"Cron","triggerKind":"cron","cronExpr":"0 0 * * *","instruction":"Check"}),
+        json!({"name":"Cron","triggerKind":"cron","cronExpr":"0 0 * * *","instruction":"Check","timezone":null}),
+    ] {
+        let request: CreateRoutineHttp = serde_json::from_value(payload).unwrap();
+        assert_eq!(request.timezone, None);
+    }
+    assert_eq!(
+        map_error(WebhooksError::Invalid("invalid IANA timezone".into())).status(),
+        StatusCode::BAD_REQUEST
+    );
 }
 
 async fn update_routine<

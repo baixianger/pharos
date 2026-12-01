@@ -10,6 +10,8 @@ name = "superagent_go_smoke"
 required-features = ["superagent"]
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
 libc = "0.2"
 rusqlite.workspace = true
 uuid.workspace = true

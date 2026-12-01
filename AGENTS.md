@@ -49,6 +49,16 @@ Install the `pharos` CLI once for `pharos serve`, `pharos serve --role node`, `p
 - Long agent CLI work (headless Codex/Cursor) runs inside **tmux** so the owner can attach (`tmux attach -t <session>`). Instructions, logs and REPORTs live in `.tmp/headless/` (not committed).
 - Headless Codex here runs under a managed sandbox: it can edit code and run tests/builds, but Chromium launch and `git commit` (`.git/index.lock`) are denied. The supervising agent takes the screenshots and makes the local commit after verifying. No push without the owner's say-so.
 
+## Cron Routines timezone
+- Fire times stay **UTC instants** (`next_run_at_ms`). A cron expression is wall-clock.
+- Omit or empty `timezone`, or patch it to `null` / `""`, means `"UTC"` and the original UTC minute walker. Any other value must be a real IANA name; store it trimmed. Unknown names are HTTP 400.
+- With an IANA timezone, recompute the next run from now on create, patch, and claim. Do not convert once at create and freeze a UTC cron.
+- DST spring gap (local time does not exist): first valid local time **on that date** (02:30 → 03:00), not 03:30.
+- DST fall overlap (local time occurs twice): fire only the earliest UTC occurrence.
+- Use the relevant location or exchange zone (`America/New_York`, `Europe/Copenhagen`). Do not use fixed abbreviations like `EST` even if the tz database accepts them; they do not follow DST. POSIX offsets (`UTC-5`, `GMT+1`) are rejected.
+- Do not put trading calendars, market status, or holidays in the scheduler. Only the `cron` trigger kind is consumed. Do not create a live Routine unless the owner asks.
+- Code: `rust/crates/pharos-server/src/webhooks_store.rs` (`normalize_timezone`, `next_fire_ms_in_tz`); HTTP patch deserializer in `rust/crates/pharos-server-http/src/webhooks_manage.rs`.
+
 ## Vendor integration
 When integrating any agent vendor (Claude Code, Codex, Cursor, Antigravity,
 OpenCode, DeepSeek Harness, etc.) and something is unclear or breaks, always
