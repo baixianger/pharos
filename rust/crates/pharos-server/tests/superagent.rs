@@ -82,7 +82,7 @@ fn provider_usage_is_persisted_per_channel_and_survives_reopen() {
             rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("done")]))
         }
         fn take_usage(&mut self) -> Option<pharos_server::superagent::ModelUsage> {
-            Some(pharos_server::superagent::ModelUsage { input_tokens: Some(23), output_tokens: Some(5), total_tokens: Some(28) })
+            Some(pharos_server::superagent::ModelUsage { input_tokens: Some(23), output_tokens: Some(5), total_tokens: Some(28), context_window: None })
         }
     }
     let (path, cat) = fixture();
@@ -1070,8 +1070,9 @@ fn compact_snapshot_preserves_journal_and_replays_after_recovery() {
     struct Verify;
     impl ModelPort for Verify {
         fn turn(&mut self, _: &Scope, history: &[String]) -> Result<Turn, String> {
-            assert_eq!(history.len(), 1);
+            assert_eq!(history.len(), 2);
             assert!(history[0].contains("Original objective and pending decisions"));
+            assert!(history[1].contains("active request"));
             rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("done")]))
         }
     }
@@ -1079,13 +1080,13 @@ fn compact_snapshot_preserves_journal_and_replays_after_recovery() {
     let rt = cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
     let mut coordinator = Coordinator::initialize(&rt).unwrap();
     let run = coordinator.enqueue("channel", "agent", "principal", "wake", &format!("original objective {}", "detail ".repeat(100)), 2, 0).unwrap();
+    rt.open_database().unwrap().execute("INSERT INTO sa_message(run,kind,body) VALUES(?1,'user',?2)", rusqlite::params![run, rig_adapter::user_message("active request").unwrap()]).unwrap();
     assert!(coordinator.request_compaction("channel", "someone-else", "").is_err());
     coordinator.request_compaction("channel", "principal", "").unwrap();
     assert_eq!(coordinator.compaction_status("channel", "principal", "").unwrap().as_deref(), Some("queued"));
     let lease = coordinator.acquire(&run).unwrap();
     coordinator.compact_requested(&lease, &mut Summary).unwrap();
-    coordinator.record_compaction_usage(&lease, pharos_server::superagent::ModelUsage { input_tokens: Some(50), output_tokens: Some(12), total_tokens: Some(62) }).unwrap();
-    assert_eq!(coordinator.context_usage("channel", "principal", "").unwrap().unwrap()["usage"]["totalTokens"], 62);
+    assert!(coordinator.context_usage("channel", "principal", "").unwrap().is_none());
     assert_eq!(coordinator.compaction_status("channel", "principal", "").unwrap().as_deref(), Some("complete"));
     assert!(coordinator.notes("channel").unwrap().is_empty());
     drop(coordinator);
@@ -1118,6 +1119,78 @@ fn compact_rejects_pending_tool_calls() {
     let lease = coordinator.acquire(&run).unwrap();
     coordinator.run_turn(&lease, &mut Model { call: true }).unwrap();
     assert!(coordinator.compact_run(&lease, &mut MustNotCall).is_err());
+    drop(coordinator);
+    if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
+}
+
+#[test]
+fn direct_compaction_summary_survives_restart_and_later_turns() {
+    use pharos_server::superagent::{compact::Summarizer, DirectConsent, DirectOwner};
+    struct Summary;
+    impl Summarizer for Summary {
+        fn summarize(&mut self, history: &[String]) -> Result<String, String> {
+            assert!(history.iter().any(|message| message.contains("first objective")));
+            Ok("The first objective is preserved".into())
+        }
+    }
+    struct Check;
+    impl ModelPort for Check {
+        fn turn(&mut self, _: &Scope, history: &[String]) -> Result<Turn, String> {
+            let input = history.join(" ");
+            assert!(input.contains("The first objective is preserved"));
+            assert!(!input.contains("first objective detail"));
+            assert!(input.contains("later question"));
+            rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("later answer")]))
+        }
+    }
+    let (path, cat) = fixture();
+    let rt = cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let scope = Scope { tenant: "tenant-a".into(), channel: "channel".into(), agent: "agent".into(), principal: "agent-principal".into(), member_instance: "agent-member".into(), model_ref: "model".into() };
+    let owner = DirectOwner { principal: "alice".into(), member_instance: "member".into() };
+    let consent = DirectConsent { channel_id: "channel".into(), actions: vec![], thread_ids: vec![] };
+    let mut coordinator = Coordinator::initialize(&rt).unwrap();
+    let original = format!("first objective detail {}", "detail ".repeat(100));
+    let first = coordinator.enqueue_direct(&scope, &owner, "one", &original, 4, 0, 60_000, &consent).unwrap();
+    let lease = coordinator.acquire(&first.run_id).unwrap();
+    coordinator.run_turn(&lease, &mut Model { call: false }).unwrap();
+    let second = coordinator.enqueue_direct(&scope, &owner, "two", "later question", 4, 0, 60_000, &consent).unwrap();
+    coordinator.request_compaction("channel", "alice", "member").unwrap();
+    let lease = coordinator.acquire(&second.run_id).unwrap();
+    coordinator.compact_requested(&lease, &mut Summary).unwrap();
+    coordinator.run_turn(&lease, &mut Check).unwrap();
+    assert!(coordinator.request_compaction("channel", "alice", "member").is_err());
+    drop(coordinator);
+    let db = rt.open_database().unwrap();
+    let stored: String = db.query_row("SELECT body FROM sa_message WHERE run=?1 AND kind='user' ORDER BY seq LIMIT 1", [&first.run_id], |r| r.get(0)).unwrap();
+    assert!(stored.contains("first objective detail"));
+    drop(db);
+    let mut coordinator = Coordinator::open(&rt).unwrap();
+    let third = coordinator.enqueue_direct(&scope, &owner, "three", "third question", 4, 0, 60_000, &consent).unwrap();
+    let db = rt.open_database().unwrap();
+    let mut query = db.prepare("SELECT body FROM sa_message WHERE run=?1 ORDER BY seq").unwrap();
+    let history: Vec<String> = query.query_map([&third.run_id], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    let history = history.join(" ");
+    assert!(history.contains("The first objective is preserved"));
+    assert!(history.contains("later question"));
+    assert!(history.contains("later answer"));
+    assert!(!history.contains("first objective detail"));
+    drop(query);
+    drop(db);
+    let lease = coordinator.acquire(&third.run_id).unwrap();
+    coordinator.run_turn(&lease, &mut Model { call: false }).unwrap();
+    let db = rt.open_database().unwrap();
+    db.execute("UPDATE sa_note SET body=json_remove(body,'$.completeHistory') WHERE channel='channel' AND id=?1", [format!("internal-compact:{}", second.run_id)]).unwrap();
+    drop(db);
+    let fourth = coordinator.enqueue_direct(&scope, &owner, "four", "fourth question", 4, 0, 60_000, &consent).unwrap();
+    let db = rt.open_database().unwrap();
+    let mut query = db.prepare("SELECT body FROM sa_message WHERE run=?1 ORDER BY seq").unwrap();
+    let history: Vec<String> = query.query_map([&fourth.run_id], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    let history = history.join(" ");
+    assert!(history.contains("first objective detail"));
+    assert!(history.contains("later question"));
+    assert!(!history.contains("The first objective is preserved"));
+    drop(query);
+    drop(db);
     drop(coordinator);
     if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
 }

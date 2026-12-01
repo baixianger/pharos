@@ -198,6 +198,9 @@ async fn compact<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
     };
     match pharos_server::superagent::Coordinator::open(&rt).and_then(|mut coordinator| coordinator.request_compaction(&channel, &actor.owner_principal_id, &actor.membership_instance)) {
         Ok(()) => response(StatusCode::ACCEPTED, json!({"status":"queued"})),
+        // A worker processes queued compaction at a safe checkpoint of a ready
+        // run. Idle conversations and duplicate queued requests return 409.
+        Err(Error::Conflict) => error(StatusCode::CONFLICT, "noReadyRunOrAlreadyQueued"),
         Err(e) => failure(e),
     }
 }
@@ -279,6 +282,9 @@ async fn context_status<
         Ok(values) => values,
         Err(error) => return failure(error),
     };
+    let context_window = usage.as_ref().and_then(|value| value.pointer("/usage/contextWindow")).and_then(|value| value.as_u64()).filter(|window| *window > 0);
+    let context_percent = usage.as_ref().and_then(|value| value.pointer("/usage/totalTokens")).and_then(|value| value.as_u64()).zip(context_window)
+        .map(|(used, window)| ((used as u128 * 100 + window as u128 / 2) / window as u128).min(100) as u64);
     let usage = usage.map(|value| json!({
         "observedAtMs": value["observedAtMs"],
         "usage": value["usage"]
@@ -286,8 +292,8 @@ async fn context_status<
     response(StatusCode::OK, json!({
         "channelId": channel,
         "lastUsage": usage,
-        "contextWindow": null,
-        "contextPercent": null,
+        "contextWindow": context_window,
+        "contextPercent": context_percent,
         "compactionSupported": true,
         "compactionState": compaction
     }))

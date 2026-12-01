@@ -822,6 +822,46 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
     store.publish_grant(&owner, &grant).unwrap();
     let discovered = business.list_execution_targets(&binding).unwrap();
     assert_eq!(discovered, json!({"targets":[{"nodeId":"node","grantId":"g","revision":1}]}));
+    {
+        use pharos_server::superagent::{BusinessPort, Call, ToolOutcome};
+        let scope = Scope {
+            tenant: binding.tenant.clone(),
+            channel: binding.channel.clone(),
+            principal: binding.principal.clone(),
+            member_instance: binding.member_instance.clone(),
+            agent: binding.agent.clone(),
+            model_ref: "trusted\0v1".into(),
+        };
+        let discovery = Call {
+            id: "discovery".into(),
+            name: "list_execution_targets".into(),
+            arguments: json!({}).to_string(),
+        };
+        let mut port = orchestration::AuthorizedPort {
+            binding: &binding,
+            business: &mut business,
+            direct_owner: None,
+            direct_consent: None,
+            direct_created_threads: vec![],
+            channel_main_source: None,
+            guest_source: false,
+        };
+        let expected = ToolOutcome::Complete(json!({"ok":true,"result":discovered}).to_string());
+        assert_eq!(port.execute(&scope, "channel-discovery", &discovery), expected);
+        let mut foreign_scope = scope.clone();
+        foreign_scope.channel = "another-channel".into();
+        assert_eq!(port.execute(&foreign_scope, "foreign-discovery", &discovery), ToolOutcome::Complete("authorization rejected".into()));
+        port.direct_owner = Some(&direct_owner);
+        assert_eq!(port.execute(&scope, "direct-discovery", &discovery), expected);
+        let other_channel = store.create_channel(&owner, "other-channel-key", "Other").unwrap();
+        let other_thread = store.create_thread(&owner, "other-thread-key", &other_channel.channel_id, "Other").unwrap();
+        let foreign_thread = Call {
+            id: "foreign-thread".into(),
+            name: "read_thread".into(),
+            arguments: json!({"threadId":other_thread.thread_id}).to_string(),
+        };
+        assert_eq!(port.execute(&scope, "foreign-thread", &foreign_thread), ToolOutcome::Complete("authorization rejected".into()));
+    }
     let mut disabled = grant.clone();
     disabled.enabled = false;
     disabled.revision = 2;
@@ -2601,4 +2641,64 @@ fn linear_project_scopes_signed_deliveries_per_subscription_and_tenant() {
     };
     assert_eq!(count(&a), 3); // two explicit subscriptions plus the legacy control
     assert_eq!(count(&b), 1);
+}
+
+#[test]
+fn automatic_compaction_requires_high_reported_context_usage() {
+    use pharos_server::superagent::{rig_adapter, ModelUsage};
+    use rig_core::completion::message::{AssistantContent, AssistantMessage};
+
+    struct Script {
+        step: usize,
+        usage: Option<ModelUsage>,
+        reported: Option<u64>,
+        summaries: usize,
+    }
+    impl ModelPort for Script {
+        fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> {
+            self.step += 1;
+            self.usage = Some(ModelUsage {
+                input_tokens: self.reported,
+                output_tokens: Some(0),
+                total_tokens: self.reported,
+                context_window: Some(100),
+            });
+            let content = if self.step == 1 {
+                AssistantContent::tool_call("read", "read_thread".try_into().unwrap(), json!({"threadId":"thread"}))
+            } else {
+                AssistantContent::text("finished")
+            };
+            rig_adapter::completed_turn(AssistantMessage::new(vec![content]))
+        }
+        fn take_usage(&mut self) -> Option<ModelUsage> { self.usage.take() }
+        fn summarize(&mut self, _: &Scope, _: &[String]) -> Result<String, String> {
+            self.summaries += 1;
+            Ok("summary".into())
+        }
+    }
+    for (usage, expected_summaries) in [(Some(84), 0), (Some(85), 1), (None, 0)] {
+        let root = std::env::temp_dir().join(format!("pharos-auto-compact-{}", uuid::Uuid::new_v4()));
+        let catalog = TenantCatalog::initialize(&root).unwrap();
+        let runtime = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+        let mut coordinator = Coordinator::initialize(&runtime).unwrap();
+        let binding = Binding {
+            tenant: "tenant-a".into(), channel: "channel".into(), principal: "principal".into(),
+            member_instance: "member".into(), agent: "agent".into(), model_ref: "model".into(),
+            model_config_revision: "v1".into(), max_steps: 3, max_tools: 3, budget_ms: 60_000,
+            human_input_allow_members: false, human_input_max_wait_seconds: 86400,
+        };
+        let run = orchestration::enqueue(&mut coordinator, &binding, "event", "A sufficiently long input for compaction to summarize faithfully.").unwrap();
+        // A run assembled from earlier conversation has a prior user message
+        // before its current one. Keep that boundary explicit in this fixture.
+        let db = runtime.open_database().unwrap();
+        db.execute("UPDATE sa_message SET seq=seq+1 WHERE run=?1", [&run]).unwrap();
+        db.execute("INSERT INTO sa_message(seq,run,kind,body) VALUES(1,?1,'user',?2)",
+            rusqlite::params![run, rig_adapter::user_message("An earlier conversation with enough detail to summarize.").unwrap()]).unwrap();
+        drop(db);
+        let mut model = Script { step: 0, usage: None, reported: usage, summaries: 0 };
+        assert_eq!(orchestration::run(&mut coordinator, &run, &binding, &mut model, &mut Business).unwrap(), "complete");
+        assert_eq!(model.summaries, expected_summaries, "reported usage {usage:?}");
+        drop(coordinator);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

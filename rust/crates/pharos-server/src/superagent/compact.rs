@@ -33,15 +33,24 @@ impl Coordinator {
         if pending {
             return Err(Error::Conflict);
         }
-        let mut query = tx.prepare("SELECT seq,body FROM sa_message WHERE run=?1 ORDER BY seq")?;
+        let mut query = tx.prepare("SELECT seq,kind,body FROM sa_message WHERE run=?1 ORDER BY seq")?;
         let rows = query
             .query_map([&lease.run], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(query);
-        let through = rows.last().ok_or(Error::Conflict)?.0;
-        let history: Vec<String> = rows.into_iter().map(|(_, body)| body).collect();
+        let frozen_current = rows.last().ok_or(Error::Conflict)?.0;
+        let active_user = rows.iter().rev().find(|(_, kind, _)| kind == "user")
+            .map(|(seq, _, _)| *seq).ok_or(Error::Conflict)?;
+        let through = rows.iter().rev().find(|(seq, _, _)| *seq < active_user)
+            .map(|(seq, _, _)| *seq).ok_or(Error::Conflict)?;
+        // A subsequent compaction must summarize the existing snapshot and its
+        // uncovered suffix, rather than resurrecting the original prefix.
+        let history = model_history_through(&tx, lease, through)?;
+        if history.is_empty() {
+            return Err(Error::Conflict);
+        }
         tx.commit()?;
 
         let summary = model.summarize(&history).map_err(|_| Error::Conflict)?;
@@ -53,7 +62,14 @@ impl Coordinator {
         if message.len() >= history.iter().map(String::len).sum::<usize>() {
             return Err(Error::Conflict);
         }
-        let snapshot = serde_json::json!({"through": through, "message": message}).to_string();
+        // Only direct runs assembled by the current reconstruction logic can
+        // assert that the snapshot covers the whole visible conversation.
+        let complete_history: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sa_note WHERE channel=?1 AND id=?2 AND source='internal-compact-history')",
+            params![lease.channel, format!("internal-compact-history:{}", lease.run)],
+            |r| r.get(0),
+        )?;
+        let snapshot = serde_json::json!({"through": through, "message": message, "completeHistory": complete_history}).to_string();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -68,7 +84,7 @@ impl Coordinator {
             [&lease.run],
             |r| r.get(0),
         )?;
-        if current != Some(through) || pending {
+        if current != Some(frozen_current) || pending {
             return Err(Error::Conflict);
         }
         let id = format!("internal-compact:{}", lease.run);
@@ -84,6 +100,10 @@ impl Coordinator {
 }
 
 pub(super) fn model_history(db: &rusqlite::Connection, lease: &Lease) -> Result<Vec<String>> {
+    model_history_through(db, lease, i64::MAX)
+}
+
+fn model_history_through(db: &rusqlite::Connection, lease: &Lease, limit: i64) -> Result<Vec<String>> {
     let id = format!("internal-compact:{}", lease.run);
     let snapshot: Option<String> = db
         .query_row(
@@ -106,12 +126,13 @@ pub(super) fn model_history(db: &rusqlite::Connection, lease: &Lease) -> Result<
                     .to_owned(),
             })
         })
-        .transpose()?;
+        .transpose()?
+        .filter(|s| s.through <= limit);
     let through = snapshot.as_ref().map_or(0, |s| s.through);
     let mut query =
-        db.prepare("SELECT body FROM sa_message WHERE run=?1 AND seq>?2 ORDER BY seq")?;
+        db.prepare("SELECT body FROM sa_message WHERE run=?1 AND seq>?2 AND seq<=?3 ORDER BY seq")?;
     let mut history: Vec<String> = query
-        .query_map(params![lease.run, through], |r| r.get(0))?
+        .query_map(params![lease.run, through, limit], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if let Some(snapshot) = snapshot {
         history.insert(0, snapshot.message);
@@ -120,7 +141,9 @@ pub(super) fn model_history(db: &rusqlite::Connection, lease: &Lease) -> Result<
 }
 
 impl Coordinator {
-    /// Queue a request for a ready run owned by the current membership.
+    /// Queue compaction for a ready run owned by the current membership. An
+    /// idle conversation has no leased worker and returns Conflict. Submit a
+    /// new turn first; compaction executes at the next safe worker checkpoint.
     pub fn request_compaction(
         &mut self,
         channel: &str,
@@ -178,31 +201,5 @@ impl Coordinator {
             "SELECT n.body FROM sa_note n JOIN sa_run r ON n.id='internal-compact-request:' || r.id LEFT JOIN sa_direct d ON d.run=r.id WHERE n.channel=?1 AND n.source='internal-compact-request' AND r.channel=?1 AND ((d.run IS NOT NULL AND d.owner=?2 AND d.member_instance=?3) OR (d.run IS NULL AND r.principal=?2 AND r.member_instance=?3)) ORDER BY r.rowid DESC LIMIT 1",
             params![channel,principal,membership], |r| r.get(0),
         ).optional().map_err(Into::into)
-    }
-}
-
-impl Coordinator {
-    pub fn record_compaction_usage(
-        &mut self,
-        lease: &Lease,
-        usage: super::ModelUsage,
-    ) -> Result<()> {
-        let observed_at_ms: i64 = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| Error::Conflict)?
-            .as_millis()
-            .try_into()
-            .map_err(|_| Error::Conflict)?;
-        let body = serde_json::json!({"runId":lease.run,"observedAtMs":observed_at_ms,"usage":{"inputTokens":usage.input_tokens,"outputTokens":usage.output_tokens,"totalTokens":usage.total_tokens}}).to_string();
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::check(&tx, lease)?;
-        let changed = tx.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,'internal:model-usage',?2,'internal-model-usage') ON CONFLICT(channel,id) DO UPDATE SET body=excluded.body WHERE source='internal-model-usage'", params![lease.channel,body])?;
-        if changed != 1 {
-            return Err(Error::Conflict);
-        }
-        tx.commit()?;
-        Ok(())
     }
 }

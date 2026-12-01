@@ -69,11 +69,12 @@ pub(super) fn install(doc: &mut Value) {
                     "usage":{"type":"object","required":["inputTokens","outputTokens","totalTokens"],"properties":{
                         "inputTokens":{"type":["integer","null"],"minimum":0},
                         "outputTokens":{"type":["integer","null"],"minimum":0},
-                        "totalTokens":{"type":["integer","null"],"minimum":0}
+                        "totalTokens":{"type":["integer","null"],"minimum":0},
+                        "contextWindow":{"type":["integer","null"],"minimum":1}
                     }}
                 }}]},
-                "contextWindow":{"type":["integer","null"]},
-                "contextPercent":{"type":["integer","null"]},
+                "contextWindow":{"type":["integer","null"],"minimum":1},
+                "contextPercent":{"type":["integer","null"],"minimum":0,"maximum":100},
                 "compactionSupported":{"type":"boolean"},
                 "compactionState":{"enum":["queued","complete","failed",null]}
             }}),
@@ -231,7 +232,7 @@ pub(super) fn install(doc: &mut Value) {
         "operationId":"queueServerSuperAgentCompaction",
         "x-pharos-role":"server",
         "x-pharos-schema-status":"incomplete",
-        "description":"Requires current Channel owner or administrator and ownership of the eligible run. Queues compaction for the configured worker.",
+        "description":"Requires a current Channel owner or administrator with an eligible ready run. The worker processes the request at a safe checkpoint. The current user message stays intact. A run with no earlier history to summarize reports failed. Check compactionState on the status endpoint.",
         "security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],
         "parameters":[{"name":"Origin","in":"header","required":true,"schema":{"type":"string"}}],
         "responses":{
@@ -239,7 +240,7 @@ pub(super) fn install(doc: &mut Value) {
             "401":{"description":"Unauthenticated"},
             "403":{"description":"Forbidden"},
             "404":{"description":"Channel or Super Agent unavailable"},
-            "409":{"description":"No eligible run"},
+            "409":{"description":"No eligible ready run, or compaction is already queued"},
             "503":{"description":"Unavailable"}
         }
     });

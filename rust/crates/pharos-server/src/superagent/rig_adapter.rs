@@ -250,7 +250,11 @@ impl RigModelPort {
             let usage = super::ModelUsage {
                 input_tokens: response.usage.input_tokens,
                 output_tokens: response.usage.output_tokens,
-                total_tokens: response.usage.total_tokens,
+                total_tokens: response.usage.total_tokens.or_else(|| {
+                    response.usage.input_tokens.zip(response.usage.output_tokens)
+                        .and_then(|(input, output)| input.checked_add(output))
+                }),
+                context_window: None,
             };
             let Message::Assistant(message) = response.message().ok_or("empty model response")?
             else {

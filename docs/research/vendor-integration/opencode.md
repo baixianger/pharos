@@ -1,3 +1,7 @@
+---
+summary: OpenCode serve exposes session events and context usage, and the OpenCode Go model catalog provides context limits for Super Agent.
+---
+
 # OpenCode vendor integration
 
 Researched 2026-11-28, sources: Pharos `docs/adr/0016-vendor-hook-status-mapping.md`, `docs/adr/0016-agent-status-via-hooks.md`, `docs/adr/0015-chat-wake-via-node.md`, `docs/2026-11-16_http-agent-server-design.md`, `docs/providers/SURFACE-CAPABILITIES.md`, `docs/handoff.md`; Pharos adapters `rust/crates/pharos-http/src/services/opencode_http_adapter.rs` and `opencode_adapter.rs`; official docs https://opencode.ai/docs/api, https://opencode.ai/docs/agents/, https://opencode.ai/docs/build/plugins/, https://opencode.ai/docs/build/plugins/server/, https://opencode.ai/docs/build/plugins/migrate-v1/, https://opencode.ai/docs/cli/commands/, https://opencode.ai/docs/cli/web/, https://opencode.ai/docs/compaction/, https://opencode.ai/docs/build/client; GitHub `anomalyco/opencode` (formerly `sst/opencode`) including `packages/schema/src/token-usage.ts`, desktop context-metrics formula, issue #55358, and historical `packages/opencode/src/tool/task.ts`; local read-only CLI `/Applications/OpenCode.app/Contents/Resources/opencode-cli` v2.2.6 (`--help` only; serve/service/API not started); local research clone `internal/research/opencode` @ `0ac0d7e` (package version 2.3.0, snapshot 2026-11-16).
@@ -113,6 +117,10 @@ Unchanged from the Channel/Node design: Node translates `(vendor=opencode, vendo
 `opencode acp` still exists, but the 2026-11-16 decision is HTTP `serve`, not ACP, for new work.
 
 ## 3. Context window usage
+
+### OpenCode Go inference (2026-12-01)
+
+Super Agent uses the latest inference response’s token usage and the exact model’s `limit.context` from the public Go model catalog. When the catalog omits the limit, the context window and percentage stay unknown. The catalog returned a window of 1,000,000 tokens for `glm-5.3-flash` on 2026-12-01. [OpenCode model list API](https://opencode.ai/docs/console/api/models/)
 
 ### Data (Verified in upstream source and docs)
 

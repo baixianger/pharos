@@ -26035,7 +26035,7 @@
     },
     "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/compact": {
       "post": {
-        "description": "Requires current Channel owner or administrator and ownership of the eligible run. Queues compaction for the configured worker.",
+        "description": "Requires a current Channel owner or administrator with an eligible ready run. The worker processes the request at a safe checkpoint. The current user message stays intact. A run with no earlier history to summarize reports failed. Check compactionState on the status endpoint.",
         "operationId": "queueServerSuperAgentCompaction",
         "parameters": [
           {
@@ -26092,7 +26092,7 @@
             "description": "Channel or Super Agent unavailable"
           },
           "409": {
-            "description": "No eligible run"
+            "description": "No eligible ready run, or compaction is already queued"
           },
           "503": {
             "description": "Unavailable"
@@ -27758,12 +27758,15 @@
                       "type": "boolean"
                     },
                     "contextPercent": {
+                      "maximum": 100,
+                      "minimum": 0,
                       "type": [
                         "integer",
                         "null"
                       ]
                     },
                     "contextWindow": {
+                      "minimum": 1,
                       "type": [
                         "integer",
                         "null"
@@ -27782,6 +27785,13 @@
                             },
                             "usage": {
                               "properties": {
+                                "contextWindow": {
+                                  "minimum": 1,
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
                                 "inputTokens": {
                                   "minimum": 0,
                                   "type": [

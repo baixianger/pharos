@@ -180,6 +180,14 @@ pub fn recover_exclusive_startup<B: ChannelBusiness>(coordinator: &mut Coordinat
     let scope = Scope { tenant: binding.tenant.clone(), channel: binding.channel.clone(), principal: binding.principal.clone(), member_instance: binding.member_instance.clone(), model_ref: model_pin(binding).ok_or(Error::Conflict)?, agent: binding.agent.clone() };
     coordinator.recover_scoped(&scope)
 }
+fn context_needs_compaction(usage: &serde_json::Value) -> bool {
+    let used = usage.pointer("/usage/totalTokens").and_then(|v| v.as_u64());
+    let window = usage.pointer("/usage/contextWindow").and_then(|v| v.as_u64());
+    used.zip(window).is_some_and(|(used, window)| {
+        window > 0 && (used as u128) * 100 >= (window as u128) * 85
+    })
+}
+
 fn model_pin(b: &Binding) -> Option<String> {
     if b.model_ref.is_empty()
         || b.model_ref.len() > 256
@@ -309,17 +317,18 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
                 Err(_) => return ToolOutcome::Complete("invalid arguments".into()),
             };
             let thread = parsed.get("threadId").and_then(Value::as_str);
-            if call.name != "create_thread"
-                && call.name != "read_channel_message"
+            let channel_scoped = matches!(call.name.as_str(),
+                "create_thread" | "read_channel_message" | "reply_channel_message" | "list_execution_targets");
+            if !channel_scoped
                 && !thread.is_some_and(|id| self.business.authorize_direct_thread(b, owner, id))
             {
                 return ToolOutcome::Complete("authorization rejected".into());
             }
-            let read = call.name == "read_thread" || call.name == "read_channel_message";
+            let read = matches!(call.name.as_str(), "read_thread" | "read_channel_message" | "list_execution_targets");
             let consented = self.direct_consent.is_some_and(|c| {
                 c.channel_id == b.channel
                     && c.actions.contains(&call.name)
-                    && (call.name == "create_thread"
+                    && (channel_scoped
                         || thread.is_some_and(|id| {
                             c.thread_ids.iter().any(|t| t == id)
                                 || self.direct_created_threads.iter().any(|t| t == id)
@@ -577,6 +586,7 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
         channel_main_source: channel_main_source.as_deref(),
         guest_source: guest_origin.is_some(),
     };
+    let mut auto_compaction_attempted = false;
     loop {
         if !port.business.authorize_history(binding)
             || direct_owner
@@ -625,7 +635,22 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
                 Ok(summary)
             }
         }
-        let attempted_compaction = coordinator.compact_requested(&lease, &mut AuthorizedSummary {
+        let (usage_principal, usage_membership) = direct_owner.as_ref()
+            .map(|owner| (owner.principal.as_str(), owner.member_instance.as_str()))
+            .unwrap_or((&binding.principal, &binding.member_instance));
+        let usage = coordinator.context_usage(&lease.channel, usage_principal, usage_membership)?;
+        let high_context = usage.as_ref().is_some_and(|value| {
+            let Some(source_run) = value.get("runId").and_then(|v| v.as_str()) else { return false };
+            let matching_history = if source_run == run {
+                true
+            } else if direct_owner.is_some() {
+                coordinator.run_scope(source_run).ok().is_some_and(|source| {
+                    source.channel == scope.channel && source.agent == scope.agent && source.model_ref == scope.model_ref
+                }) && coordinator.direct_owner(source_run).ok().flatten().as_ref() == direct_owner.as_ref()
+            } else { false };
+            matching_history && context_needs_compaction(value)
+        });
+        let mut summarizer = AuthorizedSummary {
             model: &mut *model,
             business: &mut *port.business,
             binding,
@@ -633,11 +658,17 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
             run,
             owner: direct_owner.as_ref(),
             guest: guest_origin.as_ref(),
-        })?;
+        };
+        let mut attempted_compaction = coordinator.compact_requested(&lease, &mut summarizer)?;
+        if !attempted_compaction && !auto_compaction_attempted && high_context {
+            auto_compaction_attempted = true;
+            let _ = coordinator.compact_run(&lease, &mut summarizer);
+            attempted_compaction = true;
+        }
         if attempted_compaction {
-            if let Some(usage) = model.take_usage() {
-                coordinator.record_compaction_usage(&lease, usage)?;
-            }
+            // The summarizer's usage describes its own prompt, not the active
+            // conversation. The following model turn publishes fresh usage.
+            model.take_usage();
             if !port.business.authorize_history(binding)
                 || direct_owner.as_ref().is_some_and(|owner| !port.business.authorize_direct(binding, owner)) {
                 coordinator.cancel(run)?;

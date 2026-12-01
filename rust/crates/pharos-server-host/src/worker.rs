@@ -1486,7 +1486,10 @@ impl ModelPort for SessionModel {
             inner.instructions.push_str("\n\nApproved channel skills:\n");
             inner.instructions.push_str(&self.approved_skills.join("\n\n"));
         }
-        let (turn, usage) = inner.turn_with_cancel(history, Some(self.cancelled.clone()))?;
+        let (turn, mut usage) = inner.turn_with_cancel(history, Some(self.cancelled.clone()))?;
+        if !self.summary_mode && self.binding.model_ref == "opencode-go" && override_endpoint.is_none() {
+            usage.context_window = pharos_server::superagent::configured_model::opencode_go_context_window(&self.binding.model);
+        }
         self.last_usage = Some(usage);
         Ok(turn)
     }

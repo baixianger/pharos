@@ -43,6 +43,7 @@ pub struct ModelUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    pub context_window: Option<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolOutcome {
@@ -456,40 +457,44 @@ impl Coordinator {
             "INSERT INTO sa_inbox VALUES(?1,?2,?3,?4)",
             params![inbox, scope.channel, body, run],
         )?;
-        // Reconstruct bounded private conversation from visible completed answers,
-        // never replay provider reasoning or internal tool history across runs.
-        let prior: Vec<(String, String)> = {
-            let mut q = tx.prepare("SELECT d.body,m.text FROM sa_direct d JOIN sa_run r ON r.id=d.run JOIN sa_direct_message m ON m.run=d.run AND m.role='assistant' WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.status='complete' ORDER BY m.id DESC LIMIT 12")?;
-            let rows = q
-                .query_map(
-                    params![
-                        scope.channel,
-                        scope.agent,
-                        owner.principal,
-                        owner.member_instance
-                    ],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            rows
-        };
-        let mut size = body.len();
-        let mut selected = Vec::new();
-        for (user, answer) in prior {
-            size += user.len() + answer.len();
-            if size > 65536 {
-                break;
-            }
-            selected.push((user, answer));
-        }
-        for (user, answer) in selected.into_iter().rev() {
-            let prior_user = rig_adapter::user_message(&user).map_err(|_| Error::Conflict)?;
-            let prior_answer =
-                rig_adapter::assistant_message(&answer).map_err(|_| Error::Conflict)?;
+        // A snapshot belongs to this exact private conversation. Keep the
+        // original journals intact and replay its uncovered visible turns.
+        let snapshot: Option<(i64, String, i64)> = tx.query_row(
+            "SELECT r.rowid,n.body,(SELECT MAX(seq) FROM sa_message WHERE run=r.id AND kind='user') FROM sa_direct d JOIN sa_run r ON r.id=d.run JOIN sa_note n ON n.channel=d.channel AND n.id='internal-compact:' || d.run AND n.source='internal-compact' AND json_extract(n.body,'$.completeHistory')=1 WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.model_ref=?5 AND r.status='complete' ORDER BY r.rowid DESC LIMIT 1",
+            params![scope.channel, scope.agent, owner.principal, owner.member_instance, scope.model_ref],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        let mut after_run = 0;
+        let mut snapshot_user_covered = false;
+        if let Some((rowid, body, user_seq)) = snapshot {
+            let value: serde_json::Value = serde_json::from_str(&body)
+                .map_err(|_| Error::UnsupportedDatabase)?;
+            let through = value["through"].as_i64().ok_or(Error::UnsupportedDatabase)?;
+            let summary = value["message"].as_str().ok_or(Error::UnsupportedDatabase)?;
             tx.execute(
                 "INSERT INTO sa_message(run,kind,body) VALUES(?1,'user',?2)",
-                params![run, prior_user],
+                params![run, summary],
             )?;
+            after_run = rowid;
+            snapshot_user_covered = user_seq <= through;
+        }
+        let prior: Vec<(i64, String, String)> = {
+            let mut q = tx.prepare("SELECT r.rowid,d.body,m.text FROM sa_direct d JOIN sa_run r ON r.id=d.run JOIN sa_direct_message m ON m.run=d.run AND m.role='assistant' WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.status='complete' AND r.rowid>=?5 AND r.model_ref=?6 ORDER BY r.rowid")?;
+            let rows = q.query_map(
+                params![scope.channel, scope.agent, owner.principal, owner.member_instance, after_run, scope.model_ref],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?.collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        for (rowid, user, answer) in prior {
+            if rowid != after_run || !snapshot_user_covered {
+                let prior_user = rig_adapter::user_message(&user).map_err(|_| Error::Conflict)?;
+                tx.execute(
+                    "INSERT INTO sa_message(run,kind,body) VALUES(?1,'user',?2)",
+                    params![run, prior_user],
+                )?;
+            }
+            let prior_answer = rig_adapter::assistant_message(&answer).map_err(|_| Error::Conflict)?;
             tx.execute(
                 "INSERT INTO sa_message(run,kind,body) VALUES(?1,'assistant',?2)",
                 params![run, prior_answer],
@@ -511,6 +516,10 @@ impl Coordinator {
                 body,
                 consent_json
             ],
+        )?;
+        tx.execute(
+            "INSERT INTO sa_note(channel,id,body,source) VALUES(?1,?2,'complete','internal-compact-history')",
+            params![scope.channel, format!("internal-compact-history:{run}")],
         )?;
         tx.execute(
             "INSERT INTO sa_direct_message(run,role,text) VALUES(?1,'user',?2)",
@@ -1022,7 +1031,7 @@ impl Coordinator {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| Error::Conflict)?
                 .as_millis().try_into().map_err(|_| Error::Conflict)?;
-            let body = serde_json::json!({"runId":l.run,"observedAtMs":observed_at_ms,"usage":{"inputTokens":usage.input_tokens,"outputTokens":usage.output_tokens,"totalTokens":usage.total_tokens}}).to_string();
+            let body = serde_json::json!({"runId":l.run,"observedAtMs":observed_at_ms,"usage":{"inputTokens":usage.input_tokens,"outputTokens":usage.output_tokens,"totalTokens":usage.total_tokens,"contextWindow":usage.context_window}}).to_string();
             let changed = tx.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,'internal:model-usage',?2,'internal-model-usage') ON CONFLICT(channel,id) DO UPDATE SET body=excluded.body WHERE source='internal-model-usage'", params![l.channel, body])?;
             if changed != 1 { return Err(Error::Conflict); }
         }
@@ -1587,7 +1596,7 @@ impl Coordinator {
         Ok(())
     }
     pub fn put_note(&self, channel: &str, id: &str, body: &str, source: &str) -> Result<()> {
-        if id.starts_with("internal-human-cursor:") || source == "internal-human-cursor" || id.starts_with("internal-guest-denial:") || source == "internal-guest-denial" || id == "internal:model-usage" || source == "internal-model-usage" || id.starts_with("internal-compact:") || source == "internal-compact" || id.starts_with("internal-compact-request:") || source == "internal-compact-request" {
+        if id.starts_with("internal-human-cursor:") || source == "internal-human-cursor" || id.starts_with("internal-guest-denial:") || source == "internal-guest-denial" || id == "internal:model-usage" || source == "internal-model-usage" || id.starts_with("internal-compact:") || source == "internal-compact" || id.starts_with("internal-compact-request:") || source == "internal-compact-request" || id.starts_with("internal-compact-history:") || source == "internal-compact-history" {
             return Err(Error::Conflict);
         }
         self.db.execute(
@@ -1599,7 +1608,7 @@ impl Coordinator {
     pub fn notes(&self, channel: &str) -> Result<Vec<String>> {
         let mut s = self
             .db
-            .prepare("SELECT body FROM sa_note WHERE channel=?1 AND source NOT IN ('internal-human-cursor','internal-guest-denial','internal-model-usage','internal-compact','internal-compact-request') ORDER BY id")?;
+            .prepare("SELECT body FROM sa_note WHERE channel=?1 AND source NOT IN ('internal-human-cursor','internal-guest-denial','internal-model-usage','internal-compact','internal-compact-request','internal-compact-history') ORDER BY id")?;
         Ok(s.query_map([channel], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?)
     }

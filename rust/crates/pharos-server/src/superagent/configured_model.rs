@@ -294,7 +294,10 @@ impl ModelPort for ConfiguredModel {
             summary_session = format!("ses_pharos_{}", hex::encode(hash.finalize()));
             summary_session.as_str()
         } else { session };
-        let (turn, usage) = self.model(session)?.turn_with_cancel(history, Some(self.cancelled.clone()))?;
+        let (turn, mut usage) = self.model(session)?.turn_with_cancel(history, Some(self.cancelled.clone()))?;
+        if !self.summary_mode {
+            usage.context_window = opencode_go_context_window(&self.config.model);
+        }
         self.last_usage = Some(usage);
         Ok(turn)
     }
@@ -313,6 +316,45 @@ impl ModelPort for ConfiguredModel {
         if !turn.calls.is_empty() { return Err("summary requested a tool".into()); }
         super::rig_adapter::visible_text(&turn.message)
     }
+}
+
+fn catalog_context_window(catalog: &serde_json::Value, model: &str) -> Option<u64> {
+    catalog.get("data")?.as_array()?.iter()
+        .find(|entry| entry.get("id").and_then(|id| id.as_str()) == Some(model))?
+        .pointer("/limit/context")?.as_u64().filter(|window| *window > 0)
+}
+
+// Go's public model catalog is the provider's source for model limits. A
+// missing or unavailable catalog leaves the window unknown and is retried on
+// the next turn. No credential is sent to this public endpoint.
+pub fn opencode_go_context_window(model: &str) -> Option<u64> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, u64)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(window) = cache.lock().ok()?.get(model)
+        .filter(|(at, _)| at.elapsed() < Duration::from_secs(300))
+        .map(|(_, window)| *window) {
+        return Some(window);
+    }
+    let model = model.to_owned();
+    let lookup_model = model.clone();
+    let window = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        runtime.block_on(async {
+            let client = rig_reqwest::reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3)).build().ok()?;
+            let response = client.get("https://opencode.ai/inference/go/v1/models")
+                .send().await.ok()?.error_for_status().ok()?;
+            if response.content_length().is_some_and(|size| size > 4_000_000) { return None; }
+            let bytes = response.bytes().await.ok()?;
+            if bytes.len() > 4_000_000 { return None; }
+            catalog_context_window(&serde_json::from_slice(&bytes).ok()?, &lookup_model)
+        })
+    }).join().ok().flatten()?;
+    cache.lock().ok()?.insert(model, (Instant::now(), window));
+    Some(window)
 }
 
 #[cfg(test)]
@@ -359,5 +401,18 @@ mod tests {
             ])
             .is_err()
         );
+    }
+    #[test]
+    fn catalog_window_requires_the_exact_model_and_positive_limit() {
+        let catalog = serde_json::json!({"data": [
+            {"id":"first","limit":{"context":100000}},
+            {"id":"second","limit":{"context":200000}},
+            {"id":"zero","limit":{"context":0}},
+            {"id":"unknown"}
+        ]});
+        assert_eq!(catalog_context_window(&catalog, "second"), Some(200000));
+        assert_eq!(catalog_context_window(&catalog, "zero"), None);
+        assert_eq!(catalog_context_window(&catalog, "unknown"), None);
+        assert_eq!(catalog_context_window(&catalog, "missing"), None);
     }
 }
