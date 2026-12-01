@@ -83,6 +83,19 @@ fn http(
     body: Option<Value>,
     timeout: u64,
 ) -> Result<Value, &'static str> {
+    http_with_host(method, url, token, origin, None, body, timeout)
+}
+// A loopback base reaches a Server whose Host policy expects the public origin
+// (local reverse proxy or Tailscale off); TCP stays on loopback, Host follows origin.
+fn http_with_host(
+    method: &str,
+    url: &Url,
+    token: &str,
+    origin: Option<&str>,
+    host: Option<&str>,
+    body: Option<Value>,
+    timeout: u64,
+) -> Result<Value, &'static str> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(timeout))
@@ -92,6 +105,9 @@ fn http(
         .set("Authorization", &format!("Bearer {token}"));
     if let Some(o) = origin {
         req = req.set("Origin", o);
+    }
+    if let Some(h) = host {
+        req = req.set("Host", h);
     }
     let response = match body {
         Some(b) => req.send_json(b),
@@ -151,6 +167,7 @@ struct Worker {
     grant_path: PathBuf,
     dir: PathBuf,
     base: Url,
+    host_header: Option<String>,
     origin: String,
     token: String,
     tenant: String,
@@ -180,9 +197,17 @@ impl Worker {
             .host_str()
             .map(|h| h == "127.0.0.1" || h == "::1" || h == "localhost")
             .unwrap_or(false);
+        // A loopback base may pair with a distinct HTTPS public origin (same
+        // split as `node connect --base-url/--origin`); remote bases must match.
+        let split_loopback = local
+            && base.scheme() == "http"
+            && origin_url.scheme() == "https"
+            && origin_url.host_str().is_some()
+            && origin_url.username().is_empty()
+            && origin_url.password().is_none();
         if (!local && base.scheme() != "https")
             || !matches!(base.scheme(), "http" | "https")
-            || base.origin() != origin_url.origin()
+            || (base.origin() != origin_url.origin() && !split_loopback)
             || !base.username().is_empty()
             || base.password().is_some()
             || base.query().is_some()
@@ -236,11 +261,21 @@ impl Worker {
         {
             return Err("worker already running or insecure lock");
         }
+        let host_header = if split_loopback && base.origin() != origin_url.origin() {
+            let public_host = origin_url.host_str().ok_or("invalid origin")?;
+            Some(match origin_url.port() {
+                Some(p) => format!("{public_host}:{p}"),
+                None => public_host.to_owned(),
+            })
+        } else {
+            None
+        };
         let w = Self {
             device,
             grant_path: grant_path.into(),
             dir: dir.into(),
             base,
+            host_header,
             origin,
             token,
             tenant,
@@ -341,7 +376,7 @@ impl Worker {
         tail: &[&str],
         body: Option<Value>,
     ) -> Result<Value, &'static str> {
-        http(
+        http_with_host(
             method,
             &self.url(tail)?,
             &self.token,
@@ -351,6 +386,7 @@ impl Worker {
                     .origin()
                     .ascii_serialization(),
             ),
+            self.host_header.as_deref(),
             body,
             30,
         )
