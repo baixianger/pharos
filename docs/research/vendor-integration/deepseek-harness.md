@@ -163,3 +163,11 @@ Keep three (plus one Pharos) concepts separate. Earlier 2026-11-22 notes already
 | Historical session/journal/HITL validation | `docs/2026-11-07_dsh-session-validation.md` |
 | Native sub-agent vs Agent Teams vs SuperAgent prototype | `internal/research/2026-11-22_dsh-team-task-handoff.md`, `…/2026-11-22_dsh-superagent-ticket-handoff.md`, `…/2026-11-22_dsh-github-source.md` |
 | Adapter / plugin implementation | `rust/crates/pharos-adapter-dsh`, `integrations/dsh-plugin-pharos` |
+
+## Installed CLI resolution — 2026-12-01
+
+The [upstream provider guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md) was rechecked. On the Pro, Node discovery recognizes the desktop app's packaged CLI at `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`; the managed adapter must resolve that same executable as well as PATH and standalone installations. The adapter now includes that path. Discovery of an executable alone does not establish that the isolated managed host starts or that its configured model credentials work; verify both with a real turn.
+
+## Exact cancellation boundary — 2026-12-01
+
+The current upstream [session controller](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/api/session-controller/src/commands.ts) cancels the Agent selected by session ID and retains its inbox; it accepts no expected turn ID and does not compare the active turn before dispatch. A Pharos-side lock or a prior journal read cannot atomically fence the Host's own turn transitions. Therefore the managed adapter must not advertise exact correlated cancellation on this interface. The Host's acknowledgement is not proof of a terminal cancellation; inspect the target turn's durable `turn/end` for its outcome. Real Node acceptance on 2026-12-01 confirmed send and history but exact interruption returned an error and the target turn completed; it is not a cancellation pass.

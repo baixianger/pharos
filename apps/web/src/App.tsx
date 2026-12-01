@@ -44,16 +44,16 @@ import { SuperAgentDesk } from '@/features/superagent-desk'
 import { HostedWorkspace, type ChannelDetailPanel, type HostedIntent } from '@/features/hosted-workspace'
 import { HostedDirectory } from '@/features/hosted-directory'
 import { ProjectWarRoom } from '@/features/project-war-room'
-import { AgentStatusLabel } from '@/features/agent-status-label'
 import { ChannelAgentDots } from '@/features/channel-agent-dots'
 import { readWorkspaceNavMemory, rememberChannelNav, rememberMachineNav, rememberSessionNav } from '@/data/workspace-nav-memory'
 import { createHostedDirectoryClient, type DirectoryNode, type DirectorySession } from '@/data/hosted-directory'
 import { MachinePane } from '@/features/machine-pane'
 import { SessionWorkspace } from '@/features/session-workspace'
-import { OpenDirectorySession } from '@/features/open-directory-session'
+import { ServerSessionSelection } from '@/features/server-session-selection'
 import { createOwnerMachineReader, type OwnerConnection } from '@/data/machine-read'
 import { LoginForm } from '@/features/login-form'
 import { SettingsDialog } from '@/features/settings-dialog'
+import { ConnectionsPane } from '@/features/connections-pane'
 
 const productionProjectItem = { id: 'home', label: 'Projects', icon: FolderKanban } as const
 const productionChannelItem = { id: 'channels', label: 'Channels', icon: MessagesSquare } as const
@@ -381,7 +381,7 @@ function ProductionAccount({ onClose, initialSection }: { onClose?: () => void; 
   const [locked, setLocked] = useState(false)
   const matching = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const projects = identity && tenant ? <ProjectRegistration key={JSON.stringify([identity.principal.id, tenant.tenantId, identityRevision])} scope={{ principalId: identity.principal.id, tenantId: tenant.tenantId }} recovery={matching} onIntentChange={setLocked} onRecoveryChange={value => recovery.update({ principalId: identity.principal.id, tenantId: tenant.tenantId }, value)} onAccessLost={kind => { if (kind === 'unauthorized') invalidateNow(); else invalidateTenant() }} onProjectsChanged={() => { void queryClient.invalidateQueries({ queryKey: ['tenant-projects'] }) }} /> : <p>Select an organization in Account.</p>
-  return <SettingsDialog initialSection={initialSection} locked={locked || Boolean(matching)} onClose={onClose ?? (() => void navigate({ to: '/$section', params: { section: 'home' }, search: {} }))} account={<><Account showProjects={false} display={display.error ? undefined : display.data} />{display.error && <Alert><AlertTitle>Account details unavailable</AlertTitle></Alert>}</>} projects={projects} node={<OwnerConnectionSettings />} />
+  return <SettingsDialog initialSection={initialSection} locked={locked || Boolean(matching)} onClose={onClose ?? (() => void navigate({ to: '/$section', params: { section: 'home' }, search: {} }))} account={<><Account showProjects={false} display={display.error ? undefined : display.data} />{display.error && <Alert><AlertTitle>Account details unavailable</AlertTitle></Alert>}</>} projects={projects} node={<OwnerConnectionSettings />} connections={tenant ? <ConnectionsPane tenantId={tenant.tenantId} /> : undefined} />
 }
 function ProductionWorkspace({ section = 'home', selection, preview }: { section?: 'home' | 'channels' | 'sessions' | 'superagent' | 'machines'; preview?: React.ReactNode; selection?: { projectId?: string; channelId?: string; threadId?: string; panel?: ChannelDetailPanel } }) {
   const { identity, tenant, identityRevision, pending, error, selectTenant, signOut, invalidateNow, invalidateTenant, refresh: refreshIdentityForInvitation } = useContext(IdentityContext)!
@@ -486,8 +486,8 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
         restoredSections.current.add('sessions')
         return
       }
-      if (scopedOwner && memory.sessions.nodeId === scopedOwner.connection.nodeId) {
-        ownerState.setOwner({ ...scopedOwner, sessionId: memory.sessions.sessionId })
+      if (!rawSearch.nodeId && !rawSearch.sessionId) {
+        void navigate({ to: '/$section', params: { section: 'sessions' }, search: { nodeId: memory.sessions.nodeId, sessionId: memory.sessions.sessionId }, replace: true })
       }
       restoredSections.current.add('sessions')
       return
@@ -721,7 +721,7 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
                   setOpen(false)
                 }}
                 onSelectNode={node => { rememberMachineNav(navMemoryScope, { nodeId: node.nodeId }); setDirectorySelection({ scope: directoryScope, node }); setOpen(false) }}
-                onSelectSession={session => { rememberSessionNav(navMemoryScope, { nodeId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); setOpen(false) }}
+                onSelectSession={session => { ownerState.setOwner(null); rememberSessionNav(navMemoryScope, { nodeId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); setOpen(false) }}
               />
             </SidebarGroupContent>
           </SidebarGroup>
@@ -773,6 +773,8 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
           void navigate({ to: '/$section', params: { section: 'home' }, search: { projectId: projectIdHint } })
         }}
         onSelectSession={(nodeId, sessionId) => {
+          setDirectorySelection(null)
+          ownerState.setOwner(null)
           rememberSessionNav(navMemoryScope, { nodeId, sessionId })
           void navigate({ to: '/$section', params: { section: 'sessions' }, search: { nodeId, sessionId } })
         }}
@@ -780,34 +782,12 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
     </div>
   ) : section === 'sessions' ? (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden p-3 text-sm">
-      {scopedOwner?.sessionId ? (
-        <SessionWorkspace
-          connection={scopedOwner.connection}
-          selection={{ nodeId: scopedOwner.connection.nodeId, sessionId: scopedOwner.sessionId }}
-          frameUrl="/dsh-session/index.html"
-        />
-      ) : selectedDirectory?.session && scopedOwner && tenant ? (
-        <div className="flex flex-col gap-2">
-          <h2 className="text-sm font-medium">{selectedDirectory.session.name}</h2>
-          <AgentStatusLabel mode="hosted" tenant={tenant.tenantId} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} />
-          <OpenDirectorySession
-            key={JSON.stringify([directoryScope, scopedOwner.connection.authorizationRevision, selectedDirectory.session.nodeId, selectedDirectory.session.sessionRef])}
-            connection={scopedOwner.connection}
-            tenant={tenant.tenantId}
-            session={selectedDirectory.session}
-            onOpen={(localNodeId, sessionId) => {
-              if (localNodeId !== scopedOwner.connection.nodeId) return
-              rememberSessionNav(navMemoryScope, { nodeId: localNodeId, sessionId })
-              ownerState.setOwner({ ...scopedOwner, sessionId })
-            }}
-          />
-        </div>
-      ) : selectedDirectory?.session && tenant ? (
-        <div className="flex flex-col gap-2">
-          <h2 className="text-sm font-medium">{selectedDirectory.session.name}</h2>
-          <AgentStatusLabel mode="hosted" tenant={tenant.tenantId} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} />
-          <Button size="sm" variant="outline" className="self-start" onClick={() => openSettings('node')}>Node</Button>
-        </div>
+      {selectedDirectory?.session && tenant && identity ? (
+        <ServerSessionSelection tenant={tenant.tenantId} principal={identity.principal.id} revision={identityRevision} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} />
+      ) : typeof rawSearch.nodeId === 'string' && typeof rawSearch.sessionId === 'string' && tenant && identity ? (
+        <ServerSessionSelection tenant={tenant.tenantId} principal={identity.principal.id} revision={identityRevision} nodeId={rawSearch.nodeId} sessionId={rawSearch.sessionId} />
+      ) : scopedOwner?.sessionId ? (
+        <SessionWorkspace connection={scopedOwner.connection} selection={{ nodeId: scopedOwner.connection.nodeId, sessionId: scopedOwner.sessionId }} frameUrl="/dsh-session/index.html" />
       ) : (
         <Empty>
           <EmptyHeader>

@@ -18,7 +18,7 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "HostedTask",
-            json!({"type":"object","required":["threadId","objective","state","revision","result","resultDigest","reviewPolicy","cancelStatus"],"properties":{"threadId":{"type":"string"},"objective":{"type":"string"},"state":{"type":"string"},"revision":{"type":"integer","format":"int64","minimum":-9223372036854775808i64,"maximum":9223372036854775807i64},"result":{"type":["string","null"]},"resultDigest":{"anyOf":[{"type":"null"},{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-f]{64}$"}]},"reviewPolicy":{"type":"string"},"cancelStatus":{"enum":[null,"unsupported","uncertain","not_authorized"],"description":"Cancellation outcome reported by Node; meaningful while cancel_requested."}},"oneOf":[{"properties":{"result":{"type":"null"},"resultDigest":{"type":"null"}}},{"properties":{"result":{"type":"string"},"resultDigest":{"type":"string"}}}]}),
+            json!({"type":"object","required":["threadId","objective","state","revision","result","resultDigest","reviewPolicy","cancelStatus","author","createdAt","updatedAt","attempts","reviews"],"properties":{"threadId":{"type":"string"},"objective":{"type":"string"},"state":{"enum":["ready","queued","running","awaiting_review","uncertain","cancel_requested","completed","failed","cancelled"]},"revision":{"type":"integer","format":"int64","minimum":-9223372036854775808i64,"maximum":9223372036854775807i64},"result":{"type":["string","null"]},"resultDigest":{"anyOf":[{"type":"null"},{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-f]{64}$"}]},"reviewPolicy":{"type":"string"},"cancelStatus":{"enum":[null,"unsupported","uncertain","not_authorized"],"description":"Cancellation outcome reported by Node; meaningful while cancel_requested."},"author":{"type":["string","null"],"description":"Persisted creator member key."},"createdAt":{"type":["integer","null"],"description":"Unix seconds from durable creation event."},"updatedAt":{"type":["integer","null"],"description":"Unix seconds from latest retained task event."},"attempts":{"type":"array","items":{"type":"object","required":["operationId","nodeId","grantId","grantRevision","sessionRef","projectRef","state","leaseEpoch","dispatcher"],"properties":{"operationId":{"type":"string"},"nodeId":{"type":"string"},"grantId":{"type":"string"},"grantRevision":{"type":"integer"},"sessionRef":{"type":"string"},"projectRef":{"type":["string","null"]},"state":{"enum":["queued","leased","started","uncertain","completed","failed","cancelled"]},"leaseEpoch":{"type":"integer"},"dispatcher":{"type":["string","null"]}}}},"reviews":{"type":"array","items":{"type":"object","required":["id","revision","resultDigest","reviewer","approved"],"properties":{"id":{"type":"string"},"revision":{"type":"integer"},"resultDigest":{"type":"string"},"reviewer":{"type":"string"},"approved":{"type":"boolean"}}}}},"oneOf":[{"properties":{"result":{"type":"null"},"resultDigest":{"type":"null"}}},{"properties":{"result":{"type":"string"},"resultDigest":{"type":"string"}}}]}),
         ),
         (
             "HostedCreateTask",
@@ -122,7 +122,7 @@ pub(super) fn install(doc: &mut Value) {
             "get",
             "listHostedTasks",
             None,
-            list("tasks", "HostedTask"),
+            json!({"type":"object","required":["tasks","nextCursor"],"properties":{"tasks":{"type":"array","items":reference("HostedTask")},"nextCursor":{"type":["string","null"],"description":"Pass as before for the next page; a full final page may be followed by an empty page."}}}),
             "read",
             false,
         ),
@@ -357,6 +357,11 @@ pub(super) fn install(doc: &mut Value) {
         if key {
             parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"},"description":"Exactly one value; nonblank after trimming."}));
         }
+        if id == "listHostedTasks" {
+            parameters.push(json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":100}}));
+            parameters.push(json!({"name":"before","in":"query","schema":{"type":"string"},"description":"Thread ID from nextCursor; newest creation first."}));
+            parameters.push(json!({"name":"state","in":"query","schema":{"enum":["ready","queued","running","awaiting_review","uncertain","cancel_requested","completed","failed","cancelled"]}}));
+        }
         if !parameters.is_empty() {
             op["parameters"] = json!(parameters);
         }
@@ -364,6 +369,26 @@ pub(super) fn install(doc: &mut Value) {
             op["description"] = json!(
                 "Read-only lookup of the exact original dispatch key and body. A 404 is a point-in-time observation and does not establish that an earlier transaction cannot commit later."
             );
+        }
+        if suffix.starts_with("/nodes/me/commands/") {
+            // These URLs are tombstones, not an alternate delivery transport.
+            op["deprecated"] = json!(true);
+            op["description"] = json!("Removed. Node session commands, receipts and cancellation control use the authenticated Node WebSocket stream only. No HTTP polling or fallback.");
+            op["security"] = json!([]);
+            op.as_object_mut().unwrap().remove("requestBody");
+            let bad_host = op["responses"]["400"].clone();
+            op["responses"] = json!({
+                "400": bad_host,
+                "410": {
+                    "description": "Node commands are WebSocket-only.",
+                    "headers": {"Cache-Control":{"required":true,"schema":{"const":"no-store"}}},
+                    "content": {"application/json":{"schema":{
+                        "type":"object","required":["error"],"properties":{"error":{
+                            "type":"object","required":["code"],"properties":{"code":{"const":"nodeCommandsWebSocketOnly"}}
+                        }}
+                    }}}
+                }
+            });
         }
         doc["paths"][format!("{base}{suffix}")][method] = op;
     }
@@ -417,9 +442,13 @@ mod tests {
                 .get("additionalProperties")
                 .is_none()
         );
-        assert_eq!(
-            doc["paths"]["/api/v1/tenants/{tenantId}/nodes/me/commands/claim"]["post"]["security"],
-            json!([{"NodeCredential":[]}])
-        );
+        for suffix in ["claim", "{operationId}/receipt", "{operationId}/cancel-control", "{operationId}/cancel-report"] {
+            let op = &doc["paths"][format!("/api/v1/tenants/{{tenantId}}/nodes/me/commands/{suffix}")]["post"];
+            assert_eq!(op["security"], json!([]));
+            assert_eq!(op["deprecated"], true);
+            assert!(op["responses"].get("200").is_none());
+            assert!(op.get("requestBody").is_none());
+            assert_eq!(op["responses"]["410"]["content"]["application/json"]["schema"]["properties"]["error"]["properties"]["code"]["const"], "nodeCommandsWebSocketOnly");
+        }
     }
 }

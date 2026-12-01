@@ -6,7 +6,7 @@ use pharos_server::business::{BusinessError, BusinessLedger, BusinessScope};
 #[async_trait]
 pub(super) trait WriteTenant: Send + Sync {
     async fn task(&self, thread: &str) -> Result<Value, Response>;
-    async fn tasks(&self, channel: &str) -> Result<Value, Response>;
+    async fn tasks(&self, channel: &str, state: Option<&str>, before: Option<&str>, limit: u32) -> Result<Value, Response>;
     async fn create_task(
         &self,
         key: &str,
@@ -18,8 +18,8 @@ pub(super) trait WriteTenant: Send + Sync {
     async fn threads(&self, channel: &str) -> Result<Value, Response>;
     async fn messages(&self, thread: &str, page: ThreadPage) -> Result<Value, Response>;
     async fn channel(&self, key: &str, name: &str) -> Result<Value, Response>;
-    async fn thread(&self, key: &str, channel: &str, title: &str) -> Result<Value, Response>;
-    async fn message(&self, key: &str, thread: &str, body: &str) -> Result<Value, Response>;
+    async fn thread(&self, key: &str, channel: &str, title: &str, root: Option<&str>) -> Result<Value, Response>;
+    async fn message(&self, key: &str, thread: &str, body: &str, reply: Option<&str>) -> Result<Value, Response>;
 }
 #[async_trait]
 pub(super) trait WriteBackend: Send + Sync {
@@ -98,6 +98,7 @@ async fn task(
 async fn tasks(
     State(s): State<Arc<WriteState>>,
     Path((tenant, channel)): Path<(String, String)>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     let target = match s
@@ -108,7 +109,8 @@ async fn tasks(
         Ok(x) => x,
         Err(e) => return e,
     };
-    match target.tasks(&channel).await {
+    let limit = match query.get("limit").map(|v| v.parse::<u32>()).transpose() { Ok(v) => v.unwrap_or(100), Err(_) => return err(StatusCode::BAD_REQUEST, "invalidRequest") };
+    match target.tasks(&channel, query.get("state").map(String::as_str), query.get("before").map(String::as_str), limit).await {
         Ok(value) => success(value),
         Err(e) => e,
     }
@@ -250,11 +252,13 @@ async fn thread(
         Ok(x) => x,
         Err(e) => return e,
     };
-    let (key, title) = match parse_write(&headers, &s.origins, payload, "title").await {
-        Ok(x) => x,
-        Err(e) => return e,
-    };
-    match target.thread(key, &channel, &title).await {
+    if !origin(&headers, &s.origins) { return err(StatusCode::FORBIDDEN, "forbidden"); }
+    let Some(key)=key(&headers) else { return err(StatusCode::BAD_REQUEST, "invalidRequest"); };
+    let value=match body(&headers,payload).await {Ok(v)=>v,Err(e)=>return e};
+    let Some(title)=text(&value,"title") else {return err(StatusCode::BAD_REQUEST,"invalidRequest")};
+    let root=match value.get("rootMessageId") {None|Some(Value::Null)=>None,Some(Value::String(x)) if !x.is_empty()&&x.len()<=256&&!x.chars().any(char::is_control)=>Some(x.as_str()),_=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
+    if value.as_object().is_none_or(|o|o.keys().any(|k|k!="title"&&k!="rootMessageId")){return err(StatusCode::BAD_REQUEST,"invalidRequest")}
+    match target.thread(key, &channel, title, root).await {
         Ok(value) => success(value),
         Err(e) => e,
     }
@@ -273,11 +277,13 @@ async fn message(
         Ok(x) => x,
         Err(e) => return e,
     };
-    let (key, body) = match parse_write(&headers, &s.origins, payload, "body").await {
-        Ok(x) => x,
-        Err(e) => return e,
-    };
-    match target.message(key, &thread, &body).await {
+    if !origin(&headers, &s.origins) { return err(StatusCode::FORBIDDEN, "forbidden"); }
+    let Some(key)=key(&headers) else { return err(StatusCode::BAD_REQUEST, "invalidRequest"); };
+    let value=match body(&headers,payload).await {Ok(v)=>v,Err(e)=>return e};
+    let Some(text)=text(&value,"body") else {return err(StatusCode::BAD_REQUEST,"invalidRequest")};
+    let reply=match value.get("replyToMessageId") {None|Some(Value::Null)=>None,Some(Value::String(x)) if !x.is_empty()&&x.len()<=256&&!x.chars().any(char::is_control)=>Some(x.as_str()),_=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
+    if value.as_object().is_none_or(|o|o.keys().any(|k|k!="body"&&k!="replyToMessageId")){return err(StatusCode::BAD_REQUEST,"invalidRequest")}
+    match target.message(key, &thread, text, reply).await {
         Ok(value) => success(value),
         Err(e) => e,
     }
@@ -353,9 +359,10 @@ impl WriteTenant for LedgerTenant {
             .map(task_json)
             .map_err(business_error)
     }
-    async fn tasks(&self, channel: &str) -> Result<Value, Response> {
-        let rows = self.scope.tasks(channel).await.map_err(business_error)?;
-        Ok(json!({"tasks":rows.into_iter().map(task_json).collect::<Vec<_>>()}))
+    async fn tasks(&self, channel: &str, state: Option<&str>, before: Option<&str>, limit: u32) -> Result<Value, Response> {
+        let rows = self.scope.tasks_page(channel, state, before, limit).await.map_err(business_error)?;
+        let cursor = if rows.len() == limit as usize { rows.last().map(|t| t.thread_id.clone()) } else { None };
+        Ok(json!({"tasks":rows.into_iter().map(task_json).collect::<Vec<_>>(),"nextCursor":cursor}))
     }
     async fn create_task(
         &self,
@@ -380,7 +387,7 @@ impl WriteTenant for LedgerTenant {
     async fn threads(&self, channel: &str) -> Result<Value, Response> {
         let rows = self.scope.threads(channel).await.map_err(business_error)?;
         Ok(
-            json!({"threads":rows.into_iter().map(|x|json!({"id":x.id,"channelId":x.channel_id,"title":x.title})).collect::<Vec<_>>()}),
+            json!({"threads":rows.into_iter().map(|x|json!({"id":x.id,"channelId":x.channel_id,"title":x.title,"rootMessageId":x.root_message_id})).collect::<Vec<_>>()}),
         )
     }
     async fn messages(&self, thread: &str, page: ThreadPage) -> Result<Value, Response> {
@@ -431,24 +438,20 @@ impl WriteTenant for LedgerTenant {
             .map_err(business_error)?;
         Ok(json!({"id":x.id,"name":x.name}))
     }
-    async fn thread(&self, key: &str, channel: &str, title: &str) -> Result<Value, Response> {
-        let x = self
-            .scope
-            .create_thread(key, channel, title)
-            .await
-            .map_err(business_error)?;
-        Ok(json!({"id":x.id,"channelId":x.channel_id,"title":x.title}))
+    async fn thread(&self, key: &str, channel: &str, title: &str, root: Option<&str>) -> Result<Value, Response> {
+        let x = match root {Some(root)=>self.scope.create_rooted_thread(key,channel,title,root).await, None=>self.scope.create_thread(key,channel,title).await}.map_err(business_error)?;
+        Ok(json!({"id":x.id,"channelId":x.channel_id,"title":x.title,"rootMessageId":x.root_message_id}))
     }
-    async fn message(&self, key: &str, thread: &str, body: &str) -> Result<Value, Response> {
+    async fn message(&self, key: &str, thread: &str, body: &str, reply: Option<&str>) -> Result<Value, Response> {
         self.scope
-            .send_thread(key, thread, body)
+            .send_thread_reply(key, thread, body, reply)
             .await
             .map_err(business_error)
             .map(message_json)
     }
 }
 fn message_json(x: pharos_server::business::BusinessMessage) -> Value {
-    json!({"id":x.id,"threadId":x.thread_id,"author":{"kind":x.author.kind,"actorId":x.author.actor_id,"ownerPrincipalId":x.author.owner_principal_id,"sessionRef":x.author.session_ref,"origin":x.author.origin,"homeTenantId":x.author.home_tenant_id},"body":x.body})
+    json!({"id":x.id,"threadId":x.thread_id,"author":{"kind":x.author.kind,"actorId":x.author.actor_id,"ownerPrincipalId":x.author.owner_principal_id,"sessionRef":x.author.session_ref,"origin":x.author.origin,"homeTenantId":x.author.home_tenant_id},"body":x.body,"replyToMessageId":x.reply_to_message_id,"createdAtMs":x.created_at_ms})
 }
 pub(super) struct PgWrites {
     pub(super) authority: pharos_server::identity::PgSessionAuthority,

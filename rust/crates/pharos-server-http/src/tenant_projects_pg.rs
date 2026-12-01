@@ -12,11 +12,13 @@ pub fn pg_tenant_projects_router(auth:PgSessionAuthority,origins:HashSet<String>
 fn response(status:StatusCode,code:&str)->Response {(status,[(header::CACHE_CONTROL,"no-store")],Json(json!({"error":{"code":code},"contractsVersion":CONTRACTS_VERSION}))).into_response()}
 fn error(e:ProjectRegistryError)->Response {match e {
  ProjectRegistryError::Invalid=>response(StatusCode::BAD_REQUEST,"invalidRequest"),ProjectRegistryError::Denied=>response(StatusCode::FORBIDDEN,"forbidden"),ProjectRegistryError::NotFound=>response(StatusCode::NOT_FOUND,"notFound"),ProjectRegistryError::LocationConflict=>response(StatusCode::CONFLICT,"locationConflict"),ProjectRegistryError::IdempotencyConflict=>response(StatusCode::CONFLICT,"idempotencyConflict"),ProjectRegistryError::Unavailable=>response(StatusCode::SERVICE_UNAVAILABLE,"unavailable"),ProjectRegistryError::UnknownCommit=>response(StatusCode::SERVICE_UNAVAILABLE,"unknownCommit")}}
-fn origin(headers:&HeaderMap,allowed:&HashSet<String>)->bool {let mut all=headers.get_all(header::ORIGIN).iter();match(all.next(),all.next()){(Some(v),None)=>v.to_str().ok().filter(|s|s.is_ascii()&&*s!="null").is_some_and(|s|allowed.contains(s)),_=>false}}
+fn origin(headers:&HeaderMap,allowed:&HashSet<String>)->bool {
+    crate::human_client::origin(headers, allowed)
+}
 fn wire(p:ProjectView)->TenantProject {TenantProject{project_id:p.project_id,name:p.name,locations:p.locations.into_iter().map(|l|TenantProjectLocation{host_id:l.host_id,path:l.path}).collect()}}
 fn success<T:serde::Serialize>(status:StatusCode,value:T)->Response {(status,[(header::CACHE_CONTROL,"no-store")],Json(value)).into_response()}
 async fn authenticate(s:&StatePg,h:&HeaderMap)->Result<pharos_server::identity::PgAuthenticatedSession,Response>{
- if h.contains_key(header::AUTHORIZATION)||h.get_all(header::COOKIE).iter().count()!=1{return Err(response(StatusCode::UNAUTHORIZED,"unauthorized"))}
+ if !crate::human_client::human_headers(h){return Err(response(StatusCode::UNAUTHORIZED,"unauthorized"))}
  match s.auth.authenticate(h).await {Ok(Some(p))=>Ok(p),Ok(None)=>Err(response(StatusCode::UNAUTHORIZED,"unauthorized")),Err(status)=>Err(response(status,"authenticationFailed"))}
 }
 async fn body<T:serde::de::DeserializeOwned>(h:&HeaderMap,b:Body)->Result<T,Response>{

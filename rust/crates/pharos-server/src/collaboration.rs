@@ -1,5 +1,6 @@
 //! Tenant-bound adapter for the shared pharos-chat collaboration authority.
 use crate::{Error, Result, TenantRuntime};
+use std::{path::PathBuf, sync::{Arc, Mutex, OnceLock, Weak}};
 pub use pharos_chat::human_decision_events::{
     HumanDecisionCursor, HumanDecisionEvent, HumanDecisionPage,
 };
@@ -18,9 +19,16 @@ fn error(e: ChatError) -> Error {
         _ => Error::UnsupportedDatabase,
     }
 }
+type CommandWake = dyn Fn() + Send + Sync;
+struct CommandWatch { database: PathBuf, node: String, grant: String, wake: Arc<CommandWake> }
+static COMMAND_WATCHES: OnceLock<Mutex<Vec<Weak<CommandWatch>>>> = OnceLock::new();
+/// Holding this guard reserves stream delivery; HTTP claims become fallback-only.
+pub struct CommandSubscription { _watch: Arc<CommandWatch> }
+
 pub struct CollaborationStore {
     chat: SqliteChatStore,
     tenant_id: String,
+    database: PathBuf,
 }
 impl TenantRuntime {
     pub fn initialize_collaboration(&self) -> Result<CollaborationStore> {
@@ -34,6 +42,7 @@ impl TenantRuntime {
         Ok(CollaborationStore {
             chat,
             tenant_id: self.id.as_str().to_owned(),
+            database: path,
         })
     }
     pub fn collaboration(&self) -> Result<CollaborationStore> {
@@ -47,10 +56,36 @@ impl TenantRuntime {
         Ok(CollaborationStore {
             chat,
             tenant_id: self.id.as_str().to_owned(),
+            database: path,
         })
     }
 }
 impl CollaborationStore {
+    pub fn subscribe_commands(&self, node: &str, grant: &str, wake: Arc<dyn Fn() + Send + Sync>) -> CommandSubscription {
+        let watch = Arc::new(CommandWatch { database: self.database.clone(), node: node.into(), grant: grant.into(), wake });
+        let mut watches = COMMAND_WATCHES.get_or_init(Default::default).lock().unwrap();
+        watches.retain(|w| w.strong_count() > 0);
+        watches.push(Arc::downgrade(&watch));
+        CommandSubscription { _watch: watch }
+    }
+    fn commands_changed(&self) {
+        let wakes: Vec<_> = COMMAND_WATCHES.get_or_init(Default::default).lock().unwrap()
+            .iter().filter_map(Weak::upgrade).filter(|w| w.database == self.database)
+            .map(|w| w.wake.clone()).collect();
+        for wake in wakes { wake(); }
+    }
+    pub fn claim_fallback(&self, node: &str, owner: &ChatActor) -> Result<Option<Command>> {
+        let excluded: Vec<String> = COMMAND_WATCHES.get_or_init(Default::default).lock().unwrap()
+            .iter().filter_map(Weak::upgrade).filter(|w| w.database == self.database && w.node == node)
+            .map(|w| w.grant.clone()).collect();
+        self.chat.hosted_claim_filtered(node, owner, None, &excluded).map_err(error)
+    }
+    pub fn claim_stream(&self, node: &str, owner: &ChatActor, grant: &str) -> Result<Option<Command>> {
+        self.chat.hosted_claim_filtered(node, owner, Some(grant), &[]).map_err(error)
+    }
+    pub fn pending_cancellations(&self, node: &str, owner: &ChatActor) -> Result<Vec<String>> {
+        self.chat.hosted_pending_cancellations(node, owner).map_err(error)
+    }
     pub fn tenant_id(&self) -> &str {
         &self.tenant_id
     }
@@ -95,6 +130,9 @@ impl CollaborationStore {
         self.chat
             .hosted_create_thread(actor, channel, title, key)
             .map_err(error)
+    }
+    pub fn create_thread_from_message(&self, actor:&ChatActor, key:&str, channel:&str, title:&str, root:&str) -> Result<pharos_chat::model::ThreadSummary> {
+        self.chat.hosted_create_thread_from_message(actor, channel, title, root, key).map_err(error)
     }
     pub fn threads(
         &self,
@@ -150,6 +188,9 @@ impl CollaborationStore {
     pub fn tasks(&self, actor: &ChatActor, channel: &str) -> Result<Vec<Task>> {
         self.chat.hosted_tasks(actor, channel).map_err(error)
     }
+    pub fn tasks_page(&self, actor: &ChatActor, channel: &str, state: Option<&str>, before: Option<&str>, limit: u32) -> Result<Vec<Task>> {
+        self.chat.hosted_tasks_page(actor, channel, state, before, limit).map_err(error)
+    }
     pub fn create_task(
         &self,
         actor: &ChatActor,
@@ -190,9 +231,9 @@ impl CollaborationStore {
         grant: &str,
         rev: i64,
     ) -> Result<String> {
-        self.chat
-            .hosted_dispatch(actor, channel, thread, key, node, grant, rev)
-            .map_err(error)
+        let op = self.chat.hosted_dispatch(actor, channel, thread, key, node, grant, rev).map_err(error)?;
+        self.commands_changed();
+        Ok(op)
     }
     pub fn claim(&self, node: &str, owner: &ChatActor) -> Result<Option<Command>> {
         self.chat.hosted_claim(node, owner).map_err(error)
@@ -261,9 +302,9 @@ impl CollaborationStore {
         thread: &str,
         revision: i64,
     ) -> Result<Task> {
-        self.chat
-            .hosted_cancel(actor, channel, thread, revision)
-            .map_err(error)
+        let task = self.chat.hosted_cancel(actor, channel, thread, revision).map_err(error)?;
+        self.commands_changed();
+        Ok(task)
     }
     pub fn review_record(
         &self,
@@ -316,6 +357,13 @@ impl CollaborationStore {
             .hosted_send_scope(actor, &ConversationRef::channel(channel), body, key)
             .map_err(error)?;
         self.channel_message(actor, channel, &msg.id)
+    }
+    pub fn reply_channel_message_optional(&self, actor: &ChatActor, key: &str, channel: &str, body: &str, reply: Option<&str>) -> Result<pharos_chat::HostedMessage> {
+        let msg = self.chat.hosted_send_scope_reply(actor, &ConversationRef::channel(channel), body, key, reply).map_err(error)?;
+        self.channel_message(actor, channel, &msg.id)
+    }
+    pub fn post_thread_reply(&self, actor: &ChatActor, key: &str, channel: &str, thread: &str, body: &str, reply: Option<&str>) -> Result<pharos_chat::ChatMessage> {
+        self.chat.hosted_send_scope_reply(actor, &ConversationRef::thread(channel, thread), body, key, reply).map_err(error)
     }
     pub fn reply_channel_message(
         &self,

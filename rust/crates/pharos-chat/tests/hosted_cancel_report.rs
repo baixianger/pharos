@@ -27,6 +27,19 @@ fn cancellation_failure_report_is_fenced_idempotent_and_never_overwrites_complet
             "required",
         )
         .unwrap();
+    assert_eq!(task.author.as_deref(), Some(actor.member_key().as_str()));
+    assert!(task.created_at.is_some());
+    let newer = store.hosted_create_thread(&actor, &channel.channel_id, "newer", "newer-thread").unwrap();
+    store.hosted_create_task(&actor, &channel.channel_id, &newer.thread_id, "newer-task", "other", "none").unwrap();
+    let page = store.hosted_tasks_page(&actor, &channel.channel_id, Some("ready"), None, 1).unwrap();
+    assert_eq!(page[0].thread_id, newer.thread_id);
+    let page = store.hosted_tasks_page(&actor, &channel.channel_id, Some("ready"), Some(&page[0].thread_id), 1).unwrap();
+    assert_eq!(page[0].thread_id, thread.thread_id);
+    assert!(store.hosted_tasks_page(&actor, &channel.channel_id, Some("ready"), Some(&page[0].thread_id), 1).unwrap().is_empty());
+    assert!(store.hosted_tasks_page(&actor, &channel.channel_id, Some("bogus"), None, 1).is_err());
+    assert!(store.hosted_tasks_page(&actor, &channel.channel_id, None, Some("missing"), 1).is_err());
+    let outsider = ChatActor { actor_id: "outsider".into(), owner_principal_id: "outsider".into(), membership_instance: "other".into(), ..actor.clone() };
+    assert!(store.hosted_tasks_page(&outsider, &channel.channel_id, None, None, 1).is_err());
     let grant = HostedGrant {
         id: "grant".into(),
         node_id: "node".into(),
@@ -63,6 +76,20 @@ fn cancellation_failure_report_is_fenced_idempotent_and_never_overwrites_complet
     let requested = store
         .hosted_cancel(&actor, &channel.channel_id, &thread.thread_id, 3)
         .unwrap();
+    store.hosted_receipt("node", &actor, &op, cmd.lease_epoch, "uncertain", Some("outcome_unknown")).unwrap();
+    let after_uncertain = store.hosted_task(&actor, &channel.channel_id, &thread.thread_id).unwrap();
+    assert_eq!(after_uncertain.state, "cancel_requested");
+    assert_eq!(after_uncertain.revision, requested.revision);
+    assert_eq!(after_uncertain.attempts[0]["state"], "uncertain");
+    assert_eq!(store.hosted_cancel_control("node", &actor, &op, cmd.lease_epoch).unwrap(), Some(requested.revision));
+    // A transport lease expiring does not prove that the external operation stopped.
+    let db = rusqlite::Connection::open(dir.path().join("tenant.sqlite")).unwrap();
+    db.execute("UPDATE hosted_attempts SET lease_expires=0 WHERE operation_id=?1", [&op]).unwrap();
+    let after_expiry = store.hosted_task(&actor, &channel.channel_id, &thread.thread_id).unwrap();
+    assert_eq!(after_expiry.state, "cancel_requested");
+    assert_eq!(after_expiry.revision, requested.revision);
+    assert_eq!(store.hosted_pending_cancellations("node", &actor).unwrap(), vec![op.clone()]);
+    assert_eq!(store.hosted_cancel_control("node", &actor, &op, cmd.lease_epoch).unwrap(), Some(requested.revision));
     assert!(
         store
             .hosted_cancel_report(
@@ -194,6 +221,7 @@ fn cancellation_failure_report_is_fenced_idempotent_and_never_overwrites_complet
     store
         .hosted_cancel(&actor, &channel.channel_id, &thread2.thread_id, 3)
         .unwrap();
+    store.hosted_receipt("node", &actor, &op2, cmd2.lease_epoch, "uncertain", Some("outcome_unknown")).unwrap();
     let sql = rusqlite::Connection::open(dir.path().join("tenant.sqlite")).unwrap();
     sql.execute(
         "UPDATE hosted_attempts SET lease_expires=0 WHERE operation_id=?1",
@@ -206,6 +234,9 @@ fn cancellation_failure_report_is_fenced_idempotent_and_never_overwrites_complet
             .hosted_task(&actor, &channel.channel_id, &thread2.thread_id)
             .unwrap()
             .state,
-        "uncertain"
+        "cancel_requested"
     );
+    let requested2 = store.hosted_task(&actor, &channel.channel_id, &thread2.thread_id).unwrap();
+    store.hosted_receipt_with_cancel_revision("node", &actor, &op2, cmd2.lease_epoch, "cancelled", None, Some(requested2.revision)).unwrap();
+    assert_eq!(store.hosted_task(&actor, &channel.channel_id, &thread2.thread_id).unwrap().state, "cancelled");
 }

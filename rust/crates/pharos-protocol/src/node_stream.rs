@@ -75,16 +75,25 @@ pub enum NodeOperationKind {
     ShellExec,
     #[serde(rename = "desktop.control")]
     DesktopControl,
+    #[serde(rename = "session.send")]
+    SessionSend,
+    #[serde(rename = "session.cancel")]
+    SessionCancel,
+    #[serde(rename = "session.relay")]
+    SessionRelay,
 }
 
 impl NodeOperationKind {
-    pub const ALL: [NodeOperationKind; 6] = [
+    pub const ALL: [NodeOperationKind; 9] = [
         NodeOperationKind::FsBrowse,
         NodeOperationKind::ProjectCreate,
         NodeOperationKind::SessionCreate,
         NodeOperationKind::SessionChat,
         NodeOperationKind::ShellExec,
         NodeOperationKind::DesktopControl,
+        NodeOperationKind::SessionSend,
+        NodeOperationKind::SessionCancel,
+        NodeOperationKind::SessionRelay,
     ];
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -99,6 +108,9 @@ impl NodeOperationKind {
             NodeOperationKind::SessionChat => "session.chat",
             NodeOperationKind::ShellExec => "shell.exec",
             NodeOperationKind::DesktopControl => "desktop.control",
+            NodeOperationKind::SessionSend => "session.send",
+            NodeOperationKind::SessionCancel => "session.cancel",
+            NodeOperationKind::SessionRelay => "session.relay",
         }
     }
 
@@ -110,6 +122,7 @@ impl NodeOperationKind {
             NodeOperationKind::SessionChat => NodeCapability::SessionChat,
             NodeOperationKind::ShellExec => NodeCapability::ShellExec,
             NodeOperationKind::DesktopControl => NodeCapability::DesktopControl,
+            NodeOperationKind::SessionSend | NodeOperationKind::SessionCancel | NodeOperationKind::SessionRelay => NodeCapability::SessionChat,
         }
     }
 }
@@ -157,6 +170,9 @@ pub enum NodeStreamErrorCode {
     InvalidPath,
     InvalidRequest,
     ExecutionFailed,
+    /// The owner may have accepted the operation; inspect its original receipt.
+    OutcomeUnknown,
+    OwnerDenied,
 }
 
 impl NodeStreamErrorCode {
@@ -168,14 +184,31 @@ impl NodeStreamErrorCode {
             NodeStreamErrorCode::InvalidPath => "invalidPath",
             NodeStreamErrorCode::InvalidRequest => "invalidRequest",
             NodeStreamErrorCode::ExecutionFailed => "executionFailed",
+            NodeStreamErrorCode::OutcomeUnknown => "outcomeUnknown",
+            NodeStreamErrorCode::OwnerDenied => "ownerDenied",
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandAction { Receipt, CancelControl, CancelReport }
 
 /// Frames sent by the Execution Node to the Server over the outbound WSS stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum NodeStreamClientFrame {
+    #[serde(rename_all = "camelCase")]
+    SessionEvent { subscription_id: String, session_id: String, seq: u64, event: serde_json::Value },
+    #[serde(rename_all = "camelCase")]
+    SessionEventClosed { subscription_id: String, session_id: String, reason: String },
+    /// Enables durable hosted delivery only after the local worker acquired its journal lock.
+    #[serde(rename_all = "camelCase")]
+    CommandReady { grant_id: String },
+    /// Cancellation control/report RPC; receipts use OperationReceipt.result with
+    /// {requestId, commandReceipt: <canonical HTTP receipt body>}.
+    #[serde(rename_all = "camelCase")]
+    CommandRequest { request_id: String, operation_id: String, action: CommandAction, body: serde_json::Value },
     #[serde(rename_all = "camelCase")]
     Hello {
         protocol_version: u32,
@@ -258,6 +291,12 @@ pub enum NodeStreamClientFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum NodeStreamServerFrame {
+    #[serde(rename_all = "camelCase")]
+    WatchSessionEvents { subscription_id: String, session_id: String },
+    #[serde(rename_all = "camelCase")]
+    UnwatchSessionEvents { subscription_id: String },
+    #[serde(rename_all = "camelCase")]
+    CommandResult { request_id: String, result: Option<serde_json::Value> },
     #[serde(rename_all = "camelCase")]
     Welcome { heartbeat_interval_ms: u64 },
     #[serde(rename_all = "camelCase")]
@@ -361,6 +400,8 @@ mod tests {
             updated_at_ms: 1_700_000_000_000,
         };
         let frames = vec![
+            NodeStreamClientFrame::SessionEvent { subscription_id: "sub".into(), session_id: "s".into(), seq: 1, event: json!({"eventType":"sessionResyncRequired", "sessionId":"s"}) },
+            NodeStreamClientFrame::SessionEventClosed { subscription_id: "sub".into(), session_id: "s".into(), reason: "closed".into() },
             NodeStreamClientFrame::Hello {
                 protocol_version: NODE_STREAM_PROTOCOL_VERSION,
                 node_id: "ed25519:abcd".into(),
@@ -486,6 +527,8 @@ mod tests {
     #[test]
     fn server_frames_round_trip_and_reject_unknown_fields() {
         let frames = vec![
+            NodeStreamServerFrame::WatchSessionEvents { subscription_id: "sub".into(), session_id: "s".into() },
+            NodeStreamServerFrame::UnwatchSessionEvents { subscription_id: "sub".into() },
             NodeStreamServerFrame::Welcome {
                 heartbeat_interval_ms: 30_000,
             },
@@ -543,6 +586,8 @@ mod tests {
             (NodeStreamErrorCode::InvalidPath, "invalidPath"),
             (NodeStreamErrorCode::InvalidRequest, "invalidRequest"),
             (NodeStreamErrorCode::ExecutionFailed, "executionFailed"),
+            (NodeStreamErrorCode::OutcomeUnknown, "outcomeUnknown"),
+            (NodeStreamErrorCode::OwnerDenied, "ownerDenied"),
         ] {
             assert_eq!(code.as_str(), wire);
             assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));

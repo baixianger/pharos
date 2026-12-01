@@ -595,6 +595,11 @@ impl SqliteChatStore {
     ) -> Result<ThreadSummary, ChatError> {
         self.create_thread_as(&actor.member_key(), channel, title, None, &[], key)
     }
+    pub fn hosted_create_thread_from_message(
+        &self, actor: &crate::ChatActor, channel: &str, title: &str, root: &str, key: &str,
+    ) -> Result<ThreadSummary, ChatError> {
+        self.create_thread_as(&actor.member_key(), channel, title, Some(root), &[], key)
+    }
     /// Caller resolves the member ID from current authenticated tenant membership.
     pub fn hosted_set_member(
         &self,

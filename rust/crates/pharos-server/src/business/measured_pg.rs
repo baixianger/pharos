@@ -1,10 +1,10 @@
 //! Exact source-sealed PG18 catalog measurements; never bypass live catalog validation.
 use sha2::{Digest,Sha256};
 fn matches(bytes:&[u8],expected:&str)->bool {hex::encode(Sha256::digest(bytes))==expected}
-pub(crate) fn business()->bool {initializer() && matches(include_bytes!("schema.sql"),"1e517fd078fcb1f9a91dfcdd1aa2861b73f6585fe22802cbc5741a2dbdeaa711") && matches(include_bytes!("catalog.rs"),"0da8f18ebff143f38dc6b278d91d939e879b276341ba6a6259f48e45c6d8907e") && matches(include_bytes!("catalog_v8-unmeasured.json"),"322097fb74486039ad6e5b230957be1d91a286bfd3add1d0466f62375804853f")}
+pub(crate) fn business()->bool {initializer() && matches(include_bytes!("schema.sql"),"5393ae9d8ee9ef193bebbcad3eac06fd43e73b6138775e00a7e351637b358dc4") && matches(include_bytes!("catalog.rs"),"0737d0176b732316d1d2271bbdfa9fec7586d113f799600e52d799d5a3a76bc4") && matches(include_bytes!("catalog_v9-unmeasured.json"),"9695fc19f52c570f139d4f9d028317dda3e96bcd275c18ee01f7dccaf596fd02")}
 pub(crate) fn agent()->bool {initializer() && matches(include_bytes!("agent_schema.sql"),"9555143514d229b152ba6e68df0589b4a275da6d05d0a66884a788c5b9ad3a03") && matches(include_bytes!("agent_catalog.rs"),"5211c49df796cbc19696ed32d3ae2fe1ace3cdf83ef483b53041ceacd3009781") && matches(include_bytes!("agent_catalog_v2.json"),"33c67ad4307b8564fe61e7831eb08f8c6c468e43909ce7d7ea8c642263643b56")}
 pub(crate) fn superagent()->bool {initializer() && matches(include_bytes!("superagent_schema.sql"),"5c4df3529c45d626df2de616f43f55348dc4592cec5ed0074537de32bb05848a") && matches(include_bytes!("superagent_catalog.rs"),"68ebb823ef4ca1fc97cf8877a53d2f8d67a7448633fdaa2f143cee092391380b") && matches(include_bytes!("superagent_catalog_v3.json"),"de099f22a965476badb4a4f436bda6c498b69a6ef42e09f317902307650b3fa0")}
-fn initializer()->bool {matches(include_bytes!("../control/initializer.rs"),"51de9154b13d1f233e2ce87ecead903ada87bd4596e825edbbb4ab86d66af6d0")}
+fn initializer()->bool {matches(include_bytes!("../control/initializer.rs"),"b71cb309701856dbdb5d201b46114be95e6ba5492eecb082e66fcc5b2632f17f")}
 #[cfg(test)] mod tests {use super::*; #[test] fn measured_sources_match_and_drift_fails(){assert!(business()&&agent()&&superagent());assert!(!matches(b"changed source","1e517fd078fcb1f9a91dfcdd1aa2861b73f6585fe22802cbc5741a2dbdeaa711"));}}
 
 // Fixed independent Node physical and compiler evidence; never caller-controlled.

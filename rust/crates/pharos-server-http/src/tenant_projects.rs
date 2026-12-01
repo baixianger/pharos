@@ -106,15 +106,7 @@ fn success<T: serde::Serialize>(status: StatusCode, value: T) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 fn trusted_origin(headers: &HeaderMap, origins: &HashSet<String>) -> bool {
-    let mut all = headers.get_all(header::ORIGIN).iter();
-    match (all.next(), all.next()) {
-        (Some(value), None) => value
-            .to_str()
-            .ok()
-            .filter(|s| s.is_ascii() && *s != "null")
-            .is_some_and(|s| origins.contains(s)),
-        _ => false,
-    }
+    crate::human_client::origin(headers, origins)
 }
 async fn json_body<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,

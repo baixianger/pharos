@@ -33,6 +33,7 @@ struct App<S, A> {
     bridge: Arc<IdentityTenantBridge<S, A>>,
     nodes: NodeStore,
     streams: NodeStreamHub,
+    origins: HashSet<String>,
 }
 fn err(status: StatusCode, code: &str) -> Response {
     (
@@ -92,9 +93,10 @@ async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
     h: &HeaderMap,
     t: &str,
 ) -> Result<(String, String, TenantRuntime), Response> {
-    if h.contains_key(header::AUTHORIZATION) || h.get_all(header::COOKIE).iter().count() != 1 {
+    if !crate::human_client::human_headers(h) {
         return Err(unauthorized());
     }
+    if h.contains_key(header::ORIGIN) && !crate::human_client::origin(h, &s.origins) { return Err(forbidden()); }
     let p = s
         .bridge
         .sessions
@@ -188,6 +190,7 @@ pub fn directory_router<S: SessionAuthenticator, A: MembershipAuthority + Send +
     bridge: Arc<IdentityTenantBridge<S, A>>,
     nodes: NodeStore,
     streams: NodeStreamHub,
+    origins: HashSet<String>,
 ) -> Router {
     Router::new()
         .route("/api/v1/tenants/{tenant}/nodes", get(list_nodes::<S, A>))
@@ -207,6 +210,7 @@ pub fn directory_router<S: SessionAuthenticator, A: MembershipAuthority + Send +
             bridge,
             nodes,
             streams,
+            origins,
         }))
 }
 async fn heartbeat<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
@@ -531,6 +535,7 @@ pub(crate) async fn visible_target<
         bridge,
         nodes,
         streams: NodeStreamHub::new(),
+        origins: HashSet::new(),
     };
     let (nodes, sessions) = visible(&app, tenant, principal, &membership, &rt).await?;
     let Some(binding) = nodes.iter().find(|node| node.node_id == node_id) else {

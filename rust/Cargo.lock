@@ -4461,11 +4461,15 @@ dependencies = [
  "pharos-session",
  "reqwest 0.12.28",
  "rusqlite",
+ "rustls",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tungstenite 0.26.2",
  "ureq",
  "url",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -4759,6 +4763,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

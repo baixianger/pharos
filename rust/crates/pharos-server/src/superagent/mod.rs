@@ -1,5 +1,8 @@
 //! Durable per-channel coordination. The caller authenticates and authorizes every
 //! entry point and provides the business ports; this module is not an auth service.
+// A 256 KiB webhook plus JSON envelope/serialization expansion, without truncation.
+pub const MAX_DELIVERY_BODY_BYTES: usize = 2 * 1024 * 1024;
+
 use crate::{Error, Result, TenantRuntime};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
@@ -381,12 +384,11 @@ impl Coordinator {
             return Err(Error::Conflict);
         }
         if consent.channel_id != scope.channel
-            || consent.actions.len() > 3
+            || consent.actions.len() > 4
             || consent.thread_ids.len() > 32
-            || consent
-                .actions
-                .iter()
-                .any(|a| a != "publish_message" && a != "create_task" && a != "create_thread")
+            || consent.actions.iter().any(|a| {
+                !matches!(a.as_str(), "publish_message" | "create_task" | "create_thread" | "dispatch_task")
+            })
             || consent
                 .thread_ids
                 .iter()
@@ -771,7 +773,7 @@ impl Coordinator {
         ]
         .iter()
         .any(|v| v.is_empty())
-            || body.len() > 16384
+            || body.len() > MAX_DELIVERY_BODY_BYTES
             || subscription.len() > 256
             || delivery.len() > 256
             || digest.len() != 64
@@ -878,7 +880,7 @@ impl Coordinator {
             return Err(Error::Conflict);
         }
         let mut q = self.db.prepare(
-            "SELECT id FROM sa_run WHERE channel=?1 AND status='ready' ORDER BY rowid LIMIT ?2",
+            "SELECT id FROM sa_run WHERE channel=?1 AND status IN ('ready','blocked_retry') ORDER BY rowid LIMIT ?2",
         )?;
         let rows = q
             .query_map(params![channel, limit as i64], |r| r.get(0))?
@@ -891,7 +893,7 @@ impl Coordinator {
         if scope.tenant != self.tenant || scope.channel.is_empty() || !(1..=100).contains(&limit) {
             return Err(Error::Conflict);
         }
-        let mut q=self.db.prepare("SELECT id FROM sa_run WHERE channel=?1 AND principal=?2 AND member_instance=?3 AND agent=?4 AND model_ref=?5 AND status='ready' ORDER BY rowid LIMIT ?6")?;
+        let mut q=self.db.prepare("SELECT id FROM sa_run WHERE channel=?1 AND principal=?2 AND member_instance=?3 AND agent=?4 AND model_ref=?5 AND status IN ('ready','blocked_scope','blocked_retry') ORDER BY CASE WHEN status='ready' THEN 0 ELSE 1 END, random() LIMIT ?6")?;
         let rows = q
             .query_map(
                 params![
@@ -906,6 +908,24 @@ impl Coordinator {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+    /// Expire idle blocked work even when its original binding is no longer configured.
+    pub fn expire_blocked(&mut self, channel: &str, limit: usize) -> Result<()> {
+        if channel.is_empty() || !(1..=100).contains(&limit) { return Err(Error::Conflict); }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Error::Conflict)?.as_millis();
+        let now = i64::try_from(now).map_err(|_| Error::Conflict)?;
+        let mut query = self.db.prepare("SELECT id FROM sa_run WHERE channel=?1 AND status IN ('blocked_scope','blocked_retry') AND deadline_ms <= ?2 ORDER BY deadline_ms LIMIT ?3")?;
+        let runs = query.query_map(params![channel, now, limit as i64], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        for run in runs { self.expire_if_due(&run)?; }
+        Ok(())
+    }
+    /// Keep a retryable pre-acquisition failure durable without changing its pinned scope.
+    pub fn mark_blocked(&self, run: &str, scope_mismatch: bool) -> Result<()> {
+        let status = if scope_mismatch { "blocked_scope" } else { "blocked_retry" };
+        self.db.execute("UPDATE sa_run SET status=?2 WHERE id=?1 AND status IN ('ready','blocked_scope','blocked_retry')", params![run, status])?;
+        Ok(())
     }
     pub fn acquire(&mut self, run: &str) -> Result<Lease> {
         if self.expire_if_due(run)? {
@@ -922,7 +942,7 @@ impl Coordinator {
             )
             .optional()?
             .ok_or(Error::NotFound)?;
-        if status != "ready" {
+        if !matches!(status.as_str(), "ready" | "blocked_scope" | "blocked_retry") {
             return Err(Error::Conflict);
         }
         if tx.execute("UPDATE sa_channel SET epoch=epoch+1,active_run=?2 WHERE channel=?1 AND active_run IS NULL", params![channel,run])? != 1 { return Err(Error::Conflict); }
@@ -1388,6 +1408,13 @@ impl Coordinator {
             })
             .collect()
     }
+    /// Unknown dispatches in the exact pinned scope; absence of a receipt is not a failure proof.
+    pub fn unknown_dispatches(&self, scope: &Scope) -> Result<Vec<(String, String, String)>> {
+        if scope.tenant != self.tenant { return Err(Error::NotFound); }
+        let mut q = self.db.prepare("SELECT t.operation,t.run,t.arguments FROM sa_tool t JOIN sa_run r ON r.id=t.run WHERE r.channel=?1 AND r.principal=?2 AND r.member_instance=?3 AND r.agent=?4 AND r.model_ref=?5 AND r.status IN ('unknown','cancelled_unknown','expired_unknown') AND t.state='unknown' AND t.name='dispatch_task' ORDER BY random() LIMIT 100")?;
+        let rows = q.query_map(params![scope.channel,scope.principal,scope.member_instance,scope.agent,scope.model_ref], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
     /// Trusted reconciliation delivers an authoritative result, never re-executes.
     pub fn reconcile(&mut self, operation: &str, receipt: &str) -> Result<()> {
         let tx = self
@@ -1506,7 +1533,7 @@ impl Coordinator {
             )
             .optional()?
             .ok_or(Error::NotFound)?;
-        if !["ready", "running", "modeling", "waiting", "unknown"].contains(&status.as_str()) {
+        if !["ready", "blocked_scope", "blocked_retry", "running", "modeling", "waiting", "unknown"].contains(&status.as_str()) {
             return Err(Error::Conflict);
         }
         let unresolved: bool = tx.query_row(
@@ -1542,7 +1569,7 @@ impl Coordinator {
             .map_err(|_| Error::Conflict)?
             .as_millis();
         if deadline.is_some_and(|d| now >= d as u128)
-            && ["ready", "running", "modeling", "waiting", "unknown"].contains(&status.as_str())
+            && ["ready", "blocked_scope", "blocked_retry", "running", "modeling", "waiting", "unknown"].contains(&status.as_str())
         {
             self.stop_run(run, "expired")?;
             return Ok(true);

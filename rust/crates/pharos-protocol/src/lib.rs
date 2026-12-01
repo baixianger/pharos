@@ -5,10 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod client_metadata;
 pub mod chat;
 pub mod peer_chat;
 pub mod node_enrollment;
 pub mod node_stream;
+pub mod node_session;
 
 /// Cross-Host Session query/action wire bodies (`host.session.query.v1` /
 /// `host.session.action.v1`). Additive: payloads carry their own version.
@@ -36,8 +38,8 @@ pub mod session_surface;
 /// truth for which right-panel sections each adapter kind can supply.
 pub mod session_surface_capabilities;
 
-/// Frozen contract semver for this Phase 0 tag (`rust-contracts-0.1.0`).
-pub const CONTRACTS_VERSION: &str = "0.2.4";
+/// Contract semver for the coordinated Server, Node and client release.
+pub const CONTRACTS_VERSION: &str = "0.4.0";
 
 /// Agent Runtime JSON-RPC service name (Swift `AgentRuntimeProtocol.service`).
 pub const AGENT_RUNTIME_SERVICE: &str = "me.pai.pharos.agent-runtime";
@@ -284,7 +286,7 @@ mod tests {
 
     #[test]
     fn contracts_version_is_phase0() {
-        assert_eq!(CONTRACTS_VERSION, "0.2.4");
+        assert_eq!(CONTRACTS_VERSION, "0.4.0");
     }
 
     #[test]

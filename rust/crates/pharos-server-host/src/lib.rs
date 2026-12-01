@@ -894,6 +894,7 @@ async fn router_inner(
             bridge.clone(),
             nodes.clone(),
             node_streams.clone(),
+            HashSet::from([config.origin.clone()]),
         ))
         .merge(pharos_server_http::collaboration::collaboration_router(
             bridge.clone(),
@@ -910,6 +911,11 @@ async fn router_inner(
             bridge.clone(),
             HashSet::from([config.origin.clone()]),
             files_config()?,
+        ))
+        .merge(pharos_server_http::connections_manage::connections_manage_router(
+            bridge.clone(),
+            HashSet::from([config.origin.clone()]),
+            webhook_key.clone(),
         ))
         .merge(pharos_server_http::webhooks_manage::webhooks_manage_router(
             bridge.clone(),
@@ -1101,6 +1107,17 @@ async fn require_public_host(
 #[cfg(test)]
 mod local_origin_tests {
     use super::*;
+    #[tokio::test]
+    async fn serve_mode_wrong_host_remains_400() {
+        use tower::ServiceExt;
+        let config=HostConfig::new("https://node.example.test").unwrap();
+        let app=Router::new().route("/",get(||async {StatusCode::NO_CONTENT}))
+            .layer(middleware::from_fn_with_state(Arc::new(config.authority),require_public_host));
+        for (host,expected) in [("127.0.0.1:12345",StatusCode::BAD_REQUEST),("wrong.example.test",StatusCode::BAD_REQUEST),("node.example.test",StatusCode::NO_CONTENT)] {
+            let response=app.clone().oneshot(axum::http::Request::builder().uri("/").header("host",host).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(),expected);
+        }
+    }
     #[test]
     fn local_mode_rejects_noncanonical_origins_and_listeners() {
         for value in [

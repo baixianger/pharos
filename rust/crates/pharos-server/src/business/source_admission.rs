@@ -74,7 +74,7 @@ impl PgAgentTx<'_> {
     /// A checked current consent only covers the literal action and explicit
     /// thread, or a thread durably created by this same run.
     pub(super) async fn check_source_action(&self,scope:&PgAgentScope,run:&str,source:&CheckedSource,action:&str,thread:Option<&str>)->Result<()> {
-        if !self.validated || !std::sync::Arc::ptr_eq(&self.source_tx,&source.tx) || !matches!((action,thread),("create_thread",None)|("publish_message",Some(_))|("create_task",Some(_))) {return Err(Error::Denied)}
+        if !self.validated || !std::sync::Arc::ptr_eq(&self.source_tx,&source.tx) || !matches!((action,thread),("create_thread",None)|("publish_message",Some(_))|("create_task",Some(_))|("dispatch_task",Some(_))) {return Err(Error::Denied)}
         let (id,version)=source.consent.as_ref().ok_or(Error::Denied)?;
         let row=self.tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.source_consent c JOIN pharos_superagent.run_source r ON (r.tenant,r.channel)= (c.tenant,c.channel) JOIN pharos_superagent.source_intent i ON (i.tenant,i.channel,i.id)=(r.tenant,r.channel,r.intent) WHERE r.tenant=$1 AND r.channel=$2 AND r.run=$3 AND i.consent_id=c.id AND i.consent_version=c.version AND c.id=$4 AND c.version=$5 AND c.agent=$6 AND c.owner_principal=$7 AND c.owner_member=$8 AND NOT c.revoked AND c.expires_at>clock_timestamp() AND $9=ANY(c.actions) AND ($10::text IS NULL OR $10=ANY(c.thread_ids) OR EXISTS(SELECT 1 FROM pharos_superagent.run_thread t WHERE t.tenant=r.tenant AND t.channel=r.channel AND t.run=r.run AND t.thread=$10)) FOR SHARE OF c",vec![scope.tenant.clone().into(),scope.channel.clone().into(),run.into(),id.clone().into(),(*version).into(),scope.agent.clone().into(),source.actor.principal.clone().into(),source.actor.membership.clone().into(),action.into(),thread.map(str::to_owned).into()])).await.map_err(|_|Error::Unavailable)?;
         if row.is_none(){return Err(Error::Denied)} Ok(())
@@ -85,7 +85,7 @@ impl PgAgentAuthority {
     /// can enter. `owner.authorize` binds the supplied actor to that session.
     /// The direct intent is created atomically with its consent version.
     pub(super) async fn issue_direct_source(&self,actor:&Actor,channel:&str,agent:&str,intent:&str,consent:&str,body:&str,actions:&[String],threads:&[String],ttl_seconds:i64)->Result<()> {
-        if self.tenant.session.is_none() || ![channel,agent,intent,consent].iter().all(|s|valid(s)) || body.is_empty() || body.len()>16384 || !(1..=86400).contains(&ttl_seconds) || actions.len()>3 || threads.len()>32 || actions.iter().any(|a| !matches!(a.as_str(),"publish_message"|"create_task"|"create_thread")) || threads.iter().any(|t|!valid(t)) {return Err(Error::Invalid)}
+        if self.tenant.session.is_none() || ![channel,agent,intent,consent].iter().all(|s|valid(s)) || body.is_empty() || body.len()>16384 || !(1..=86400).contains(&ttl_seconds) || actions.len()>4 || threads.len()>32 || actions.iter().any(|a| !matches!(a.as_str(),"publish_message"|"create_task"|"create_thread"|"dispatch_task")) || threads.iter().any(|t|!valid(t)) {return Err(Error::Invalid)}
         let actions=serde_json::to_string(actions).map_err(|_|Error::Invalid)?;
         let threads=serde_json::to_string(threads).map_err(|_|Error::Invalid)?;
         let owner=&self.tenant;

@@ -43,21 +43,21 @@ fn event(
     Ok(())
 }
 fn expire_channel(c: &Connection, channel: &str) -> Result<()> {
-    let expired: Vec<(String, i64)> = {
-        let mut q=c.prepare("SELECT t.thread_id,t.revision FROM hosted_tasks t WHERE t.channel_id=?1 AND t.state IN ('running','cancel_requested') AND EXISTS(SELECT 1 FROM hosted_attempts a WHERE a.thread_id=t.thread_id AND a.state='started' AND a.lease_expires<?2)")?;
-        let rows = q.query_map(params![channel, now()?], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let expired: Vec<(String, i64, String)> = {
+        let mut q=c.prepare("SELECT t.thread_id,t.revision,t.state FROM hosted_tasks t WHERE t.channel_id=?1 AND t.state IN ('running','cancel_requested') AND EXISTS(SELECT 1 FROM hosted_attempts a WHERE a.thread_id=t.thread_id AND a.state='started' AND a.lease_expires<?2)")?;
+        let rows = q.query_map(params![channel, now()?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    for (thread, revision) in expired {
+    for (thread, revision, state) in expired {
         c.execute(
             "UPDATE hosted_attempts SET state='uncertain' WHERE thread_id=?1 AND state='started'",
             [&thread],
         )?;
         c.execute(
-            "UPDATE hosted_tasks SET state='uncertain',revision=revision+1 WHERE thread_id=?1",
+            "UPDATE hosted_tasks SET state=CASE WHEN state='cancel_requested' THEN state ELSE 'uncertain' END,revision=CASE WHEN state='cancel_requested' THEN revision ELSE revision+1 END WHERE thread_id=?1",
             [&thread],
         )?;
-        event(c, channel, "task_uncertain", &thread, revision + 1, None)?;
+        event(c, channel, "task_uncertain", &thread, revision + i64::from(state != "cancel_requested"), None)?;
     }
     Ok(())
 }
@@ -108,6 +108,12 @@ pub struct HostedTask {
     pub result: Option<String>,
     pub review_policy: String,
     pub cancel_status: Option<String>,
+    /// Derived from the durable operation and outbox records; older records may be absent.
+    pub author: Option<String>,
+    pub created_at: Option<i64>,
+    pub updated_at: Option<i64>,
+    pub attempts: Vec<serde_json::Value>,
+    pub reviews: Vec<serde_json::Value>,
 }
 impl HostedTask {
     pub fn result_digest(&self) -> Option<String> {
@@ -115,6 +121,15 @@ impl HostedTask {
             .as_ref()
             .map(|v| format!("{:x}", Sha256::digest(v.as_bytes())))
     }
+}
+fn task_details(c: &Connection, task: &mut HostedTask) -> Result<()> {
+    task.author = c.query_row("SELECT actor FROM hosted_operations WHERE kind='task' AND result_id=?1 ORDER BY rowid LIMIT 1", [&task.thread_id], |r| r.get(0)).optional()?;
+    (task.created_at, task.updated_at) = c.query_row("SELECT CAST(MIN(CASE WHEN event_kind='task_created' THEN created_at END) AS INTEGER),CAST(MAX(created_at) AS INTEGER) FROM hosted_outbox WHERE channel_id=?1 AND substr(entity_id,1,length(?2)+1)=?2||':'", params![task.channel_id, task.thread_id], |r| Ok((r.get(0)?,r.get(1)?)))?;
+    let mut q = c.prepare("SELECT a.operation_id,a.node_id,a.grant_id,a.grant_revision,a.session_ref,a.project_ref,a.state,a.lease_epoch,(SELECT actor FROM hosted_operations WHERE kind='dispatch' AND result_id=a.operation_id LIMIT 1) FROM hosted_attempts a WHERE a.thread_id=?1 ORDER BY a.rowid")?;
+    task.attempts = q.query_map([&task.thread_id], |r| Ok(serde_json::json!({"operationId":r.get::<_,String>(0)?,"nodeId":r.get::<_,String>(1)?,"grantId":r.get::<_,String>(2)?,"grantRevision":r.get::<_,i64>(3)?,"sessionRef":r.get::<_,String>(4)?,"projectRef":r.get::<_,Option<String>>(5)?,"state":r.get::<_,String>(6)?,"leaseEpoch":r.get::<_,i64>(7)?,"dispatcher":r.get::<_,Option<String>>(8)?})))?.collect::<rusqlite::Result<_>>()?;
+    let mut q = c.prepare("SELECT id,revision,result_digest,actor,approved FROM hosted_reviews WHERE thread_id=?1 ORDER BY revision")?;
+    task.reviews = q.query_map([&task.thread_id], |r| Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"revision":r.get::<_,i64>(1)?,"resultDigest":r.get::<_,String>(2)?,"reviewer":r.get::<_,String>(3)?,"approved":r.get::<_,bool>(4)?})))?.collect::<rusqlite::Result<_>>()?;
+    Ok(())
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedGrant {
@@ -147,6 +162,12 @@ pub struct HostedCommand {
 impl SqliteChatStore {
     /// Read cancellation only for the current, unexpired started lease and its
     /// Node owner. The task revision fences the worker's interrupt intent.
+    pub fn hosted_pending_cancellations(&self, node: &str, owner: &ChatActor) -> Result<Vec<String>> {
+        let c = self.lock()?;
+        let mut q = c.prepare("SELECT a.operation_id FROM hosted_attempts a JOIN hosted_tasks t ON t.thread_id=a.thread_id JOIN hosted_grants g ON g.node_id=a.node_id AND g.id=a.grant_id JOIN channel_memberships m ON m.channel_id=g.channel_id AND m.member_id=g.member_key WHERE a.node_id=?1 AND g.member_key=?2 AND m.deleted=0 AND g.enabled=1 AND g.expires>?3 AND g.revision=a.grant_revision AND a.state IN ('started','uncertain') AND t.state='cancel_requested'")?;
+        let rows = q.query_map(params![node, owner.member_key(), now()?], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<String>>>().map_err(Into::into)
+    }
     pub fn hosted_cancel_control(
         &self,
         node: &str,
@@ -159,8 +180,8 @@ impl SqliteChatStore {
             "SELECT t.state,t.revision,a.lease_expires,a.state FROM hosted_attempts a JOIN hosted_tasks t ON t.thread_id=a.thread_id JOIN hosted_grants g ON g.node_id=a.node_id AND g.id=a.grant_id JOIN channel_memberships m ON m.channel_id=g.channel_id AND m.member_id=g.member_key WHERE a.operation_id=?1 AND a.node_id=?2 AND a.lease_epoch=?3 AND g.member_key=?4 AND m.deleted=0 AND g.enabled=1 AND g.expires>?5 AND g.revision=a.grant_revision",
             params![op,node,epoch,owner.member_key(),now()?], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
         ).optional()?;
-        let (task, revision, expiry, state) = row.ok_or_else(not_found)?;
-        if state != "started" || expiry < now()? {
+        let (task, revision, _expiry, state) = row.ok_or_else(not_found)?;
+        if !matches!(state.as_str(), "started" | "uncertain") {
             return Err(conflict());
         }
         Ok((task == "cancel_requested").then_some(revision))
@@ -183,11 +204,10 @@ impl SqliteChatStore {
             "SELECT a.thread_id,a.channel_id,a.lease_epoch,a.state,a.lease_expires,t.revision FROM hosted_attempts a JOIN hosted_tasks t ON t.thread_id=a.thread_id JOIN hosted_grants g ON g.node_id=a.node_id AND g.id=a.grant_id JOIN channel_memberships m ON m.channel_id=g.channel_id AND m.member_id=g.member_key WHERE a.operation_id=?1 AND a.node_id=?2 AND g.member_key=?3 AND m.deleted=0 AND g.enabled=1 AND g.expires>?4 AND g.revision=a.grant_revision AND t.state='cancel_requested'",
             params![op,node,owner.member_key(),now()?], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))
         ).optional()?;
-        let (thread, channel, current, state, expires, current_revision) =
+        let (thread, channel, current, state, _expires, current_revision) =
             row.ok_or_else(not_found)?;
         if current != epoch
-            || state != "started"
-            || expires < now()?
+            || !matches!(state.as_str(), "started" | "uncertain")
             || current_revision != revision
         {
             return Err(conflict());
@@ -260,7 +280,9 @@ impl SqliteChatStore {
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         auth(&tx, actor, channel, false)?;
         expire_channel(&tx, channel)?;
-        let task=tx.query_row("SELECT t.thread_id,t.channel_id,t.objective,t.state,t.revision,t.result,t.review_policy,CASE WHEN t.state='cancel_requested' THEN (SELECT r.status FROM hosted_cancel_reports r JOIN hosted_attempts a ON a.operation_id=r.operation_id WHERE a.thread_id=t.thread_id AND r.cancel_revision=t.revision ORDER BY a.rowid DESC LIMIT 1) END FROM hosted_tasks t WHERE t.thread_id=?1 AND t.channel_id=?2",params![thread,channel],|r|Ok(HostedTask{thread_id:r.get(0)?,channel_id:r.get(1)?,objective:r.get(2)?,state:r.get(3)?,revision:r.get(4)?,result:r.get(5)?,review_policy:r.get(6)?,cancel_status:r.get(7)?})).optional()?.ok_or_else(not_found)?;
+        let task=tx.query_row("SELECT t.thread_id,t.channel_id,t.objective,t.state,t.revision,t.result,t.review_policy,CASE WHEN t.state='cancel_requested' THEN (SELECT r.status FROM hosted_cancel_reports r JOIN hosted_attempts a ON a.operation_id=r.operation_id WHERE a.thread_id=t.thread_id AND r.cancel_revision=t.revision ORDER BY a.rowid DESC LIMIT 1) END FROM hosted_tasks t WHERE t.thread_id=?1 AND t.channel_id=?2",params![thread,channel],|r|Ok(HostedTask{thread_id:r.get(0)?,channel_id:r.get(1)?,objective:r.get(2)?,state:r.get(3)?,revision:r.get(4)?,result:r.get(5)?,review_policy:r.get(6)?,cancel_status:r.get(7)?,author:None,created_at:None,updated_at:None,attempts:vec![],reviews:vec![]})).optional()?.ok_or_else(not_found)?;
+        let mut task = task;
+        task_details(&tx, &mut task)?;
         tx.commit()?;
         Ok(task)
     }
@@ -401,26 +423,29 @@ impl SqliteChatStore {
 impl SqliteChatStore {
     /// The Node identity and its owner's membership instance are verified by the transport.
     pub fn hosted_claim(&self, node: &str, owner: &ChatActor) -> Result<Option<HostedCommand>> {
+        self.hosted_claim_filtered(node, owner, None, &[])
+    }
+    pub fn hosted_claim_filtered(&self, node: &str, owner: &ChatActor, grant: Option<&str>, excluded: &[String]) -> Result<Option<HostedCommand>> {
         let mut c = self.lock()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let t = now()?;
         // Expired external starts are never re-leased.
-        let expired: Vec<(String, String, i64)> = {
-            let mut q=tx.prepare("SELECT a.thread_id,a.channel_id,t.revision FROM hosted_attempts a JOIN hosted_tasks t ON t.thread_id=a.thread_id JOIN hosted_grants g ON g.node_id=a.node_id AND g.id=a.grant_id WHERE a.node_id=?1 AND a.state='started' AND a.lease_expires<?2 AND g.member_key=?3")?;
+        let expired: Vec<(String, String, i64, String)> = {
+            let mut q=tx.prepare("SELECT a.thread_id,a.channel_id,t.revision,t.state FROM hosted_attempts a JOIN hosted_tasks t ON t.thread_id=a.thread_id JOIN hosted_grants g ON g.node_id=a.node_id AND g.id=a.grant_id WHERE a.node_id=?1 AND a.state='started' AND a.lease_expires<?2 AND g.member_key=?3")?;
             let rows = q.query_map(params![node, t, owner.member_key()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        for (thread, channel, revision) in expired {
+        for (thread, channel, revision, state) in expired {
             tx.execute(
-                "UPDATE hosted_tasks SET state='uncertain',revision=revision+1 WHERE thread_id=?1",
+                "UPDATE hosted_tasks SET state=CASE WHEN state='cancel_requested' THEN state ELSE 'uncertain' END,revision=CASE WHEN state='cancel_requested' THEN revision ELSE revision+1 END WHERE thread_id=?1",
                 [&thread],
             )?;
-            event(&tx, &channel, "task_uncertain", &thread, revision + 1, None)?;
+            event(&tx, &channel, "task_uncertain", &thread, revision + i64::from(state != "cancel_requested"), None)?;
         }
         tx.execute("UPDATE hosted_attempts SET state='uncertain' WHERE node_id=?1 AND state='started' AND lease_expires<?2 AND EXISTS(SELECT 1 FROM hosted_grants g WHERE g.node_id=hosted_attempts.node_id AND g.id=hosted_attempts.grant_id AND g.member_key=?3)",params![node,t,owner.member_key()])?;
-        let op:Option<String>=tx.query_row("SELECT a.operation_id FROM hosted_attempts a JOIN hosted_grants g ON g.node_id=a.node_id AND g.id=a.grant_id JOIN channel_memberships m ON m.channel_id=g.channel_id AND m.member_id=g.member_key JOIN hosted_tasks t ON t.thread_id=a.thread_id WHERE t.state='queued' AND a.node_id=?1 AND g.member_key=?3 AND m.deleted=0 AND g.enabled=1 AND g.expires>?2 AND g.revision=a.grant_revision AND (a.state='queued' OR (a.state='leased' AND a.lease_expires<?2)) ORDER BY a.rowid LIMIT 1",params![node,t,owner.member_key()],|r|r.get(0)).optional()?;
+        let op:Option<String>=tx.query_row("SELECT a.operation_id FROM hosted_attempts a JOIN hosted_grants g ON g.node_id=a.node_id AND g.id=a.grant_id JOIN channel_memberships m ON m.channel_id=g.channel_id AND m.member_id=g.member_key JOIN hosted_tasks t ON t.thread_id=a.thread_id WHERE t.state='queued' AND a.node_id=?1 AND g.member_key=?3 AND m.deleted=0 AND g.enabled=1 AND g.expires>?2 AND g.revision=a.grant_revision AND (a.state='queued' OR (a.state='leased' AND a.lease_expires<?2)) AND (?4 IS NULL OR a.grant_id=?4) AND NOT EXISTS (SELECT 1 FROM hosted_attempts busy WHERE busy.operation_id!=a.operation_id AND busy.node_id=a.node_id AND busy.session_ref=a.session_ref AND (busy.state IN ('started','uncertain') OR (busy.state='leased' AND busy.lease_expires>=?2))) AND a.grant_id NOT IN (SELECT value FROM json_each(?5)) ORDER BY a.rowid LIMIT 1",params![node,t,owner.member_key(),grant,serde_json::to_string(excluded).unwrap()],|r|r.get(0)).optional()?;
         let Some(op) = op else {
             tx.commit()?;
             return Ok(None);
@@ -510,7 +535,7 @@ impl SqliteChatStore {
         }
         // Started work is never re-leased. A durable terminal receipt from the
         // same epoch remains authoritative after a worker restart or lease expiry.
-        let terminal_after_start = matches!(kind, "completed" | "failed")
+        let terminal_after_start = matches!(kind, "completed" | "failed" | "cancelled")
             && (state == "started"
                 || (state == "uncertain"
                     && matches!(old.as_deref(), None | Some("outcome_unknown"))));
@@ -546,11 +571,19 @@ impl SqliteChatStore {
             "UPDATE hosted_attempts SET state=?2,result=?3,lease_expires=?4 WHERE operation_id=?1",
             params![op, kind, result, deadline],
         )?;
-        tx.execute(
-            "UPDATE hosted_tasks SET state=?2,result=?3,revision=revision+1 WHERE thread_id=?1",
-            params![thread, target, result],
+        // An unknown execution outcome does not revoke a pending interrupt.
+        // Keep its revision stable so the Node can still acknowledge that request.
+        let preserve_cancel = kind == "uncertain" && tx.query_row(
+            "SELECT state='cancel_requested' FROM hosted_tasks WHERE thread_id=?1",
+            [&thread], |r| r.get::<_, bool>(0),
         )?;
-        event(&tx, &channel, "task_state", &thread, revision + 1, None)?;
+        if !preserve_cancel {
+            tx.execute(
+                "UPDATE hosted_tasks SET state=?2,result=?3,revision=revision+1 WHERE thread_id=?1",
+                params![thread, target, result],
+            )?;
+        }
+        event(&tx, &channel, "task_state", &thread, revision + i64::from(!preserve_cancel), None)?;
         tx.commit()?;
         Ok(deadline)
     }
@@ -658,12 +691,25 @@ impl SqliteChatStore {
 }
 impl SqliteChatStore {
     pub fn hosted_tasks(&self, actor: &ChatActor, channel: &str) -> Result<Vec<HostedTask>> {
+        let mut result = Vec::new();
+        let mut before: Option<String> = None;
+        loop {
+            let page = self.hosted_tasks_page(actor, channel, None, before.as_deref(), 100)?;
+            if page.len() < 100 { result.extend(page); break; }
+            before = page.last().map(|task| task.thread_id.clone());
+            result.extend(page);
+        }
+        Ok(result)
+    }
+    pub fn hosted_tasks_page(&self, actor: &ChatActor, channel: &str, state: Option<&str>, before: Option<&str>, limit: u32) -> Result<Vec<HostedTask>> {
+        if !(1..=100).contains(&limit) || state.is_some_and(|s| !matches!(s, "ready" | "queued" | "running" | "awaiting_review" | "uncertain" | "cancel_requested" | "completed" | "failed" | "cancelled")) { return Err(ChatError::InvalidRequest("task page".into())); }
         let mut c = self.lock()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         auth(&tx, actor, channel, false)?;
         expire_channel(&tx, channel)?;
-        let mut q=tx.prepare("SELECT t.thread_id,t.channel_id,t.objective,t.state,t.revision,t.result,t.review_policy,CASE WHEN t.state='cancel_requested' THEN (SELECT r.status FROM hosted_cancel_reports r JOIN hosted_attempts a ON a.operation_id=r.operation_id WHERE a.thread_id=t.thread_id AND r.cancel_revision=t.revision ORDER BY a.rowid DESC LIMIT 1) END FROM hosted_tasks t WHERE t.channel_id=?1 ORDER BY t.rowid")?;
-        let rows = q.query_map([channel], |r| {
+        let cursor: Option<i64> = match before { Some(id) => Some(tx.query_row("SELECT rowid FROM hosted_tasks WHERE channel_id=?1 AND thread_id=?2",params![channel,id],|r|r.get(0)).optional()?.ok_or_else(|| ChatError::InvalidRequest("task cursor".into()))?), None => None };
+        let mut q=tx.prepare("SELECT t.thread_id,t.channel_id,t.objective,t.state,t.revision,t.result,t.review_policy,CASE WHEN t.state='cancel_requested' THEN (SELECT r.status FROM hosted_cancel_reports r JOIN hosted_attempts a ON a.operation_id=r.operation_id WHERE a.thread_id=t.thread_id AND r.cancel_revision=t.revision ORDER BY a.rowid DESC LIMIT 1) END FROM hosted_tasks t WHERE t.channel_id=?1 AND (?2 IS NULL OR t.state=?2) AND (?3 IS NULL OR t.rowid<?3) ORDER BY t.rowid DESC LIMIT ?4")?;
+        let rows = q.query_map(params![channel,state,cursor,limit], |r| {
             Ok(HostedTask {
                 thread_id: r.get(0)?,
                 channel_id: r.get(1)?,
@@ -673,10 +719,12 @@ impl SqliteChatStore {
                 result: r.get(5)?,
                 review_policy: r.get(6)?,
                 cancel_status: r.get(7)?,
+                author: None, created_at: None, updated_at: None, attempts: vec![], reviews: vec![],
             })
         })?;
-        let tasks = rows.collect::<rusqlite::Result<_>>()?;
+        let mut tasks: Vec<HostedTask> = rows.collect::<rusqlite::Result<_>>()?;
         drop(q);
+        for task in &mut tasks { task_details(&tx, task)?; }
         tx.commit()?;
         Ok(tasks)
     }

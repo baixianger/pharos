@@ -4,7 +4,9 @@ summary: 每个 Channel 可创建带密钥的入站 Webhook，外部系统 POST 
 
 # Channel 入站 Webhook
 
-状态：**提议（Proposed）**，未实现。是 [集成订阅与唤醒](../architecture/integration-wakeups.md) 的通用化：那份文档已规定"验签 → 持久 raw inbox → 路由 → 唤醒 SuperAgent"的管线并以 GitHub 为例，本文只增加"任意外部系统按 Channel 调用"的入口，复用同一管线。
+状态：**部分实现，generic JSON 入站与本机独立 Server 验收完成（2026-12-01）**。当前产品以以下 owner 决定为准，实现进度以下方“实现状态”为准（取代旧的未实现备注）；历史编号决定保留，不据此声称互联网投递或全部 Routine 触发器已完成。
+
+**Owner 决定（2026-12-01 13:45 CET，覆盖历史第 5 条的“发消息”）：** Webhook 不向 Channel 发消息，只在验签、持久化后携带 payload 唤醒 Super Agent。醒来后，SA 可按现有工具与 consent 自主 @ 或创建、派发任务（如 `dispatch_task`）；Server 不拦截后续工具，不增加 `source_kind=webhook` 工具禁用规则，也不改变 `review_policy` 或 `awaiting_review`。
 
 ## 决定
 
@@ -33,12 +35,16 @@ summary: 每个 Channel 可创建带密钥的入站 Webhook，外部系统 POST 
 - 按来源 IP 白名单。
 - 自定义 payload 到消息的映射模板。
 
-## 实现状态（2026-11-27）
+## 实现状态（2026-12-01）
 
-- 已写（未编译、未运行）：`pharos-server/src/integrations.rs` 增加 `Source::Generic`、签名校验、正文只保留前 4096 字符并带 `origin: webhook:<id>`；`pharos-server-host/src/worker.rs` 放行 `generic` 提供方、按头部读取签名与去重键、接受时返回 202。订阅仍来自运营方私有配置，provider 取 `"generic"` 且不带其他来源字段。
-- 去重设计：通用来源的摘要由"已签名的请求头加原始正文"算出，所以同一签名投递换 `Idempotency-Key` 重放仍是重复，而稍后用新时间戳重发相同正文（例如定时的 `tick`）是新投递。正文文字去掉除换行与制表符以外的控制字符。
-- 未做：由 Channel 所有者创建、轮换、吊销 Webhook 的接口；每个 Webhook 的速率与每日唤醒上限；审计记录；Routine 与定时触发；GitHub/Linear 以外的预置集成。
-- 更正：先前对照报告写"Linear 时间戳窗口未强制"有误，现有代码已强制 60 秒窗口。
+- 管理 API 已有创建、列出、轮换、吊销、事件查询与审计；按租户和 Channel 验证人类成员权限，Agent bearer 被拒绝。创建时一次返回地址与密钥；列表与 SA 上下文不注入这些配置。地址由本 Server 的 `PHAROS_PUBLIC_ORIGIN` / `HostConfig.origin` 构造。
+- 路由按 URL：`POST /webhooks/{github|linear|generic}/{id}`，未知 provider 返回 404；owner 创建的 hook 使用 generic 路径。GitHub/Linear 保持静态预置订阅与专用摘要，不按 payload 猜 provider，也不改为完整原始 payload。
+- generic 默认使用时间戳加正文的 HMAC-SHA256（5 分钟窗口），也已支持 `X-Pharos-Secret` header-secret 模式；这修正历史第 2 条“暂未做”的实现备注。`Idempotency-Key` 必填；同一投递重放返回 duplicate 和原事件 ID。
+- generic 将完整 JSON 放入 `payload`，外层保留 `origin: webhook:{hookId}`；嵌套对象、数组与额外键保留。递归移除字符串值中除换行、制表符外的控制字符。不再仅提取 `text`，不再标记 `payloadOmitted: true`。持久化的是清理后的完整 JSON 封装及 user message，摘要仍覆盖完整认证原文。
+- 每 hook 大小、每分钟速率、每日次数限额及审计已实现；原文硬上限 256 KiB。coordinator webhook delivery 上限提高到 2 MiB，给封装与序列化留余量，完整载荷不截断；direct consent 输入上限保持原值。验签、持久化成功返回 202，不等模型。
+- 独立本机 HTTP Server 验收覆盖：人类创建/列出、Agent 管理 403、嵌套 JSON 202、签名错误 403、缺去重键/非 JSON 400、重放、256 KiB 完整 JSON 持久化、超限 413、吊销；核对 SA inbox 和 user message 及 Channel 消息数量。未替换线上 Server，未验收互联网投递。
+- Webhook 本身不发 Channel 消息，SA 后续工具不被此入口拦截。现有 Routine 管理及 cron worker 已有；generic POST 不触发 webhook Routine 指令，尚未实现该关联，此次未新增引擎。
+- 文件、multipart、非 JSON（仍返回 400）不在本实现范围；ADR-0014 文件库、ADR-0020 Teams/Slack/@ 桥接及其他预置集成未在此次实现。
 
 ## 代价与限制
 

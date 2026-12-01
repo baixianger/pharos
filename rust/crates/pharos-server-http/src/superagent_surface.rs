@@ -44,14 +44,22 @@ fn failure(e: Error) -> Response {
     }
 }
 fn metadata(c: &ConfiguredAgent) -> Value {
-    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }})
+    let health = c.availability.health();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_millis()).ok());
+    let progress = match (now, health.last_progress_ms) {
+        (Some(now), Some(last)) if now >= last && now - last <= 120_000 => "fresh",
+        (Some(_), Some(_)) => "stale",
+        _ => "unknown",
+    };
+    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }, "schedulerHealth":{"progress":progress,"lastProgressMs":health.last_progress_ms,"lastCronSuccessMs":health.last_cron_success_ms,"lastCronErrorMs":health.last_cron_error_ms,"lastCronError":health.last_cron_error}})
 }
 async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D>(
     s: &App<S, A, D>,
     h: &HeaderMap,
     tenant: &str,
 ) -> Result<(ChatActor, TenantRuntime), Response> {
-    if h.contains_key(header::AUTHORIZATION) {
+    if h.contains_key(header::ORIGIN) && !crate::human_client::origin(h, &s.origins) { return Err(error(StatusCode::FORBIDDEN, "forbidden")); }
+    if !crate::human_client::human_headers(h) {
         return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
     let p = s
@@ -113,8 +121,7 @@ fn configured<'a, S, A, D>(
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "notFound"))
 }
 fn origin(h: &HeaderMap, allowed: &HashSet<String>) -> bool {
-    let mut a = h.get_all(header::ORIGIN).iter();
-    matches!((a.next(),a.next()),(Some(v),None) if v.to_str().ok().is_some_and(|v|allowed.contains(v)))
+    crate::human_client::origin(h, allowed)
 }
 fn valid_request_key(s: &str) -> bool {
     !s.is_empty()
@@ -161,6 +168,10 @@ pub fn superagent_surface_router<
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent/runs/{run}",
             get(run::<S, A, D>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/runs/{run}/cancel",
+            axum::routing::post(cancel_run::<S, A, D>),
         )
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent/requests/{request}",
@@ -402,12 +413,12 @@ async fn send<
             actions: vec![],
             thread_ids: vec![],
         });
-    if consent.actions.len() > 3
+    if consent.actions.len() > 4
         || consent.thread_ids.len() > 32
         || consent.actions.iter().any(|a| {
             !matches!(
                 a.as_str(),
-                "create_thread" | "create_task" | "publish_message"
+                "create_thread" | "create_task" | "publish_message" | "dispatch_task"
             )
         })
         || consent
@@ -563,9 +574,23 @@ async fn run<
     match result {
         Ok(v) => response(
             StatusCode::OK,
-            json!({"runId":v.id,"status":match v.status {RunStatus::Accepted=>"accepted",RunStatus::Running=>"running",RunStatus::Waiting=>"waiting",RunStatus::Completed=>"completed",RunStatus::Failed=>"failed",RunStatus::Cancelled=>"cancelled",RunStatus::Uncertain=>"uncertain"}}),
+            json!({"runId":v.id,"status":status_name(v.status),"blockedReason":v.blocked_reason}),
         ),
         Err(e) => failure(e),
+    }
+}
+
+async fn cancel_run<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S, A, D>>>, Path((t, c, id)): Path<(String, String, String)>, h: HeaderMap,
+) -> Response {
+    if !origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    let (actor, rt) = match user(&s, &h, &t).await { Ok(x) => x, Err(e) => return e };
+    if let Err(e) = channel_authorized(&rt, &actor, &c) { return e; }
+    let binding = match configured(&s, &t, &c) { Ok(b) => b.binding.clone(), Err(e) => return e };
+    match tokio::task::spawn_blocking(move || s.direct.cancel(&rt, &actor, &binding, &id)).await {
+        Ok(Ok(v)) => response(StatusCode::OK, json!({"runId":v.id,"status":status_name(v.status),"blockedReason":v.blocked_reason})),
+        Ok(Err(e)) => failure(e),
+        Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
 
@@ -603,7 +628,7 @@ async fn request<
     match result {
         Ok(v) => response(
             StatusCode::OK,
-            json!({"messageId":v.message_id,"runId":v.run_id,"status":status_name(v.status)}),
+            json!({"messageId":v.message_id,"runId":v.run_id,"status":status_name(v.status),"blockedReason":v.blocked_reason}),
         ),
         Err(e) => failure(e),
     }
@@ -611,6 +636,7 @@ async fn request<
 fn status_name(status: RunStatus) -> &'static str {
     match status {
         RunStatus::Accepted => "accepted",
+        RunStatus::Blocked => "blocked",
         RunStatus::Running => "running",
         RunStatus::Waiting => "waiting",
         RunStatus::Completed => "completed",
@@ -647,7 +673,7 @@ mod tests {
         };
         assert_eq!(
             metadata(&configured),
-            json!({"channelId":"channel","agentId":"agent","availability":"unknown"})
+            json!({"channelId":"channel","agentId":"agent","availability":"unknown", "schedulerHealth":{"progress":"unknown","lastProgressMs":null,"lastCronSuccessMs":null,"lastCronErrorMs":null,"lastCronError":null}})
         );
         live.set(Availability::Ready);
         assert_eq!(metadata(&configured)["availability"], "ready");

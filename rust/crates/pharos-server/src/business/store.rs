@@ -14,6 +14,13 @@ fn fingerprint(parts: &[&str]) -> String {
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub(super) struct TaskRow { pub thread_id:String,pub channel_id:String,pub objective:String,pub state:String,pub revision:i64,pub result:Option<String>,pub review_policy:String }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(super) struct ThreadMessageRow { pub id:String,pub channel:String,pub body:String,pub kind:String,pub actor:String,pub owner:String,pub session:Option<String>,pub reply:Option<String>,pub created_at_ms:i64 }
+fn thread_message_row(r:&better_auth::seaorm::sea_orm::QueryResult)->Result<ThreadMessageRow> {
+    let kind:String=r.try_get("","author_kind").map_err(|_|Error::Unavailable)?;
+    if !matches!(kind.as_str(),"human"|"agent") { return Err(Error::Unavailable) }
+    Ok(ThreadMessageRow{id:r.try_get("","message_id").map_err(|_|Error::Unavailable)?,channel:r.try_get("","channel_id").map_err(|_|Error::Unavailable)?,body:r.try_get("","body").map_err(|_|Error::Unavailable)?,kind,actor:r.try_get("","author_actor_id").map_err(|_|Error::Unavailable)?,owner:r.try_get("","author_principal").map_err(|_|Error::Unavailable)?,session:r.try_get("","author_session_ref").map_err(|_|Error::Unavailable)?,reply:r.try_get("","reply_id").map_err(|_|Error::Unavailable)?,created_at_ms:r.try_get("","created_at_ms").map_err(|_|Error::Unavailable)?})
+}
 fn task_row(row:&better_auth::seaorm::sea_orm::QueryResult)->Result<TaskRow> {
     let state:String=row.try_get("","state").map_err(|_|Error::Unavailable)?;
     if !matches!(state.as_str(),"ready"|"queued"|"running"|"awaiting_review"|"completed"|"failed"|"cancel_requested"|"cancelled"|"uncertain") {return Err(Error::Unavailable)}
@@ -61,7 +68,7 @@ pub(super) async fn validate_namespace(checked: &crate::identity::PgIdentityStor
         let database: String = row.try_get("", "identity_database").map_err(|_| Error::Unavailable)?;
         let owner: String = row.try_get("", "owner_role").map_err(|_| Error::Unavailable)?;
         let app: String = row.try_get("", "app_role").map_err(|_| Error::Unavailable)?;
-        if version != 8 || (database, owner, app, nonce) != identity { return Err(Error::Unavailable); }
+        if version != 9 || (database, owner, app, nonce) != identity { return Err(Error::Unavailable); }
         Ok(())
     }).await.map_err(|_| Error::Unavailable)?
 }
@@ -88,7 +95,7 @@ impl CheckedTenant {
             let database:String=r.try_get("","identity_database").map_err(|_|Error::Unavailable)?;
             let owner:String=r.try_get("","owner_role").map_err(|_|Error::Unavailable)?;
             let app:String=r.try_get("","app_role").map_err(|_|Error::Unavailable)?;
-            if version!=8 || (database,owner,app,nonce.clone())!=identity {return Err(Error::Unavailable)}
+            if version!=9 || (database,owner,app,nonce.clone())!=identity {return Err(Error::Unavailable)}
             Ok(Self{db,tenant:tenant.as_str().into(),org:mapping.organization_id,nonce,session:None})
         }).await.map_err(|_|Error::Unavailable)?
     }
@@ -118,7 +125,7 @@ impl CheckedTenant {
         let member:String=rows[0].try_get("","id").map_err(|_|Error::Unavailable)?;
         let role:String=rows[0].try_get("","role").map_err(|_|Error::Unavailable)?;
         if member!=actor.membership || role.split(',').map(str::trim).any(|r|!matches!(r,"owner"|"admin"|"member")) { return Err(Error::Denied) }
-        let row=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_business.tenant_lifecycle t JOIN pharos_control.tenant_mappings m ON m.tenant_id=t.tenant_id AND m.organization_id=t.organization_id JOIN pharos_identity.pharos_identity_manifest i ON i.instance_nonce=t.identity_nonce WHERE t.tenant_id=$1 AND t.organization_id=$2 AND t.identity_nonce=$3 AND t.state='ready' AND i.format_version=2 AND (SELECT count(*) FROM pharos_identity.pharos_identity_manifest)=1 AND EXISTS (SELECT 1 FROM pharos_business.manifest bm WHERE bm.format_version=8 AND bm.identity_nonce=$3::text::uuid AND bm.identity_database=current_database() AND bm.app_role=current_user AND (SELECT count(*) FROM pharos_business.manifest)=1) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_index idx ON idx.indexrelid=c.conindid WHERE idx.indisvalid AND idx.indisready AND idx.indislive AND idx.indisunique AND idx.indimmediate AND NOT idx.indnullsnotdistinct AND n.nspname='pharos_identity' AND r.relname='member' AND c.conname='member_organization_user_unique' AND c.contype='u' AND c.convalidated AND c.conenforced AND NOT c.condeferrable AND c.conkey=ARRAY[(SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid=r.oid AND attname='organizationId'),(SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid=r.oid AND attname='userId')]::smallint[]) FOR UPDATE OF t",vec![self.tenant.clone().into(),self.org.clone().into(),self.nonce.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+        let row=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_business.tenant_lifecycle t JOIN pharos_control.tenant_mappings m ON m.tenant_id=t.tenant_id AND m.organization_id=t.organization_id JOIN pharos_identity.pharos_identity_manifest i ON i.instance_nonce=t.identity_nonce WHERE t.tenant_id=$1 AND t.organization_id=$2 AND t.identity_nonce=$3 AND t.state='ready' AND i.format_version=2 AND (SELECT count(*) FROM pharos_identity.pharos_identity_manifest)=1 AND EXISTS (SELECT 1 FROM pharos_business.manifest bm WHERE bm.format_version=9 AND bm.identity_nonce=$3::text::uuid AND bm.identity_database=current_database() AND bm.app_role=current_user AND (SELECT count(*) FROM pharos_business.manifest)=1) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_index idx ON idx.indexrelid=c.conindid WHERE idx.indisvalid AND idx.indisready AND idx.indislive AND idx.indisunique AND idx.indimmediate AND NOT idx.indnullsnotdistinct AND n.nspname='pharos_identity' AND r.relname='member' AND c.conname='member_organization_user_unique' AND c.contype='u' AND c.convalidated AND c.conenforced AND NOT c.condeferrable AND c.conkey=ARRAY[(SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid=r.oid AND attname='organizationId'),(SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid=r.oid AND attname='userId')]::smallint[]) FOR UPDATE OF t",vec![self.tenant.clone().into(),self.org.clone().into(),self.nonce.clone().into()])).await.map_err(|_|Error::Unavailable)?;
         if row.is_none() {return Err(Error::Unavailable)}
         Ok(())
     }
@@ -155,6 +162,20 @@ impl CheckedTenant {
     }
     pub(super) async fn create_thread(&self,a:&Actor,ch:&str,title:&str,key:&str)->Result<String>{
         with_tx!(self,tx,{ self.authorize(tx,a).await?;self.channel(tx,a,ch).await?;self.create_thread_checked(tx,a,ch,title,key).await })
+    }
+    pub(super) async fn create_rooted_thread(&self,a:&Actor,ch:&str,title:&str,key:&str,root:&str)->Result<String>{
+        let title=title.trim();let key=key.trim();
+        if ![ch,title,key,root].iter().all(|x|valid(x)){return Err(Error::Invalid)}
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;self.channel(tx,a,ch).await?;
+            let fp=fingerprint(&["thread",title,root]);
+            if let Some(id)=self.replay(tx,a,"thread",ch,key,&fp).await? {return Ok(id)}
+            if tx.query_one_raw(stmt("SELECT message_id FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3 AND thread_id IS NULL",vec![self.tenant.clone().into(),ch.into(),root.into()])).await.map_err(|_|Error::Unavailable)?.is_none(){return Err(Error::Denied)}
+            if tx.query_one_raw(stmt("SELECT thread_id FROM pharos_business.threads WHERE tenant_id=$1 AND channel_id=$2 AND root_message_id=$3",vec![self.tenant.clone().into(),ch.into(),root.into()])).await.map_err(|_|Error::Unavailable)?.is_some(){return Err(Error::Conflict)}
+            let id=uuid::Uuid::new_v4().to_string();
+            tx.execute_raw(stmt("INSERT INTO pharos_business.threads(tenant_id,channel_id,thread_id,title,root_message_id) VALUES($1,$2,$3,$4,$5)",vec![self.tenant.clone().into(),ch.into(),id.clone().into(),title.into(),root.into()])).await.map_err(|_|Error::Unavailable)?;
+            self.record(tx,a,"thread",ch,key,&fp,&id).await?;self.event(tx,a,ch,"thread_created",&id).await?;Ok(id)
+        })
     }
     // The caller has already checked the current actor and channel in this
     // same transaction; both human and fixed AgentTx paths use this kernel.
@@ -245,10 +266,43 @@ impl CheckedTenant {
             rows.iter().map(task_row).collect()
         })
     }
+    pub(super) async fn tasks_page(&self,a:&Actor,channel:&str,state:Option<&str>,before:Option<&str>,limit:u32)->Result<Vec<TaskRow>> {
+        if !valid(channel) || !(1..=100).contains(&limit) { return Err(Error::Invalid) }
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?; self.channel(tx,a,channel).await?;
+            let cursor:Option<i64> = match before { Some(id) => {
+                let row=tx.query_one_raw(stmt("SELECT created_cursor FROM pharos_business.tasks WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3",vec![self.tenant.clone().into(),channel.into(),id.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Invalid)?;
+                Some(row.try_get("","created_cursor").map_err(|_|Error::Unavailable)?)
+            }, None => None };
+            let rows=tx.query_all_raw(stmt("SELECT thread_id,channel_id,objective,state,revision,result,review_policy FROM pharos_business.tasks WHERE tenant_id=$1 AND channel_id=$2 AND ($3::text IS NULL OR state=$3) AND ($4::bigint IS NULL OR created_cursor<$4) ORDER BY created_cursor DESC LIMIT $5",vec![self.tenant.clone().into(),channel.into(),state.map(str::to_owned).into(),cursor.into(),(limit as i64).into()])).await.map_err(|_|Error::Unavailable)?;
+            rows.iter().map(task_row).collect()
+        })
+    }
+    pub(super) async fn task_details(&self,a:&Actor,channel:&str,thread:&str)->Result<(Option<String>,Vec<serde_json::Value>,Vec<serde_json::Value>)> {
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?; self.channel(tx,a,channel).await?;
+            let creator=tx.query_one_raw(stmt("SELECT origin_principal,origin_membership FROM pharos_business.outbox WHERE tenant_id=$1 AND channel_id=$2 AND kind='task_created' AND entity_id=$3 LIMIT 1",vec![self.tenant.clone().into(),channel.into(),format!("{thread}:1").into()])).await.map_err(|_|Error::Unavailable)?;
+            let key = |principal:String,membership:String| crate::collaboration::ChatActor { kind:crate::collaboration::ChatActorKind::User,actor_id:principal.clone(),owner_principal_id:principal,membership_instance:membership,session_ref:None }.member_key();
+            let author = match creator {Some(r)=>Some(key(r.try_get("","origin_principal").map_err(|_|Error::Unavailable)?,r.try_get("","origin_membership").map_err(|_|Error::Unavailable)?)),None=>None};
+            let rows=tx.query_all_raw(stmt("SELECT operation_id,node_id,grant_id,grant_revision,session_ref,project_ref,state,lease_epoch FROM pharos_business.worker_attempts WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 ORDER BY operation_id",vec![self.tenant.clone().into(),channel.into(),thread.into()])).await.map_err(|_|Error::Unavailable)?;
+            let mut attempts=Vec::new();
+            for r in rows { let op:String=r.try_get("","operation_id").map_err(|_|Error::Unavailable)?;
+                let actor=tx.query_one_raw(stmt("SELECT principal_id,membership_id FROM pharos_business.receipts WHERE tenant_id=$1 AND operation='task-operation' AND object_id=$2 LIMIT 1",vec![self.tenant.clone().into(),op.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+                let dispatcher=match actor {Some(a)=>Some(key(a.try_get("","principal_id").map_err(|_|Error::Unavailable)?,a.try_get("","membership_id").map_err(|_|Error::Unavailable)?)),None=>None};
+                attempts.push(serde_json::json!({"operationId":op,"nodeId":r.try_get::<String>("","node_id").map_err(|_|Error::Unavailable)?,"grantId":r.try_get::<String>("","grant_id").map_err(|_|Error::Unavailable)?,"grantRevision":r.try_get::<i64>("","grant_revision").map_err(|_|Error::Unavailable)?,"sessionRef":r.try_get::<String>("","session_ref").map_err(|_|Error::Unavailable)?,"projectRef":r.try_get::<Option<String>>("","project_ref").map_err(|_|Error::Unavailable)?,"state":r.try_get::<String>("","state").map_err(|_|Error::Unavailable)?,"leaseEpoch":r.try_get::<i64>("","lease_epoch").map_err(|_|Error::Unavailable)?,"dispatcher":dispatcher}));
+            }
+            let rows=tx.query_all_raw(stmt("SELECT revision,result_digest,principal_id,membership_id,approved FROM pharos_business.worker_reviews WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 ORDER BY revision",vec![self.tenant.clone().into(),channel.into(),thread.into()])).await.map_err(|_|Error::Unavailable)?;
+            let mut reviews=Vec::new(); for r in rows { let revision:i64=r.try_get("","revision").map_err(|_|Error::Unavailable)?; reviews.push(serde_json::json!({"id":format!("{thread}:{revision}"),"revision":revision,"resultDigest":r.try_get::<String>("","result_digest").map_err(|_|Error::Unavailable)?,"reviewer":key(r.try_get("","principal_id").map_err(|_|Error::Unavailable)?,r.try_get("","membership_id").map_err(|_|Error::Unavailable)?),"approved":r.try_get::<bool>("","approved").map_err(|_|Error::Unavailable)?})); }
+            Ok((author,attempts,reviews))
+        })
+    }
     /// Resolve a thread in the same transaction as authorization and insertion.
     /// The schema only guarantees (tenant, channel, thread) uniqueness, so an
     /// ambiguous tenant-local thread id fails closed instead of choosing one.
-    pub(super) async fn send_thread(&self,a:&Actor,thread:&str,body:&str,key:&str)->Result<(String,String,String)> {
+    pub(super) async fn send_thread(&self,a:&Actor,thread:&str,body:&str,key:&str)->Result<ThreadMessageRow> {
+        self.send_thread_reply(a,thread,body,key,None).await
+    }
+    pub(super) async fn send_thread_reply(&self,a:&Actor,thread:&str,body:&str,key:&str,reply:Option<&str>)->Result<ThreadMessageRow> {
         let body=body.trim(); let key=key.trim();
         if !valid(thread)||!valid(key)||body.is_empty()||body.len()>65536 {return Err(Error::Invalid)}
         with_tx!(self, tx, {
@@ -257,13 +311,20 @@ impl CheckedTenant {
             if rows.len()!=1 {return Err(Error::Denied)}
             let channel:String=rows[0].try_get("","channel_id").map_err(|_|Error::Unavailable)?;
             self.channel(tx,a,&channel).await?;
-            let scope=format!("{}:{channel}{thread}",channel.len()); let fp=fingerprint(&["send",thread,body]);
-            if let Some(id)=self.replay(tx,a,"send",&scope,key,&fp).await? {return Ok((id,channel,body.to_owned()))}
+            if let Some(reply)=reply {
+                if !valid(reply) { return Err(Error::Invalid); }
+                let found=tx.query_one_raw(stmt("SELECT 1 FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND message_id=$4",vec![self.tenant.clone().into(),channel.clone().into(),thread.into(),reply.into()])).await.map_err(|_|Error::Unavailable)?;
+                if found.is_none() { return Err(Error::Denied); }
+            }
+            let scope=format!("{}:{channel}{thread}",channel.len()); let fp=if let Some(r)=reply {fingerprint(&["send",thread,body,r])} else {fingerprint(&["send",thread,body])};
+            let id=if let Some(id)=self.replay(tx,a,"send",&scope,key,&fp).await? {id} else {
             let cursor=self.reserve_event(tx,&channel).await?;let id=uuid::Uuid::new_v4().to_string();
-            tx.execute_raw(stmt("INSERT INTO pharos_business.messages(tenant_id,channel_id,message_id,thread_id,body,author_principal,author_membership,author_kind,author_actor_id,commit_cursor) VALUES($1,$2,$3,$4,$5,$6,$7,'human',$6,$8)",vec![self.tenant.clone().into(),channel.clone().into(),id.clone().into(),thread.into(),body.into(),a.principal.clone().into(),a.membership.clone().into(),cursor.into()])).await.map_err(|_|Error::Unavailable)?;
+            tx.execute_raw(stmt("INSERT INTO pharos_business.messages(tenant_id,channel_id,message_id,thread_id,body,author_principal,author_membership,author_kind,author_actor_id,commit_cursor,reply_id) VALUES($1,$2,$3,$4,$5,$6,$7,'human',$6,$8,$9)",vec![self.tenant.clone().into(),channel.clone().into(),id.clone().into(),thread.into(),body.into(),a.principal.clone().into(),a.membership.clone().into(),cursor.into(),reply.map(str::to_owned).into()])).await.map_err(|_|Error::Unavailable)?;
             self.record(tx,a,"send",&scope,key,&fp,&id).await?;
             self.event_at(tx,a,&channel,cursor,"message_posted",&format!("{thread}:{id}")).await?;
-            Ok((id,channel,body.to_owned()))
+            id };
+            let row=tx.query_one_raw(stmt("SELECT message_id,channel_id,body,author_kind,author_actor_id,author_principal,author_session_ref,reply_id,floor(extract(epoch FROM created_at)*1000)::bigint AS created_at_ms FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND message_id=$4",vec![self.tenant.clone().into(),channel.into(),thread.into(),id.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
+            thread_message_row(&row)
         })
     }
 
@@ -274,15 +335,15 @@ impl CheckedTenant {
             let mut result=Vec::with_capacity(rows.len());for r in rows {result.push((r.try_get("","channel_id").map_err(|_|Error::Unavailable)?,r.try_get("","title").map_err(|_|Error::Unavailable)?));}Ok(result)
         })
     }
-    pub(super) async fn list_threads(&self,a:&Actor,ch:&str)->Result<Vec<(String,String,String)>> {
+    pub(super) async fn list_threads(&self,a:&Actor,ch:&str)->Result<Vec<(String,String,String,Option<String>)>> {
         if !valid(ch){return Err(Error::Invalid)}
         with_tx!(self,tx,{
             self.authorize(tx,a).await?;self.channel(tx,a,ch).await?;
-            let rows=tx.query_all_raw(stmt("SELECT thread_id,title FROM pharos_business.threads WHERE tenant_id=$1 AND channel_id=$2 ORDER BY created_at,thread_id COLLATE \"C\"",vec![self.tenant.clone().into(),ch.into()])).await.map_err(|_|Error::Unavailable)?;
-            let mut result=Vec::with_capacity(rows.len());for r in rows {result.push((r.try_get("","thread_id").map_err(|_|Error::Unavailable)?,ch.to_owned(),r.try_get("","title").map_err(|_|Error::Unavailable)?));}Ok(result)
+            let rows=tx.query_all_raw(stmt("SELECT thread_id,title,root_message_id FROM pharos_business.threads WHERE tenant_id=$1 AND channel_id=$2 ORDER BY created_at,thread_id COLLATE \"C\"",vec![self.tenant.clone().into(),ch.into()])).await.map_err(|_|Error::Unavailable)?;
+            let mut result=Vec::with_capacity(rows.len());for r in rows {result.push((r.try_get("","thread_id").map_err(|_|Error::Unavailable)?,ch.to_owned(),r.try_get("","title").map_err(|_|Error::Unavailable)?,r.try_get("","root_message_id").map_err(|_|Error::Unavailable)?));}Ok(result)
         })
     }
-    pub(super) async fn thread_page(&self, a: &Actor, thread: &str, before: Option<&str>, after: Option<&str>, limit: u32) -> Result<Vec<(String,String,String,String)>> {
+    pub(super) async fn thread_page(&self, a: &Actor, thread: &str, before: Option<&str>, after: Option<&str>, limit: u32) -> Result<Vec<ThreadMessageRow>> {
         if !valid(thread) || !(1..=100).contains(&limit) || (before.is_some() && after.is_some()) { return Err(Error::Invalid); }
         with_tx!(self, tx, {
             self.authorize(tx,a).await?;
@@ -296,23 +357,23 @@ impl CheckedTenant {
                 Some(rows[0].try_get::<i64>("","commit_cursor").map_err(|_|Error::Unavailable)?)
             } else {None};
             let reverse=after.is_none();
-            let sql=if reverse {"SELECT message_id,body,author_principal FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND ($4::bigint IS NULL OR commit_cursor<$4) ORDER BY commit_cursor DESC LIMIT $5"} else {"SELECT message_id,body,author_principal FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND commit_cursor>$4 ORDER BY commit_cursor ASC LIMIT $5"};
+            let sql=if reverse {"SELECT message_id,channel_id,body,author_kind,author_actor_id,author_principal,author_session_ref,reply_id,floor(extract(epoch FROM created_at)*1000)::bigint AS created_at_ms FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND ($4::bigint IS NULL OR commit_cursor<$4) ORDER BY commit_cursor DESC LIMIT $5"} else {"SELECT message_id,channel_id,body,author_kind,author_actor_id,author_principal,author_session_ref,reply_id,floor(extract(epoch FROM created_at)*1000)::bigint AS created_at_ms FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND commit_cursor>$4 ORDER BY commit_cursor ASC LIMIT $5"};
             let rows=tx.query_all_raw(stmt(sql,vec![self.tenant.clone().into(),ch.clone().into(),thread.into(),cursor.into(),(limit as i64).into()])).await.map_err(|_|Error::Unavailable)?;
             let mut result=Vec::with_capacity(rows.len());
-            for r in rows {result.push((r.try_get("","message_id").map_err(|_|Error::Unavailable)?,ch.clone(),r.try_get("","body").map_err(|_|Error::Unavailable)?,r.try_get("","author_principal").map_err(|_|Error::Unavailable)?));}
+            for r in rows {result.push(thread_message_row(&r)?);}
             if reverse {result.reverse();}
             Ok(result)
         })
     }
-    pub(super) async fn list_thread_messages(&self,a:&Actor,thread:&str)->Result<Vec<(String,String,String,String)>> {
+    pub(super) async fn list_thread_messages(&self,a:&Actor,thread:&str)->Result<Vec<ThreadMessageRow>> {
         if !valid(thread){return Err(Error::Invalid)}
         with_tx!(self,tx,{
             self.authorize(tx,a).await?;
             let rows=tx.query_all_raw(stmt("SELECT channel_id FROM pharos_business.threads WHERE tenant_id=$1 AND thread_id=$2 ORDER BY channel_id LIMIT 2",vec![self.tenant.clone().into(),thread.into()])).await.map_err(|_|Error::Unavailable)?;
             if rows.len()!=1{return Err(Error::Denied)}let ch:String=rows[0].try_get("","channel_id").map_err(|_|Error::Unavailable)?;
             self.channel(tx,a,&ch).await?;
-            let rows=tx.query_all_raw(stmt("SELECT message_id,body,author_principal FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 ORDER BY commit_cursor",vec![self.tenant.clone().into(),ch.clone().into(),thread.into()])).await.map_err(|_|Error::Unavailable)?;
-            let mut result=Vec::with_capacity(rows.len());for r in rows {result.push((r.try_get("","message_id").map_err(|_|Error::Unavailable)?,ch.clone(),r.try_get("","body").map_err(|_|Error::Unavailable)?,r.try_get("","author_principal").map_err(|_|Error::Unavailable)?));}Ok(result)
+            let rows=tx.query_all_raw(stmt("SELECT message_id,channel_id,body,author_kind,author_actor_id,author_principal,author_session_ref,reply_id,floor(extract(epoch FROM created_at)*1000)::bigint AS created_at_ms FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 ORDER BY commit_cursor",vec![self.tenant.clone().into(),ch.clone().into(),thread.into()])).await.map_err(|_|Error::Unavailable)?;
+            let mut result=Vec::with_capacity(rows.len());for r in rows {result.push(thread_message_row(&r)?);}Ok(result)
         })
     }
 
@@ -1182,3 +1243,6 @@ mod membership_identity_fixture;
 #[cfg(test)]
 #[path = "membership_pg_fixture.rs"]
 mod membership_pg_fixture;
+
+#[path = "root_migration.rs"]
+pub(super) mod root_migration;

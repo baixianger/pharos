@@ -7,7 +7,7 @@ rust-version.workspace = true
 
 [features]
 default = []
-server-identity = ["dep:pharos-server", "pharos-server/identity"]
+server-identity = ["dep:pharos-server", "pharos-server/identity", "dep:reqwest", "dep:zeroize"]
 superagent-surface = ["server-identity", "pharos-server/superagent"]
 superagent-owner-test = ["superagent-surface", "pharos-server/superagent-test"]
 
@@ -21,6 +21,8 @@ tokio.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+reqwest = { workspace = true, optional = true }
+zeroize = { version = "=1.9.1", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

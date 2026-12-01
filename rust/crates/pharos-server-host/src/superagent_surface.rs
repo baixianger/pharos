@@ -401,8 +401,22 @@ impl DirectStore for HostDirectStore {
                 message_id: receipt.message_id.to_string(),
                 run_id: receipt.run_id,
                 status: map_status(&status)?,
+                blocked_reason: blocked_reason(&status),
             })
         })
+    }
+    fn cancel(&self, runtime: &TenantRuntime, actor: &ChatActor, binding: &Binding, run_id: &str) -> Result<Run> {
+        self.binding(binding, runtime, actor)?;
+        let owner = DirectOwner { principal: actor.owner_principal_id.clone(), member_instance: actor.membership_instance.clone() };
+        let mut coordinator = Coordinator::open(runtime)?;
+        let scope = coordinator.run_scope(run_id)?;
+        if coordinator.direct_owner(run_id)?.as_ref() != Some(&owner)
+            || scope.channel != binding.channel || scope.agent != binding.agent {
+            return Err(Error::NotFound);
+        }
+        coordinator.cancel(run_id)?;
+        let raw_status = coordinator.status(run_id)?;
+        Ok(Run { id: run_id.into(), status: map_status(&raw_status)?, blocked_reason: blocked_reason(&raw_status) })
     }
     fn run(
         &self,
@@ -412,24 +426,30 @@ impl DirectStore for HostDirectStore {
         run_id: &str,
     ) -> Result<Run> {
         self.execute(runtime, actor, binding, |coordinator, owner, business| {
-            let status = map_status(&orchestration::direct_status(
+            let raw_status = orchestration::direct_status(
                 coordinator,
                 binding,
                 owner,
                 business,
                 run_id,
-            )?)?;
+            )?;
+            let status = map_status(&raw_status)?;
             Ok(Run {
                 id: run_id.into(),
                 status,
+                blocked_reason: blocked_reason(&raw_status),
             })
         })
     }
 }
 
+fn blocked_reason(value: &str) -> Option<&'static str> {
+    match value { "blocked_scope" => Some("scope_mismatch"), "blocked_retry" => Some("retry_pending"), _ => None }
+}
 fn map_status(value: &str) -> Result<RunStatus> {
     match value {
         "ready" => Ok(RunStatus::Accepted),
+        "blocked_scope" | "blocked_retry" => Ok(RunStatus::Blocked),
         "running" | "modeling" => Ok(RunStatus::Running),
         "waiting" => Ok(RunStatus::Waiting),
         "complete" => Ok(RunStatus::Completed),
@@ -913,7 +933,7 @@ mod tests {
         let surface = HostDirectStore::new(bridge, config.clone(), configured).unwrap();
         let work = binding.binding();
         let consent = PublicConsent {
-            actions: vec![],
+            actions: ["create_thread", "create_task", "publish_message", "dispatch_task"].map(str::to_owned).to_vec(),
             thread_ids: vec![],
         };
         let first = surface
@@ -940,10 +960,11 @@ mod tests {
                 .status,
             RunStatus::Accepted
         );
-        Coordinator::open(&runtime)
-            .unwrap()
-            .cancel(&first.run_id)
-            .unwrap();
+        let mut stranger = user.clone();
+        stranger.membership_instance = "other-membership".into();
+        assert!(matches!(surface.cancel(&runtime, &stranger, &work, &first.run_id), Err(Error::NotFound)));
+        assert_eq!(surface.cancel(&runtime, &user, &work, &first.run_id).unwrap().status, RunStatus::Cancelled);
+        assert!(matches!(surface.cancel(&runtime, &user, &work, &first.run_id), Err(Error::Conflict)));
         let second_run = surface
             .send(&runtime, &user, &work, "request-two", "second", &consent)
             .unwrap();
@@ -1143,13 +1164,28 @@ mod tests {
         let foreign = client.get(format!("{base}/api/v1/tenants/foreign/channels/{}/superagent/status", work.channel))
             .header("host", "pharos.constpi.com").header("cookie", &alice).send().await.unwrap();
         assert!(matches!(foreign.status().as_u16(), 403 | 404));
+        for actions in [
+            vec!["create_thread", "create_task", "publish_message", "dispatch_task", "dispatch_task"],
+            vec!["dispatch_task"],
+            vec!["create_thread", "operate_desktop"],
+            vec!["create_thread", "shell.exec"],
+        ] {
+            let response = client.post(format!("{desk}/messages"))
+                .header("host", "pharos.constpi.com")
+                .header("origin", "https://pharos.constpi.com")
+                .header("cookie", &alice)
+                .header("idempotency-key", "invalid-consent")
+                .json(&serde_json::json!({"body":"invalid consent", "consent":{"actions":actions,"threadIds":[]}}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), 400);
+        }
         let posted = client
             .post(format!("{desk}/messages"))
             .header("host", "pharos.constpi.com")
             .header("origin", "https://pharos.constpi.com")
             .header("cookie", &alice)
             .header("idempotency-key", "http-request")
-            .json(&serde_json::json!({"body":"private HTTP message"}))
+            .json(&serde_json::json!({"body":"private HTTP message", "consent":{"actions":["create_thread","create_task","publish_message","dispatch_task"],"threadIds":[]}}))
             .send()
             .await
             .unwrap();

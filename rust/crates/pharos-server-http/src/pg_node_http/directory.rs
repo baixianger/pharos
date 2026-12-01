@@ -12,7 +12,7 @@ fn failure(e:DirectoryError)->Response {match e {DirectoryError::Invalid=>err(St
 fn ok(v:serde_json::Value)->Response {([(header::CACHE_CONTROL,"no-store")],Json(v)).into_response()}
 fn t(s:&str)->Result<TenantId,Response> {TenantId::parse(s).map_err(|_|failure(DirectoryError::Denied))}
 async fn human(s:&Data,h:&HeaderMap,tenant:&TenantId)->Result<pharos_server::business::PgDirectoryScope,Response> {
- if h.contains_key(header::AUTHORIZATION)||h.get_all(header::COOKIE).iter().count()!=1{return Err(unauthorized())}
+ if !crate::human_client::human_headers(h){return Err(unauthorized())}
  let proof=match s.auth.authenticate(h).await {Ok(Some(v))=>v,Ok(None)=>return Err(unauthorized()),Err(StatusCode::UNAUTHORIZED)=>return Err(unauthorized()),Err(_)=>return Err(failure(DirectoryError::Unavailable))};
  s.registry.directory_human(tenant,&proof).await.map_err(failure)
 }

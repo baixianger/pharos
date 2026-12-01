@@ -14,6 +14,7 @@ use pharos_server::{
 };
 use pharos_server_http::{
     directory::directory_router,
+    channel_stream::channel_stream_router,
     node_stream::{node_stream_router, NodeStreamHub},
     server_identity::{
         ReadError,
@@ -52,11 +53,11 @@ struct Sessions;
 impl SessionAuthenticator for Sessions {
     async fn authenticate(&self, h: &HeaderMap) -> Result<ServerPrincipal, ReadError> {
         let cookie = h
-            .get(header::COOKIE)
+            .get(header::COOKIE).or_else(|| h.get(header::AUTHORIZATION))
             .and_then(|x| x.to_str().ok())
             .ok_or(ReadError::Unauthenticated)?;
         let p = cookie
-            .strip_prefix("fixture=")
+            .strip_prefix("fixture=").or_else(|| cookie.strip_prefix("Bearer fixture-"))
             .ok_or(ReadError::Unauthenticated)?;
         if !["alice", "bob", "carol"].contains(&p) {
             return Err(ReadError::Unauthenticated);
@@ -161,7 +162,8 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     let streams = NodeStreamHub::new();
     let directory_streams = streams.clone();
     let server = tokio::spawn(async move {
-        let router = directory_router(bridge.clone(), nodes.clone(), directory_streams.clone())
+        let router = directory_router(bridge.clone(), nodes.clone(), directory_streams.clone(), ["http://localhost".to_owned()].into_iter().collect())
+            .merge(channel_stream_router(bridge.clone(), ["http://localhost".to_owned()].into_iter().collect()))
             .merge(node_stream_router(bridge, nodes, directory_streams, ["http://localhost".to_owned()].into_iter().collect()));
         axum::serve(listener, router)
             .await
@@ -183,6 +185,20 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
             .status(),
         401
     );
+    // The same human can use a device token without an Origin. Cookie writes
+    // require the configured Origin; Node/Agent and mixed credentials fail.
+    assert_eq!(client.get(format!("{base}/nodes")).bearer_auth("fixture-alice").send().await.unwrap().status(), 200);
+    assert_eq!(client.get(format!("{base}/nodes")).bearer_auth("fixture-alice").header("origin", "https://bad.invalid").send().await.unwrap().status(), 403);
+    for credential in ["phn1_node", "pha1_agent", "invalid"] {
+        assert_eq!(client.get(format!("{base}/nodes")).bearer_auth(credential).send().await.unwrap().status(), 401);
+    }
+    assert_eq!(client.get(format!("{base}/nodes")).bearer_auth("fixture-alice").header("cookie", "fixture=alice").send().await.unwrap().status(), 401);
+    let messages = format!("{base}/channels/{ch}/messages");
+    let send = |key: &str| client.post(&messages).header("idempotency-key", key).json(&serde_json::json!({"body":"hello","replyToMessageId":null}));
+    assert_eq!(send("bearer").bearer_auth("fixture-alice").send().await.unwrap().status(), 200);
+    assert_eq!(send("cookie").header("cookie", "fixture=alice").header("origin", "http://localhost").send().await.unwrap().status(), 200);
+    assert_eq!(send("no-origin").header("cookie", "fixture=alice").send().await.unwrap().status(), 403);
+    assert_eq!(send("bad-origin").bearer_auth("fixture-alice").header("origin", "https://bad.invalid").send().await.unwrap().status(), 403);
     assert_eq!(get("/nodes", "carol").send().await.unwrap().status(), 403);
     let empty = get("/nodes", "alice")
         .send()

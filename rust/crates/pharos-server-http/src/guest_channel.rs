@@ -61,8 +61,7 @@ fn valid_key(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
 }
 fn mutation<'a>(h: &'a HeaderMap, allowed: &HashSet<String>) -> Result<&'a str, Response> {
-    let mut origin = h.get_all(header::ORIGIN).iter();
-    if !matches!((origin.next(),origin.next()),(Some(v),None) if v.to_str().ok().is_some_and(|s|allowed.contains(s)))
+    if !crate::human_client::origin(h, allowed)
     {
         return Err(fail(StatusCode::FORBIDDEN, "forbidden"));
     }
@@ -116,7 +115,7 @@ async fn session<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
     s: &App<S, A>,
     h: &HeaderMap,
 ) -> Result<String, Response> {
-    if h.contains_key(header::AUTHORIZATION) {
+    if !crate::human_client::human_headers(h) {
         return Err(fail(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
     let p = s

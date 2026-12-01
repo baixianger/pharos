@@ -8,11 +8,11 @@ pub(super) fn install(doc: &mut Value) {
     schemas.insert("HostedMember".into(), json!({"allOf":[{"$ref":"#/components/schemas/HostedActor"},{"type":"object","required":["role"],"properties":{"role":{"type":"string","enum":["owner","member","reviewer"]}}}]}));
     schemas.insert("HostedMemberList".into(), json!({"type":"object","required":["members"],"properties":{"members":{"type":"array","items":{"$ref":"#/components/schemas/HostedMember"}}}}));
     schemas.insert("HostedMemberRequest".into(), json!({"type":"object","required":["role"],"properties":{"role":{"type":"string","enum":["member","reviewer"]}}}));
-    schemas.insert("HostedMessage".into(), json!({"type":"object","required":["id","threadId","author","body"],"properties":{"id":{"type":"string"},"threadId":{"type":"string"},"author":{"$ref":"#/components/schemas/HostedActor"},"body":{"type":"string"}}}));
+    schemas.insert("HostedMessage".into(), json!({"type":"object","required":["id","threadId","author","body","replyToMessageId","createdAtMs"],"properties":{"id":{"type":"string"},"threadId":{"type":"string"},"author":{"$ref":"#/components/schemas/HostedActor"},"body":{"type":"string"},"replyToMessageId":{"type":["string","null"]},"createdAtMs":{"type":["integer","null"],"format":"int64"}}}));
     schemas.insert("HostedMessageList".into(), json!({"type":"object","required":["messages"],"properties":{"messages":{"type":"array","items":{"$ref":"#/components/schemas/HostedMessage"}},"nextCursor":{"type":["string","null"]},"previousCursor":{"type":["string","null"]}}}));
     schemas.insert(
         "HostedMessageRequest".into(),
-        json!({"type":"object","required":["body"],"properties":{"body":{"type":"string"}}}),
+        json!({"type":"object","additionalProperties":false,"required":["body"],"properties":{"body":{"type":"string"},"replyToMessageId":{"type":["string","null"],"description":"Existing message in this Thread."}}}),
     );
     schemas.insert(
         "HostedOk".into(),

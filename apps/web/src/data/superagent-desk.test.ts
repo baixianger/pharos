@@ -12,10 +12,10 @@ describe('SuperAgent wire', () => {
     expect(options.credentials).toBe('include')
   })
   it('reports lost POST receipt as uncertain and recovers by GET without resending', async () => {
-    const fetcher=vi.fn().mockRejectedValueOnce(new TypeError('network')).mockResolvedValueOnce(ok({messageId:'m',runId:'r',status:'running'}))
+    const fetcher=vi.fn().mockRejectedValueOnce(new TypeError('network')).mockResolvedValueOnce(ok({messageId:'m',runId:'r',status:'running',blockedReason:null}))
     const client=createSuperAgentClient(fetcher); const signal=new AbortController().signal
     await expect(client.send('t','c','hello','key',undefined,signal)).rejects.toMatchObject({uncertain:true})
-    expect(await client.recover('t','c','key',signal)).toEqual({messageId:'m',runId:'r',status:'running'})
+    expect(await client.recover('t','c','key',signal)).toEqual({messageId:'m',runId:'r',status:'running',blockedReason:null})
     expect(fetcher.mock.calls[1][0]).toContain('/requests/key')
     expect(fetcher.mock.calls[1][1].method).toBe('GET')
     expect(fetcher).toHaveBeenCalledTimes(2)

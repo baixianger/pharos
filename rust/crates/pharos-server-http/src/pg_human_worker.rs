@@ -15,7 +15,9 @@ async fn worker(s:&Data,h:&HeaderMap,raw:&str)->Result<PgHumanWorker,Response> {
  let proof=match s.auth.authenticate(h).await {Ok(Some(v))=>v,Ok(None)=>return Err(err(StatusCode::UNAUTHORIZED,"unauthorized")),Err(status)=>return Err(auth_failure(status))};
  PgHumanWorker::open(&s.auth.checked_store(),&tenant,&proof).await.map_err(failure)
 }
-fn origin(h:&HeaderMap,origins:&HashSet<String>)->bool {let mut v=h.get_all(header::ORIGIN).iter();matches!((v.next(),v.next()),(Some(x),None) if x.to_str().ok().is_some_and(|s|s.is_ascii()&&s!="null"&&origins.contains(s)))}
+fn origin(h:&HeaderMap,origins:&HashSet<String>)->bool {
+    crate::human_client::origin(h, origins)
+}
 fn key(h:&HeaderMap)->Option<&str>{let mut v=h.get_all("idempotency-key").iter();match(v.next(),v.next()){(Some(x),None)=>x.to_str().ok(),_=>None}}
 async fn body(h:&HeaderMap,b:Body)->Result<DispatchTask,Response>{let mut v=h.get_all(header::CONTENT_TYPE).iter();let c=match(v.next(),v.next()){(Some(x),None)=>x.to_str().ok(),_=>None};if c.and_then(|s|s.split(';').next()).map(str::trim)!=Some("application/json"){return Err(err(StatusCode::BAD_REQUEST,"invalidRequest"))}let bytes=to_bytes(b,16384).await.map_err(|_|err(StatusCode::BAD_REQUEST,"invalidRequest"))?;serde_json::from_slice(&bytes).map_err(|_|err(StatusCode::BAD_REQUEST,"invalidRequest"))}
 pub fn pg_human_worker_router(auth:PgSessionAuthority,origins:HashSet<String>)->Router {

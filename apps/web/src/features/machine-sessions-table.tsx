@@ -8,7 +8,7 @@ import {
   type StatusTone,
 } from '@/components/ui'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
-import type { DiscoveredProject, LocalSession } from '@/data/machine-read'
+import type { DiscoveredProject, InventoryQuery, LocalSession } from '@/data/machine-read'
 import {
   parseColumns,
   decodeHeaderFilter,
@@ -28,6 +28,16 @@ export type MachineSessionsFilters = {
   sort?: string
   dir?: 'asc' | 'desc'
   cols?: string
+}
+
+const archiveOptions = ['Active', 'Archived']
+
+export function sessionArchiveQuery(status?: string): InventoryQuery['archived'] {
+  const selected = decodeHeaderFilter(status)
+  const active = selected.includes('Active')
+  const archived = selected.includes('Archived')
+  if (active === archived) return 'include'
+  return archived ? 'only' : 'hide'
 }
 
 export type MachineSessionsTableProps = {
@@ -139,7 +149,7 @@ export function MachineSessionsTable({
     let list = joinProjects(sessions, projects)
     const agents = decodeHeaderFilter(filters.agent)
     const selectedProjects = decodeHeaderFilter(filters.project)
-    const statuses = decodeHeaderFilter(filters.status)
+    const statuses = decodeHeaderFilter(filters.status).filter(status => !archiveOptions.includes(status))
     if (agents.length) list = list.filter(r => agents.some(agent => providerKey(agent) === providerKey(r.agentType)))
     if (selectedProjects.length) list = list.filter(r => selectedProjects.some(project => [r.projectRemote, r.projectName, r.workspacePath ?? '—'].includes(project)))
     if (statuses.length) list = list.filter(r => statuses.includes(statusLabel(r.status)) || statuses.includes(r.status))
@@ -164,7 +174,7 @@ export function MachineSessionsTable({
   const filterSpecs = {
     provider: { key: 'agent', values: joined.map(r => r.agentType) },
     project: { key: 'project', values: joined.map(r => r.projectRemote ?? r.projectName ?? r.workspacePath ?? '—') },
-    status: { key: 'status', values: joined.map(r => statusLabel(r.status)) },
+    status: { key: 'status', values: [...archiveOptions, ...joined.map(r => statusLabel(r.status))] },
   } as const
 
   function head(col: MachineSessionsColumn, label: string, sortable = true, align: 'start' | 'end' = 'start') {

@@ -3,9 +3,10 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import type { OwnerConnection } from '@/data/machine-read'
 import { createOwnerSession, type SessionSelection } from '@/data/owner-session'
+import { createServerSession, type ServerSessionScope } from '@/data/server-session'
 import { AgentStatusLabel } from '@/features/agent-status-label'
 
-type Props = { connection: OwnerConnection; selection: SessionSelection; frameUrl: string }
+type Props = ({ connection: OwnerConnection; server?: never } | { server: ServerSessionScope; connection?: never }) & { selection: SessionSelection; frameUrl: string }
 type InteractionReceipt = { state: string }
 function interactionMessage(key: string, records: InteractionReceipt[]) {
   const rejected = records.some(item => item.state === 'rejected')
@@ -31,10 +32,11 @@ function stopMessage(value: unknown): string | null {
 }
 
 /** frameUrl must be a trusted same-origin, isolated DSH entry, never the owner endpoint. */
-export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
+export function SessionWorkspace({ connection, server, selection, frameUrl }: Props) {
+  const makeClient = () => connection ? createOwnerSession(connection, selection) : createServerSession(server!, selection)
   const frame = useRef<HTMLIFrameElement>(null)
   const activePort = useRef<MessagePort | null>(null)
-  const key = JSON.stringify([connection.endpoint, connection.principalId, connection.nodeId, connection.authorizationRevision, selection.nodeId, selection.sessionId, frameUrl])
+  const key = JSON.stringify([connection ? [connection.endpoint, connection.principalId, connection.nodeId, connection.authorizationRevision] : [server?.tenant, server?.principal, server?.authorizationRevision], selection.nodeId, selection.sessionId, frameUrl])
   const [streamStatus, setStreamStatus] = useState<{ key: string; state: 'connected' | 'disconnected' | 'recovery-failed' | 'submission-uncertain' | 'boot-failed' } | null>(null)
   const [terminal, setTerminal] = useState<{ key: string; available: boolean; opened?: boolean } | null>(null)
   const [interactionStatus, setInteractionStatus] = useState<{ key: string; text: string; refresh?: boolean } | null>(null)
@@ -45,7 +47,7 @@ export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
   try {
     const candidate = new URL(frameUrl, window.location.href)
     if (candidate.origin !== window.location.origin || !['http:', 'https:'].includes(candidate.protocol) || !candidate.pathname.endsWith('/dsh-session/index.html') || candidate.search || candidate.hash) throw new Error('Invalid workspace address')
-    createOwnerSession(connection, selection).close()
+    makeClient().close()
   } catch { valid = false }
   useEffect(() => {
     let client: ReturnType<typeof createOwnerSession>
@@ -53,7 +55,7 @@ export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
     try {
       url = new URL(frameUrl, window.location.href)
       if (url.origin !== window.location.origin || !['http:', 'https:'].includes(url.protocol) || !url.pathname.endsWith('/dsh-session/index.html') || url.search || url.hash) throw new Error('Invalid workspace address')
-      client = createOwnerSession(connection, selection)
+      client = makeClient()
       activeClient.current = client
     } catch { return }
     const element = frame.current
@@ -143,6 +145,7 @@ export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
           currentPort.postMessage({ type: 'result', id: data.id, value })
         }, error => {
           if (!current()) return
+          if (data.method === 'sendMessage' && error?.code === 'outcomeUnknown') setStreamStatus({ key, state: 'submission-uncertain' })
           if (data.method === 'stopSession') setStopStatus({ key, text: error?.code === 'unsupportedOperation' ? 'This provider cannot safely stop the current request.' : 'Stop outcome is unknown. Check the node record.' })
           if (data.method === 'resolveApproval' || data.method === 'resolveQuestion') setInteractionStatus({ key, text: 'Decision delivery is unconfirmed. Check the node record before taking further action.' })
           currentPort.postMessage({ type: 'result', id: data.id, error: { message: error instanceof Error ? error.message : 'Owner request failed', code: typeof error?.code === 'string' ? error.code : 'owner/error' } })
@@ -155,7 +158,7 @@ export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
     return () => { alive = false; window.clearTimeout(timeout); element.removeEventListener('load', load); closeStreams(); port?.close(); activePort.current = null; activeClient.current = null; client.close(); element.removeAttribute('src') }
   // Scope changes replace the iframe and all pending owner work.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, connection.bearerToken, attempt])
+  }, [key, connection?.bearerToken, attempt])
   const checkInteractions = () => {
     const client = activeClient.current
     if (!client) return
@@ -175,5 +178,5 @@ export function SessionWorkspace({ connection, selection, frameUrl }: Props) {
   }
   if (!valid) return <Alert variant="destructive"><AlertDescription>Cannot open this session</AlertDescription></Alert>
   const status = streamStatus?.key === key ? streamStatus.state : 'connecting'
-  return <div className="flex size-full flex-col"><AgentStatusLabel mode="owner" connection={connection} sessionId={selection.sessionId} />{status !== 'connected' && <Alert><AlertDescription>{status === 'connecting' ? 'Connecting to live updates…' : status === 'recovery-failed' ? 'Unable to recover session history.' : status === 'submission-uncertain' ? 'A previous submission is still uncertain.' : status === 'boot-failed' ? 'Unable to open this session.' : 'Live updates disconnected.'} {(status === 'boot-failed' || status === 'recovery-failed') && <Button variant="outline" onClick={() => { setStreamStatus(null); setTerminal(null); setInteractionStatus(null); setAttempt(value => value + 1) }}>Retry</Button>}</AlertDescription></Alert>}{stopStatus?.key === key && <Alert><AlertDescription>{stopStatus.text} <Button variant="outline" onClick={checkStop}>Check stop status</Button></AlertDescription></Alert>}{interactionStatus?.key === key && <Alert><AlertDescription>{interactionStatus.text} {interactionStatus.refresh ? <Button variant="outline" onClick={() => { setInteractionStatus(null); frame.current?.contentWindow?.location.reload() }}>Review current card</Button> : <Button variant="outline" onClick={checkInteractions}>Check decision status</Button>}</AlertDescription></Alert>}{terminal?.key === key && terminal.available && <Button variant="outline" onClick={() => { activePort.current?.postMessage({ type: 'open-terminal', sessionId: selection.sessionId }); setTerminal(previous => previous?.key === key ? { ...previous, opened: true } : previous) }}>{terminal.opened ? 'Reconnect read-only terminal output' : 'Terminal output (read-only)'}</Button>}<iframe key={`${key}:${attempt}`} ref={frame} title="Session" sandbox="allow-scripts allow-same-origin" className="min-h-0 w-full flex-1 border-0" /></div>
+  return <div className="flex size-full flex-col">{connection ? <AgentStatusLabel mode="owner" connection={connection} sessionId={selection.sessionId} /> : <AgentStatusLabel mode="hosted" tenant={server!.tenant} nodeId={selection.nodeId} sessionId={selection.sessionId} />}{status !== 'connected' && <Alert><AlertDescription>{status === 'connecting' ? 'Connecting to live updates…' : status === 'recovery-failed' ? 'Unable to recover session history.' : status === 'submission-uncertain' ? 'A previous submission is still uncertain.' : status === 'boot-failed' ? 'Unable to open this session.' : 'Live updates disconnected.'} {(status === 'boot-failed' || status === 'recovery-failed' || status === 'submission-uncertain' || status === 'disconnected') && <Button variant="outline" onClick={() => { setStreamStatus(null); setTerminal(null); setInteractionStatus(null); setAttempt(value => value + 1) }}>{status === 'submission-uncertain' ? 'Check status' : status === 'disconnected' ? 'Resync' : 'Retry'}</Button>}</AlertDescription></Alert>}{stopStatus?.key === key && <Alert><AlertDescription>{stopStatus.text} <Button variant="outline" onClick={checkStop}>Check stop status</Button></AlertDescription></Alert>}{interactionStatus?.key === key && <Alert><AlertDescription>{interactionStatus.text} {interactionStatus.refresh ? <Button variant="outline" onClick={() => { setInteractionStatus(null); frame.current?.contentWindow?.location.reload() }}>Review current card</Button> : <Button variant="outline" onClick={checkInteractions}>Check decision status</Button>}</AlertDescription></Alert>}{terminal?.key === key && terminal.available && <Button variant="outline" onClick={() => { activePort.current?.postMessage({ type: 'open-terminal', sessionId: selection.sessionId }); setTerminal(previous => previous?.key === key ? { ...previous, opened: true } : previous) }}>{terminal.opened ? 'Reconnect read-only terminal output' : 'Terminal output (read-only)'}</Button>}<iframe key={`${key}:${attempt}`} ref={frame} title="Session" sandbox="allow-scripts allow-same-origin" className="min-h-0 w-full flex-1 border-0" /></div>
 }

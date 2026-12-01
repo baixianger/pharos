@@ -34,6 +34,32 @@ class OpenAPIContractTests(unittest.TestCase):
         del self.document["components"]["schemas"]["HealthResponse"]
         self.assertTrue(any("Unresolved reference" in item for item in CHECKER.inspect(self.document)["issues"]))
 
+    def test_server_core_client_operations_are_published(self):
+        server = json.loads((ROOT / "contracts/openapi/server.json").read_text())
+        expected = {
+            "/api/v1/tenants/{tenantId}/nodes": {"get"},
+            "/api/v1/tenants/{tenant}/nodes/{nodeId}/inventory": {"get"},
+            "/api/v1/tenants/{tenant}/nodes/{nodeId}/usage": {"get"},
+            "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/history": {"get"},
+            "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/messages": {"post"},
+            "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/events": {"get"},
+            "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/requests/{requestId}": {"get"},
+            "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/interrupt-request": {"post"},
+            "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/interrupt-operations/{operationId}": {"get"},
+            "/api/v1/tenants/{tenantId}/channels": {"get", "post"},
+            "/api/v1/tenants/{tenantId}/channels/{channelId}/threads": {"get", "post"},
+            "/api/v1/tenants/{tenantId}/channels/{channelId}/messages": {"get", "post"},
+            "/api/v1/tenants/{tenantId}/channels/{channelId}/tasks": {"get"},
+            "/api/v1/tenants/{tenantId}/tasks/{threadId}/dispatch": {"post"},
+            "/api/v1/tenants/{tenantId}/tasks/{threadId}/review": {"post"},
+            "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/messages": {"get", "post"},
+            "/api/v1/tenants/{tenant}/connections": {"get", "post"},
+            "/api/v1/tenants/{tenantId}/channels/{channelId}/provider-webhooks": {"post"},
+        }
+        for path, methods in expected.items():
+            with self.subTest(path=path):
+                self.assertTrue(methods <= server["paths"].get(path, {}).keys())
+
     def test_partial_contract_cannot_claim_complete(self):
         self.document["x-pharos-coverage"] = "complete"
         self.assertTrue(any("advertised as complete" in item for item in CHECKER.inspect(self.document)["issues"]))

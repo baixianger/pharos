@@ -64,8 +64,7 @@ fn map_error(e: FilesMemoryError) -> Response {
 }
 
 fn origin(h: &HeaderMap, allowed: &HashSet<String>) -> bool {
-    let mut v = h.get_all(header::ORIGIN).iter();
-    matches!((v.next(), v.next()), (Some(x), None) if x.to_str().ok().is_some_and(|s| allowed.contains(s)))
+    crate::human_client::origin(h, allowed)
 }
 
 async fn actor_and_runtime<

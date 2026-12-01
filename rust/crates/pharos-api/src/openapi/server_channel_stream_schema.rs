@@ -9,8 +9,8 @@ pub(super) fn install(doc: &mut Value) {
         message["properties"]["author"] =
             json!({"$ref":"#/components/schemas/HostedMessageAuthor"});
     }
-    schemas.insert("ServerChannelMainMessage".into(),json!({"type":"object","required":["id","channelId","author","body","replyToMessageId"],"properties":{"id":{"type":"string"},"channelId":{"type":"string"},"author":{"$ref":"#/components/schemas/HostedMessageAuthor"},"body":{"type":"string"},"replyToMessageId":{"type":["string","null"],"description":"Source message in this Channel main stream, or null."}}}));
-    schemas.insert("ServerChannelMainSend".into(),json!({"type":"object","additionalProperties":false,"required":["body"],"properties":{"body":{"type":"string","description":"Nonblank and at most 16384 UTF-8 bytes."}}}));
+    schemas.insert("ServerChannelMainMessage".into(),json!({"type":"object","required":["id","channelId","author","body","replyToMessageId","createdAtMs"],"properties":{"id":{"type":"string"},"channelId":{"type":"string"},"author":{"$ref":"#/components/schemas/HostedMessageAuthor"},"body":{"type":"string"},"createdAtMs":{"type":"integer","format":"int64"},"replyToMessageId":{"type":["string","null"],"description":"Source message in this Channel main stream, or null."}}}));
+    schemas.insert("ServerChannelMainSend".into(),json!({"type":"object","additionalProperties":false,"required":["body"],"properties":{"body":{"type":"string","description":"Nonblank and at most 16384 UTF-8 bytes."},"replyToMessageId":{"type":["string","null"],"description":"Existing message in this Channel main stream."}}}));
     schemas.insert("ServerChannelMainPage".into(),json!({"type":"object","required":["messages"],"properties":{"messages":{"type":"array","items":{"$ref":"#/components/schemas/ServerChannelMainMessage"}},"nextCursor":{"type":["string","null"]},"previousCursor":{"type":["string","null"]}},"oneOf":[{"required":["nextCursor"]},{"required":["previousCursor"]}]}));
     schemas.insert("ServerChannelMainError".into(),json!({"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code"],"properties":{"code":{"enum":["unauthorized","invalidRequest","forbidden","notFound","conflict","unavailable"]}}}}}));
     let base = "/api/v1/tenants/{tenantId}/channels/{channelId}/messages";
@@ -84,6 +84,8 @@ mod tests {
             doc["components"]["schemas"]["ServerChannelMainSend"]["additionalProperties"],
             false
         );
+        assert_eq!(doc["components"]["schemas"]["ServerChannelMainSend"]["properties"]["replyToMessageId"]["type"], json!(["string","null"]));
+        assert_eq!(doc["components"]["schemas"]["ServerChannelMainMessage"]["properties"]["createdAtMs"]["type"], "integer");
         assert_eq!(
             doc["paths"]["/api/v1/tenants/{tenantId}/channels/{channelId}/messages"]["post"]
                 ["security"],

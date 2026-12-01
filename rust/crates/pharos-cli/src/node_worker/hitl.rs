@@ -6,6 +6,8 @@ struct HitlWorker {
     owner: Url,
     owner_token: PathBuf,
     base: Url,
+    origin: String,
+    host_header: Option<String>,
     journal: PathBuf,
     token: String,
     tenant: String,
@@ -23,17 +25,7 @@ impl HitlWorker {
         let device = read_json(device_path)?;
         let base = Url::parse(text(&device, "base")?).map_err(|_| "invalid server")?;
         let origin = Url::parse(text(&device, "origin")?).map_err(|_| "invalid origin")?;
-        let local = matches!(base.host_str(), Some("127.0.0.1" | "::1" | "localhost"));
-        if (!local && base.scheme() != "https")
-            || !matches!(base.scheme(), "http" | "https")
-            || base.origin() != origin.origin()
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.query().is_some()
-            || base.fragment().is_some()
-        {
-            return Err("invalid server origin");
-        }
+        let host_header = server_origin(&base, &origin)?;
         let owner = Url::parse(owner).map_err(|_| "invalid owner")?;
         if owner.scheme() != "http"
             || !matches!(owner.host_str(), Some("127.0.0.1" | "::1" | "localhost"))
@@ -82,6 +74,8 @@ impl HitlWorker {
             grant_path: grant_path.into(),
             owner,
             owner_token: owner_token.into(),
+            origin: origin.origin().ascii_serialization(),
+            host_header,
             base,
             journal: dir.into(),
             token,
@@ -93,11 +87,12 @@ impl HitlWorker {
     fn server(&self, tail: &[&str], body: Value) -> Result<Value, &'static str> {
         let mut path = vec!["api", "v1", "tenants", &self.tenant, "nodes", "me"];
         path.extend_from_slice(tail);
-        http(
+        http_with_host(
             "POST",
             &endpoint(&self.base, &path)?,
             &self.token,
-            None,
+            Some(&self.origin),
+            self.host_header.as_deref(),
             Some(body),
             30,
         )
@@ -877,5 +872,46 @@ mod tests {
         );
         server_thread.join().unwrap();
         owner_thread.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod split_origin_tests {
+    use super::*;
+    use std::{net::TcpListener, os::unix::fs::PermissionsExt};
+    #[test]
+    fn split_loopback_public_origin_sends_public_host_and_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let journal = tmp.path().join("journal");fs::create_dir(&journal).unwrap();fs::set_permissions(&journal,fs::Permissions::from_mode(0o700)).unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let base=format!("http://{}/",listener.local_addr().unwrap());
+        let device=tmp.path().join("device");
+        fs::write(&device,json!({"base":base,"origin":"https://node.example.test/","tenant":"tenant","nodeId":"node","credential":"synthetic"}).to_string()).unwrap();
+        fs::set_permissions(&device,fs::Permissions::from_mode(0o600)).unwrap();
+        let server=thread::spawn(move || {
+            let (mut socket,_)=listener.accept().unwrap();socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut raw=Vec::new();let mut b=[0;4096];
+            let (end,length)=loop {
+                let n=socket.read(&mut b).unwrap();assert!(n>0);raw.extend_from_slice(&b[..n]);
+                if let Some(i)=raw.windows(4).position(|w|w==b"\r\n\r\n") {
+                    let headers=String::from_utf8_lossy(&raw[..i]);
+                    let length=headers.lines().find_map(|line|line.split_once(':').filter(|(k,_)|k.eq_ignore_ascii_case("content-length")).and_then(|(_,v)|v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    break (i+4,length);
+                }
+            };
+            while raw.len()<end+length {let n=socket.read(&mut b).unwrap();assert!(n>0);raw.extend_from_slice(&b[..n]);}
+            let headers=String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+            assert!(headers.lines().any(|h|h=="host: node.example.test"));
+            assert!(headers.lines().any(|h|h=="origin: https://node.example.test"));
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
+        });
+        let worker=HitlWorker::open(&device,&tmp.path().join("grant"),&base,&tmp.path().join("owner"),&journal).unwrap();
+        worker.server(&["hitl","claim"],json!({})).unwrap();server.join().unwrap();
+    }
+    #[test]
+    fn nonloopback_mismatch_and_malformed_origins_are_rejected() {
+        for (base,origin) in [("https://one.example/","https://two.example/"),("http://127.0.0.1:12345/","http://two.example/"),("http://127.0.0.1:12345/","https://two.example/path"),("http://127.0.0.1:12345/","https://user@two.example/")] {
+            assert!(server_origin(&Url::parse(base).unwrap(),&Url::parse(origin).unwrap()).is_err());
+        }
     }
 }

@@ -95,15 +95,7 @@ fn node_error(e: NodeError) -> E {
     }
 }
 fn origin_allowed(h: &HeaderMap, origins: &HashSet<String>) -> bool {
-    let mut it = h.get_all(header::ORIGIN).iter();
-    match (it.next(), it.next()) {
-        (Some(v), None) => v
-            .to_str()
-            .ok()
-            .filter(|s| s.is_ascii() && *s != "null")
-            .is_some_and(|s| origins.contains(s)),
-        _ => false,
-    }
+    crate::human_client::origin(h, origins)
 }
 async fn body<T: serde::de::DeserializeOwned>(headers: &HeaderMap, body: Body) -> Result<T, E> {
     if headers

@@ -76,7 +76,7 @@ summary: 不同厂商的 Agent（Codex、Claude Code、Cursor、Antigravity、ds
 
 ## 托管 Server 加 Node 的路径（未完全确认）
 
-Node worker 主动向 Server 拉取命令（`nodes/me/commands/claim`），把文本发给本机会话并回报回执。该路径对适配器是厂商无关的，但目前只承载任务派发，只有 `session.send` 一种操作。
+2026-12-01 更新：Server 与 Node 之间的 `session.send` / `session.cancel` 只通过已有的认证 WebSocket stream 派发。Node 使用 `pharos node connect --grant-file ABS --journal-dir ABS`，复用授权检查和本地 journal；回执与取消控制也走同一条 WebSocket。断线保留待恢复状态，重连后对账，不轮询、不回落 HTTP。独立 `pharos node-worker` 已停用。合同版本升为 `0.3.0`；部署需同时替换 Server、Node daemon 和 connect，客户端迁移到 WebSocket，不能继续调用旧 HTTP 命令接口。旧 HTTP claim、receipt、cancel-control、cancel-report 路由固定返回 410 `nodeCommandsWebSocketOnly`。网页、登录、健康检查与本机 owner REST 仍使用 HTTP。
 
 **已查实（2026-11-27）：聊天唤醒目前不走这条队列。** 认领聊天投递的只有本机与网状路径的投递器；托管 Server 上没有任何地方认领它。所以现在托管模式下，绑定在远端 Node 上的成员收不到 Channel 消息。方向已定为经 Node 送达，设计见 [ADR-0015](../adr/0015-chat-wake-via-node.md)，尚未实现。
 

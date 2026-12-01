@@ -383,6 +383,14 @@ impl SessionAdapter for AgySessionAdapter {
         })
     }
 
+    fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        self.active_turns.get(session_id).map(|turn| turn.turn_id.clone())
+    }
+
+    fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
+        true
+    }
+
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
         let vendor = self.vendor_session(session_id)?;
         let Some(active) = self.active_turns.get(session_id).cloned() else {
@@ -861,6 +869,9 @@ for line in sys.stdin:
         let turn = adapter
             .send_prompt(&started.session_id, "first", PromptMode::Queue)
             .unwrap();
+        assert!(adapter.supports_correlated_interrupt(&started.session_id));
+        assert_eq!(adapter.active_turn_id(&started.session_id).as_deref(), Some(turn.turn_id.as_str()));
+        assert_eq!(adapter.active_turn_id("other"), None);
         let steer_err = adapter
             .send_prompt(&started.session_id, "steer", PromptMode::Steer)
             .expect_err("AGY active-turn steer must be rejected");

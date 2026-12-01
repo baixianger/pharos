@@ -46,8 +46,7 @@ fn valid_key(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
 }
 fn origin(h: &HeaderMap, allowed: &HashSet<String>) -> bool {
-    let mut v = h.get_all(header::ORIGIN).iter();
-    matches!((v.next(),v.next()),(Some(x),None) if x.to_str().ok().is_some_and(|s|allowed.contains(s)))
+    crate::human_client::origin(h, allowed)
 }
 fn key(h: &HeaderMap) -> Option<&str> {
     let mut v = h.get_all("idempotency-key").iter();
@@ -61,7 +60,8 @@ async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
     h: &HeaderMap,
     tenant: &str,
 ) -> Result<(ChatActor, TenantRuntime), Response> {
-    if h.contains_key(header::AUTHORIZATION) {
+    if h.contains_key(header::ORIGIN) && !crate::human_client::origin(h, &s.origins) { return Err(err(StatusCode::FORBIDDEN, "forbidden")); }
+    if !crate::human_client::human_headers(h) {
         return Err(err(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
     let p = s
@@ -229,7 +229,7 @@ async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
     }
     let result = tokio::task::spawn_blocking(move || {
         rt.collaboration()?
-            .post_channel_message(&actor, &key, &channel, &data.body)
+            .reply_channel_message_optional(&actor, &key, &channel, &data.body, data.reply_to_message_id.as_deref())
     })
     .await;
     match result {

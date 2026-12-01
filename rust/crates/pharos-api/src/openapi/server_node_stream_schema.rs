@@ -242,8 +242,7 @@ pub(super) fn install(doc: &mut Value) {
             "additionalProperties": false,
             "required": ["path"],
             "properties": {
-                "path": {"type": "string", "minLength": 1},
-                "name": {"type": "string"}
+                "path": {"type": "string", "minLength": 1}
             }
         }),
     );
@@ -267,10 +266,10 @@ pub(super) fn install(doc: &mut Value) {
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["text"],
+            "required": ["text", "requestId"],
             "properties": {
                 "text": {"type": "string", "minLength": 1},
-                "projectPath": {"type": "string"}
+                "requestId": {"type": "string", "minLength": 1, "maxLength": 128}
             }
         }),
     );
@@ -555,12 +554,6 @@ pub(super) fn install(doc: &mut Value) {
             "Dispatch typed session.create to connected Node; requires Origin and user session.",
         ),
         (
-            "/sessions/{sessionId}/messages",
-            "sendNodeSessionMessage",
-            "NodeSessionMessageRequest",
-            "Dispatch typed session.chat to connected Node; requires Origin and user session.",
-        ),
-        (
             "/shell",
             "execNodeShell",
             "NodeShellExecRequest",
@@ -575,8 +568,8 @@ pub(super) fn install(doc: &mut Value) {
             "security": user_sec,
             "description": desc,
             "parameters": [
-                {"name": "idempotency-key", "in": "header", "required": false, "schema": {"type": "string"}},
-                {"name": "async", "in": "query", "required": false, "schema": {"type": "boolean"}}
+                {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}}
             ],
             "requestBody": {
                 "required": true,
@@ -584,7 +577,7 @@ pub(super) fn install(doc: &mut Value) {
             },
             "responses": {
                 "200": {"description": "Operation settled", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeOperationResponse"}}}},
-                "202": {"description": "Operation dispatched asynchronously (when async=true)"},
+                "504": {"description": "Outcome unknown; operationId identifies the original attempt. Do not retry automatically."},
                 "400": {"description": "Invalid request or path", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "403": {"description": "Forbidden, capability disabled, or outside authorized roots", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
@@ -596,23 +589,48 @@ pub(super) fn install(doc: &mut Value) {
         });
     }
 
-    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/operations/{opId}/stream"] = json!({
-        "get": {
-            "operationId": "streamNodeOperation",
-            "x-pharos-role": "server",
-            "x-pharos-schema-status": "incomplete",
-            "security": user_sec,
-            "description": "Server-Sent Events stream replaying buffered chunks (afterSeq) and live chunks through terminal receipt.",
+    let session_base = "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}";
+    for (suffix, method, operation, description) in [
+        ("/messages", "post", "sendNodeSessionMessage", "Submit once using a stable requestId; on outcomeUnknown inspect the request receipt."),
+        ("/history", "get", "getNodeSessionHistory", "Read canonical owner session history."),
+        ("/requests/{requestId}", "get", "getNodeSessionRequestReceipt", "Look up the original send request receipt."),
+        ("/interrupt-request", "post", "interruptNodeSessionRequest", "Interrupt the exact request with a stable interruptOperationId."),
+        ("/interrupt-operations/{operationId}", "get", "getNodeSessionInterruptReceipt", "Look up the original interrupt receipt."),
+    ] {
+        let mut operation_doc = json!({
+            "operationId": operation, "x-pharos-role": "server", "security": user_sec,
+            "description": description,
             "parameters": [
-                {"name": "afterSeq", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 0}}
+                {"name":"tenant", "in":"path", "required":true, "schema":{"type":"string"}},
+                {"name":"nodeId", "in":"path", "required":true, "schema":{"type":"string"}},
+                {"name":"sessionId", "in":"path", "required":true, "schema":{"type":"string"}}
             ],
-            "responses": {
-                "200": {"description": "text/event-stream of chunk and receipt events", "content": {"text/event-stream": {"schema": {"type": "string"}}}},
-                "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
-                "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
-                "404": {"description": "Operation or node not found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
-                "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
-            }
+            "responses": {"200": {"description": "Owner response"}, "400": {"description": "Invalid request"}, "401": {"description": "Unauthenticated"}, "403": {"description": "Forbidden"}, "404": {"description": "Node not found"}, "503": {"description": "Node unavailable"}, "504": {"description": "Outcome unknown; look up the original receipt"}}
+        });
+        if suffix.contains("{requestId}") {
+            operation_doc["parameters"].as_array_mut().unwrap().push(json!({"name":"requestId", "in":"path", "required":true, "schema":{"type":"string"}}));
         }
+        if suffix.contains("{operationId}") {
+            operation_doc["parameters"].as_array_mut().unwrap().push(json!({"name":"operationId", "in":"path", "required":true, "schema":{"type":"string"}}));
+        }
+        if suffix == "/messages" {
+            operation_doc["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeSessionMessageRequest"}}}});
+        } else if suffix == "/interrupt-request" {
+            operation_doc["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"type":"object", "additionalProperties":false, "required":["requestId", "interruptOperationId"], "properties":{"requestId":{"type":"string"}, "interruptOperationId":{"type":"string"}}}}}});
+        }
+        doc["paths"][format!("{session_base}{suffix}")][method] = operation_doc;
+    }
+
+    doc["paths"][format!("{session_base}/events")]["get"] = json!({
+        "operationId": "streamNodeSessionEvents", "x-pharos-role": "server", "security": user_sec,
+        "description": "Owner-authorized WebSocket of transient session hints. Each subscription starts with sessionResyncRequired at seq 0; following frames have strictly increasing seq. On a gap, resync hint, or disconnect, read canonical history and reconnect. There is no replay. Node capability session.chat is required.",
+        "responses": {"101": {"description": "WebSocket upgrade; JSON messages are SessionUpdated, TurnCompleted or sessionResyncRequired with seq", "x-pharos-message-schema": {"type":"object", "required":["eventType","seq"], "properties":{"eventType":{"type":"string"},"seq":{"type":"integer","minimum":0},"sessionId":{"type":"string"}}}} , "401":{"description":"Unauthenticated"}, "403":{"description":"Forbidden"}, "404":{"description":"Session not visible"}}
+    });
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/operations/{opId}/stream"] = json!({
+        "get": {"operationId":"streamNodeOperation", "x-pharos-role":"server", "security":user_sec,
+            "description":"Operation chunk streaming and replay are unsupported; shell output is returned in the settled operation result.",
+            "parameters":[{"name":"tenant","in":"path","required":true,"schema":{"type":"string"}},{"name":"nodeId","in":"path","required":true,"schema":{"type":"string"}},{"name":"opId","in":"path","required":true,"schema":{"type":"string"}}],
+            "responses":{"501":{"description":"Operation stream unsupported"},"401":{"description":"Unauthenticated"},"403":{"description":"Forbidden"},"404":{"description":"Node not found"}}}
     });
 }

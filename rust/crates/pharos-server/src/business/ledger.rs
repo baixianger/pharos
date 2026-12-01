@@ -10,9 +10,9 @@ pub enum BusinessError { Invalid,Denied,NotFound,Conflict,Unavailable,UnknownCom
 impl From<crate::Error> for BusinessError {fn from(e:crate::Error)->Self {match e {crate::Error::InvalidTenantId|crate::Error::InvalidPath=>Self::Invalid,crate::Error::NotFound=>Self::NotFound,crate::Error::Conflict=>Self::Conflict,_=>Self::Unavailable}}}
 impl From<HumanBusinessError> for BusinessError {fn from(e:HumanBusinessError)->Self {match e {HumanBusinessError::Invalid=>Self::Invalid,HumanBusinessError::Denied=>Self::Denied,HumanBusinessError::Conflict=>Self::Conflict,HumanBusinessError::Unavailable=>Self::Unavailable,HumanBusinessError::UnknownCommit=>Self::UnknownCommit,HumanBusinessError::MissingCapability=>Self::MissingCapability}}}
 #[derive(Clone,Debug,PartialEq,Eq)] pub struct BusinessChannel {pub id:String,pub name:String}
-#[derive(Clone,Debug,PartialEq,Eq)] pub struct BusinessThread {pub id:String,pub channel_id:String,pub title:String}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct BusinessThread {pub id:String,pub channel_id:String,pub title:String,pub root_message_id:Option<String>}
 #[derive(Clone,Debug,PartialEq,Eq)] pub struct BusinessAuthor {pub kind:String,pub actor_id:String,pub owner_principal_id:String,pub session_ref:Option<String>,pub origin:String,pub home_tenant_id:Option<String>}
-#[derive(Clone,Debug,PartialEq,Eq)] pub struct BusinessMessage {pub id:String,pub thread_id:String,pub author:BusinessAuthor,pub body:String}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct BusinessMessage {pub id:String,pub thread_id:String,pub author:BusinessAuthor,pub body:String,pub reply_to_message_id:Option<String>,pub created_at_ms:Option<i64>}
 #[derive(Clone)] enum Backend { Local{lease:Arc<HostLease>,gate:Arc<Semaphore>,authority:LocalSessionAuthority}, Postgres(PgIdentityStore) }
 #[derive(Clone)] pub struct BusinessLedger {backend:Backend}
 enum Scoped {Local{lease:Arc<HostLease>,gate:Arc<Semaphore>,runtime:Arc<TenantRuntime>,actor:ChatActor,proof:LocalProof,authority:LocalSessionAuthority},Postgres{business:HumanBusiness,actor:ChatActor}}
@@ -145,8 +145,16 @@ impl BusinessScope {
             Scoped::Postgres{business,..}=>Ok(business.tasks(channel).await?),
         }
     }
+    pub async fn tasks_page(&self, channel:&str, state:Option<&str>, before:Option<&str>, limit:u32)->Result<Vec<crate::collaboration::Task>,BusinessError> {
+        self.authorize_capability(Some("channel.read"))?;
+        if !(1..=100).contains(&limit) || state.is_some_and(|s| !matches!(s,"ready"|"queued"|"running"|"awaiting_review"|"uncertain"|"cancel_requested"|"completed"|"failed"|"cancelled")) { return Err(BusinessError::Invalid); }
+        match &self.inner {
+            Scoped::Local{..} => { let channel=channel.to_owned(); let state=state.map(str::to_owned); let before=before.map(str::to_owned); self.local(true,move|s,a|s.tasks_page(a,&channel,state.as_deref(),before.as_deref(),limit)).await },
+            Scoped::Postgres{business,..} => Ok(business.tasks_page(channel,state,before,limit).await?),
+        }
+    }
     pub async fn channels(&self)->Result<Vec<BusinessChannel>,BusinessError> {self.authorize_capability(Some("channel.read"))?;match &self.inner {Scoped::Local{..}=>self.local(false,|s,a|Ok(s.channels(a)?.into_iter().map(|x|BusinessChannel{id:x.channel_id,name:x.title}).collect())).await,Scoped::Postgres{business,..}=>Ok(business.list_channels().await?.into_iter().map(|x|BusinessChannel{id:x.id,name:x.name}).collect())}}
-    pub async fn threads(&self,channel:&str)->Result<Vec<BusinessThread>,BusinessError> {self.authorize_capability(Some("channel.read"))?;match &self.inner {Scoped::Local{..}=>{let c=channel.to_owned();self.local(false,move|s,a|Ok(s.threads(a,&c)?.into_iter().map(|x|BusinessThread{id:x.thread_id,channel_id:x.channel_id,title:x.title}).collect())).await},Scoped::Postgres{business,..}=>Ok(business.list_threads(channel).await?.into_iter().map(|x|BusinessThread{id:x.id,channel_id:x.channel_id,title:x.title}).collect())}}
+    pub async fn threads(&self,channel:&str)->Result<Vec<BusinessThread>,BusinessError> {self.authorize_capability(Some("channel.read"))?;match &self.inner {Scoped::Local{..}=>{let c=channel.to_owned();self.local(false,move|s,a|Ok(s.threads(a,&c)?.into_iter().map(|x|BusinessThread{id:x.thread_id,channel_id:x.channel_id,title:x.title,root_message_id:x.root_message_id}).collect())).await},Scoped::Postgres{business,..}=>Ok(business.list_threads(channel).await?.into_iter().map(|x|BusinessThread{id:x.id,channel_id:x.channel_id,title:x.title,root_message_id:x.root_message_id}).collect())}}
     pub async fn thread_page(&self, thread:&str, before:Option<&str>, after:Option<&str>, limit:u32) -> Result<Vec<BusinessMessage>,BusinessError> {
         self.authorize_capability(Some("channel.read"))?;
         match &self.inner {
@@ -156,21 +164,28 @@ impl BusinessScope {
                     let channel=s.thread_channel(&thread)?;
                     Ok(s.thread_page(a,&channel,&thread,before.as_deref(),after.as_deref(),limit)?.into_iter().map(|x| {
                         let (origin,home)=match x.author.origin {HostedAuthorOrigin::Local=>("local".to_owned(),None),HostedAuthorOrigin::Guest{home_tenant_id}=>("guest".to_owned(),Some(home_tenant_id))};
-                        BusinessMessage{id:x.message.id,thread_id:thread.clone(),author:BusinessAuthor{kind:kind(x.author.kind),actor_id:x.author.actor_id,owner_principal_id:x.author.owner_principal_id,session_ref:x.author.session_ref,origin,home_tenant_id:home},body:x.message.text}
+                        BusinessMessage{id:x.message.id,thread_id:thread.clone(),author:BusinessAuthor{kind:kind(x.author.kind),actor_id:x.author.actor_id,owner_principal_id:x.author.owner_principal_id,session_ref:x.author.session_ref,origin,home_tenant_id:home},reply_to_message_id:x.message.reply_to.as_ref().map(|r|r.message_id.clone()),created_at_ms:chrono::DateTime::parse_from_rfc3339(&x.message.timestamp).ok().map(|t|t.timestamp_millis()),body:x.message.text}
                     }).collect())
                 }).await
             }
-            Scoped::Postgres{business,..} => Ok(business.thread_page(thread,before,after,limit).await?.into_iter().map(|x| BusinessMessage{id:x.id,thread_id:x.thread_id,author:human_author(x.author_principal_id),body:x.body}).collect()),
+            Scoped::Postgres{business,..} => Ok(business.thread_page(thread,before,after,limit).await?.into_iter().map(|x| BusinessMessage{id:x.id,thread_id:x.thread_id,author:BusinessAuthor{kind:if x.author_kind=="agent" {"agent"} else {"user"}.into(),actor_id:x.author_actor_id,owner_principal_id:x.author_principal_id,session_ref:x.author_session_ref,origin:"local".into(),home_tenant_id:None},body:x.body,reply_to_message_id:x.reply_to_message_id,created_at_ms:x.created_at_ms}).collect()),
         }
     }
-    pub async fn messages(&self,thread:&str)->Result<Vec<BusinessMessage>,BusinessError> {self.authorize_capability(Some("channel.read"))?;match &self.inner {Scoped::Local{..}=>{let t=thread.to_owned();self.local(false,move|s,a|{let ch=s.thread_channel(&t)?;Ok(s.messages(a,&ch,&t)?.into_iter().map(|x|{let (origin,home)=match x.author.origin {HostedAuthorOrigin::Local=>("local".to_owned(),None),HostedAuthorOrigin::Guest{home_tenant_id}=>("guest".to_owned(),Some(home_tenant_id))};BusinessMessage{id:x.message.id,thread_id:t.clone(),author:BusinessAuthor{kind:kind(x.author.kind),actor_id:x.author.actor_id,owner_principal_id:x.author.owner_principal_id,session_ref:x.author.session_ref,origin,home_tenant_id:home},body:x.message.text}}).collect())}).await},Scoped::Postgres{business,..}=>Ok(business.list_thread_messages(thread).await?.into_iter().map(|x|BusinessMessage{id:x.id,thread_id:x.thread_id,author:human_author(x.author_principal_id),body:x.body}).collect())}}
+    pub async fn messages(&self,thread:&str)->Result<Vec<BusinessMessage>,BusinessError> {self.authorize_capability(Some("channel.read"))?;match &self.inner {Scoped::Local{..}=>{let t=thread.to_owned();self.local(false,move|s,a|{let ch=s.thread_channel(&t)?;Ok(s.messages(a,&ch,&t)?.into_iter().map(|x|{let (origin,home)=match x.author.origin {HostedAuthorOrigin::Local=>("local".to_owned(),None),HostedAuthorOrigin::Guest{home_tenant_id}=>("guest".to_owned(),Some(home_tenant_id))};BusinessMessage{id:x.message.id,thread_id:t.clone(),author:BusinessAuthor{kind:kind(x.author.kind),actor_id:x.author.actor_id,owner_principal_id:x.author.owner_principal_id,session_ref:x.author.session_ref,origin,home_tenant_id:home},reply_to_message_id:x.message.reply_to.as_ref().map(|r|r.message_id.clone()),created_at_ms:chrono::DateTime::parse_from_rfc3339(&x.message.timestamp).ok().map(|t|t.timestamp_millis()),body:x.message.text}}).collect())}).await},Scoped::Postgres{business,..}=>Ok(business.list_thread_messages(thread).await?.into_iter().map(|x|BusinessMessage{id:x.id,thread_id:x.thread_id,author:BusinessAuthor{kind:if x.author_kind=="agent" {"agent"} else {"user"}.into(),actor_id:x.author_actor_id,owner_principal_id:x.author_principal_id,session_ref:x.author_session_ref,origin:"local".into(),home_tenant_id:None},body:x.body,reply_to_message_id:x.reply_to_message_id,created_at_ms:x.created_at_ms}).collect())}}
     pub async fn create_channel(&self,key:&str,name:&str)->Result<BusinessChannel,BusinessError>{self.authorize_capability(None)?;match &self.inner {Scoped::Local{..}=>{let(k,n)=(key.to_owned(),name.to_owned());self.local(true,move|s,a|{let x=s.create_channel(a,&k,&n)?;Ok(BusinessChannel{id:x.channel_id,name:x.title})}).await},Scoped::Postgres{business,..}=>{let x=business.create_channel(name,key).await?;Ok(BusinessChannel{id:x.id,name:x.name})}}}
-    pub async fn create_thread(&self,key:&str,channel:&str,title:&str)->Result<BusinessThread,BusinessError>{self.authorize_capability(Some("channel.post"))?;match &self.inner {Scoped::Local{..}=>{let(k,c,t)=(key.to_owned(),channel.to_owned(),title.to_owned());self.local(true,move|s,a|{let x=s.create_thread(a,&k,&c,&t)?;Ok(BusinessThread{id:x.thread_id,channel_id:x.channel_id,title:x.title})}).await},Scoped::Postgres{business,..}=>{let x=business.create_thread(channel,title,key).await?;Ok(BusinessThread{id:x.id,channel_id:x.channel_id,title:x.title})}}}
-    pub async fn send_thread(&self,key:&str,thread:&str,body:&str)->Result<BusinessMessage,BusinessError>{self.authorize_capability(Some("channel.post"))?;match &self.inner {Scoped::Local{..}=>{let(k,t,b)=(key.to_owned(),thread.to_owned(),body.to_owned());self.local(true,move|s,a|{let ch=s.thread_channel(&t)?;let x=s.post_message(a,&k,&ch,&t,&b)?;Ok(BusinessMessage{id:x.id,thread_id:t,author:actor_author(a),body:x.text})}).await},Scoped::Postgres{business,actor}=>{let x=business.send_thread(thread,body,key).await?;Ok(BusinessMessage{id:x.id,thread_id:x.thread_id,author:actor_author(actor),body:x.body})}}}
+    pub async fn create_thread(&self,key:&str,channel:&str,title:&str)->Result<BusinessThread,BusinessError>{self.authorize_capability(Some("channel.post"))?;match &self.inner {Scoped::Local{..}=>{let(k,c,t)=(key.to_owned(),channel.to_owned(),title.to_owned());self.local(true,move|s,a|{let x=s.create_thread(a,&k,&c,&t)?;Ok(BusinessThread{id:x.thread_id,channel_id:x.channel_id,title:x.title,root_message_id:x.root_message_id})}).await},Scoped::Postgres{business,..}=>{let x=business.create_thread(channel,title,key).await?;Ok(BusinessThread{id:x.id,channel_id:x.channel_id,title:x.title,root_message_id:x.root_message_id})}}}
+    pub async fn create_rooted_thread(&self,key:&str,channel:&str,title:&str,root:&str)->Result<BusinessThread,BusinessError>{
+        self.authorize_capability(Some("channel.post"))?;
+        match &self.inner {
+            Scoped::Local{..}=>{let(k,c,t,r)=(key.to_owned(),channel.to_owned(),title.to_owned(),root.to_owned());self.local(true,move|s,a|{let x=s.create_thread_from_message(a,&k,&c,&t,&r)?;Ok(BusinessThread{id:x.thread_id,channel_id:x.channel_id,title:x.title,root_message_id:x.root_message_id})}).await},
+            Scoped::Postgres{business,..}=>{let x=business.create_rooted_thread(channel,title,key,root).await?;Ok(BusinessThread{id:x.id,channel_id:x.channel_id,title:x.title,root_message_id:x.root_message_id})},
+        }
+    }
+    pub async fn send_thread(&self,key:&str,thread:&str,body:&str)->Result<BusinessMessage,BusinessError>{self.send_thread_reply(key,thread,body,None).await}
+    pub async fn send_thread_reply(&self,key:&str,thread:&str,body:&str,reply:Option<&str>)->Result<BusinessMessage,BusinessError>{self.authorize_capability(Some("channel.post"))?;match &self.inner {Scoped::Local{..}=>{let(k,t,b,r)=(key.to_owned(),thread.to_owned(),body.to_owned(),reply.map(str::to_owned));self.local(true,move|s,a|{let ch=s.thread_channel(&t)?;let x=s.post_thread_reply(a,&k,&ch,&t,&b,r.as_deref())?;Ok(BusinessMessage{id:x.id,thread_id:t,author:actor_author(a),reply_to_message_id:x.reply_to.as_ref().map(|r|r.message_id.clone()),created_at_ms:chrono::DateTime::parse_from_rfc3339(&x.timestamp).ok().map(|t|t.timestamp_millis()),body:x.text})}).await},Scoped::Postgres{business,actor}=>{let x=business.send_thread_reply(thread,body,key,reply).await?;Ok(BusinessMessage{id:x.id,thread_id:x.thread_id,author:actor_author(actor),body:x.body,reply_to_message_id:x.reply_to_message_id,created_at_ms:x.created_at_ms})}}}
 }
 fn kind(k:ChatActorKind)->String {match k {ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"}.into()}
 fn actor_author(a:&ChatActor)->BusinessAuthor {BusinessAuthor{kind:kind(a.kind),actor_id:a.actor_id.clone(),owner_principal_id:a.owner_principal_id.clone(),session_ref:a.session_ref.clone(),origin:"local".into(),home_tenant_id:None}}
-fn human_author(principal:String)->BusinessAuthor {BusinessAuthor{kind:"user".into(),actor_id:principal.clone(),owner_principal_id:principal,session_ref:None,origin:"local".into(),home_tenant_id:None}}
 
 
 #[cfg(test)]
@@ -405,9 +420,9 @@ mod local_effect_tests {
 
 /// PG Channel-main DTO. Guest origin is intentionally unavailable in this slice.
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct BusinessChannelMessage {pub id:String,pub channel_id:String,pub author:BusinessAuthor,pub body:String,pub reply_to_message_id:Option<String>}
+pub struct BusinessChannelMessage {pub id:String,pub channel_id:String,pub author:BusinessAuthor,pub body:String,pub reply_to_message_id:Option<String>,pub created_at_ms:i64}
 fn pg_channel_message(x:super::store::channel_stream_domain::ChannelMessage)->BusinessChannelMessage {
-    BusinessChannelMessage{id:x.id,channel_id:x.channel,body:x.body,reply_to_message_id:x.reply,author:BusinessAuthor{kind:if x.kind=="human"{"user".into()}else{"agent".into()},actor_id:x.actor,owner_principal_id:x.owner,session_ref:x.session,origin:"local".into(),home_tenant_id:None}}
+    BusinessChannelMessage{id:x.id,channel_id:x.channel,body:x.body,reply_to_message_id:x.reply,created_at_ms:x.created_at_ms,author:BusinessAuthor{kind:if x.kind=="human"{"user".into()}else{"agent".into()},actor_id:x.actor,owner_principal_id:x.owner,session_ref:x.session,origin:"local".into(),home_tenant_id:None}}
 }
 impl BusinessScope {
     /// PG-only same-tenant human Session slice. `None` from storage means missing cursor.
@@ -417,7 +432,11 @@ impl BusinessScope {
     }
     pub async fn pg_channel_send(&self,ch:&str,body:&str,key:&str)->Result<BusinessChannelMessage,BusinessError>{
         self.authorize_capability(Some("channel.post"))?;
-        match &self.inner {Scoped::Postgres{business,..}=>Ok(pg_channel_message(business.channel_send(ch,body,key).await?)),_=>Err(BusinessError::MissingCapability)}
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(pg_channel_message(business.channel_send(ch,body,key,None).await?)),_=>Err(BusinessError::MissingCapability)}
+    }
+    pub async fn pg_channel_reply(&self,ch:&str,body:&str,key:&str,reply:Option<&str>)->Result<BusinessChannelMessage,BusinessError>{
+        self.authorize_capability(Some("channel.post"))?;
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(pg_channel_message(business.channel_send(ch,body,key,reply).await?)),_=>Err(BusinessError::MissingCapability)}
     }
     pub async fn pg_channel_request(&self,ch:&str,key:&str)->Result<BusinessChannelMessage,BusinessError>{
         self.authorize_capability(Some("channel.read"))?;

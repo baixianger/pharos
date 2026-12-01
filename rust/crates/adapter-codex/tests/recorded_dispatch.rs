@@ -473,11 +473,17 @@ fn interrupt_ack_waits_for_exact_native_terminal() {
             pharos_codex_adapter::PromptMode::Queue,
         )
         .unwrap();
+    assert!(adapter.supports_correlated_interrupt(THREAD_ID));
+    assert_eq!(adapter.active_turn_id(THREAD_ID).as_deref(), Some(TURN_ID));
+    assert_eq!(adapter.active_turn_id("other-thread"), None);
     let result = adapter.interrupt(THREAD_ID).unwrap();
-    assert_eq!(
-        result.turn_status,
-        Some(pharos_codex_adapter::TurnStatus::Interrupted)
-    );
+    assert_eq!(result.turn_id.as_deref(), Some(TURN_ID));
+    assert_eq!(result.turn_status, Some(pharos_codex_adapter::TurnStatus::Interrupted));
+    assert_eq!(adapter.active_turn_id(THREAD_ID), None);
+    if let CodexTransport::Recorded(server) = adapter.transport() {
+        assert_eq!(server.request_for("turn/interrupt").unwrap().params,
+            json!({"threadId": THREAD_ID, "turnId": TURN_ID}));
+    } else { panic!("expected recorded transport"); }
 }
 
 #[test]

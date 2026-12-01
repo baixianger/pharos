@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { ReactNode } from 'react'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MachinePane } from './machine-pane'
@@ -43,15 +44,22 @@ it('loads mirrored usage for an owned machine', async () => {
         },
       })
     }
-    if (path.endsWith('/inventory')) {
+    if (path.endsWith('/inventory') || path.endsWith('/inventory?cursor=snapshot.1')) {
+      const last = path.endsWith('snapshot.1')
       return Response.json({
         machineId: 'n1',
         inventoryStale: false,
         staleProviders: [],
+        snapshotId: 'snapshot',
+        asOf: '2026-11-29T00:00:00Z',
+        nextCursor: last ? null : 'snapshot.1',
+        sourceComplete: true,
+        totalSessions: 2,
         sessions: [{
-          sessionId: 's1',
+          sessionId: last ? 's2' : 's1',
           machineId: 'n1',
-          title: 'Work',
+          title: last ? 'Older work' : 'Work',
+          archived: last,
           agentType: 'codex',
           status: 'idle',
           updatedAt: '2026-11-29T00:00:00Z',
@@ -84,6 +92,12 @@ it('loads mirrored usage for an owned machine', async () => {
   expect(await screen.findByRole('tab', { name: 'Usage' })).toBeTruthy()
   fireEventClickSessions()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Open' })).toBeTruthy())
+  expect(screen.queryByText('Older work')).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Status options' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Archived' }))
+  expect(await screen.findByText('Older work')).toBeTruthy()
+  expect(screen.queryByText('Work')).toBeNull()
+  expect(screen.queryByText('Showing 1 of 1')).toBeNull()
   screen.getByRole('tab', { name: 'Projects' }).click()
   expect(await screen.findByText('pharos')).toBeTruthy()
   expect(await screen.findByRole('button', { name: 'Add' })).toBeTruthy()

@@ -2,7 +2,7 @@
 CREATE SCHEMA pharos_business;
 REVOKE ALL ON SCHEMA pharos_business FROM PUBLIC;
 CREATE TABLE pharos_business.manifest (
- singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), format_version integer NOT NULL CHECK(format_version=8),
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), format_version integer NOT NULL CHECK(format_version=9),
  identity_nonce uuid NOT NULL, identity_database text NOT NULL, owner_role text NOT NULL, app_role text NOT NULL,
  CHECK(owner_role<>app_role)
 );
@@ -40,6 +40,11 @@ CREATE TABLE pharos_business.messages (
  FOREIGN KEY(tenant_id,channel_id,thread_id) REFERENCES pharos_business.threads(tenant_id,channel_id,thread_id),
  FOREIGN KEY(tenant_id,channel_id,reply_id) REFERENCES pharos_business.messages(tenant_id,channel_id,message_id)
 );
+-- A root is an existing message in this exact Channel; the write path also
+-- requires it to belong to the Channel main stream, never another Thread.
+ALTER TABLE pharos_business.threads ADD COLUMN root_message_id text COLLATE "C";
+ALTER TABLE pharos_business.threads ADD CONSTRAINT threads_root_message_fk FOREIGN KEY (tenant_id,channel_id,root_message_id) REFERENCES pharos_business.messages(tenant_id,channel_id,message_id);
+ALTER TABLE pharos_business.threads ADD CONSTRAINT threads_root_message_unique UNIQUE (tenant_id,channel_id,root_message_id);
 CREATE TABLE pharos_business.receipts (
  tenant_id text COLLATE "C" NOT NULL, principal_id text COLLATE "C" NOT NULL, membership_id text COLLATE "C" NOT NULL,
  operation text COLLATE "C" NOT NULL, scope text COLLATE "C" NOT NULL, request_key text COLLATE "C" NOT NULL,

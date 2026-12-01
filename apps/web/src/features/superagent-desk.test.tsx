@@ -10,7 +10,7 @@ it('discards late results and aborts the old identity request', async () => {
   const client: SuperAgentClient = {
     list: vi.fn((tenant, signal) => { if (tenant === 'old') { oldSignal=signal; return new Promise<SuperAgent[]>(resolve => { finish=resolve }) } return Promise.resolve([{channelId:'new',agentId:'a',availability:'ready' as const}]) }),
     messages: vi.fn(async () => ({messages:[],nextCursor:null})),
-    send: vi.fn(), recover: vi.fn(), run: vi.fn(),
+    send: vi.fn(), recover: vi.fn(), run: vi.fn(), cancel:vi.fn(),
   }
   const props = {tenant:'old',account:'a',principal:'u',authRevision:1,channels:[{id:'old',name:'Old channel'},{id:'new',name:'New channel'}],onOpenThread:vi.fn(),client}
   const view=render(<SuperAgentDesk {...props} />)
@@ -25,7 +25,7 @@ it('keeps uncertain key across channel navigation and checks it without sending 
     list: vi.fn(async () => [{channelId:'a',agentId:'agent',availability:'ready' as const}, {channelId:'b',agentId:'agent',availability:'ready' as const}]),
     messages: vi.fn(async () => ({messages:[],nextCursor:null})),
     send: vi.fn(async () => { throw new Error('lost') }),
-    recover: vi.fn(async () => ({messageId:'m',runId:'r',status:'running' as const})), run:vi.fn(),
+    cancel:vi.fn(), recover: vi.fn(async () => ({messageId:'m',runId:'r',status:'running' as const,blockedReason:null})), run:vi.fn(),
   }
   render(<SuperAgentDesk tenant="t" account="a" principal="u" authRevision={1} channels={[{id:'a',name:'Alpha'},{id:'b',name:'Beta'}]} onOpenThread={vi.fn()} client={client} />)
   fireEvent.click(await screen.findByText('Alpha'))
@@ -44,7 +44,7 @@ it('restores an uncertain request after reload only for the same identity', asyn
     list: vi.fn(async () => [{channelId:'a',agentId:'agent',availability:'ready' as const}]),
     messages: vi.fn(async () => ({messages:[],nextCursor:null})),
     send: vi.fn(async () => { throw new Error('receipt lost') }),
-    recover: vi.fn(async () => ({messageId:'m',runId:'r',status:'running' as const})), run:vi.fn(),
+    cancel:vi.fn(), recover: vi.fn(async () => ({messageId:'m',runId:'r',status:'running' as const,blockedReason:null})), run:vi.fn(),
   }
   const props={tenant:'reload-tenant',account:'owner',principal:'u',authRevision:1,channels:[{id:'a',name:'Alpha'}],onOpenThread:vi.fn(),client}
   const view=render(<SuperAgentDesk {...props} />)
@@ -72,7 +72,7 @@ it('restores an uncertain request after reload only for the same identity', asyn
 it('does not POST if durable storage fails', async () => {
   const client: SuperAgentClient = {
     list: vi.fn(async () => [{channelId:'a',agentId:'agent',availability:'ready' as const}]),
-    messages: vi.fn(async () => ({messages:[],nextCursor:null})), send:vi.fn(), recover:vi.fn(), run:vi.fn(),
+    messages: vi.fn(async () => ({messages:[],nextCursor:null})), send:vi.fn(), recover:vi.fn(), run:vi.fn(), cancel:vi.fn(),
   }
   const set = vi.spyOn(Storage.prototype,'setItem').mockImplementation(() => { throw new Error('blocked') })
   render(<SuperAgentDesk tenant="storage" account="a" principal="u" authRevision={1} channels={[{id:'a',name:'Alpha'}]} onOpenThread={vi.fn()} client={client} />)
@@ -86,7 +86,7 @@ it('does not POST if durable storage fails', async () => {
 })
 it('opens the real feedback form only for the selected known channel',async()=>{
  vi.spyOn(globalThis,'fetch').mockImplementation(async input=>String(input).endsWith('/feedback/config')?new Response(JSON.stringify({configured:{repository:'pai/pharos',revision:'1',reviewRequired:false}})):new Response('{}',{status:404}))
- const client:SuperAgentClient={list:vi.fn(async()=>[{channelId:'c',agentId:'a',availability:'ready' as const}]),messages:vi.fn(async()=>({messages:[],nextCursor:null})),send:vi.fn(),recover:vi.fn(),run:vi.fn()}
+ const client:SuperAgentClient={list:vi.fn(async()=>[{channelId:'c',agentId:'a',availability:'ready' as const}]),messages:vi.fn(async()=>({messages:[],nextCursor:null})),send:vi.fn(),recover:vi.fn(),run:vi.fn(),cancel:vi.fn()}
  render(<SuperAgentDesk tenant="t" account="u" principal="u" authRevision={1} channels={[{id:'c',name:'Alpha',threads:[{id:'th',title:'Discussion'}]}]} onOpenThread={()=>{}} client={client}/>);fireEvent.click(await screen.findByRole('button',{name:'Alpha'}));fireEvent.click(await screen.findByRole('button',{name:'Feedback'}));expect(await screen.findByRole('radio',{name:'Private security'})).toBeTruthy();expect(screen.getByRole('radio',{name:'Public feedback'}).getAttribute('aria-checked')).toBe('false')
 })
 it('renders scoped message items and prepends an older page without losing the draft', async () => {
@@ -95,7 +95,7 @@ it('renders scoped message items and prepends an older page without losing the d
     messages: vi.fn(async (_tenant, _channel, cursor) => cursor
       ? {messages:[{id:'older',runId:'r',role:'assistant' as const,body:'Earlier'}],nextCursor:null}
       : {messages:[{id:'newer',runId:'r',role:'user' as const,body:'Recent'}],nextCursor:'cursor-1'}),
-    send:vi.fn(), recover:vi.fn(), run:vi.fn(),
+    send:vi.fn(), recover:vi.fn(), run:vi.fn(async()=>({status:'completed' as const,blockedReason:null})), cancel:vi.fn(),
   }
   const view=render(<SuperAgentDesk tenant="t" account="owner" principal="u" authRevision={1} channels={[{id:'a',name:'Alpha'}]} onOpenThread={vi.fn()} client={client} />)
   fireEvent.click(await screen.findByRole('button',{name:'Alpha'}))
@@ -115,8 +115,8 @@ it('refreshes an accepted run until it completes', async () => {
     list: vi.fn(async () => [{channelId:'a',agentId:'agent',availability:'ready' as const}]),
     messages: vi.fn(async () => ({messages:[],nextCursor:null})),
     send: vi.fn(async () => ({messageId:'m',runId:'r'})),
-    recover: vi.fn(),
-    run: vi.fn(async () => 'completed' as const),
+    recover: vi.fn(), cancel:vi.fn(),
+    run: vi.fn(async () => ({status:'completed' as const,blockedReason:null})),
   }
   render(<SuperAgentDesk tenant="t" account="a" principal="u" authRevision={1} channels={[{id:'a',name:'Alpha'}]} onOpenThread={vi.fn()} client={client} />)
   fireEvent.click(await screen.findByText('Alpha'))
@@ -125,4 +125,44 @@ it('refreshes an accepted run until it completes', async () => {
   fireEvent.click(screen.getByRole('button',{name:'Send'}))
   expect(await screen.findByText('completed · Refresh', {}, {timeout: 4000})).toBeTruthy()
   expect(client.run).toHaveBeenCalledTimes(1)
+})
+it('sends dispatch consent with a new thread and requires a thread scope otherwise', async () => {
+  const client: SuperAgentClient = {
+    list: vi.fn(async () => [{channelId:'a',agentId:'agent',availability:'ready' as const}]),
+    messages: vi.fn(async () => ({messages:[],nextCursor:null})),
+    send: vi.fn(async () => ({messageId:'m',runId:'r'})), recover:vi.fn(), cancel:vi.fn(), run:vi.fn(async () => ({status:'completed' as const,blockedReason:null})),
+  }
+  render(<SuperAgentDesk tenant="dispatch" account="owner" principal="u" authRevision={1} channels={[{id:'a',name:'Alpha'}]} onOpenThread={vi.fn()} client={client} />)
+  fireEvent.click(await screen.findByText('Alpha'))
+  fireEvent.change(screen.getByRole('textbox',{name:'Message'}),{target:{value:'Create and dispatch'}})
+  fireEvent.click(screen.getByRole('button',{name:'Public actions'}))
+  fireEvent.click(await screen.findByRole('button',{name:'Dispatch task'}))
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await screen.findByText('Select a target thread')
+  expect(client.send).not.toHaveBeenCalled()
+  for (const name of ['New thread','Create task','Post message']) fireEvent.click(screen.getByRole('button',{name}))
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await waitFor(() => expect(client.send).toHaveBeenCalledOnce())
+  const consent = vi.mocked(client.send).mock.calls[0][4]
+  expect(consent?.actions).toHaveLength(4)
+  expect(consent?.actions).toEqual(expect.arrayContaining(['create_thread','create_task','publish_message','dispatch_task']))
+  expect(consent?.threadIds).toEqual([])
+})
+it('shows a retryable block and cancels the owned run', async () => {
+  const client: SuperAgentClient = {
+    list:vi.fn(async()=>[{channelId:'a',agentId:'agent',availability:'ready' as const,schedulerHealth:{progress:'stale' as const,lastProgressMs:1,lastCronSuccessMs:null,lastCronErrorMs:2,lastCronError:'routine claim unavailable'}}]),
+    messages:vi.fn(async()=>({messages:[],nextCursor:null})), send:vi.fn(async()=>({messageId:'m',runId:'r'})), recover:vi.fn(),
+    run:vi.fn(async()=>({status:'blocked' as const,blockedReason:'scope_mismatch' as const})), cancel:vi.fn(async()=>({status:'cancelled' as const,blockedReason:null})),
+  }
+  render(<SuperAgentDesk tenant="blocked" account="owner" principal="u" authRevision={1} channels={[{id:'a',name:'Alpha'}]} onOpenThread={vi.fn()} client={client} />)
+  fireEvent.click(await screen.findByText('Alpha'))
+  expect(screen.getByText('Scheduler progress stale')).toBeTruthy()
+  expect(screen.getByText('Cron tick failed: routine claim unavailable')).toBeTruthy()
+  fireEvent.change(screen.getByRole('textbox',{name:'Message'}),{target:{value:'work'}})
+  await waitFor(()=>expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await screen.findByRole('button',{name:'Blocked: binding changed · Refresh'}, {timeout:4000})
+  fireEvent.click(screen.getByRole('button',{name:'Cancel run'}))
+  await screen.findByRole('button',{name:'cancelled · Refresh'})
+  expect(client.cancel).toHaveBeenCalledOnce()
 })

@@ -223,7 +223,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
     setMainView(parseMainView(initialSelection?.panel))
   }, [initialSelection?.panel, initialSelection?.threadId, channel])
   function openReplies(rootId: string) {
-    const match = threads.data?.find(item => item.id === rootId)
+    const match = threads.data?.find(item => item.rootMessageId === rootId)
     if (match) chooseThread(match.id)
     else { setReplyRoot(rootId); setMainView('chat') }
   }
@@ -356,7 +356,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
           <TabsTrigger value="chat" className="text-xs">Chat</TabsTrigger>
           <TabsTrigger value="superagent" className="text-xs">Super Agent</TabsTrigger>
           <TabsTrigger value="files" className="text-xs">Files</TabsTrigger>
-          <TabsTrigger value="kanban" className="text-xs">Human Kanban</TabsTrigger>
+          <TabsTrigger value="kanban" className="text-xs">Tasks</TabsTrigger>
         </TabsList>
       </Tabs>
     )}

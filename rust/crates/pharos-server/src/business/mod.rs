@@ -75,6 +75,11 @@ pub async fn initialize_generic_human(checked:&crate::identity::PgIdentityStore,
 #[cfg(test)]
 mod generic_human_fixture;
 pub use directory_facade::migrate_directory_v1_offline;
+/// Offline v8 to v9 upgrade; all remote writers must be stopped separately.
+pub async fn migrate_business_v8_offline(checked:&crate::identity::PgIdentityStore,migration_url:&str,root:&std::path::Path,lease:&crate::maintenance::ExclusiveMaintenanceLease)->Result<(),BusinessError>{
+    store::root_migration::migrate_v8_to_v9(checked,migration_url,root,lease).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})
+}
+
 
 mod directory_witness;
 pub(crate) use directory_witness::check_session_channel;
@@ -129,7 +134,7 @@ pub async fn verify_measured_components(checked:&crate::identity::PgIdentityStor
     let database:String=row.try_get("","identity_database").map_err(|_|Unavailable)?;
     let owner:String=row.try_get("","owner_role").map_err(|_|Unavailable)?;
     let app:String=row.try_get("","app_role").map_err(|_|Unavailable)?;
-    if version!=8 || (&database,&owner,&app,&nonce)!=(&id.0,&id.1,&id.2,&id.3){return Err(BusinessBindingRejected)}
+    if version!=9 || (&database,&owner,&app,&nonce)!=(&id.0,&id.1,&id.2,&id.3){return Err(BusinessBindingRejected)}
     tx.rollback().await.map_err(|_|Unavailable)?;
     store::validate_namespace(checked).await.map_err(|_|Unavailable)?;
     store::validate_agents_namespace(checked).await.map_err(|_|Unavailable)?;

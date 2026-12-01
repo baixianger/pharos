@@ -50,7 +50,16 @@ async fn fixture()->Result<(),()> {
             if !matches!(scoped.pg_channel_send(&ch,"changed","message-1").await,Err(BusinessError::Conflict)){return Err(())}
             let second=scoped.pg_channel_send(&ch,"second","message-2").await.map_err(|_|())?;
             if scoped.pg_channel_request(&ch,"message-1").await.map_err(|_|())?!=first{return Err(())}
-            let page=scoped.pg_channel_page(&ch,None,Some(&first.id),10).await.map_err(|_|())?;if page.len()!=1||page[0]!=second{return Err(())}
+            let reply=scoped.pg_channel_reply(&ch,"reply","reply-key",Some(&first.id)).await.map_err(|_|())?;
+            if reply.reply_to_message_id.as_deref()!=Some(first.id.as_str()) || scoped.pg_channel_reply(&ch,"reply","reply-key",Some(&first.id)).await.map_err(|_|())?!=reply {return Err(())}
+            if !matches!(scoped.pg_channel_reply(&ch,"reply","reply-key",Some(&second.id)).await,Err(BusinessError::Conflict)) || !matches!(scoped.pg_channel_reply(&ch,"bad","bad-reply",Some("missing" )).await,Err(BusinessError::Denied)) {return Err(())}
+            let foreign=scoped.create_channel("fixture-foreign-channel","Foreign channel").await.map_err(|_|())?.id;
+            if !matches!(scoped.pg_channel_reply(&foreign,"bad","cross-channel-reply",Some(&first.id)).await,Err(BusinessError::Denied)){return Err(())}
+            let thread_message=scoped.send_thread("fixture-thread-message",&thread,"thread only").await.map_err(|_|())?;
+            if !matches!(scoped.pg_channel_reply(&ch,"bad","cross-thread-reply",Some(&thread_message.id)).await,Err(BusinessError::Denied)){return Err(())}
+
+
+            let page=scoped.pg_channel_page(&ch,None,Some(&first.id),10).await.map_err(|_|())?;if page.len()!=2||page[0]!=second||page[1]!=reply{return Err(())}
             if !matches!(scoped.pg_channel_page(&ch,Some("missing"),None,10).await,Err(BusinessError::NotFound)){return Err(())}
             let spec=crate::human_requests::Spec{kind:"choice".into(),question:"Choose".into(),options:vec![crate::human_requests::OptionItem{id:"yes".into(),label:"Yes".into()}],eligible:"members".into(),expires_at:None};
             // Shared shape contract: the same public validator is called by SQLite and PG.

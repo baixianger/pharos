@@ -9,7 +9,7 @@ use std::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-local-invitation-v3 DATA_ROOT NEW_IDENTITY_BACKUP NEW_INVITATION_BACKUP --old-binaries-stopped\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
+        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-local-invitation-v3 DATA_ROOT NEW_IDENTITY_BACKUP NEW_INVITATION_BACKUP --old-binaries-stopped\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
     );
     std::process::exit(2)
 }
@@ -138,6 +138,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let kind=match kind.as_str() {"identity-v2"=>BackupKind::IdentityV2,"invitations-v1"=>BackupKind::InvitationsV1,_=>usage()};
             restore_to_new(&backup,&output,kind).await.map_err(|_|"Backup restore was not verified; retain output for inspection")?;
             println!("Backup verified into a new file; no live database was replaced");
+        }
+        Some("migrate-pg-business-v9") => {
+            let root=PathBuf::from(argument(&mut args)); let config=PathBuf::from(argument(&mut args));
+            if argument(&mut args)!="--old-writers-stopped" || args.next().is_some() {usage()}
+            let private=read_private(&config,2)?;
+            let config:serde_json::Value=serde_json::from_str(&private).map_err(|_|"invalid private configuration")?;
+            let app=config.get("app_url").and_then(|v|v.as_str()).ok_or("invalid private configuration")?;
+            let migration=config.get("migration_url").and_then(|v|v.as_str()).ok_or("invalid private configuration")?;
+            let lease=pharos_server::maintenance::ExclusiveMaintenanceLease::acquire(&root)?;
+            let checked=pharos_server::identity::PgIdentityStore::open(app).await.map_err(|_|"business migration identity validation failed")?;
+            match pharos_server::business::migrate_business_v8_offline(&checked,migration,&root,&lease).await {
+                Ok(())=>println!("Business v9 migration completed"),
+                Err(pharos_server::business::BusinessError::UnknownCommit)=>return Err("Migration outcome unknown; inspect database catalog and version before retry".into()),
+                Err(_)=>return Err("Business migration not confirmed; inspect database catalog and version before retry".into()),
+            }
         }
         Some("migrate-pg-identity-v2") => {
             let config = PathBuf::from(argument(&mut args));

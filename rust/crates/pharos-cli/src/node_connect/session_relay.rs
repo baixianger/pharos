@@ -1,0 +1,73 @@
+//! Narrow owner endpoint adapter for interactive session requests.
+use super::*;
+use pharos_protocol::node_session::NodeSessionRequest;
+
+enum OwnerFailure { Denied, Unknown }
+
+// Only authentication/authorization denials are known to precede the owner
+// handler. Other HTTP failures may follow durable admission and are uncertain.
+fn post_owner(owner: &OwnerEndpoint, path: &[&str], body: Value) -> Result<Value, OwnerFailure> {
+    let raw = private_read(&owner.token_file, true).map_err(|_| OwnerFailure::Denied)?;
+    let token = std::str::from_utf8(&raw).map_err(|_| OwnerFailure::Denied)?.trim();
+    if token.is_empty() || token.contains(['\r', '\n']) { return Err(OwnerFailure::Denied); }
+    let mut url = owner.base.clone();
+    url.path_segments_mut().map_err(|_| OwnerFailure::Denied)?.pop_if_empty().extend(path);
+    let response = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(60)).build()
+        .post(url.as_str()).set("Authorization", &format!("Bearer {token}")).send_json(body);
+    let response = match response {
+        Ok(response) => response,
+        Err(ureq::Error::Status(401 | 403, _)) => return Err(OwnerFailure::Denied),
+        Err(_) => return Err(OwnerFailure::Unknown),
+    };
+    let mut bytes = Vec::new();
+    response.into_reader().take(MAX_FRAME_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| OwnerFailure::Unknown)?;
+    if bytes.len() > MAX_FRAME_BYTES { return Err(OwnerFailure::Unknown); }
+    serde_json::from_slice(&bytes).map_err(|_| OwnerFailure::Unknown)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && !id.chars().any(|c| c.is_control() || matches!(c, '/' | '\\')) && id != "." && id != ".."
+}
+
+pub(super) fn execute(policy: &CapabilityPolicy, audit: &AuditLog, owner: Option<&OwnerEndpoint>, operation_id: &str, payload: &Value) -> NodeStreamClientFrame {
+    let request: NodeSessionRequest = match serde_json::from_value(payload.clone()) {
+        Ok(request) => request,
+        Err(_) => return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session request"),
+    };
+    let (session, method, suffix, body) = match &request {
+        NodeSessionRequest::Send { session_id, request_id, text } if valid_id(request_id) && !text.trim().is_empty() && text.len() <= 256 * 1024 => (session_id, "POST", vec!["messages"], Some(json!({"requestId": request_id, "text": text}))),
+        NodeSessionRequest::History { session_id } => (session_id, "GET", vec!["history"], None),
+        NodeSessionRequest::RequestReceipt { session_id, request_id } if valid_id(request_id) => (session_id, "GET", vec!["requests", request_id.as_str()], None),
+        NodeSessionRequest::Interrupt { session_id, request_id, interrupt_operation_id } if valid_id(request_id) && valid_id(interrupt_operation_id) && request_id != interrupt_operation_id => (session_id, "POST", vec!["interrupt-request"], Some(json!({"requestId": request_id, "interruptOperationId": interrupt_operation_id}))),
+        NodeSessionRequest::InterruptReceipt { session_id, interrupt_operation_id } if valid_id(interrupt_operation_id) => (session_id, "GET", vec!["interrupt-operations", interrupt_operation_id.as_str()], None),
+        _ => return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid request identity"),
+    };
+    if !valid_id(session) { return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session identity"); }
+    if !policy.allows(Capability::SessionChat) { return error_receipt(operation_id, NodeStreamErrorCode::CapabilityDisabled, "capability session.chat is disabled"); }
+    if audit.record(&AuditEvent { actor: operation_id, capability: Capability::SessionChat.as_str(), subject: session, decision: Decision::Allowed, reason: None }).is_err() {
+        return error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "audit log write failed");
+    }
+    let Some(owner) = owner else { return error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "node daemon not configured"); };
+    let mut path = vec!["api", "v1", "sessions", session.as_str()];
+    path.extend(suffix);
+    let result = if method == "POST" { post_owner(owner, &path, body.expect("POST has a body")) } else { call_owner_json(owner, method, &path, body).map_err(|_| OwnerFailure::Unknown) };
+    match result {
+        Ok(value) if serde_json::to_vec(&value).map_or(false, |v| v.len() <= MAX_FRAME_BYTES - 4096) => ok_receipt(operation_id, value),
+        Ok(_) if method == "POST" => error_receipt(operation_id, NodeStreamErrorCode::OutcomeUnknown, "owner response too large; look up the original receipt"),
+        Ok(_) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "owner response too large"),
+        Err(OwnerFailure::Denied) => error_receipt(operation_id, NodeStreamErrorCode::OwnerDenied, "owner denied the request before execution"),
+        Err(OwnerFailure::Unknown) if method == "POST" => error_receipt(operation_id, NodeStreamErrorCode::OutcomeUnknown, "owner outcome unknown; look up the original receipt"),
+        Err(_) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "owner read failed"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn identity_is_bounded_and_cannot_escape_the_session_path() {
+        assert!(valid_id("request-123"));
+        for value in ["", "../other", "a\\b", "a\nb"] { assert!(!valid_id(value)); }
+        assert!(!valid_id(&"x".repeat(129)));
+    }
+}

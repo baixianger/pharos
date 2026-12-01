@@ -1,8 +1,7 @@
 //! Outbound WSS Execution Node agent (`pharos node connect`, ADR-0008 / ADR-0009).
 //!
-//! Uses a self-contained RFC 6455 WebSocket client over `std::net::TcpStream`
-//! with RFC 3174 SHA-1 handshake verification so zero new crate dependencies
-//! are required. Local `CapabilityPolicy` and `AuditLog` are re-evaluated on
+//! Uses an RFC 6455 WebSocket client over loopback TCP or certificate-validated
+//! TLS. Local `CapabilityPolicy` and `AuditLog` are re-evaluated on
 //! every dispatched operation; Server-mirrored summaries are strictly advisory.
 
 use crate::node_audit::{AuditEvent, AuditLog, Decision};
@@ -26,6 +25,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
+mod session_relay;
+mod session_events;
+
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
@@ -36,7 +38,7 @@ const MAX_SHELL_TIMEOUT_MS: u64 = 120_000;
 const DEFAULT_SHELL_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_SHELL_OUTPUT_BYTES: usize = 1024 * 1024;
 
-pub const HELP: &str = "pharos node connect --base-url URL --origin ORIGIN --tenant ID --device-file ABS [--policy-file ABS] [--audit-log ABS] [--owner-base|--node-base URL --owner-token-file|--node-token-file ABS] [--once] [--max-reconnects N]";
+pub const HELP: &str = "pharos node connect [--tenant ID] [--node-dir ABS] (first run opens browser and enrolls; reconnect reuses saved Node credential); explicit: --base-url URL --origin ORIGIN --tenant ID --device-file ABS [--policy-file ABS] [--audit-log ABS] [--owner-base|--node-base URL --owner-token-file|--node-token-file ABS] [--grant-file ABS --journal-dir ABS] [--once] [--max-reconnects N]";
 
 #[derive(Debug, Clone)]
 pub struct ConnectConfig {
@@ -48,6 +50,8 @@ pub struct ConnectConfig {
     pub audit_log: Option<PathBuf>,
     pub owner_base: Option<Url>,
     pub owner_token_file: Option<PathBuf>,
+    pub grant_file: Option<PathBuf>,
+    pub journal_dir: Option<PathBuf>,
     pub once: bool,
     pub max_reconnects: Option<usize>,
 }
@@ -137,6 +141,8 @@ fn parse_args(args: Vec<String>) -> Result<ConnectConfig, String> {
         "--node-base",
         "--node-token-file",
         "--max-reconnects",
+        "--grant-file",
+        "--journal-dir",
     ];
     if opts.keys().any(|k| !allowed.contains(&k.as_str())) {
         return Err("unknown option".into());
@@ -233,7 +239,12 @@ fn parse_args(args: Vec<String>) -> Result<ConnectConfig, String> {
         None => None,
     };
 
+    let grant_file = opts.get("--grant-file").map(PathBuf::from);
+    let journal_dir = opts.get("--journal-dir").map(PathBuf::from);
+    if grant_file.is_some() != journal_dir.is_some() { return Err("--grant-file and --journal-dir must be provided together".into()); }
     Ok(ConnectConfig {
+        grant_file,
+        journal_dir,
         base_url,
         origin,
         tenant,
@@ -337,6 +348,10 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
         _ => None,
     };
 
+    let hosted_worker = match (&config.grant_file, &config.journal_dir) {
+        (Some(grant), Some(journal)) => Some(crate::node_worker::stream::StreamWorker::open(&config.device_file, grant, journal, &config.policy_file)?),
+        _ => None,
+    };
     let cache = std::sync::Arc::new(std::sync::Mutex::new(ReceiptCache::new()));
     let in_flight = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
     let mut failure_streak = 0usize;
@@ -365,6 +380,7 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
             owner.as_ref(),
             &cache,
             &in_flight,
+            hosted_worker.as_ref(),
         ) {
             Ok(ops) => {
                 completed_sessions += 1;
@@ -449,6 +465,7 @@ fn run_single_session(
     owner: Option<&OwnerEndpoint>,
     cache: &std::sync::Arc<std::sync::Mutex<ReceiptCache>>,
     in_flight: &std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
+    hosted_worker: Option<&crate::node_worker::stream::StreamWorker>,
 ) -> Result<usize, String> {
     let mut ws = WsClient::connect(
         &config.base_url,
@@ -512,6 +529,9 @@ fn run_single_session(
         });
     }
     let (dispatch_tx, dispatch_rx) = std::sync::mpsc::channel::<NodeStreamClientFrame>();
+    let (event_tx, event_rx) = std::sync::mpsc::sync_channel::<NodeStreamClientFrame>(64);
+    let mut event_watches = session_events::Watches::new(event_tx);
+    let _hosted_attachment = hosted_worker.map(|w| w.attach(dispatch_tx.clone(), &identity.node_id, &identity.credential));
     let (collection_tx, collection_rx) = std::sync::mpsc::sync_channel::<(bool, bool, bool)>(1);
     let (report_tx, report_rx) = std::sync::mpsc::channel::<Vec<NodeStreamClientFrame>>();
     if let Some(owner) = owner.cloned() {
@@ -556,6 +576,10 @@ fn run_single_session(
             }
         }
 
+        for frame in event_rx.try_iter() {
+            if load_or_default_policy(&config.policy_file).is_ok_and(|p| p.allows(Capability::SessionChat)) { ws.send_json(&frame)?; }
+            else { event_watches.clear(); }
+        }
         for frame in dispatch_rx.try_iter() {
             ws.send_json(&frame)?;
         }
@@ -591,6 +615,10 @@ fn run_single_session(
                 let frame: NodeStreamServerFrame =
                     serde_json::from_str(&raw).map_err(|_| "invalid server frame")?;
                 match frame {
+                    NodeStreamServerFrame::WatchSessionEvents { subscription_id, session_id } => {
+                        if let Some(closed) = event_watches.watch(subscription_id, session_id, owner.cloned(), config.policy_file.clone()) { ws.send_json(&closed)?; }
+                    }
+                    NodeStreamServerFrame::UnwatchSessionEvents { subscription_id } => event_watches.unwatch(&subscription_id),
                     NodeStreamServerFrame::Welcome { .. } => {}
                     NodeStreamServerFrame::Ping { ts } => {
                         ws.send_json(&NodeStreamClientFrame::Pong { ts })?;
@@ -625,13 +653,28 @@ fn run_single_session(
                             );
                         }
                     }
-                    NodeStreamServerFrame::Cancel { .. } => {}
+                    NodeStreamServerFrame::CommandResult { request_id, result } => {
+                        if let Some(worker) = hosted_worker { worker.link.result(&request_id, result); }
+                    }
+                    NodeStreamServerFrame::Cancel { operation_id } => {
+                        if let Some(worker) = hosted_worker { worker.link.cancel(&operation_id); }
+                    }
                     NodeStreamServerFrame::Dispatch {
                         operation_id,
                         idempotency_key: _,
                         kind,
                         payload,
                     } => {
+                        if kind == NodeOperationKind::SessionCancel {
+                            if let Some(worker) = hosted_worker { worker.link.cancel(&operation_id); }
+                            continue;
+                        }
+                        if kind == NodeOperationKind::SessionSend {
+                            if payload["operationId"].as_str() == Some(operation_id.as_str()) {
+                                if let Some(worker) = hosted_worker { worker.dispatch(payload); }
+                            }
+                            continue;
+                        }
                         ws.send_json(&NodeStreamClientFrame::OperationAck {
                             operation_id: operation_id.clone(),
                         })?;
@@ -730,6 +773,8 @@ fn execute_dispatch(
     desktop_dir: &Path,
 ) -> Result<NodeStreamClientFrame, String> {
     match kind {
+        NodeOperationKind::SessionSend | NodeOperationKind::SessionCancel => Err("hosted commands require the journalled worker".into()),
+        NodeOperationKind::SessionRelay => Ok(session_relay::execute(policy, audit, owner, operation_id, payload)),
         NodeOperationKind::FsBrowse => Ok(handle_fs_browse(policy, audit, operation_id, payload)),
         NodeOperationKind::ProjectCreate => {
             Ok(handle_project_create(policy, audit, operation_id, payload))
@@ -1471,6 +1516,31 @@ fn handle_project_create(
     )
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeSessionCreate {
+    project_path: String,
+    agent_type: pharos_protocol::AdapterKind,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnerCreateSessionRequest {
+    workspace_path: String,
+    host_id: &'static str,
+    provider: pharos_protocol::AdapterKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+}
+
 fn handle_session_create(
     policy: &CapabilityPolicy,
     audit: &AuditLog,
@@ -1478,24 +1548,14 @@ fn handle_session_create(
     operation_id: &str,
     payload: &Value,
 ) -> NodeStreamClientFrame {
-    let Some(cwd) = payload
-        .get("projectPath")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("cwd").and_then(Value::as_str))
-    else {
-        let _ = audit.record(&AuditEvent {
-            actor: operation_id,
-            capability: Capability::SessionCreate.as_str(),
-            subject: "",
-            decision: Decision::Denied,
-            reason: Some("missing projectPath"),
-        });
-        return error_receipt(
-            operation_id,
-            NodeStreamErrorCode::InvalidRequest,
-            "missing projectPath",
-        );
+    let request: NodeSessionCreate = match serde_json::from_value(payload.clone()) {
+        Ok(request) => request,
+        Err(_) => return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session creation request"),
     };
+    if request.title.is_some() {
+        return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "session title is not supported on creation");
+    }
+    let cwd = &request.project_path;
     let canonical =
         match authorize_and_audit(policy, audit, operation_id, Capability::SessionCreate, cwd) {
             Ok(p) => p,
@@ -1508,19 +1568,18 @@ fn handle_session_create(
             "node daemon not configured (--owner-base / --owner-token-file)",
         );
     };
-    let mut forward = payload.clone();
-    if let Some(obj) = forward.as_object_mut() {
-        obj.insert(
-            "projectPath".into(),
-            Value::String(canonical.to_string_lossy().into_owned()),
-        );
-        if !obj.contains_key("hostId") {
-            obj.insert("hostId".into(), Value::String("local".into()));
-        }
-    }
+    let forward = OwnerCreateSessionRequest {
+        workspace_path: canonical.to_string_lossy().into_owned(),
+        host_id: "local",
+        provider: request.agent_type,
+        mode: request.mode,
+        model: request.model,
+    };
+    let forward = serde_json::to_value(forward).expect("session request serializes");
     match call_owner_json(owner, "POST", &["api", "v1", "sessions"], Some(forward)) {
         Ok(val) => ok_receipt(operation_id, val),
-        Err(msg) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, msg),
+        // The owner may have created the session before a response was lost.
+        Err(_) => error_receipt(operation_id, NodeStreamErrorCode::OutcomeUnknown, "session creation outcome unknown"),
     }
 }
 
@@ -1622,7 +1681,13 @@ fn handle_session_chat(
         Some(json!({ "text": text, "requestId": operation_id })),
     ) {
         Ok(val) => ok_receipt(operation_id, val),
-        Err(msg) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, msg),
+        // A timeout, broken response, or even an HTTP error can occur after the
+        // owner accepted the request. Never tell the caller it is safe to retry.
+        Err(_) => error_receipt(
+            operation_id,
+            NodeStreamErrorCode::OutcomeUnknown,
+            "owner outcome unknown; look up the original request receipt",
+        ),
     }
 }
 
@@ -2310,8 +2375,46 @@ enum WsEvent {
     Timeout,
 }
 
+enum WsTransport {
+    Plain(TcpStream),
+    Tls(rustls::StreamOwned<rustls::ClientConnection, TcpStream>),
+}
+
+impl WsTransport {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.set_read_timeout(timeout),
+            Self::Tls(stream) => stream.sock.set_read_timeout(timeout),
+        }
+    }
+}
+
+impl Read for WsTransport {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.read(buf),
+            Self::Tls(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for WsTransport {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.write(buf),
+            Self::Tls(stream) => stream.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.flush(),
+            Self::Tls(stream) => stream.flush(),
+        }
+    }
+}
+
 struct WsClient {
-    stream: TcpStream,
+    stream: WsTransport,
     buf: Vec<u8>,
 }
 
@@ -2322,49 +2425,56 @@ impl WsClient {
         tenant: &str,
         credential: &str,
     ) -> Result<Self, String> {
-        match base_url.scheme() {
-            "https" | "wss" => {
-                return Err(
-                    "direct wss:// TLS is unavailable in this zero-dependency --locked build; connect via a local ws:// or http:// loopback TLS proxy/tunnel"
-                        .into(),
-                );
-            }
-            "http" | "ws" => {}
+        let secure = match base_url.scheme() {
+            "https" | "wss" => true,
+            "http" | "ws" => false,
             other => return Err(format!("unsupported URL scheme: {other}")),
-        }
+        };
         let host = base_url.host_str().ok_or("missing host in --base-url")?;
-        if !matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost") {
+        let loopback = matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost");
+        if !secure && !loopback {
             return Err("plaintext Node stream requires a loopback address".into());
         }
-        let port = base_url
-            .port_or_known_default()
-            .ok_or("missing port in --base-url")?;
-
+        let port = base_url.port().unwrap_or(if secure { 443 } else { 80 });
         let lookup_host = host.trim_start_matches('[').trim_end_matches(']');
         let addresses = (lookup_host, port)
             .to_socket_addrs()
             .map_err(|err| format!("WebSocket address lookup failed: {err}"))?;
         let mut last_error = None;
-        let mut stream = None;
-        for address in addresses.filter(|address| address.ip().is_loopback()) {
+        let mut socket = None;
+        for address in addresses.filter(|address| secure || address.ip().is_loopback()) {
             match TcpStream::connect_timeout(&address, Duration::from_secs(10)) {
-                Ok(connection) => {
-                    stream = Some(connection);
-                    break;
-                }
+                Ok(connection) => { socket = Some(connection); break; }
                 Err(error) => last_error = Some(error),
             }
         }
-        let mut stream = stream.ok_or_else(|| {
-            format!(
-                "WebSocket TCP connect failed: {}",
-                last_error
-                    .map(|error| error.to_string())
-                    .unwrap_or_else(|| "no loopback address".into())
-            )
-        })?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        let socket = socket.ok_or_else(|| format!(
+            "WebSocket TCP connect failed: {}",
+            last_error.map(|error| error.to_string()).unwrap_or_else(|| "no permitted address".into())
+        ))?;
+        let _ = socket.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = socket.set_write_timeout(Some(Duration::from_secs(10)));
+        let mut stream = if secure {
+            let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let provider = rustls::crypto::ring::default_provider();
+            let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .map_err(|err| format!("TLS configuration failed: {err}"))?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let name = rustls::pki_types::ServerName::try_from(lookup_host.to_owned())
+                .map_err(|_| "invalid TLS server name")?;
+            let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
+                .map_err(|err| format!("TLS connection setup failed: {err}"))?;
+            let mut tls = rustls::StreamOwned::new(connection, socket);
+            while tls.conn.is_handshaking() {
+                tls.conn.complete_io(&mut tls.sock)
+                    .map_err(|err| format!("TLS handshake failed: {err}"))?;
+            }
+            WsTransport::Tls(tls)
+        } else {
+            WsTransport::Plain(socket)
+        };
 
         let mut key_bytes = [0u8; 16];
         fill_random(&mut key_bytes)?;
@@ -2374,7 +2484,7 @@ impl WsClient {
         let req_path = format!("{base_path}/api/v1/tenants/{tenant}/nodes/me/stream");
         // Loopback HTTP tunnels (Tailscale Serve / local reverse proxy) still need the
         // public Host; TCP stays on 127.0.0.1 while Host matches PHAROS_PUBLIC_ORIGIN.
-        let host_header = if matches!(host, "127.0.0.1" | "::1" | "localhost") {
+        let host_header = if !secure && loopback {
             let public_host = origin.host_str().ok_or("missing host in --origin")?;
             match origin.port() {
                 Some(p) => format!("{public_host}:{p}"),
@@ -2680,6 +2790,80 @@ mod tests {
     use axum::routing::get;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn session_create_translates_body_to_owner_contract() {
+        use std::net::TcpListener;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let policy = CapabilityPolicy::new(&[root.clone()], [Capability::SessionCreate]).unwrap();
+        let audit = AuditLog::open(&root.join("audit")).unwrap();
+        let token = root.join("token");
+        fs::write(&token, "test-token").unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut bytes = Vec::new();
+            let mut chunk = [0; 4096];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") { break pos + 4; }
+            };
+            let headers = String::from_utf8_lossy(&bytes[..header_end]);
+            assert!(headers.starts_with("POST /api/v1/sessions "));
+            let length: usize = headers.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
+            }).unwrap();
+            while bytes.len() < header_end + length {
+                let n = socket.read(&mut chunk).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            let body: Value = serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+            body
+        });
+        let owner = OwnerEndpoint { base: Url::parse(&format!("http://{address}")).unwrap(), token_file: token };
+        let result = handle_session_create(&policy, &audit, Some(&owner), "op", &json!({
+            "projectPath": root, "agentType": "codex", "mode": "read-only", "model": "model-x", "unexpected": "do not forward"
+        }));
+        assert!(matches!(result, NodeStreamClientFrame::OperationReceipt { ok: true, .. }));
+        assert_eq!(server.join().unwrap(), json!({
+            "workspacePath": root, "hostId": "local", "provider": "codex", "mode": "read-only", "model": "model-x"
+        }));
+        let rejected = handle_session_create(&policy, &audit, Some(&owner), "op2", &json!({
+            "projectPath": root, "agentType": "codex", "title": "unsupported"
+        }));
+        assert!(matches!(rejected, NodeStreamClientFrame::OperationReceipt { ok: false, error_code: Some(NodeStreamErrorCode::InvalidRequest), .. }));
+    }
+
+    #[test]
+    fn tls_failure_does_not_send_websocket_credentials_in_plaintext() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut first = [0u8; 4096];
+            let n = socket.read(&mut first).unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            first[..n].to_vec()
+        });
+        let base = Url::parse(&format!("https://localhost:{}", address.port())).unwrap();
+        let error = WsClient::connect(&base, &base, "tenant", "secret-credential")
+            .err().expect("plaintext server must fail TLS");
+        assert!(error.contains("TLS handshake failed"), "{error}");
+        let sent = server.join().unwrap();
+        assert!(!sent.windows(b"secret-credential".len()).any(|w| w == b"secret-credential"));
+        assert!(!sent.starts_with(b"GET "));
+    }
 
     #[test]
     fn rejects_plaintext_remote_before_connect() {

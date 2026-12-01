@@ -520,6 +520,7 @@ mod tests {
             result: Some("fixed".into()),
             review_policy: "required".into(),
             cancel_status: None,
+            author: None, created_at: None, updated_at: None, attempts: vec![], reviews: vec![],
         };
         let content = format!(
             "kind=release\ntask_revision={}\ntask_result_sha256={}\noutcome=passed\nrelease_receipt=none\nrelease_version=1.0\ncommit_sha=0123456789012345678901234567890123456789\n",

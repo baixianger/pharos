@@ -12,6 +12,8 @@ use tokio::sync::mpsc;
 
 /// Default heartbeat for Node streams (within the 30–60s NOW band).
 pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 45_000;
+/// Maximum queued outbound frames for one connected Node.
+pub const NODE_OUTBOUND_CAPACITY: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenceEvent {
@@ -30,6 +32,7 @@ pub struct InboundNodeFrame {
 pub enum ConnectionError {
     NodeOffline,
     Closed,
+    Full,
 }
 
 /// Outbound + presence + inbound queue. No sockets here.
@@ -38,7 +41,7 @@ pub trait ConnectionHub: Send + Sync {
         &self,
         tenant: &str,
         node_id: &str,
-        outbound: mpsc::UnboundedSender<NodeStreamServerFrame>,
+        outbound: mpsc::Sender<NodeStreamServerFrame>,
     ) -> Result<u64, ConnectionError>;
 
     fn unregister_node(&self, tenant: &str, node_id: &str, generation: u64) -> bool;
@@ -75,7 +78,7 @@ pub trait InboundHandler: Send + Sync {
 
 #[derive(Default)]
 struct HubInner {
-    outbound: HashMap<(String, String), (u64, mpsc::UnboundedSender<NodeStreamServerFrame>)>,
+    outbound: HashMap<(String, String), (u64, mpsc::Sender<NodeStreamServerFrame>)>,
     next_generation: u64,
     online: HashSet<(String, String)>,
     presence: VecDeque<PresenceEvent>,
@@ -97,7 +100,7 @@ impl MemoryConnectionHub {
         &self,
         tenant: &str,
         node_id: &str,
-        outbound: mpsc::UnboundedSender<NodeStreamServerFrame>,
+        outbound: mpsc::Sender<NodeStreamServerFrame>,
         f: impl FnOnce(),
     ) -> Option<u64> {
         let mut g = self.inner.lock().ok()?;
@@ -130,10 +133,26 @@ impl MemoryConnectionHub {
         &self,
         tenant: &str,
         node_id: &str,
-        f: impl FnOnce(&mpsc::UnboundedSender<NodeStreamServerFrame>) -> T,
+        f: impl FnOnce(&mpsc::Sender<NodeStreamServerFrame>) -> T,
     ) -> Option<T> {
         let g = self.inner.lock().ok()?;
         let (_, sender) = g.outbound.get(&Self::key(tenant, node_id))?;
+        Some(f(sender))
+    }
+
+    /// Obtain the generation together with a nonblocking enqueue while fencing replacement.
+    pub fn with_node_generation<T>(&self, tenant: &str, node_id: &str,
+        f: impl FnOnce(u64, &mpsc::Sender<NodeStreamServerFrame>) -> T) -> Option<T> {
+        let g = self.inner.lock().ok()?;
+        let (generation, sender) = g.outbound.get(&Self::key(tenant, node_id))?;
+        Some(f(*generation, sender))
+    }
+
+    pub fn with_current_sender<T>(&self, tenant: &str, node_id: &str, generation: u64,
+        f: impl FnOnce(&mpsc::Sender<NodeStreamServerFrame>) -> T) -> Option<T> {
+        let g = self.inner.lock().ok()?;
+        let (current, sender) = g.outbound.get(&Self::key(tenant, node_id))?;
+        if *current != generation { return None; }
         Some(f(sender))
     }
 
@@ -176,7 +195,7 @@ impl ConnectionHub for MemoryConnectionHub {
         &self,
         tenant: &str,
         node_id: &str,
-        outbound: mpsc::UnboundedSender<NodeStreamServerFrame>,
+        outbound: mpsc::Sender<NodeStreamServerFrame>,
     ) -> Result<u64, ConnectionError> {
         let Ok(mut g) = self.inner.lock() else {
             return Err(ConnectionError::Closed);
@@ -223,7 +242,7 @@ impl ConnectionHub for MemoryConnectionHub {
         let Some((_, tx)) = g.outbound.get(&(tenant.to_owned(), node_id.to_owned())) else {
             return Err(ConnectionError::NodeOffline);
         };
-        tx.send(frame).map_err(|_| ConnectionError::Closed)
+        tx.try_send(frame).map_err(|e| match e { mpsc::error::TrySendError::Full(_) => ConnectionError::Full, mpsc::error::TrySendError::Closed(_) => ConnectionError::Closed })
     }
 
     fn broadcast_tenant(
@@ -235,20 +254,20 @@ impl ConnectionHub for MemoryConnectionHub {
             return Err(ConnectionError::Closed);
         };
         let mut any = false;
-        let mut failed = false;
+        let mut failure = None;
         for ((t, _), (_, tx)) in &g.outbound {
             if t == tenant {
                 any = true;
-                if tx.send(frame.clone()).is_err() {
-                    failed = true;
+                if let Err(e) = tx.try_send(frame.clone()) {
+                    failure = Some(match e { mpsc::error::TrySendError::Full(_) => ConnectionError::Full, mpsc::error::TrySendError::Closed(_) => ConnectionError::Closed });
                 }
             }
         }
         if !any {
             return Err(ConnectionError::NodeOffline);
         }
-        if failed {
-            return Err(ConnectionError::Closed);
+        if let Some(error) = failure {
+            return Err(error);
         }
         Ok(())
     }
@@ -322,8 +341,8 @@ mod tests {
     #[test]
     fn send_broadcast_and_presence_without_sockets() {
         let hub = MemoryConnectionHub::new();
-        let (tx_a, mut rx_a) = mpsc::unbounded_channel();
-        let (tx_b, mut rx_b) = mpsc::unbounded_channel();
+        let (tx_a, mut rx_a) = mpsc::channel(NODE_OUTBOUND_CAPACITY);
+        let (tx_b, mut rx_b) = mpsc::channel(NODE_OUTBOUND_CAPACITY);
         let generation = hub.register_node("t", "n1", tx_a).unwrap();
         hub.register_node("t", "n2", tx_b).unwrap();
         assert!(hub.is_online("t", "n1"));
@@ -387,8 +406,8 @@ mod tests {
     #[test]
     fn replaced_connection_cannot_apply_or_disconnect_successor() {
         let hub = MemoryConnectionHub::new();
-        let (a, mut a_rx) = mpsc::unbounded_channel();
-        let (b, mut b_rx) = mpsc::unbounded_channel();
+        let (a, mut a_rx) = mpsc::channel(NODE_OUTBOUND_CAPACITY);
+        let (b, mut b_rx) = mpsc::channel(NODE_OUTBOUND_CAPACITY);
         let first = hub.register_with("t", "n", a, || {}).unwrap();
         let second = hub.register_with("t", "n", b, || {}).unwrap();
         assert_ne!(first, second);
@@ -415,6 +434,23 @@ mod tests {
             b_rx.try_recv(),
             Err(mpsc::error::TryRecvError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn slow_and_disconnected_nodes_return_errors_without_blocking_others() {
+        let hub = MemoryConnectionHub::new();
+        let (slow, mut slow_rx) = mpsc::channel(1);
+        let (fast, mut fast_rx) = mpsc::channel(1);
+        hub.register_node("t", "slow", slow).unwrap();
+        hub.register_node("t", "fast", fast).unwrap();
+        hub.send_to_node("t", "slow", NodeStreamServerFrame::Ping { ts: 1 }).unwrap();
+        assert_eq!(hub.send_to_node("t", "slow", NodeStreamServerFrame::Ping { ts: 2 }), Err(ConnectionError::Full));
+        hub.send_to_node("t", "fast", NodeStreamServerFrame::Ping { ts: 3 }).unwrap();
+        assert!(matches!(fast_rx.try_recv(), Ok(NodeStreamServerFrame::Ping { ts: 3 })));
+        assert!(matches!(slow_rx.try_recv(), Ok(NodeStreamServerFrame::Ping { ts: 1 })));
+        assert!(slow_rx.try_recv().is_err());
+        drop(slow_rx);
+        assert_eq!(hub.send_to_node("t", "slow", NodeStreamServerFrame::Ping { ts: 4 }), Err(ConnectionError::Closed));
     }
 
     #[test]

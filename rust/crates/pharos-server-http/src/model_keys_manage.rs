@@ -79,8 +79,7 @@ fn map_error(e: ModelKeysError) -> Response {
 }
 
 fn origin(h: &HeaderMap, allowed: &HashSet<String>) -> bool {
-    let mut v = h.get_all(header::ORIGIN).iter();
-    matches!((v.next(), v.next()), (Some(x), None) if x.to_str().ok().is_some_and(|s| allowed.contains(s)))
+    crate::human_client::origin(h, allowed)
 }
 
 fn is_agent_bearer(h: &HeaderMap) -> bool {
@@ -103,6 +102,7 @@ async fn member<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 
     tenant: &str,
     require_admin: bool,
 ) -> Result<(String, TenantRuntime), Response> {
+    if h.contains_key(header::ORIGIN) && !crate::human_client::origin(h, &s.origins) { return Err(err(StatusCode::FORBIDDEN, "forbidden")); }
     if is_agent_bearer(h) {
         return Err(err(StatusCode::FORBIDDEN, "forbidden"));
     }

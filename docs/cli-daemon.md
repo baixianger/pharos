@@ -1,5 +1,5 @@
 ---
-summary: One pharos CLI supplies the host daemon, Node role, Server connection, and worker.
+summary: One pharos CLI supplies the daemon and outbound Node connection; hosted commands use WebSocket only and the standalone HTTP worker is removed.
 ---
 
 # CLI and daemon
@@ -8,8 +8,9 @@ summary: One pharos CLI supplies the host daemon, Node role, Server connection, 
 
 Install the `pharos` CLI once. It supplies the combined API/WS daemon
 (`pharos serve`), the standalone Node role (`pharos serve --role node`),
-the Server connection (`pharos node connect`) and the worker
-(`pharos node-worker`).
+the Server connection and hosted worker (`pharos node connect
+--grant-file /absolute/private/grant.json --journal-dir /absolute/private/journal`).
+The former standalone `pharos node-worker` command is removed.
 
 ```sh
 cargo install --locked --path rust/crates/pharos-cli
@@ -22,6 +23,46 @@ This combined mode reuses the platform data directory and allows the local API
 without an owner token on loopback. Add `--owner-token-file` for bearer
 authentication. The product Web UI is served by Server. The [S4 static UI
 archive](../archive/pharos-web-s4/) preserves the retired implementation.
+
+## Server connection and session transport
+
+Run `pharos node connect` for first-time setup. It opens the browser device
+authorization flow, asks which tenant to use when necessary, confirms machine
+enrollment and saves a private Node credential. Later connections reuse that
+credential. Explicit `--device-file` selects an already enrolled identity;
+user login credentials and Node credentials serve different roles.
+
+For the public deployment use `https://pharos.constpi.com` as both the
+Node enrollment base URL and its origin, then keep those same values for
+`pharos node connect`. Saved device and grant identities are bound to that
+Server; do not rewrite their metadata to connect to another deployment.
+HTTPS connections use WSS with certificate and hostname verification against
+the bundled Mozilla roots. Plain WebSocket is restricted to loopback development.
+Private certificate authorities are not currently configurable.
+
+Server-to-Node `session.send` and `session.cancel` commands use the authenticated
+Node WebSocket stream, including command receipts and cancellation reports.
+The old HTTP command endpoints return `410 nodeCommandsWebSocketOnly`.
+A disconnected Node reconnects its WebSocket; it never polls or falls back to
+HTTP to claim commands. Browser login, ordinary reads and user-facing Session
+REST requests remain HTTP; Server relays Session execution over WebSocket.
+
+Interactive Session requests keep the original request ID and interrupt
+operation ID. An `outcomeUnknown` response requires reading that receipt before
+further action. Browser event subscriptions signal a resync on connection and
+sequence loss; history and receipts are canonical, and events are not a durable
+replay log.
+
+Server exposes the synchronous owner operations `fs/list`, project creation,
+Session creation and shell execution through the enrolled Node's WebSocket.
+The Node policy bounds allowed roots and capabilities. The generic operation
+stream currently returns HTTP 501; generic operations have no durable status
+query. After an uncertain response, reconcile the actual resource before any
+explicit retry.
+
+For a native Server that loads worker configuration, build
+`cargo build --locked --manifest-path rust/Cargo.toml -p pharos-server-host --features worker`.
+The default build has no worker support and rejects a supplied worker file.
 
 ## Desktop control
 
@@ -42,9 +83,11 @@ The Node owner publishes or extends a Channel grant with
 `PUT /api/v1/tenants/{tenantId}/nodes/me/grants/{grantId}`. Use the enrolled
 Node's bearer credential. Include `desktop.control` in `allowedOperations`
 with `session.send`. Use a separate grant ID for desktop control when
-`pharos node-worker` already publishes a Session grant. For an existing API
+`pharos node connect` already publishes a Session grant. For an existing API
 grant, keep its Channel and raise its revision. Use revision 1 for a new grant
 and set `expiresAt` to a future Unix timestamp in seconds.
+`sessionRef` is an opaque reference chosen by the owner and mapped in the local
+grant file to the exact local Session ID; discovery does not supply that mapping.
 
 ```json
 {

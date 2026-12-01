@@ -7,7 +7,22 @@ pub struct SuperAgent {
     pub channel_id: String,
     pub agent_id: String,
     pub availability: Availability,
+    pub scheduler_health: SchedulerHealth,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulerHealth {
+    pub progress: SchedulerProgress,
+    pub last_progress_ms: Option<i64>,
+    pub last_cron_success_ms: Option<i64>,
+    pub last_cron_error_ms: Option<i64>,
+    pub last_cron_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SchedulerProgress { Unknown, Fresh, Stale }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -67,12 +82,18 @@ pub enum MessageRole {
 pub struct DirectRun {
     pub run_id: String,
     pub status: RunStatus,
+    pub blocked_reason: Option<BlockedReason>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedReason { ScopeMismatch, RetryPending }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
     Accepted,
+    Blocked,
     Running,
     Waiting,
     Completed,

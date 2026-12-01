@@ -57,7 +57,8 @@ describe('MachineDetails', () => {
     expect(screen.getByText('75%')).toBeTruthy()
     await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
     expect(await screen.findByRole('button', { name: 'Open' })).toBeTruthy()
-    expect(screen.getByLabelText('Archive').parentElement?.textContent).toMatch(/Partial/)
+    const tableCard = screen.getByRole('table').closest<HTMLElement>('[data-slot="grid-card"]')!
+    expect(within(tableCard).getByText('Partial')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(select).toHaveBeenCalledWith('m1', 's1')
   })
@@ -143,7 +144,8 @@ describe('MachineDetails', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Load more' }))
     expect(await screen.findByText('Expired')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }))
-    await waitFor(() => expect(screen.getByLabelText('Archive').parentElement?.textContent).toContain('Partial'))
+    const table = await screen.findByRole('table')
+    expect(within(table.closest<HTMLElement>('[data-slot="grid-card"]')!).getByText('Partial')).toBeTruthy()
     expect(screen.queryByText('None')).toBeNull()
   })
 
@@ -228,15 +230,25 @@ describe('MachineDetails', () => {
   })
 })
 
-it('changes the archive filter without allowing an empty selection', async () => {
+it('queries inventory when the Status header archive selection changes', async () => {
   const r = reader('filter')
   render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} />)
   await userEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
   expect(await screen.findByText('Work')).toBeTruthy()
-  await userEvent.click(screen.getByRole('radio', { name: 'Archived' }))
+  expect(screen.queryByLabelText('Archive')).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Status options' }))
+  expect(screen.getByRole('checkbox', { name: 'idle' })).toBeTruthy()
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Archived' }))
   await waitFor(() => expect(r.sessions).toHaveBeenLastCalledWith(expect.any(AbortSignal), { archived: 'only', limit: 100 }))
-  await userEvent.click(screen.getByRole('radio', { name: 'Archived' }))
-  expect(screen.getByRole('radio', { name: 'Archived' }).getAttribute('aria-checked')).toBe('true')
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Status options' }))
+  expect((screen.getByRole('checkbox', { name: 'Archived' }) as HTMLInputElement).checked).toBe(true)
+  await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+  await waitFor(() => expect(r.sessions).toHaveBeenLastCalledWith(expect.any(AbortSignal), { archived: 'include', limit: 100 }))
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Status options' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Active' }))
+  await waitFor(() => expect(r.sessions).toHaveBeenLastCalledWith(expect.any(AbortSignal), { archived: 'hide', limit: 100 }))
 })
 
 it('lists discovered projects on the Projects tab', async () => {

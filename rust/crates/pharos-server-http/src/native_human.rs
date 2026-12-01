@@ -147,14 +147,11 @@ async fn human<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + '
     t: &str,
     write: bool,
 ) -> Result<(String, String, TenantRuntime), Response> {
-    if h.contains_key(header::AUTHORIZATION) || h.get_all(header::COOKIE).iter().count() != 1 {
+    if !crate::human_client::human_headers(h) {
         return Err(err(StatusCode::UNAUTHORIZED));
     }
-    let mut origins = h.get_all(header::ORIGIN).iter();
-    match (origins.next(), origins.next()) {
-        (None, None) if !write => (),
-        (Some(v), None) if v.to_str().ok().is_some_and(|x| s.origins.contains(x)) => (),
-        _ => return Err(err(StatusCode::FORBIDDEN)),
+    if (write || h.contains_key(header::ORIGIN)) && !crate::human_client::origin(h, &s.origins) {
+        return Err(err(StatusCode::FORBIDDEN));
     }
     let p = s
         .bridge

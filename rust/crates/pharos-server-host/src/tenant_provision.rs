@@ -33,8 +33,7 @@ async fn provision<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync
     Path(org): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let mut origins = headers.get_all(header::ORIGIN).iter();
-    if !matches!((origins.next(), origins.next()), (Some(v), None) if v.to_str().ok() == Some(app.origin.as_str()))
+    if !pharos_server_http::human_client::origin(&headers, &std::collections::HashSet::from([app.origin.clone()]))
     {
         return error(StatusCode::FORBIDDEN, "forbidden");
     }

@@ -242,8 +242,19 @@ fn guest_pending_tool_resumes_after_authority_outage() {
     let mut business=B{reads:0,available:true}; consume_channel_events(&mut c,&b,&mut business,&mut S,10).unwrap(); let run=c.ready_runs("channel",10).unwrap().remove(0);
     let db=rt.open_database().unwrap(); let call=serde_json::to_string(&rig_core::completion::message::CallId::from_wire("call")).unwrap();
     db.execute("INSERT INTO sa_tool(operation,run,call_id,name,arguments,state) VALUES('op',?1,?2,'read_thread',?3,'pending')",rusqlite::params![run,call,json!({"threadId":"thread"}).to_string()]).unwrap(); drop(db);
-    let mut model=Model(AtomicUsize::new(0)); business.available=false; assert!(orchestration::run(&mut c,&run,&b,&mut model,&mut business).is_err()); assert_eq!(business.reads,0);
-    business.available=true; orchestration::run(&mut c,&run,&b,&mut model,&mut business).unwrap(); assert_eq!(business.reads,1); assert_eq!(model.0.load(Ordering::SeqCst),1);
+    orchestration::block_ready_for_binding(&mut c,&b,10).unwrap();
+    assert_eq!(c.status(&run).unwrap(), "blocked_retry");
+    let mut model=Model(AtomicUsize::new(0)); business.available=false;
+    orchestration::run_ready(&mut c,&b,&mut model,&mut business,10).unwrap();
+    assert_eq!(c.status(&run).unwrap(), "blocked_retry"); assert_eq!(business.reads,0);
+    drop(c); let mut c=Coordinator::open(&rt).unwrap();
+    assert_eq!(c.status(&run).unwrap(), "blocked_retry");
+    let mut changed=b.clone(); changed.model_config_revision="v2".into();
+    orchestration::run_ready(&mut c,&changed,&mut model,&mut business,10).unwrap();
+    assert_eq!(c.status(&run).unwrap(), "blocked_scope");
+    assert_eq!(c.run_scope(&run).unwrap().model_ref, "model\0v1");
+    business.available=true; orchestration::run_ready(&mut c,&b,&mut model,&mut business,10).unwrap(); assert_eq!(business.reads,1); assert_eq!(model.0.load(Ordering::SeqCst),1);
+    assert_ne!(c.status(&run).unwrap(), "blocked_scope");
     drop(c); std::fs::remove_dir_all(root).unwrap();
 }
 impl ChannelBusiness for Business {
@@ -2898,4 +2909,116 @@ fn desktop_tool_enforces_source_and_argument_boundaries() {
     assert_eq!(port.execute(&scope, "invalid", &invalid), ToolOutcome::Complete("invalid arguments".into()));
     assert_eq!(port.execute(&scope, "valid", &call), ToolOutcome::Complete(json!({"command":"version"}).to_string()));
     assert_eq!(business.calls, 1);
+}
+
+#[test]
+fn direct_dispatch_requires_action_and_run_thread_scope() {
+    use pharos_server::superagent::{BusinessPort, Call, DirectConsent, DirectOwner, ToolOutcome};
+    struct Business { dispatches: usize }
+    impl ChannelBusiness for Business {
+        fn authorize_history(&mut self, _: &Binding) -> bool { true }
+        fn authorize_direct(&mut self, _: &Binding, _: &DirectOwner) -> bool { true }
+        fn authorize_direct_thread(&mut self, _: &Binding, _: &DirectOwner, _: &str) -> bool { true }
+        fn create_thread(&mut self, b: &Binding, _: &str, _: &str) -> Result<Value, ()> { Ok(json!({"threadId":"thread", "channelId":b.channel})) }
+        fn read_thread(&mut self, _: &Binding, _: &str) -> Result<Value, ()> { Ok(json!({})) }
+        fn create_task(&mut self, _: &Binding, _: &str, _: &str, _: &str) -> Result<Value, ()> { Ok(json!({})) }
+        fn dispatch_task(&mut self, _: &Binding, _: &str, _: &str, _: &str, _: &str, _: i64) -> Result<Value, ()> {
+            self.dispatches += 1;
+            Ok(json!({"dispatched":true}))
+        }
+        fn publish_message(&mut self, _: &Binding, _: &str, _: &str, _: &str) -> Result<Value, ()> { Ok(json!({})) }
+        fn request_human_review(&mut self, _: &Binding, _: &str, _: &str) -> Result<Value, ()> { Ok(json!({})) }
+    }
+    let binding = Binding { tenant:"tenant-a".into(), channel:"channel".into(), principal:"principal".into(), member_instance:"member".into(), agent:"agent".into(), model_ref:"model".into(), model_config_revision:"v1".into(), max_steps:3, max_tools:3, budget_ms:60000, human_input_allow_members:false, human_input_max_wait_seconds:86400 };
+    let scope = Scope { tenant:binding.tenant.clone(), channel:binding.channel.clone(), principal:binding.principal.clone(), member_instance:binding.member_instance.clone(), agent:binding.agent.clone(), model_ref:"model\0v1".into() };
+    let owner = DirectOwner { principal:"owner".into(), member_instance:"owner-member".into() };
+    for (actions, threads, created, expected) in [
+        (vec!["create_thread", "dispatch_task"], vec![], vec!["thread"], true),
+        (vec!["dispatch_task"], vec!["thread"], vec![], true),
+        (vec!["create_thread"], vec![], vec!["thread"], false),
+        (vec!["dispatch_task"], vec!["other"], vec![], false),
+    ] {
+        let consent = DirectConsent { channel_id:"channel".into(), actions:actions.into_iter().map(str::to_owned).collect(), thread_ids:threads.into_iter().map(str::to_owned).collect() };
+        let mut business = Business { dispatches:0 };
+        let mut port = orchestration::AuthorizedPort { binding:&binding, business:&mut business, direct_owner:Some(&owner), direct_consent:Some(&consent), direct_created_threads:created.into_iter().map(str::to_owned).collect(), channel_main_source:None, guest_source:false };
+        let call = Call { id:"dispatch".into(), name:"dispatch_task".into(), arguments:json!({"threadId":"thread","nodeId":"node","grantId":"grant","revision":1}).to_string() };
+        assert_eq!(port.execute(&scope, "operation", &call), ToolOutcome::Complete(if expected { json!({"ok":true,"result":{"dispatched":true}}).to_string() } else { "private conversation tool unavailable".into() }));
+        port.guest_source = true;
+        for name in ["create_task", "dispatch_task", "list_execution_targets", "operate_desktop"] {
+            assert_eq!(port.execute(&scope, "guest", &Call { name:name.into(), ..call.clone() }), ToolOutcome::Complete("guest execution unavailable".into()));
+        }
+        assert_eq!(business.dispatches, usize::from(expected));
+    }
+    let root = tempfile::tempdir().unwrap();
+    let catalog = TenantCatalog::initialize(root.path().join("root")).unwrap();
+    let runtime = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut coordinator = Coordinator::initialize(&runtime).unwrap();
+    let mut consent = DirectConsent { channel_id:"channel".into(), actions:["create_thread","create_task","publish_message","dispatch_task"].map(str::to_owned).to_vec(), thread_ids:vec![] };
+    let four = coordinator.enqueue_direct(&scope, &owner, "four", "dispatch", 3, 3, 60000, &consent).unwrap();
+    coordinator.cancel(&four.run_id).unwrap();
+    struct Script(usize);
+    impl ModelPort for Script {
+        fn turn(&mut self, _: &Scope, history: &[String]) -> Result<Turn, String> {
+            use pharos_server::superagent::rig_adapter;
+            use rig_core::completion::message::{AssistantContent, AssistantMessage};
+            assert!(!history.iter().any(|entry| entry.contains("private conversation tool unavailable")));
+            let item = match self.0 {
+                0 => AssistantContent::tool_call("thread", "create_thread".try_into().unwrap(), json!({"title":"Dispatch"})),
+                1 => AssistantContent::tool_call("dispatch", "dispatch_task".try_into().unwrap(), json!({"threadId":"thread","nodeId":"node","grantId":"grant","revision":1})),
+                _ => AssistantContent::text("done"),
+            };
+            self.0 += 1;
+            rig_adapter::completed_turn(AssistantMessage::new(vec![item]))
+        }
+    }
+    let run = coordinator.enqueue_direct(&scope, &owner, "flow", "create and dispatch", 3, 3, 60000, &consent).unwrap();
+    let mut business = Business { dispatches:0 };
+    assert_eq!(orchestration::run(&mut coordinator, &run.run_id, &binding, &mut Script(0), &mut business).unwrap(), "complete");
+    assert_eq!(business.dispatches, 1);
+    assert_eq!(coordinator.direct_created_threads(&run.run_id, "channel").unwrap(), vec!["thread"]);
+    consent.actions.push("dispatch_task".into());
+    assert!(coordinator.enqueue_direct(&scope, &owner, "five", "dispatch", 3, 3, 60000, &consent).is_err());
+    consent.actions = vec!["dispatch_task".into()];
+    assert!(coordinator.enqueue_direct(&scope, &owner, "no-thread", "dispatch", 3, 3, 60000, &consent).is_err());
+    for action in ["operate_desktop", "shell.exec"] {
+        consent.actions = vec![action.into()]; consent.thread_ids = vec!["thread".into()];
+        assert!(coordinator.enqueue_direct(&scope, &owner, action, "dispatch", 3, 3, 60000, &consent).is_err());
+    }
+}
+
+#[test]
+fn unknown_dispatch_reconciles_only_from_exact_receipt() {
+    struct Receipt { available: bool, lookups: usize }
+    impl ChannelBusiness for Receipt {
+        fn authorize_history(&mut self, _: &Binding) -> bool { true }
+        fn dispatch_receipt(&mut self, _: &Binding, op: &str, thread: &str, node: &str, grant: &str, revision: i64) -> Result<Option<String>, ()> {
+            self.lookups += 1;
+            assert_eq!((op,thread,node,grant,revision), ("op","thread","node","grant",4));
+            Ok(self.available.then(|| "hosted-op".into()))
+        }
+        fn read_thread(&mut self, _: &Binding, _: &str) -> Result<Value, ()> { Err(()) }
+        fn create_task(&mut self, _: &Binding, _: &str, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+        fn dispatch_task(&mut self, _: &Binding, _: &str, _: &str, _: &str, _: &str, _: i64) -> Result<Value, ()> { panic!("reconciliation must never dispatch") }
+        fn publish_message(&mut self, _: &Binding, _: &str, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+        fn request_human_review(&mut self, _: &Binding, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+    }
+    let root=std::env::temp_dir().join(format!("dispatch-reconcile-{}",uuid::Uuid::new_v4()));
+    let cat=TenantCatalog::initialize(&root).unwrap(); let rt=cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut c=Coordinator::initialize(&rt).unwrap();
+    let b=Binding{tenant:"tenant-a".into(),channel:"channel".into(),principal:"owner".into(),member_instance:"member".into(),agent:"agent".into(),model_ref:"model".into(),model_config_revision:"v1".into(),max_steps:3,max_tools:3,budget_ms:60000,human_input_allow_members:false,human_input_max_wait_seconds:86400};
+    let db=rt.open_database().unwrap();
+    db.execute("INSERT INTO sa_run(id,channel,principal,member_instance,model_ref,agent,status,max_steps,max_tools) VALUES('run','channel','owner','member',?1,'agent','unknown',3,3)",["model\0v1"]).unwrap();
+    let call=serde_json::to_string(&rig_core::completion::message::CallId::from_wire("call")).unwrap();
+    db.execute("INSERT INTO sa_tool(operation,run,call_id,name,arguments,state) VALUES('op','run',?1,'dispatch_task',?2,'unknown')",rusqlite::params![call,json!({"threadId":"thread","nodeId":"node","grantId":"grant","revision":4}).to_string()]).unwrap(); drop(db);
+    let mut port=Receipt{available:false,lookups:0};
+    assert_eq!(orchestration::reconcile_dispatches(&mut c,&b,&mut port).unwrap(),0);
+    assert_eq!(c.status("run").unwrap(),"unknown");
+    let mut changed=b.clone(); changed.model_config_revision="v2".into();
+    assert_eq!(orchestration::reconcile_dispatches(&mut c,&changed,&mut port).unwrap(),0);
+    assert_eq!(port.lookups,1);
+    drop(c); let mut c=Coordinator::open(&rt).unwrap(); port.available=true;
+    assert_eq!(orchestration::reconcile_dispatches(&mut c,&b,&mut port).unwrap(),1);
+    assert_eq!(c.status("run").unwrap(),"ready");
+    assert_eq!(c.operations("run").unwrap()[0].1,"complete");
+    drop(c); std::fs::remove_dir_all(root).unwrap();
 }

@@ -634,8 +634,21 @@
           "body": {
             "type": "string"
           },
+          "createdAtMs": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
+          },
+          "replyToMessageId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "threadId": {
             "type": "string"
@@ -645,7 +658,9 @@
           "id",
           "threadId",
           "author",
-          "body"
+          "body",
+          "replyToMessageId",
+          "createdAtMs"
         ],
         "type": "object"
       },
@@ -729,9 +744,17 @@
         "type": "object"
       },
       "HostedMessageRequest": {
+        "additionalProperties": false,
         "properties": {
           "body": {
             "type": "string"
+          },
+          "replyToMessageId": {
+            "description": "Existing message in this Thread.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -961,6 +984,73 @@
           }
         ],
         "properties": {
+          "attempts": {
+            "items": {
+              "properties": {
+                "dispatcher": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "grantId": {
+                  "type": "string"
+                },
+                "grantRevision": {
+                  "type": "integer"
+                },
+                "leaseEpoch": {
+                  "type": "integer"
+                },
+                "nodeId": {
+                  "type": "string"
+                },
+                "operationId": {
+                  "type": "string"
+                },
+                "projectRef": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sessionRef": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "queued",
+                    "leased",
+                    "started",
+                    "uncertain",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ]
+                }
+              },
+              "required": [
+                "operationId",
+                "nodeId",
+                "grantId",
+                "grantRevision",
+                "sessionRef",
+                "projectRef",
+                "state",
+                "leaseEpoch",
+                "dispatcher"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "author": {
+            "description": "Persisted creator member key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "cancelStatus": {
             "description": "Cancellation outcome reported by Node; meaningful while cancel_requested.",
             "enum": [
@@ -968,6 +1058,13 @@
               "unsupported",
               "uncertain",
               "not_authorized"
+            ]
+          },
+          "createdAt": {
+            "description": "Unix seconds from durable creation event.",
+            "type": [
+              "integer",
+              "null"
             ]
           },
           "objective": {
@@ -995,6 +1092,36 @@
           "reviewPolicy": {
             "type": "string"
           },
+          "reviews": {
+            "items": {
+              "properties": {
+                "approved": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "resultDigest": {
+                  "type": "string"
+                },
+                "reviewer": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "resultDigest",
+                "reviewer",
+                "approved"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "revision": {
             "format": "int64",
             "maximum": 9223372036854775807,
@@ -1002,10 +1129,27 @@
             "type": "integer"
           },
           "state": {
-            "type": "string"
+            "enum": [
+              "ready",
+              "queued",
+              "running",
+              "awaiting_review",
+              "uncertain",
+              "cancel_requested",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
           },
           "threadId": {
             "type": "string"
+          },
+          "updatedAt": {
+            "description": "Unix seconds from latest retained task event.",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1016,7 +1160,12 @@
           "result",
           "resultDigest",
           "reviewPolicy",
-          "cancelStatus"
+          "cancelStatus",
+          "author",
+          "createdAt",
+          "updatedAt",
+          "attempts",
+          "reviews"
         ],
         "type": "object"
       },
@@ -1546,9 +1695,6 @@
       "NodeProjectCreateRequest": {
         "additionalProperties": false,
         "properties": {
-          "name": {
-            "type": "string"
-          },
           "path": {
             "minLength": 1,
             "type": "string"
@@ -1600,7 +1746,9 @@
       "NodeSessionMessageRequest": {
         "additionalProperties": false,
         "properties": {
-          "projectPath": {
+          "requestId": {
+            "maxLength": 128,
+            "minLength": 1,
             "type": "string"
           },
           "text": {
@@ -1609,7 +1757,8 @@
           }
         },
         "required": [
-          "text"
+          "text",
+          "requestId"
         ],
         "type": "object"
       },
@@ -2411,6 +2560,10 @@
           "channelId": {
             "type": "string"
           },
+          "createdAtMs": {
+            "format": "int64",
+            "type": "integer"
+          },
           "id": {
             "type": "string"
           },
@@ -2427,7 +2580,8 @@
           "channelId",
           "author",
           "body",
-          "replyToMessageId"
+          "replyToMessageId",
+          "createdAtMs"
         ],
         "type": "object"
       },
@@ -2475,6 +2629,13 @@
           "body": {
             "description": "Nonblank and at most 16384 UTF-8 bytes.",
             "type": "string"
+          },
+          "replyToMessageId": {
+            "description": "Existing message in this Channel main stream.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -3040,8 +3201,40 @@
           "name": {
             "type": "string"
           },
+          "providerBinding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "properties": {
+                  "connectionId": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "enum": [
+                      "github",
+                      "linear"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider",
+                  "connectionId"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "ratePerMinute": {
             "type": "integer"
+          },
+          "readiness": {
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
           },
           "revokedAt": {
             "type": [
@@ -3050,6 +3243,9 @@
             ]
           },
           "tenantId": {
+            "type": "string"
+          },
+          "url": {
             "type": "string"
           }
         },
@@ -3066,6 +3262,78 @@
           "createdBy",
           "revokedAt",
           "createdAt"
+        ],
+        "type": "object"
+      },
+      "ServerConnection": {
+        "properties": {
+          "createdAt": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "identity": {
+            "description": "Provider identity verified at creation; contains no credential.",
+            "type": "object"
+          },
+          "provider": {
+            "enum": [
+              "github",
+              "linear"
+            ],
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "identity",
+          "createdAt",
+          "revoked"
+        ],
+        "type": "object"
+      },
+      "ServerConnectionCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "enum": [
+              "github",
+              "linear"
+            ],
+            "type": "string"
+          },
+          "repository": {
+            "description": "GitHub owner/repository",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "teamId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "secret"
         ],
         "type": "object"
       },
@@ -5367,12 +5635,56 @@
           },
           "channelId": {
             "type": "string"
+          },
+          "schedulerHealth": {
+            "properties": {
+              "lastCronError": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lastCronErrorMs": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "lastCronSuccessMs": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "lastProgressMs": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "progress": {
+                "enum": [
+                  "unknown",
+                  "fresh",
+                  "stale"
+                ]
+              }
+            },
+            "required": [
+              "progress",
+              "lastProgressMs",
+              "lastCronSuccessMs",
+              "lastCronErrorMs",
+              "lastCronError"
+            ],
+            "type": "object"
           }
         },
         "required": [
           "channelId",
           "agentId",
-          "availability"
+          "availability",
+          "schedulerHealth"
         ],
         "type": "object"
       },
@@ -5443,10 +5755,11 @@
               "enum": [
                 "create_thread",
                 "create_task",
-                "publish_message"
+                "publish_message",
+                "dispatch_task"
               ]
             },
-            "maxItems": 3,
+            "maxItems": 4,
             "type": "array",
             "uniqueItems": true
           },
@@ -5521,6 +5834,17 @@
       },
       "ServerSuperAgentReceipt": {
         "properties": {
+          "blockedReason": {
+            "enum": [
+              "scope_mismatch",
+              "retry_pending",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "messageId": {
             "type": "string"
           },
@@ -5530,6 +5854,7 @@
           "status": {
             "enum": [
               "accepted",
+              "blocked",
               "running",
               "waiting",
               "completed",
@@ -5542,18 +5867,31 @@
         "required": [
           "messageId",
           "runId",
-          "status"
+          "status",
+          "blockedReason"
         ],
         "type": "object"
       },
       "ServerSuperAgentRun": {
         "properties": {
+          "blockedReason": {
+            "enum": [
+              "scope_mismatch",
+              "retry_pending",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "runId": {
             "type": "string"
           },
           "status": {
             "enum": [
               "accepted",
+              "blocked",
               "running",
               "waiting",
               "completed",
@@ -5565,7 +5903,8 @@
         },
         "required": [
           "runId",
-          "status"
+          "status",
+          "blockedReason"
         ],
         "type": "object"
       },
@@ -5815,7 +6154,7 @@
   "info": {
     "description": "Partial current HTTP contract; coverage metadata identifies operations that still need payload schemas. Not a complete SDK-generation input.",
     "title": "Pharos Backend API",
-    "version": "0.2.4"
+    "version": "0.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -25381,6 +25720,181 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/provider-webhooks": {
+      "post": {
+        "description": "Tenant admin and Channel owner. Creates a provider webhook bound to a verified connection; returns its signing secret once. Readiness is unknown until checked.",
+        "operationId": "createServerProviderWebhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "connectionId": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "connectionId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "connectionId": {
+                      "type": "string"
+                    },
+                    "hook": {
+                      "type": "object"
+                    },
+                    "provider": {
+                      "enum": [
+                        "github",
+                        "linear"
+                      ],
+                      "type": "string"
+                    },
+                    "readiness": {
+                      "enum": [
+                        "unknown"
+                      ],
+                      "type": "string"
+                    },
+                    "secret": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "hook",
+                    "provider",
+                    "connectionId",
+                    "url",
+                    "secret",
+                    "readiness"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created; signing secret shown once"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedError"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedError"
+                }
+              }
+            },
+            "description": "Forbidden (including Agent/SuperAgent bearer tokens)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedError"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedError"
+                }
+              }
+            },
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
     "/api/v1/tenants/{tenantId}/channels/{channelId}/routines": {
       "get": {
         "description": "Human Channel member only (Agents rejected with 403). Lists Channel routines.",
@@ -27102,6 +27616,14 @@
         "parameters": [
           {
             "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
             "name": "tenantId",
             "required": true,
             "schema": {
@@ -27115,10 +27637,282 @@
             "schema": {
               "type": "string"
             }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentRun"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "notFound"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "conflict"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/runs/{runId}/cancel": {
+      "post": {
+        "description": "Fence the owner's active run. An in-flight external effect may remain uncertain; this does not cancel an already dispatched task.",
+        "operationId": "cancelServerSuperAgentRun",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "in": "path",
             "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
             "required": true,
             "schema": {
               "type": "string"
@@ -28133,6 +28927,41 @@
         "operationId": "listHostedTasks",
         "parameters": [
           {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Thread ID from nextCursor; newest creation first.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "enum": [
+                "ready",
+                "queued",
+                "running",
+                "awaiting_review",
+                "uncertain",
+                "cancel_requested",
+                "completed",
+                "failed",
+                "cancelled"
+              ]
+            }
+          },
+          {
             "in": "path",
             "name": "tenantId",
             "required": true,
@@ -28155,6 +28984,13 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "nextCursor": {
+                      "description": "Pass as before for the next page; a full final page may be followed by an empty page.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "tasks": {
                       "items": {
                         "$ref": "#/components/schemas/HostedTask"
@@ -28163,7 +28999,8 @@
                     }
                   },
                   "required": [
-                    "tasks"
+                    "tasks",
+                    "nextCursor"
                   ],
                   "type": "object"
                 }
@@ -31119,6 +31956,151 @@
               }
             },
             "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/connections/{connectionId}/github/hooks/{hookId}/deliveries": {
+      "get": {
+        "description": "Tenant admin; latest 100 deliveries for a repository hook on the verified connection.",
+        "operationId": "listGithubWebhookDeliveries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connectionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "hookId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Delivery history; may be incomplete"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "502": {
+            "description": "GitHub unavailable or denied"
+          },
+          "503": {
+            "description": "Connection unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/connections/{connectionId}/github/hooks/{hookId}/deliveries/{deliveryId}/redeliver": {
+      "post": {
+        "description": "Tenant admin; an idempotency key prevents automatic replay after an uncertain GitHub response.",
+        "operationId": "redeliverGithubWebhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connectionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "hookId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "deliveryId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Prior request status"
+          },
+          "202": {
+            "description": "Requested, not proof of delivery"
+          },
+          "409": {
+            "description": "Idempotency key conflict"
+          },
+          "502": {
+            "description": "Provider rejected or outcome unknown"
+          },
+          "503": {
+            "description": "Connection unavailable"
           }
         },
         "security": [
@@ -34146,7 +35128,8 @@
     },
     "/api/v1/tenants/{tenantId}/nodes/me/commands/claim": {
       "post": {
-        "description": "Node bearer only, no Cookie; current bound owner membership required.",
+        "deprecated": true,
+        "description": "Removed. Node session commands, receipts and cancellation control use the authenticated Node WebSocket stream only. No HTTP polling or fallback.",
         "operationId": "claimHostedCommand",
         "parameters": [
           {
@@ -34158,53 +35141,7 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "maxProperties": 0,
-                "type": "object"
-              }
-            }
-          },
-          "description": "application/json; body limit 16384 bytes.",
-          "required": true
-        },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "command": {
-                      "oneOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "$ref": "#/components/schemas/HostedCommand"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "command"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
           "400": {
             "content": {
               "application/json": {
@@ -34246,107 +35183,33 @@
               }
             }
           },
-          "401": {
+          "410": {
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
+                  "properties": {
+                    "error": {
                       "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "unauthorized"
-                              ]
-                            }
-                          }
+                        "code": {
+                          "const": "nodeCommandsWebSocketOnly"
                         }
-                      }
+                      },
+                      "required": [
+                        "code"
+                      ],
+                      "type": "object"
                     }
-                  ]
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
                 }
               }
             },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "description": "Node commands are WebSocket-only.",
             "headers": {
               "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "forbidden"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "unavailable"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
                 "required": true,
                 "schema": {
                   "const": "no-store"
@@ -34355,18 +35218,15 @@
             }
           }
         },
-        "security": [
-          {
-            "NodeCredential": []
-          }
-        ],
+        "security": [],
         "x-pharos-role": "server",
         "x-pharos-schema-status": "incomplete"
       }
     },
     "/api/v1/tenants/{tenantId}/nodes/me/commands/{operationId}/cancel-control": {
       "post": {
-        "description": "Node bearer only, no Cookie; current bound owner membership required.",
+        "deprecated": true,
+        "description": "Removed. Node session commands, receipts and cancellation control use the authenticated Node WebSocket stream only. No HTTP polling or fallback.",
         "operationId": "getHostedCancelControl",
         "parameters": [
           {
@@ -34386,51 +35246,7 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/HostedCancelControl"
-              }
-            }
-          },
-          "description": "application/json; body limit 16384 bytes.",
-          "required": true
-        },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "cancelRevision": {
-                      "format": "int64",
-                      "maximum": 9223372036854775807,
-                      "minimum": -9223372036854775808,
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "cancelRevision"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
           "400": {
             "content": {
               "application/json": {
@@ -34472,179 +35288,33 @@
               }
             }
           },
-          "401": {
+          "410": {
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
+                  "properties": {
+                    "error": {
                       "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "unauthorized"
-                              ]
-                            }
-                          }
+                        "code": {
+                          "const": "nodeCommandsWebSocketOnly"
                         }
-                      }
+                      },
+                      "required": [
+                        "code"
+                      ],
+                      "type": "object"
                     }
-                  ]
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
                 }
               }
             },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "description": "Node commands are WebSocket-only.",
             "headers": {
               "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "forbidden"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "notFound"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "conflict"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "unavailable"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
                 "required": true,
                 "schema": {
                   "const": "no-store"
@@ -34653,18 +35323,15 @@
             }
           }
         },
-        "security": [
-          {
-            "NodeCredential": []
-          }
-        ],
+        "security": [],
         "x-pharos-role": "server",
         "x-pharos-schema-status": "incomplete"
       }
     },
     "/api/v1/tenants/{tenantId}/nodes/me/commands/{operationId}/cancel-report": {
       "post": {
-        "description": "Node bearer only, no Cookie; current bound owner membership required.",
+        "deprecated": true,
+        "description": "Removed. Node session commands, receipts and cancellation control use the authenticated Node WebSocket stream only. No HTTP polling or fallback.",
         "operationId": "reportHostedCancellation",
         "parameters": [
           {
@@ -34684,37 +35351,7 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/HostedCancelReport"
-              }
-            }
-          },
-          "description": "application/json; body limit 16384 bytes.",
-          "required": true
-        },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostedOk"
-                }
-              }
-            },
-            "description": "Success",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
           "400": {
             "content": {
               "application/json": {
@@ -34756,179 +35393,33 @@
               }
             }
           },
-          "401": {
+          "410": {
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
+                  "properties": {
+                    "error": {
                       "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "unauthorized"
-                              ]
-                            }
-                          }
+                        "code": {
+                          "const": "nodeCommandsWebSocketOnly"
                         }
-                      }
+                      },
+                      "required": [
+                        "code"
+                      ],
+                      "type": "object"
                     }
-                  ]
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
                 }
               }
             },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "description": "Node commands are WebSocket-only.",
             "headers": {
               "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "forbidden"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "notFound"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "conflict"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "unavailable"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
                 "required": true,
                 "schema": {
                   "const": "no-store"
@@ -34937,18 +35428,15 @@
             }
           }
         },
-        "security": [
-          {
-            "NodeCredential": []
-          }
-        ],
+        "security": [],
         "x-pharos-role": "server",
         "x-pharos-schema-status": "incomplete"
       }
     },
     "/api/v1/tenants/{tenantId}/nodes/me/commands/{operationId}/receipt": {
       "post": {
-        "description": "Node bearer only, no Cookie; current bound owner membership required.",
+        "deprecated": true,
+        "description": "Removed. Node session commands, receipts and cancellation control use the authenticated Node WebSocket stream only. No HTTP polling or fallback.",
         "operationId": "receiptHostedCommand",
         "parameters": [
           {
@@ -34968,52 +35456,7 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/HostedReceipt"
-              }
-            }
-          },
-          "description": "application/json; body limit 16384 bytes.",
-          "required": true
-        },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "leaseExpiresAt": {
-                      "format": "int64",
-                      "maximum": 9223372036854775807,
-                      "minimum": -9223372036854775808,
-                      "type": "integer"
-                    },
-                    "ok": {
-                      "const": true
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "leaseExpiresAt"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
           "400": {
             "content": {
               "application/json": {
@@ -35055,179 +35498,33 @@
               }
             }
           },
-          "401": {
+          "410": {
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
+                  "properties": {
+                    "error": {
                       "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "unauthorized"
-                              ]
-                            }
-                          }
+                        "code": {
+                          "const": "nodeCommandsWebSocketOnly"
                         }
-                      }
+                      },
+                      "required": [
+                        "code"
+                      ],
+                      "type": "object"
                     }
-                  ]
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
                 }
               }
             },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
+            "description": "Node commands are WebSocket-only.",
             "headers": {
               "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "forbidden"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "notFound"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "conflict"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
-                "required": true,
-                "schema": {
-                  "const": "no-store"
-                }
-              }
-            }
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/HostedTaskError"
-                    },
-                    {
-                      "properties": {
-                        "error": {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "unavailable"
-                              ]
-                            }
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Request rejected; status depends on authentication, path, validation and store state",
-            "headers": {
-              "Cache-Control": {
-                "description": "Handler responses use no-store; framework path rejection may omit it.",
                 "required": true,
                 "schema": {
                   "const": "no-store"
@@ -35236,11 +35533,7 @@
             }
           }
         },
-        "security": [
-          {
-            "NodeCredential": []
-          }
-        ],
+        "security": [],
         "x-pharos-role": "server",
         "x-pharos-schema-status": "incomplete"
       }
@@ -41684,6 +41977,247 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/tenants/{tenant}/connections": {
+      "get": {
+        "description": "Human tenant owner or admin. Historical provider verification is not webhook or run readiness.",
+        "operationId": "listServerConnections",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "connections": {
+                      "items": {
+                        "$ref": "#/components/schemas/ServerConnection"
+                      },
+                      "type": "array"
+                    },
+                    "sourceBinding": {
+                      "const": "unknown"
+                    },
+                    "verification": {
+                      "const": "verifiedAtCreation"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Connections and source binding state"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      },
+      "post": {
+        "description": "Human tenant owner or admin. Verifies provider identity using a supplied credential. Does not configure a webhook.",
+        "operationId": "createServerConnection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required and exact for cookie authentication; optional for bearer authentication, but exact whenever supplied.",
+            "in": "header",
+            "name": "Origin",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerConnectionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Verified and encrypted locally"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "502": {
+            "description": "Provider verification failed"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/connections/{id}": {
+      "delete": {
+        "description": "Clears local credential; does not revoke the provider token or a separately configured webhook.",
+        "operationId": "revokeServerConnection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required and exact for cookie authentication; optional for bearer authentication, but exact whenever supplied.",
+            "in": "header",
+            "name": "Origin",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Locally revoked"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/connections/{id}/verify": {
+      "post": {
+        "description": "Point-in-time provider identity verification; unavailableOrDenied does not distinguish an outage from revoked access.",
+        "operationId": "verifyServerConnection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required and exact for cookie authentication; optional for bearer authentication, but exact whenever supplied.",
+            "in": "header",
+            "name": "Origin",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Verification result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
     "/api/v1/tenants/{tenant}/nodes/me/stream": {
       "get": {
         "description": "Outbound WebSocket upgrade for an enrolled Execution Node using Bearer phn1_... credential; Cookie header is rejected with 401. Client may send agentStatus, machineUsage, machineInventory, and machineProjects frames; Server mirrors latest display status / usage / inventory / discovered projects for the enrolling principal. Server sends WatchMachineUsage {intervalMs} while a browser usage stream is open (Node clamps to 2000–5000ms; quota refresh stays slow) and UnwatchMachineUsage when the last browser disconnects.",
@@ -41944,22 +42478,6 @@
         "operationId": "listNodeDirectory",
         "parameters": [
           {
-            "in": "header",
-            "name": "idempotency-key",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "async",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
             "in": "path",
             "name": "tenant",
             "required": true,
@@ -42005,9 +42523,6 @@
                 }
               }
             }
-          },
-          "202": {
-            "description": "Operation dispatched asynchronously (when async=true)"
           },
           "400": {
             "content": {
@@ -42078,6 +42593,9 @@
               }
             },
             "description": "Node offline or service unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; operationId identifies the original attempt. Do not retry automatically."
           }
         },
         "security": [
@@ -42212,18 +42730,9 @@
     },
     "/api/v1/tenants/{tenant}/nodes/{nodeId}/operations/{opId}/stream": {
       "get": {
-        "description": "Server-Sent Events stream replaying buffered chunks (afterSeq) and live chunks through terminal receipt.",
+        "description": "Operation chunk streaming and replay are unsupported; shell output is returned in the settled operation result.",
         "operationId": "streamNodeOperation",
         "parameters": [
-          {
-            "in": "query",
-            "name": "afterSeq",
-            "required": false,
-            "schema": {
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
           {
             "in": "path",
             "name": "tenant",
@@ -42250,55 +42759,17 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "text/event-stream of chunk and receipt events"
-          },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
             "description": "Unauthenticated"
           },
           "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
             "description": "Forbidden"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
-            "description": "Operation or node not found"
+            "description": "Node not found"
           },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
-            "description": "Unavailable"
+          "501": {
+            "description": "Operation stream unsupported"
           }
         },
         "security": [
@@ -42321,22 +42792,6 @@
         "description": "Dispatch typed project.create to connected Node; requires Origin and user session.",
         "operationId": "createNodeProjectDir",
         "parameters": [
-          {
-            "in": "header",
-            "name": "idempotency-key",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "async",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
           {
             "in": "path",
             "name": "tenant",
@@ -42384,9 +42839,6 @@
               }
             }
           },
-          "202": {
-            "description": "Operation dispatched asynchronously (when async=true)"
-          },
           "400": {
             "content": {
               "application/json": {
@@ -42456,6 +42908,9 @@
               }
             },
             "description": "Node offline or service unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; operationId identifies the original attempt. Do not retry automatically."
           }
         },
         "security": [
@@ -42478,22 +42933,6 @@
         "description": "Dispatch typed session.create to connected Node; requires Origin and user session.",
         "operationId": "createNodeSession",
         "parameters": [
-          {
-            "in": "header",
-            "name": "idempotency-key",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "async",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
           {
             "in": "path",
             "name": "tenant",
@@ -42541,9 +42980,6 @@
               }
             }
           },
-          "202": {
-            "description": "Operation dispatched asynchronously (when async=true)"
-          },
           "400": {
             "content": {
               "application/json": {
@@ -42613,6 +43049,322 @@
               }
             },
             "description": "Node offline or service unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; operationId identifies the original attempt. Do not retry automatically."
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/events": {
+      "get": {
+        "description": "Owner-authorized WebSocket of transient session hints. Each subscription starts with sessionResyncRequired at seq 0; following frames have strictly increasing seq. On a gap, resync hint, or disconnect, read canonical history and reconnect. There is no replay. Node capability session.chat is required.",
+        "operationId": "streamNodeSessionEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket upgrade; JSON messages are SessionUpdated, TurnCompleted or sessionResyncRequired with seq",
+            "x-pharos-message-schema": {
+              "properties": {
+                "eventType": {
+                  "type": "string"
+                },
+                "seq": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "sessionId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "eventType",
+                "seq"
+              ],
+              "type": "object"
+            }
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Session not visible"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/history": {
+      "get": {
+        "description": "Read canonical owner session history.",
+        "operationId": "getNodeSessionHistory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owner response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Node not found"
+          },
+          "503": {
+            "description": "Node unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; look up the original receipt"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/interrupt-operations/{operationId}": {
+      "get": {
+        "description": "Look up the original interrupt receipt.",
+        "operationId": "getNodeSessionInterruptReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owner response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Node not found"
+          },
+          "503": {
+            "description": "Node unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; look up the original receipt"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/interrupt-request": {
+      "post": {
+        "description": "Interrupt the exact request with a stable interruptOperationId.",
+        "operationId": "interruptNodeSessionRequest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "interruptOperationId": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "requestId",
+                  "interruptOperationId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Owner response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Node not found"
+          },
+          "503": {
+            "description": "Node unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; look up the original receipt"
           }
         },
         "security": [
@@ -42632,25 +43384,9 @@
     },
     "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/messages": {
       "post": {
-        "description": "Dispatch typed session.chat to connected Node; requires Origin and user session.",
+        "description": "Submit once using a stable requestId; on outcomeUnknown inspect the request receipt.",
         "operationId": "sendNodeSessionMessage",
         "parameters": [
-          {
-            "in": "header",
-            "name": "idempotency-key",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "async",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
           {
             "in": "path",
             "name": "tenant",
@@ -42688,96 +43424,101 @@
         },
         "responses": {
           "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeOperationResponse"
-                }
-              }
-            },
-            "description": "Operation settled",
-            "headers": {
-              "Cache-Control": {
-                "required": true,
-                "schema": {
-                  "const": "no-store",
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "202": {
-            "description": "Operation dispatched asynchronously (when async=true)"
+            "description": "Owner response"
           },
           "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
-            "description": "Invalid request or path"
+            "description": "Invalid request"
           },
           "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
             "description": "Unauthenticated"
           },
           "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
-            "description": "Forbidden, capability disabled, or outside authorized roots"
+            "description": "Forbidden"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
-            "description": "Node not found in tenant"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
-            "description": "Idempotency or state conflict"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
-            "description": "Remote node execution failed"
+            "description": "Node not found"
           },
           "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NodeStreamError"
-                }
-              }
-            },
-            "description": "Node offline or service unavailable"
+            "description": "Node unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; look up the original receipt"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/requests/{requestId}": {
+      "get": {
+        "description": "Look up the original send request receipt.",
+        "operationId": "getNodeSessionRequestReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owner response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Node not found"
+          },
+          "503": {
+            "description": "Node unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; look up the original receipt"
           }
         },
         "security": [
@@ -42897,22 +43638,6 @@
         "operationId": "execNodeShell",
         "parameters": [
           {
-            "in": "header",
-            "name": "idempotency-key",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "async",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
             "in": "path",
             "name": "tenant",
             "required": true,
@@ -42958,9 +43683,6 @@
                 }
               }
             }
-          },
-          "202": {
-            "description": "Operation dispatched asynchronously (when async=true)"
           },
           "400": {
             "content": {
@@ -43031,6 +43753,9 @@
               }
             },
             "description": "Node offline or service unavailable"
+          },
+          "504": {
+            "description": "Outcome unknown; operationId identifies the original attempt. Do not retry automatically."
           }
         },
         "security": [
@@ -44459,7 +45184,7 @@
     }
   },
   "x-pharos-contract-source": "rust/crates/pharos-api/src/openapi.rs",
-  "x-pharos-contracts-version": "0.2.4",
+  "x-pharos-contracts-version": "0.4.0",
   "x-pharos-coverage": "partial",
   "x-pharos-role": "server",
   "x-pharos-session-surface-version": 1,

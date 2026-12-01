@@ -93,26 +93,7 @@ fn execute(mut args: Vec<String>) -> Result<Value, &'static str> {
     }
     let base = Url::parse(text(&device, "base")?).map_err(|_| "invalid server")?;
     let origin = Url::parse(text(&device, "origin")?).map_err(|_| "invalid origin")?;
-    if origin.origin() != base.origin()
-        || origin.path() != "/"
-        || !origin.username().is_empty()
-        || origin.password().is_some()
-        || origin.query().is_some()
-        || origin.fragment().is_some()
-    {
-        return Err("enrollment origin mismatch");
-    }
-    let local = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
-    if (!local && base.scheme() != "https")
-        || !matches!(base.scheme(), "http" | "https")
-        || base.path() != "/"
-        || !base.username().is_empty()
-        || base.password().is_some()
-        || base.query().is_some()
-        || base.fragment().is_some()
-    {
-        return Err("invalid server");
-    }
+    let host_header = server_origin(&base, &origin)?;
     let node_dir = Path::new(get("--node-dir")?);
     if !node_dir.is_absolute() {
         return Err("node directory must be absolute");
@@ -137,7 +118,7 @@ fn execute(mut args: Vec<String>) -> Result<Value, &'static str> {
         |method: &str, tail: &[&str], body: Option<Value>| -> Result<Value, &'static str> {
             let mut path = vec!["api", "v1", "tenants", tenant, "nodes", "me"];
             path.extend_from_slice(tail);
-            http(method, &endpoint(&base, &path)?, token, None, body, 30)
+            http_with_host(method, &endpoint(&base, &path)?, token, Some(&origin.origin().ascii_serialization()), host_header.as_deref(), body, 30)
         };
     if operation == "import" {
         let bytes = private(Path::new(get("--from")?))?;
@@ -413,7 +394,10 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
     #[test]
-    fn explicit_publication_uses_distinct_ids_and_never_sends_local_session() {
+    fn explicit_publication_uses_distinct_ids_and_never_sends_local_session() { publication(false); }
+    #[test]
+    fn split_loopback_public_origin_sends_public_host_and_origin() { publication(true); }
+    fn publication(split: bool) {
         let dir = tempfile::tempdir().unwrap();
         let node_dir = dir.path().join("node");
         fs::create_dir(&node_dir).unwrap();
@@ -456,6 +440,11 @@ mod tests {
                 }
                 let request = String::from_utf8(data).unwrap();
                 let first = request.lines().next().unwrap();
+                if split && first.contains("/api/v1/tenants/") {
+                    let headers = request.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+                    assert!(headers.lines().any(|h| h == "host: node.example.test"));
+                    assert!(headers.lines().any(|h| h == "origin: https://node.example.test"));
+                }
                 let body = if first.contains("/nodes/me HTTP/") {
                     json!({"status":"active","nodeId":expected,"localNodeId":"local-uuid"})
                 } else if first.contains("/api/v1/hosts ") {
@@ -478,7 +467,7 @@ mod tests {
         let mapping = dir.path().join("mappings");
         std::fs::create_dir(&mapping).unwrap();
         std::fs::set_permissions(&mapping, std::fs::Permissions::from_mode(0o700)).unwrap();
-        private_write(&device,json!({"bindingVersion":1,"base":base,"origin":base,"tenant":"tenant","nodeId":node,"localNodeId":"local-uuid","credential":"synthetic-node-secret"}).to_string().as_bytes());
+        private_write(&device,json!({"bindingVersion":1,"base":base,"origin":if split {"https://node.example.test/"} else {&base},"tenant":"tenant","nodeId":node,"localNodeId":"local-uuid","credential":"synthetic-node-secret"}).to_string().as_bytes());
         private_write(&token, b"synthetic-owner-secret");
         let common = vec![
             "--device-file".to_string(),

@@ -1,8 +1,5 @@
-import type {
-  ChannelMember,
-  HostedTask,
-  createHostedClient,
-} from "./hosted-collaboration"
+import { hostedTaskCategory } from "./hosted-collaboration"
+import type { ChannelMember, HostedTask, createHostedClient } from "./hosted-collaboration"
 
 export type HumanBoardClient = Pick<
   ReturnType<typeof createHostedClient>,
@@ -30,7 +27,7 @@ export function canReview(
 export function reviewableTasks(tasks: HostedTask[]): HostedTask[] {
   return tasks.filter(
     (task) =>
-      task.state === "awaiting_review" &&
+      hostedTaskCategory(task.state) === "review" &&
       task.result !== null &&
       task.resultDigest !== null
   )

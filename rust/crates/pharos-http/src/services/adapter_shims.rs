@@ -118,6 +118,14 @@ impl SessionAdapter for AgyAdapterShim {
             .map_err(adapt_error)
     }
 
+    fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        self.0.active_turn_id(session_id)
+    }
+
+    fn supports_correlated_interrupt(&self, session_id: &str) -> bool {
+        self.0.supports_correlated_interrupt(session_id)
+    }
+
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
         self.0
             .interrupt(session_id)

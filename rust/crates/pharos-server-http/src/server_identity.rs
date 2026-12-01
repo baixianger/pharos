@@ -129,6 +129,7 @@ pub mod tenant_bridge {
     #[async_trait]
     impl SessionAuthenticator for BetterAuthSessions {
         async fn authenticate(&self, headers: &HeaderMap) -> Result<ServerPrincipal, ReadError> {
+            if !crate::human_client::human_headers(headers) { return Err(ReadError::Unauthenticated); }
             match pharos_server::identity::authenticate_headers(&self.0, headers).await {
                 Ok(Some(id)) => Ok(ServerPrincipal { id }),
                 Ok(None) => Err(ReadError::Unauthenticated),

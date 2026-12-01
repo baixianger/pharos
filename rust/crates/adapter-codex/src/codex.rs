@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 /// Codex CLI App Server session + delivery adapter (S5a).
 pub struct CodexSessionAdapter {
     transport: CodexTransport,
+    legacy_home: Option<PathBuf>,
     /// Pharos session id → vendor thread id
     sessions: HashMap<String, String>,
     /// session id → active turn id
@@ -64,6 +65,7 @@ impl CodexSessionAdapter {
         let transport = StdioAppServer::connect(executable)?;
         Ok(Self {
             transport: CodexTransport::Stdio(transport),
+            legacy_home: None,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
@@ -76,12 +78,13 @@ impl CodexSessionAdapter {
         })
     }
 
-    /// Isolated CODEX_HOME under `pharos-msg-test` (auth/config seeded, no secrets logged).
+    /// Connect using an explicitly selected CODEX_HOME without copying credentials.
     pub fn connect_stdio_isolated(codex_home: &Path) -> Result<Self, AdapterError> {
         let executable = resolve_codex_executable().map_err(AdapterError::new)?;
         let transport = StdioAppServer::connect_isolated(&executable, codex_home)?;
         Ok(Self {
             transport: CodexTransport::Stdio(transport),
+            legacy_home: None,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
@@ -99,6 +102,7 @@ impl CodexSessionAdapter {
         let transport = DaemonProxyAppServer::connect(&executable)?;
         Ok(Self {
             transport: CodexTransport::DaemonProxy(transport),
+            legacy_home: None,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
@@ -115,6 +119,7 @@ impl CodexSessionAdapter {
     pub fn from_transport(transport: CodexTransport) -> Self {
         Self {
             transport,
+            legacy_home: None,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
@@ -125,6 +130,12 @@ impl CodexSessionAdapter {
             terminal_events: HashMap::new(),
             terminal_order: VecDeque::new(),
         }
+    }
+
+    /// Refuse ambiguous native IDs that exist in the former Node-owned home.
+    pub fn guard_legacy_home(mut self, home: PathBuf) -> Self {
+        self.legacy_home = Some(home);
+        self
     }
 
     /// Underlying transport (test assertions only; no live I/O on `Recorded`).
@@ -1286,6 +1297,15 @@ impl SessionAdapter for CodexSessionAdapter {
         request: StartSessionRequest,
         vendor_session_id: &str,
     ) -> Result<StartedSession, AdapterError> {
+        if let Some(home) = &self.legacy_home {
+            for dir in [home.join("sessions"), home.join("archived_sessions")] {
+                if legacy_rollout_contains(&dir, vendor_session_id)
+                    .map_err(|_| AdapterError::new("cannot inspect legacy Codex source; resume refused"))?
+                {
+                    return Err(AdapterError::new("Codex session belongs to the legacy Node home; source-aware recovery required"));
+                }
+            }
+        }
         let approval_policy = approval_policy_for_mode(request.mode.as_deref());
         let mut params = json!({
             "threadId": vendor_session_id,
@@ -1410,6 +1430,14 @@ impl SessionAdapter for CodexSessionAdapter {
             session_id: session_id.to_owned(),
             turn_id,
         })
+    }
+
+    fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        self.active_turns.get(session_id).cloned()
+    }
+
+    fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
+        true
     }
 
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
@@ -1840,6 +1868,36 @@ pub fn run_jsonl_daemon_proxy_bridge() -> Result<(), String> {
     Ok(())
 }
 
+// Inspect filenames only. A matching ID is ambiguous even if the new home also
+// contains it, so do not issue thread/resume to either source automatically.
+fn legacy_rollout_contains(root: &Path, id: &str) -> std::io::Result<bool> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && dir == root => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                return Err(std::io::Error::other("legacy source contains a symlink"));
+            }
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("rollout-") && name.ends_with(".jsonl") && name.contains(id) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Convenience: msg-test data directory root for live evidence.
 pub fn msg_test_root() -> PathBuf {
     crate::resolve::home_dir().join("personal/pharos-msg-test")
@@ -1854,6 +1912,27 @@ mod tests {
         let server =
             RecordedAppServer::new().respond("thread/start", json!({"thread": {"id": "thr-1"}}));
         CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
+    }
+
+    #[test]
+    fn legacy_home_collision_refuses_before_default_home_resume() {
+        let root = std::env::temp_dir().join(format!("pharos-legacy-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("sessions/2026/12/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "01a233b0-55e4-7603-b96d-0866bd5333dc";
+        std::fs::write(dir.join(format!("rollout-2026-12-01T22-18-00-{id}.jsonl")), "").unwrap();
+        // Even when the default home would accept the same ID, no RPC may be sent.
+        let server = RecordedAppServer::new().respond("thread/resume", json!({"thread":{"id":id}}));
+        let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
+            .guard_legacy_home(root.clone());
+        let err = adapter.resume_session(StartSessionRequest {
+            workspace_path: "/tmp".into(), model: None, mode: None,
+        }, id).unwrap_err();
+        assert!(err.message.contains("legacy Node home"));
+        if let CodexTransport::Recorded(server) = adapter.transport() {
+            assert!(server.request_for("thread/resume").is_none());
+        } else { panic!("expected recorded transport"); }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

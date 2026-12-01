@@ -1145,6 +1145,14 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         })
     }
 
+    fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        self.active.get(session_id).map(|turn| turn.turn_id.clone())
+    }
+
+    fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
+        true
+    }
+
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
         let vendor = self.vendor(session_id)?;
         let Some(active) = self.active.get(session_id).cloned() else {
@@ -1172,6 +1180,13 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         turn_id: &str,
         timeout: Duration,
     ) -> Result<TurnOutcome, AdapterError> {
+        // An interrupt may have consumed the prompt response while holding the
+        // adapter lock. Return that same outcome to the original send waiter.
+        if let Some(outcome) = self.history.get(session_id)
+            .and_then(|turns| turns.iter().find(|turn| turn.turn_id == turn_id))
+        {
+            return Ok(outcome.clone());
+        }
         let active =
             self.active.get(session_id).cloned().ok_or_else(|| {
                 AdapterError::new(format!("no active turn for session {session_id}"))
@@ -1496,12 +1511,31 @@ mod tests {
             surface_mappers: HashMap::new(),
             surface_ingest: Vec::new(),
         };
+        assert!(adapter.supports_correlated_interrupt("s"));
+        assert_eq!(adapter.active_turn_id("s").as_deref(), Some("old"));
+        assert_eq!(adapter.active_turn_id("other"), None);
         let error = adapter
             .send_prompt("s", "follow up", PromptMode::Steer)
             .unwrap_err();
         assert_eq!(error.code, Some("unsupportedOperation"));
         assert!(error.is_pre_send());
         assert_eq!(adapter.active["s"].turn_id, "old");
+    }
+
+    #[test]
+    fn interrupted_prompt_remains_visible_to_send_waiter() {
+        let outcome = TurnOutcome { turn_id: "t".into(), status: TurnStatus::Interrupted,
+            raw_status: "cancelled".into(), assistant_text: String::new(),
+            vendor_error: None, parts: Vec::new() };
+        let mut adapter = CursorAcpSessionAdapter {
+            executable: PathBuf::new(), args: Vec::new(), generic: false, generic_kind: None,
+            transport: None, sessions: HashMap::new(), active: HashMap::new(),
+            history: HashMap::from([("s".into(), vec![outcome])]),
+            surface_mappers: HashMap::new(), surface_ingest: Vec::new(),
+        };
+        assert_eq!(adapter.wait_turn("s", "t", Duration::ZERO).unwrap().status, TurnStatus::Interrupted);
+        assert!(adapter.wait_turn("other", "t", Duration::ZERO).is_err());
+        assert!(adapter.wait_turn("s", "other", Duration::ZERO).is_err());
     }
 
     #[test]

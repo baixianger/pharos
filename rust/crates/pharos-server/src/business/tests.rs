@@ -98,12 +98,12 @@ async fn tenant_transactions_replay_isolate_rollback_and_revoke() {
     assert_eq!((wire_message.id,wire_message.channel_id,wire_message.thread_id,wire_message.body,wire_message.author_principal_id),(message.clone(),channel.clone(),thread.clone(),"hello".to_owned(),a.principal.clone()));
     assert_eq!(one.send(&a,&channel,Some(&thread),"hello","message-key").await.map_err(|_|()).unwrap(),message);
     assert_eq!(one.send(&a,&channel,Some(&thread),"changed","message-key").await,Err(Error::Conflict));
-    let listed_threads=api.list_threads(&channel).await.unwrap();assert_eq!(listed_threads.len(),1);assert_eq!(listed_threads[0].id,thread);
+    let listed_threads=api.list_threads(&channel).await.unwrap();assert!(listed_threads.iter().any(|x|x.id==thread));
     let ledger_threads=scope.threads(&channel).await.unwrap(); assert_eq!(ledger_threads[0].id,thread);
     let ledger_messages=scope.messages(&thread).await.unwrap(); assert_eq!(ledger_messages[0].id,message); assert_eq!(ledger_messages[0].author.actor_id,a.principal);
     let listed_messages=api.list_thread_messages(&thread).await.unwrap();assert_eq!(listed_messages.len(),1);assert_eq!((listed_messages[0].id.as_str(),listed_messages[0].body.as_str()),(message.as_str(),"hello"));
     let resolved=one.send_thread(&a,&thread," hello "," message-key ").await.unwrap();
-    assert_eq!(resolved,(message.clone(),channel.clone(),"hello".to_owned()));
+    assert_eq!((resolved.id,resolved.channel,resolved.body),(message.clone(),channel.clone(),"hello".to_owned()));
     assert_eq!(two.send_thread(&b,&thread,"hello","message-key").await,Err(Error::Denied));
     assert_eq!(one.send_thread(&a,&thread,"different","message-key").await,Err(Error::Conflict));
     // Two independently opened one-connection pools race the same key.
@@ -149,16 +149,32 @@ async fn tenant_transactions_replay_isolate_rollback_and_revoke() {
     let counter=app.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT next_event FROM pharos_business.channels WHERE tenant_id=$1 AND channel_id=$2",[tenant_a.clone().into(),channel.clone().into()])).await.map_err(|_|()).unwrap().unwrap();assert_eq!(counter.try_get::<i64>("","next_event").unwrap(),4);
     assert!(one.send(&a,&channel,None,"rollback probe","rollback-key").await.is_ok());
     let second_message=api.send_thread(&thread,"second","second-message-key").await.unwrap();
-    let ordered=api.list_thread_messages(&thread).await.unwrap();assert_eq!(ordered.iter().map(|m|m.id.as_str()).collect::<Vec<_>>(),vec![message.as_str(),second_message.id.as_str()]);
+    let ordered=api.list_thread_messages(&thread).await.unwrap();assert_eq!(ordered.iter().map(|m|m.id.as_str()).collect::<Vec<_>>(),vec![message.as_str(),second_message.id.as_str()]); assert!(second_message.created_at_ms.is_some()); assert_eq!(ordered[1].created_at_ms,second_message.created_at_ms);
     // A fixture-only outbox prune cannot change durable message ordering.
     owner.execute_unprepared("CREATE TEMP TABLE fixture_saved_outbox AS TABLE pharos_business.outbox").await.map_err(|_|()).expect("save outbox");
     owner.execute_unprepared("DELETE FROM pharos_business.outbox").await.map_err(|_|()).expect("prune fixture outbox");
     let after_prune=api.list_thread_messages(&thread).await;
     let restored=owner.execute_unprepared("INSERT INTO pharos_business.outbox SELECT * FROM fixture_saved_outbox").await;
     assert!(restored.is_ok());let after_prune=after_prune.unwrap();assert_eq!(after_prune.iter().map(|m|m.id.as_str()).collect::<Vec<_>>(),vec![message.as_str(),second_message.id.as_str()]);
+    let main_message=one.send(&a,&channel,None,"root source","root-source-key").await.unwrap();
+    let reply=scope.pg_channel_reply(&channel,"human reply","human-reply-key",Some(&main_message)).await.unwrap();
+    assert_eq!(reply.reply_to_message_id.as_deref(),Some(main_message.as_str()));
+    assert_eq!(scope.pg_channel_reply(&channel,"human reply","human-reply-key",Some(&main_message)).await.unwrap(),reply);
+    assert!(matches!(scope.pg_channel_reply(&channel,"human reply","human-reply-key",Some(&message)).await,Err(super::BusinessError::Conflict)));
+    assert!(matches!(scope.pg_channel_reply(&channel,"bad reply","bad-reply-key",Some(&message)).await,Err(super::BusinessError::Denied)));
+
+    let rooted=api.create_rooted_thread(&channel,"rooted","root-thread-key",&main_message).await.unwrap();
+    assert_eq!(rooted.root_message_id.as_deref(),Some(main_message.as_str()));
+    assert_eq!(api.create_rooted_thread(&channel,"rooted","root-thread-key",&main_message).await.unwrap(),rooted);
+    assert!(matches!(api.create_rooted_thread(&channel,"rooted","root-conflict",&main_message).await,Err(super::HumanBusinessError::Conflict)));
+    assert!(matches!(api.create_rooted_thread(&channel,"wrong","root-wrong",&message).await,Err(super::HumanBusinessError::Denied)));
+    assert!(api.list_threads(&channel).await.unwrap().iter().any(|t|t.id==rooted.id&&t.root_message_id.as_deref()==Some(main_message.as_str())));
+
     // A second channel with the same tenant-local thread id is legal in the
     // current physical schema. The thread-only API must reject ambiguity.
     let other_channel=one.create_channel(&a,"other","other-channel-key").await.unwrap();
+    assert!(matches!(scope.pg_channel_reply(&other_channel,"bad","foreign-reply-key",Some(&main_message)).await,Err(super::BusinessError::Denied)));
+    assert!(matches!(api.create_rooted_thread(&other_channel,"cross scope","cross-scope-root",&main_message).await,Err(super::HumanBusinessError::Denied)));
     owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.channels SET created_at='2020-01-01T00:00:00Z' WHERE tenant_id=$1 AND channel_id IN ($2,$3)",[tenant_a.clone().into(),channel.clone().into(),other_channel.clone().into()])).await.map_err(|_|()).expect("tie fixture creation times");
     let tied=api.list_channels().await.unwrap();let mut expected_ids=vec![channel.clone(),other_channel.clone()];expected_ids.sort();assert_eq!(tied.into_iter().map(|x|x.id).collect::<Vec<_>>(),expected_ids);
     let (concurrent_a,concurrent_b)=tokio::join!(one.send_thread(&a,&thread,"concurrent-a","read-order-a"),parallel.send_thread(&a,&thread,"concurrent-b","read-order-b"));
@@ -171,6 +187,16 @@ async fn tenant_transactions_replay_isolate_rollback_and_revoke() {
     let next=api.thread_page(&thread,None,Some(&ids[0]),2).await.unwrap();
     assert_eq!(next.iter().map(|x|x.id.as_str()).collect::<Vec<_>>(), ids[1..3].iter().map(String::as_str).collect::<Vec<_>>());
     assert!(api.thread_page(&thread,Some("foreign"),None,2).await.is_err());
+    // The full and paginated reads must preserve the stored Agent identity,
+    // session, reply reference and creation time, not manufacture a human.
+    owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.messages SET author_kind='agent',author_actor_id='fixture-agent',author_session_ref='fixture-session',reply_id=$4 WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3",[tenant_a.clone().into(),channel.clone().into(),second_message.id.clone().into(),message.clone().into()])).await.unwrap();
+    let full=api.list_thread_messages(&thread).await.unwrap();
+    let paged=api.thread_page(&thread,None,Some(&message),100).await.unwrap();
+    for row in [full.iter().find(|x|x.id==second_message.id).unwrap(),paged.iter().find(|x|x.id==second_message.id).unwrap()] {
+        assert_eq!((row.author_kind.as_str(),row.author_actor_id.as_str(),row.author_principal_id.as_str(),row.author_session_ref.as_deref()),("agent","fixture-agent",a.principal.as_str(),Some("fixture-session")));
+        assert_eq!(row.reply_to_message_id.as_deref(),Some(message.as_str())); assert!(row.created_at_ms.is_some());
+    }
+
 
     owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO pharos_business.threads(tenant_id,channel_id,thread_id,title) VALUES($1,$2,$3,'fixture')",[tenant_a.clone().into(),other_channel.clone().into(),thread.clone().into()])).await.map_err(|_|()).expect("install duplicate thread");
     let ambiguous=api.send_thread(&thread,"ambiguous","ambiguous-key").await;
@@ -231,12 +257,24 @@ async fn tenant_transactions_replay_isolate_rollback_and_revoke() {
     let first=first.unwrap();let replay=replay.unwrap();assert_eq!(first,replay);assert_eq!(first.state,"ready");assert_eq!(first.revision,1);
     assert!(matches!(scope.create_task("same-task",&thread,"changed","required").await,Err(super::BusinessError::Conflict)));
     assert!(matches!(scope.create_task("other-task",&thread,"objective","required").await,Err(super::BusinessError::Conflict)));
+    assert!(first.author.is_some());
+    let page=scope.tasks_page(&channel,Some("ready"),None,1).await.unwrap();
+    assert_eq!(page,vec![first.clone()]);
+    assert!(scope.tasks_page(&channel,Some("ready"),Some(&thread),1).await.unwrap().is_empty());
+    assert!(matches!(scope.tasks_page(&channel,None,Some("missing"),1).await,Err(super::BusinessError::Invalid)));
     assert_eq!(scope.task(&thread).await.unwrap(),first);assert_eq!(scope.tasks(&channel).await.unwrap(),vec![first]);
     let task_counts=owner.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT (SELECT count(*) FROM pharos_business.tasks WHERE tenant_id=$1 AND thread_id=$2) AS tasks,(SELECT count(*) FROM pharos_business.outbox WHERE tenant_id=$1 AND kind='task_created' AND entity_id=$3) AS events,(SELECT count(*) FROM pharos_business.receipts WHERE tenant_id=$1 AND operation='task-operation' AND request_key='same-task') AS receipts",[tenant_a.clone().into(),thread.clone().into(),format!("{thread}:1").into()])).await.map_err(|_|()).unwrap().unwrap();
     assert_eq!((task_counts.try_get::<i64>("","tasks").unwrap(),task_counts.try_get::<i64>("","events").unwrap(),task_counts.try_get::<i64>("","receipts").unwrap()),(1,1,1));
     // Preserve the exact fixture row for a new membership instance; the ID is
     // changed before reinsertion, never reconnecting the old grant implicitly.
     owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"CREATE TEMP TABLE fixture_saved_member AS SELECT * FROM pharos_identity.member WHERE id=$1 AND \"organizationId\"=$2 AND \"userId\"=$3",[a.membership.clone().into(),org_a.clone().into(),a.principal.clone().into()])).await.map_err(|_|()).expect("save fixture member");
+    let reply=scope.send_thread_reply("thread-reply-key",&thread,"reply",Some(&message)).await.unwrap();
+    assert_eq!(reply.reply_to_message_id.as_deref(),Some(message.as_str()));
+    assert_eq!(scope.send_thread_reply("thread-reply-key",&thread,"reply",Some(&message)).await.unwrap().id,reply.id);
+    assert_eq!(scope.send_thread_reply("thread-reply-key",&thread,"reply",Some(&second_message.id)).await,Err(super::BusinessError::Conflict));
+    assert!(matches!(scope.send_thread_reply("wrong-parent-key",&thread,"reply",Some(&main_message)).await,Err(super::BusinessError::Denied)));
+    assert!(matches!(two.send_thread_reply(&b,&thread,"reply","foreign-tenant",Some(&message)).await,Err(Error::Denied)));
+    assert!(scope.messages(&thread).await.unwrap().iter().any(|x|x.id==reply.id && x.reply_to_message_id.as_deref()==Some(message.as_str())));
     // Destructive only within the dedicated fixture: exact identity row is revoked.
     let revoker=owner.begin().await.map_err(|_|()).expect("revoke transaction");
     let revoke_pid=backend_pid(&revoker).await;

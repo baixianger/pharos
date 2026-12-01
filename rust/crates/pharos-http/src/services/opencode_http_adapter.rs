@@ -42,6 +42,8 @@ struct Active {
     turn_id: String,
     inbox_id: String,
     delivered: bool,
+    cancel_requested: bool,
+    idle_after_cancel: bool,
     text: String,
     status: TurnStatus,
     assistant_ids: HashSet<String>,
@@ -606,7 +608,11 @@ impl OpenCodeHttpAdapter {
                     active.text = active.parts.values().cloned().collect();
                 }
                 if active.delivered && kind == "session.idle" && !active.status.is_terminal() {
-                    active.status = TurnStatus::Completed;
+                    if active.cancel_requested {
+                        active.idle_after_cancel = true;
+                    } else {
+                        active.status = TurnStatus::Completed;
+                    }
                 }
                 if kind == "session.error" {
                     active.status = TurnStatus::Failed;
@@ -843,6 +849,8 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                 turn_id: turn_id.clone(),
                 inbox_id: inbox.into(),
                 delivered: false,
+                cancel_requested: false,
+                idle_after_cancel: false,
                 text: String::new(),
                 status: TurnStatus::InProgress,
                 assistant_ids: HashSet::new(),
@@ -855,7 +863,19 @@ impl SessionAdapter for OpenCodeHttpAdapter {
             turn_id,
         })
     }
+    fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        self.active.get(session_id).map(|turn| turn.turn_id.clone())
+    }
+
+    fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
+        true
+    }
+
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
+        self.drain_events();
+        if self.active.get(session_id).is_none_or(|active| active.status.is_terminal()) {
+            return Ok(InterruptOutcome { session_id: session_id.into(), turn_id: None, turn_status: None });
+        }
         let directory = self
             .sessions
             .get(session_id)
@@ -872,7 +892,9 @@ impl SessionAdapter for OpenCodeHttpAdapter {
         if self.v1
             && let Some(active) = self.active.get_mut(session_id)
         {
-            active.status = TurnStatus::Interrupted;
+            // v1 only acknowledges abort; idle alone cannot establish whether
+            // cancellation or natural completion won the race.
+            active.cancel_requested = true;
         }
         Ok(InterruptOutcome {
             session_id: session_id.into(),
@@ -895,6 +917,10 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                 .ok_or_else(|| AdapterError::new("no active OpenCode turn"))?;
             if active.turn_id != turn_id {
                 return Err(AdapterError::new("OpenCode turn identity mismatch"));
+            }
+            if active.idle_after_cancel {
+                self.active.remove(session_id);
+                return Err(AdapterError::new("OpenCode became idle after abort; turn outcome unknown"));
             }
             if active.status.is_terminal() {
                 let active = self.active.remove(session_id).expect("active turn");
@@ -1287,6 +1313,8 @@ mod tests {
                 turn_id: "t1".into(),
                 inbox_id: "in1".into(),
                 delivered: true,
+                cancel_requested: false,
+                idle_after_cancel: false,
                 text: "partial".into(),
                 status: TurnStatus::InProgress,
                 assistant_ids: HashSet::new(),
@@ -1294,10 +1322,28 @@ mod tests {
                 error: None,
             },
         );
+        assert!(adapter.supports_correlated_interrupt("s"));
+        assert_eq!(adapter.active_turn_id("s").as_deref(), Some("t1"));
+        assert_eq!(adapter.active_turn_id("other"), None);
         let err = adapter
             .wait_turn("s", "t1", Duration::from_millis(200))
             .expect_err("dropped event stream must not fabricate completion");
         assert!(err.message.contains("unknown"), "{err}");
+    }
+
+    #[test]
+    fn v1_idle_after_abort_does_not_invent_cancelled_or_completed() {
+        let (sender, events) = mpsc::channel();
+        let mut adapter = unit_adapter(true, events);
+        adapter.active.insert("s".into(), Active {
+            turn_id: "t".into(), inbox_id: "v1-async".into(), delivered: true,
+            cancel_requested: true, idle_after_cancel: false, text: String::new(),
+            status: TurnStatus::InProgress, assistant_ids: HashSet::new(),
+            parts: std::collections::BTreeMap::new(), error: None,
+        });
+        sender.send(json!({"payload":{"type":"session.idle","properties":{"sessionID":"s"}}})).unwrap();
+        let error = adapter.wait_turn("s", "t", Duration::from_millis(100)).unwrap_err();
+        assert!(error.message.contains("outcome unknown"), "{error}");
     }
 
     #[test]

@@ -10,10 +10,10 @@ export type OwnerConnection = {
   bearerToken: string
 }
 export type MachineObservation = { status: 'available' | 'partial' | 'stale' | 'unavailable'; source: string; sampledAt?: string; reason?: string }
-export type SystemMetrics = { observation?: MachineObservation; sampledAt?: string; cpuPercent?: number; cpuSampleWindowMs?: number; gpuPercent?: number; memoryUsedBytes?: number; memoryTotalBytes?: number; memoryPercent?: number; diskUsedBytes?: number; diskTotalBytes?: number; diskPercent?: number }
+export type SystemMetrics = { observation?: MachineObservation; sourceObservation?: MachineObservation; sampledAt?: string; cpuPercent?: number; cpuSampleWindowMs?: number; gpuPercent?: number; memoryUsedBytes?: number; memoryTotalBytes?: number; memoryPercent?: number; diskUsedBytes?: number; diskTotalBytes?: number; diskPercent?: number }
 export type UsageWindow = { label: string; group?: string; sharedPool?: string; usedPercent?: number; usedAmount?: number; limitAmount?: number; unit?: string; unlimited?: boolean; balance?: number; display?: string; resetsAt?: string }
 export type ProviderUsage = { id: string; name: string; observation?: MachineObservation; provider?: string; quotaKind?: string; balance?: string; accountLabel?: string; plan?: string; installed: boolean; loggedIn?: boolean; status: string; windows: UsageWindow[]; sessionCount?: number; tokensUsed?: number; error?: string }
-export type MachineUsage = { nodeId: string; displayName: string; reachable: boolean; updatedAt: string; observation?: MachineObservation; providers: ProviderUsage[]; systemMetrics?: SystemMetrics }
+export type MachineUsage = { transportStale?: boolean; sourceObservation?: MachineObservation; nodeId: string; displayName: string; reachable: boolean; updatedAt: string; observation?: MachineObservation; providers: ProviderUsage[]; systemMetrics?: SystemMetrics }
 export type LocalSession = {
   sessionId: string
   nodeId: string
@@ -32,7 +32,7 @@ export type LocalSession = {
   resumeCommand?: string
   provenance?: string
 }
-export type MachineInventory = { nodeId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean; totalSessions?: number }
+export type MachineInventory = { transportStale?: boolean; transportTruncated?: boolean; snapshotRows?: number; nodeId: string; inventoryStale: boolean; staleProviders: string[]; observation?: MachineObservation; sessions: LocalSession[]; snapshotId?: string; asOf?: string; nextCursor?: string | null; sourceComplete?: boolean; totalSessions?: number }
 /** Project location discovered on a Node from session workspaces (ADR-0003). Display metadata only. */
 export type DiscoveredProject = { path: string; name: string; remoteKey?: string; remoteUrl?: string; branch?: string; kind: 'git' | 'worktree' | 'folder'; sessionCount: number; lastActiveAt?: string; agentTypes: string[] }
 export type MachineProjects = { nodeId: string; observation?: MachineObservation; projects: DiscoveredProject[] }
@@ -62,7 +62,7 @@ function observation(v: unknown): MachineObservation | undefined {
 function metrics(v: unknown): SystemMetrics | undefined {
   if (v == null) return undefined
   const x = object(v)
-  const out = { observation: observation(x.observation), sampledAt: x.sampledAt == null ? undefined : timestamp(x.sampledAt), cpuPercent: optionalNumber(x.cpuPercent, 100), cpuSampleWindowMs: optionalNumber(x.cpuSampleWindowMs), gpuPercent: optionalNumber(x.gpuPercent, 100), memoryUsedBytes: optionalNumber(x.memoryUsedBytes), memoryTotalBytes: optionalNumber(x.memoryTotalBytes), memoryPercent: optionalNumber(x.memoryPercent, 100), diskUsedBytes: optionalNumber(x.diskUsedBytes), diskTotalBytes: optionalNumber(x.diskTotalBytes), diskPercent: optionalNumber(x.diskPercent, 100) }
+  const out = { observation: observation(x.observation), sourceObservation: observation(x.sourceObservation), sampledAt: x.sampledAt == null ? undefined : timestamp(x.sampledAt), cpuPercent: optionalNumber(x.cpuPercent, 100), cpuSampleWindowMs: optionalNumber(x.cpuSampleWindowMs), gpuPercent: optionalNumber(x.gpuPercent, 100), memoryUsedBytes: optionalNumber(x.memoryUsedBytes), memoryTotalBytes: optionalNumber(x.memoryTotalBytes), memoryPercent: optionalNumber(x.memoryPercent, 100), diskUsedBytes: optionalNumber(x.diskUsedBytes), diskTotalBytes: optionalNumber(x.diskTotalBytes), diskPercent: optionalNumber(x.diskPercent, 100) }
   for (const n of [out.cpuSampleWindowMs, out.memoryUsedBytes, out.memoryTotalBytes, out.diskUsedBytes, out.diskTotalBytes]) if (n !== undefined && !Number.isSafeInteger(n)) invalid()
   if ((out.memoryTotalBytes !== undefined && out.memoryTotalBytes <= 0) || (out.diskTotalBytes !== undefined && out.diskTotalBytes <= 0) || (out.memoryUsedBytes !== undefined && out.memoryTotalBytes !== undefined && out.memoryUsedBytes > out.memoryTotalBytes) || (out.diskUsedBytes !== undefined && out.diskTotalBytes !== undefined && out.diskUsedBytes > out.diskTotalBytes)) return invalid()
   return out
@@ -119,7 +119,7 @@ function parseProviders(v: unknown): ProviderUsage[] {
 export function parseMachineUsage(value: unknown, expectedNodeId: string): MachineUsage {
   const x = object(value); const nodeId = wireNodeId(x)
   if (nodeId !== expectedNodeId) return invalid()
-  return { nodeId, displayName: string(x.displayName), reachable: boolean(x.reachable), updatedAt: timestamp(x.updatedAt), observation: observation(x.observation), providers: parseProviders(x.providers), systemMetrics: metrics(x.systemMetrics) }
+  return { transportStale: x.transportStale == null ? undefined : boolean(x.transportStale), sourceObservation: observation(x.sourceObservation), nodeId, displayName: string(x.displayName), reachable: boolean(x.reachable), updatedAt: timestamp(x.updatedAt), observation: observation(x.observation), providers: parseProviders(x.providers), systemMetrics: metrics(x.systemMetrics) }
 }
 export function parseMachineInventory(value: unknown, expectedNodeId: string): MachineInventory {
   const x = object(value); const nodeId = wireNodeId(x)
@@ -160,7 +160,7 @@ export function parseMachineInventory(value: unknown, expectedNodeId: string): M
   if (nextCursor && sessions.length === 0) return invalid()
   const totalSessions = optionalNumber(x.totalSessions)
   if (totalSessions !== undefined && (!Number.isSafeInteger(totalSessions) || totalSessions <= sessions.length)) return invalid()
-  return { nodeId, inventoryStale: boolean(x.inventoryStale), staleProviders: (x.staleProviders ?? []).map(nonblank), observation: observation(x.observation), sessions, snapshotId, asOf, nextCursor, sourceComplete, totalSessions }
+  return { transportStale: x.transportStale == null ? undefined : boolean(x.transportStale), transportTruncated: x.transportTruncated == null ? undefined : boolean(x.transportTruncated), snapshotRows: optionalNumber(x.snapshotRows), nodeId, inventoryStale: boolean(x.inventoryStale), staleProviders: (x.staleProviders ?? []).map(nonblank), observation: observation(x.observation), sessions, snapshotId, asOf, nextCursor, sourceComplete, totalSessions }
 }
 export function parseMachineProjects(value: unknown, expectedNodeId: string): MachineProjects {
   const x = object(value); const nodeId = wireNodeId(x)
@@ -237,7 +237,7 @@ export async function readAllOwnerSessions(reader: MachineReader, signal: AbortS
   while (cursor) {
     if (cursors.has(cursor) || cursors.size >= 100) throw new MachineReadError('invalid-response', 'Invalid inventory cursor'); cursors.add(cursor)
     const page = await reader.sessions(signal, { archived: 'hide', limit: 200, cursor }); if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-    if (page.snapshotId !== first.snapshotId || page.asOf !== first.asOf || page.sourceComplete !== first.sourceComplete || page.inventoryStale !== first.inventoryStale) throw new MachineReadError('invalid-response', 'Inventory snapshot changed')
+    if (page.snapshotId !== first.snapshotId || page.asOf !== first.asOf || page.sourceComplete !== first.sourceComplete || page.transportTruncated !== first.transportTruncated || page.snapshotRows !== first.snapshotRows || page.inventoryStale !== first.inventoryStale) throw new MachineReadError('invalid-response', 'Inventory snapshot changed')
     for (const row of page.sessions) { if (ids.has(row.sessionId)) throw new MachineReadError('invalid-response', 'Duplicate session'); ids.add(row.sessionId); all.push(row) }
     cursor = page.nextCursor
   }

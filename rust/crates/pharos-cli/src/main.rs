@@ -7,6 +7,7 @@ mod hook;
 mod human_commands;
 mod node_audit;
 mod node_connect;
+mod node_onboarding;
 mod node_policy;
 #[cfg(feature = "daemon")]
 mod node_store_commands;
@@ -129,7 +130,7 @@ fn print_usage() {
         "pharos node-hitl-worker --device-file PATH --grant-file PATH --owner-base URL --owner-token-file PATH --journal-dir PATH [--once]"
     );
     eprintln!(
-        "pharos node-worker --device-file PATH --grant-file PATH --journal-dir PATH [--policy-file PATH] [--audit-log PATH] [--once]"
+        "pharos node-worker (removed; use node connect --grant-file PATH --journal-dir PATH)"
     );
     #[cfg(feature = "daemon")]
     eprintln!(

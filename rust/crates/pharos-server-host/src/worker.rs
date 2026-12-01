@@ -193,6 +193,9 @@ pub struct SubscriptionConfig {
     pub team_id: Option<String>,
     /// Optional Linear Issue project scope; missing keeps legacy organization/team scope.
     pub project_id: Option<String>,
+    /// Optional credential binding; absent retains an operator-managed hook.
+    #[serde(default)]
+    pub connection_id: Option<String>,
     pub secret: SecretRef,
 }
 /// Values arrive from registry-injected process environment or private deployment files.
@@ -589,6 +592,8 @@ impl WorkerBinding {
             20,
         )
         .map_err(|_| "channel event processing unavailable")?;
+        orchestration::reconcile_dispatches(&mut coordinator, &binding, &mut business)
+            .map_err(|_| "dispatch reconciliation unavailable")?;
         orchestration::reconcile_reviews(&mut coordinator, &binding, &mut business)
             .map_err(|_| "review reconciliation unavailable")?;
         orchestration::reconcile_human_inputs(&mut coordinator, &binding, &mut business)
@@ -930,12 +935,13 @@ async fn webhook(
         }
         return static_webhook(s, sub, headers, body).await;
     }
-    if provider != "generic" || !text(&id, 256) {
+    if !text(&id, 256) {
         return empty_webhook_response(axum::http::StatusCode::NOT_FOUND);
     }
-    dynamic_generic_webhook(s, id, headers, body).await
+    dynamic_generic_webhook(s, provider, id, headers, body).await
 }
 
+static PROVIDER_BODY_SLOTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
 async fn static_webhook(
     s: Arc<WebhookState>,
     sub: SubscriptionConfig,
@@ -974,7 +980,15 @@ async fn static_webhook(
     let (Some(signature), Some(delivery)) = (signature, delivery) else {
         return empty_webhook_response(axum::http::StatusCode::BAD_REQUEST);
     };
-    let Ok(body) = axum::body::to_bytes(body, 256 * 1024).await else {
+    // Bound the memory used by provider request bodies, including under load.
+    // GitHub documents a 25 MB payload cap; capacity exhaustion is retryable,
+    // and does not guarantee delivery of every provider-sized payload.
+    let slots = PROVIDER_BODY_SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)));
+    let Ok(body_slot) = slots.clone().try_acquire_owned() else {
+        return empty_webhook_response(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let max_body = if sub.provider == "github" { 25 * 1024 * 1024 } else { 1024 * 1024 };
+    let Ok(body) = axum::body::to_bytes(body, max_body).await else {
         return empty_webhook_response(axum::http::StatusCode::PAYLOAD_TOO_LARGE);
     };
     let feedback_entry = s
@@ -990,8 +1004,10 @@ async fn static_webhook(
         .cloned();
     let bridge = s.bridge.clone();
     let operation_lease = s.lease.clone();
+    let connection_key = s.webhook_key.clone();
     tokio::task::spawn_blocking(move || {
         let _lease = operation_lease;
+        let _body_slot = body_slot;
         use pharos_server::{
             integrations::{self, Delivery, Outcome, Rejection, Source, Subscription},
             orchestration::{ChannelBusiness, CoordinatorInbox},
@@ -1027,6 +1043,30 @@ async fn static_webhook(
         if !business.authorize_history(&binding) {
             return Err(axum::http::StatusCode::FORBIDDEN);
         }
+        // Optional operator-configured binding to a verified tenant credential.
+        // Hold the store's writer lock through inbox admission so local revoke
+        // cannot complete between authorization and enqueue.
+        let connection_store = if sub.connection_id.is_some() {
+            Some(pharos_server::connections_store::ConnectionsStore::open(&runtime, &connection_key)
+                .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?)
+        } else { None };
+        let connection_guard = if let (Some(store), Some(id)) = (&connection_store, &sub.connection_id) {
+            Some(store.admission_guard(id).map_err(|_| axum::http::StatusCode::FORBIDDEN)?)
+        } else { None };
+        let connection = if let (Some(store), Some(id)) = (&connection_store, &sub.connection_id) {
+            let info = store.list().map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?.into_iter()
+                .find(|c| c.id == *id && !c.revoked).ok_or(axum::http::StatusCode::FORBIDDEN)?;
+            let (provider, token) = store.load(id).map_err(|_| axum::http::StatusCode::FORBIDDEN)?;
+            let matches = match sub.provider.as_str() {
+                "github" => provider == "github" && info.identity["repositoryId"].as_i64() == sub.repository_id && sub.installation_id.is_none(),
+                "linear" => provider == "linear" && info.identity["organizationId"].as_str() == sub.organization_id.as_deref()
+                    && info.identity["team"]["id"].as_str() == sub.team_id.as_deref()
+                    && info.identity["project"]["id"].as_str() == sub.project_id.as_deref(),
+                _ => false,
+            };
+            if !matches { return Err(axum::http::StatusCode::FORBIDDEN); }
+            Some(token)
+        } else { None };
         let is_generic = sub.provider == "generic";
         let source = match sub.provider.as_str() {
             "github" => Source::Github {
@@ -1058,6 +1098,27 @@ async fn static_webhook(
             source,
             secret,
         };
+        let resolved_scope = if matches!(&subscription.source, Source::Linear { team_id, project_id, .. } if team_id.is_some() || project_id.is_some())
+            && pharos_server::integrations::verify_linear_signature(&subscription.secret, &signature, &body) {
+            let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| axum::http::StatusCode::BAD_REQUEST)?;
+            if value["type"].as_str() == Some("Comment") {
+                let (expected_org, sent) = match &subscription.source { Source::Linear { organization_id, .. } => (organization_id, value["webhookTimestamp"].as_i64()), _ => unreachable!() };
+                if value["organizationId"].as_str() != Some(expected_org.as_str()) || sent.is_none_or(|ts| now_millis().map_or(true, |now| now.abs_diff(ts) > 60_000)) { return Err(axum::http::StatusCode::FORBIDDEN); }
+                let issue = value["data"]["issueId"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?;
+                let token = connection.as_ref().ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+                let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+                let result = runtime.block_on(async {
+                    client.post("https://api.linear.app/graphql").header("Authorization", token.as_str())
+                        .json(&serde_json::json!({"query":"query IssueScope($id: String!) { organization { id } issue(id: $id) { id team { id } project { id } } }", "variables":{"id":issue}}))
+                        .send().await.map_err(|_| ())?.error_for_status().map_err(|_| ())?.json::<serde_json::Value>().await.map_err(|_| ())
+                }).map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+                if result.get("errors").is_some() { return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE); }
+                let d=&result["data"];
+                Some(integrations::LinearIssueScope { issue_id:d["issue"]["id"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?.into(), organization_id:d["organization"]["id"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?.into(), team_id:d["issue"]["team"]["id"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?.into(), project_id:d["issue"]["project"]["id"].as_str().map(str::to_owned) })
+            } else { None }
+        } else { None };
+        let _connection_guard = connection_guard;
         let mut inbox = CoordinatorInbox {
             coordinator: &mut coordinator,
             binding: &binding,
@@ -1079,9 +1140,9 @@ async fn static_webhook(
                 binding: &fb_binding,
                 publisher: &publisher,
             };
-            integrations::accept(&mut combined, &subscription, &incoming, now)
+            integrations::accept_with_linear_resolver(&mut combined, &subscription, &incoming, now, pharos_server::WebhookAuthMode::HmacSha256, |_| resolved_scope.ok_or(Rejection::Unavailable))
         } else {
-            integrations::accept(&mut inbox, &subscription, &incoming, now)
+            integrations::accept_with_linear_resolver(&mut inbox, &subscription, &incoming, now, pharos_server::WebhookAuthMode::HmacSha256, |_| resolved_scope.ok_or(Rejection::Unavailable))
         };
         match outcome {
             Ok(Outcome::Accepted) if is_generic => {
@@ -1116,8 +1177,30 @@ async fn static_webhook(
     .unwrap_or_else(empty_webhook_response)
 }
 
+fn resolve_linear_issue_scope(
+    sub: &pharos_server::integrations::Subscription, body: &[u8], signature: &str,
+    token: Option<&str>, now: i64,
+) -> Result<Option<pharos_server::integrations::LinearIssueScope>, axum::http::StatusCode> {
+    use pharos_server::integrations::{self,Source,LinearIssueScope};
+    let Source::Linear { organization_id, team_id, project_id } = &sub.source else { return Ok(None) };
+    if team_id.is_none() && project_id.is_none() { return Ok(None); }
+    if !integrations::verify_linear_signature(&sub.secret,signature,body) { return Err(axum::http::StatusCode::FORBIDDEN); }
+    let value:serde_json::Value=serde_json::from_slice(body).map_err(|_|axum::http::StatusCode::BAD_REQUEST)?;
+    if value["type"].as_str()!=Some("Comment") { return Ok(None); }
+    if value["organizationId"].as_str()!=Some(organization_id.as_str()) || value["webhookTimestamp"].as_i64().is_none_or(|t|now.abs_diff(t)>60_000) { return Err(axum::http::StatusCode::FORBIDDEN); }
+    let issue=value["data"]["issueId"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?;
+    let token=token.ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let client=reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_|axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    let result=rt.block_on(async { client.post("https://api.linear.app/graphql").header("Authorization",token).json(&serde_json::json!({"query":"query IssueScope($id: String!) { organization { id } issue(id: $id) { id team { id } project { id } } }","variables":{"id":issue}})).send().await.map_err(|_|())?.error_for_status().map_err(|_|())?.json::<serde_json::Value>().await.map_err(|_|()) }).map_err(|_|axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+    if result.get("errors").is_some() {return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE);}
+    let d=&result["data"];
+    Ok(Some(LinearIssueScope { issue_id:d["issue"]["id"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?.into(), organization_id:d["organization"]["id"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?.into(), team_id:d["issue"]["team"]["id"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?.into(), project_id:d["issue"]["project"]["id"].as_str().map(str::to_owned) }))
+}
+
 async fn dynamic_generic_webhook(
     s: Arc<WebhookState>,
+    provider: String,
     hook_id: String,
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
@@ -1134,31 +1217,42 @@ async fn dynamic_generic_webhook(
     let id_lookup = hook_id.clone();
     let found = tokio::task::spawn_blocking(move || {
         use pharos_server::webhooks_store::WebhooksStore;
+        let mut unresolved = false;
         for t in tenants {
             let Ok(tid) = TenantId::parse(&t) else {
+                unresolved = true;
                 continue;
             };
             let Ok((_, runtime)) = bridge_lookup.tenants.authentication_runtime(&tid) else {
+                unresolved = true;
                 continue;
             };
-            let Ok(Some(store)) = WebhooksStore::open_if_exists(&runtime, key_lookup.clone()) else {
-                continue;
+            let store = match WebhooksStore::open_if_exists(&runtime, key_lookup.clone()) {
+                Ok(Some(store)) => store,
+                Ok(None) => continue,
+                Err(_) => { unresolved = true; continue; }
             };
             match store.load_active_webhook(&id_lookup) {
-                Ok(Some(loaded)) => return Ok(Some((runtime, loaded))),
+                Ok(Some(loaded)) => {
+                    let binding=store.provider_binding(&id_lookup).map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+                    return Ok(Some((runtime, loaded, binding)));
+                },
                 Ok(None) => continue,
                 Err(_) => return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE),
             }
         }
-        Ok(None)
+        if unresolved { Err(axum::http::StatusCode::SERVICE_UNAVAILABLE) } else { Ok(None) }
     })
     .await;
-    let (runtime, loaded) = match found {
+    let (runtime, loaded, provider_binding) = match found {
         Ok(Ok(Some(v))) => v,
         Ok(Ok(None)) => return empty_webhook_response(axum::http::StatusCode::NOT_FOUND),
         _ => return empty_webhook_response(axum::http::StatusCode::SERVICE_UNAVAILABLE),
     };
 
+    if match &provider_binding { Some(binding) => binding.provider != provider, None => provider != "generic" } {
+        return empty_webhook_response(axum::http::StatusCode::NOT_FOUND);
+    }
     let Some(binding) = s
         .config
         .bindings
@@ -1169,22 +1263,20 @@ async fn dynamic_generic_webhook(
         return empty_webhook_response(axum::http::StatusCode::SERVICE_UNAVAILABLE);
     };
 
-    let sig_header = match loaded.auth_mode {
-        pharos_server::integrations::AuthMode::HmacSha256 => {
-            single_header(&headers, "x-pharos-signature")
-        }
-        pharos_server::integrations::AuthMode::HeaderSecret => {
-            single_header(&headers, "x-pharos-secret")
-        }
+    let (sig_header, delivery, event) = match provider.as_str() {
+        "github" => (single_header(&headers,"x-hub-signature-256"),single_header(&headers,"x-github-delivery"),single_header(&headers,"x-github-event")),
+        "linear" => (single_header(&headers,"linear-signature"),single_header(&headers,"linear-delivery"),single_header(&headers,"linear-event")),
+        _ => (match loaded.auth_mode { pharos_server::integrations::AuthMode::HmacSha256 => single_header(&headers,"x-pharos-signature"), pharos_server::integrations::AuthMode::HeaderSecret => single_header(&headers,"x-pharos-secret") },single_header(&headers,"idempotency-key"),single_header(&headers,"x-pharos-event")),
     };
-    let delivery = single_header(&headers, "idempotency-key");
-    let event = single_header(&headers, "x-pharos-event");
     let (Some(signature), Some(delivery)) = (sig_header, delivery) else {
         return empty_webhook_response(axum::http::StatusCode::BAD_REQUEST);
     };
-    let max_bytes = usize::try_from(loaded.summary.max_body_bytes)
-        .unwrap_or(256 * 1024)
-        .min(256 * 1024);
+    let body_slot = if provider != "generic" {
+        let semaphore = PROVIDER_BODY_SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)));
+        match semaphore.clone().try_acquire_owned() { Ok(slot) => Some(slot), Err(_) => return empty_webhook_response(axum::http::StatusCode::SERVICE_UNAVAILABLE) }
+    } else { None };
+    let cap = match provider.as_str() { "github" => 25 * 1024 * 1024, "linear" => 1024 * 1024, _ => 256 * 1024 };
+    let max_bytes = usize::try_from(loaded.summary.max_body_bytes).unwrap_or(cap).min(cap);
     let Ok(body) = axum::body::to_bytes(body, max_bytes).await else {
         return empty_webhook_response(axum::http::StatusCode::PAYLOAD_TOO_LARGE);
     };
@@ -1194,6 +1286,7 @@ async fn dynamic_generic_webhook(
     let webhook_key = s.webhook_key.clone();
     tokio::task::spawn_blocking(move || {
         let _lease = operation_lease;
+        let _body_slot = body_slot;
         use pharos_server::{
             integrations::{self, Delivery, Outcome, Rejection, Source, Subscription},
             orchestration::{ChannelBusiness, CoordinatorInbox},
@@ -1229,43 +1322,12 @@ async fn dynamic_generic_webhook(
             .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
         let now = now_millis()?;
 
-        match wh_store.peek_usage_limit(&loaded.summary.hook_id, now) {
-            Ok(RateLimitResult::Allowed) => {}
-            Ok(RateLimitResult::MinuteLimitExceeded) => {
-                let _ = wh_store.record_audit(
-                    &loaded.summary.channel_id,
-                    &loaded.summary.hook_id,
-                    None,
-                    "rate_limited",
-                    None,
-                    now,
-                );
-                return Err(axum::http::StatusCode::TOO_MANY_REQUESTS);
-            }
-            Ok(RateLimitResult::DayLimitExceeded) => {
-                let _ = wh_store.record_audit(
-                    &loaded.summary.channel_id,
-                    &loaded.summary.hook_id,
-                    None,
-                    "daily_limited",
-                    None,
-                    now,
-                );
-                return Err(axum::http::StatusCode::TOO_MANY_REQUESTS);
-            }
-            Err(pharos_server::webhooks_store::WebhooksError::NotFound) => {
-                return Err(axum::http::StatusCode::NOT_FOUND);
-            }
-            Err(_) => return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE),
-        }
-
-        if !integrations::verify_generic_auth(
-            &loaded.secret,
-            &signature,
-            &body,
-            now,
-            loaded.auth_mode,
-        ) {
+        let authenticated = match provider.as_str() {
+            "github" => integrations::verify_github_signature(&loaded.secret,&signature,&body),
+            "linear" => integrations::verify_linear_signature(&loaded.secret,&signature,&body),
+            _ => integrations::verify_generic_auth(&loaded.secret,&signature,&body,now,loaded.auth_mode),
+        };
+        if !authenticated {
             let _ = wh_store.record_audit(
                 &loaded.summary.channel_id,
                 &loaded.summary.hook_id,
@@ -1284,7 +1346,7 @@ async fn dynamic_generic_webhook(
             return Err(axum::http::StatusCode::BAD_REQUEST);
         }
 
-        match wh_store.check_and_increment_usage(&loaded.summary.hook_id, now) {
+        match wh_store.reserve_delivery(&loaded.summary.hook_id, &delivery, &Sha256::digest(&body), &loaded.revision, now) {
             Ok(RateLimitResult::Allowed) => {}
             Ok(RateLimitResult::MinuteLimitExceeded) => {
                 let _ = wh_store.record_audit(
@@ -1311,15 +1373,29 @@ async fn dynamic_generic_webhook(
             Err(pharos_server::webhooks_store::WebhooksError::NotFound) => {
                 return Err(axum::http::StatusCode::NOT_FOUND);
             }
+            Err(pharos_server::webhooks_store::WebhooksError::Conflict) => {
+                return Err(axum::http::StatusCode::CONFLICT);
+            }
             Err(_) => return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE),
         }
 
+        let connection_store = if provider_binding.is_some() { Some(pharos_server::connections_store::ConnectionsStore::open(&runtime, &s.webhook_key).map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?) } else { None };
+        let guard = if let (Some(store), Some(binding)) = (&connection_store,&provider_binding) { Some(store.admission_guard(&binding.connection_id).map_err(|_| axum::http::StatusCode::FORBIDDEN)?) } else { None };
+        let (source, token) = if let (Some(store), Some(binding)) = (&connection_store,&provider_binding) {
+            let info=store.list().map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?.into_iter().find(|c|c.id==binding.connection_id && !c.revoked && c.provider==provider).ok_or(axum::http::StatusCode::FORBIDDEN)?;
+            let (_,token)=store.load(&binding.connection_id).map_err(|_| axum::http::StatusCode::FORBIDDEN)?;
+            let source=match provider.as_str() {
+                "github" => Source::Github { repository_id: info.identity["repositoryId"].as_i64().ok_or(axum::http::StatusCode::FORBIDDEN)?, installation_id: None },
+                "linear" => Source::Linear { organization_id: info.identity["organizationId"].as_str().ok_or(axum::http::StatusCode::FORBIDDEN)?.into(), team_id: info.identity["team"]["id"].as_str().map(str::to_owned), project_id: info.identity["project"]["id"].as_str().map(str::to_owned) },
+                _ => return Err(axum::http::StatusCode::FORBIDDEN),
+            }; (source,Some(token))
+        } else { (Source::Generic,None) };
         let subscription = Subscription {
             id: loaded.summary.hook_id.clone(),
             tenant: loaded.summary.tenant_id.clone(),
             channel: loaded.summary.channel_id.clone(),
             principal: binding.principal,
-            source: Source::Generic,
+            source,
             secret: loaded.secret.to_vec(),
         };
         let mut inbox = CoordinatorInbox {
@@ -1332,13 +1408,11 @@ async fn dynamic_generic_webhook(
             event: event.as_deref(),
             body: &body,
         };
-        let outcome = integrations::accept_with_mode(
-            &mut inbox,
-            &subscription,
-            &incoming,
-            now,
-            loaded.auth_mode,
-        );
+        let scope = resolve_linear_issue_scope(&subscription, &body, &signature, token.as_deref().map(|s|s.as_str()), now)?;
+        let _guard = guard;
+        let hook_guard = wh_store.admission_guard(&loaded.summary.hook_id, &loaded.revision).map_err(|_| axum::http::StatusCode::FORBIDDEN)?;
+        let outcome = integrations::accept_with_linear_resolver(&mut inbox,&subscription,&incoming,now,loaded.auth_mode, |_| scope.ok_or(Rejection::Unavailable));
+        drop(hook_guard);
         match outcome {
             Ok(Outcome::Accepted) => {
                 let evt = wh_store
@@ -1350,7 +1424,7 @@ async fn dynamic_generic_webhook(
                         now,
                     )
                     .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
-                Ok(generic_accepted_response(evt.event_id, "accepted"))
+                if provider == "generic" { Ok(generic_accepted_response(evt.event_id, "accepted")) } else { Ok(empty_webhook_response(axum::http::StatusCode::OK)) }
             }
             Ok(Outcome::Duplicate) => {
                 let evt = wh_store
@@ -1362,7 +1436,7 @@ async fn dynamic_generic_webhook(
                         now,
                     )
                     .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
-                Ok(generic_accepted_response(evt.event_id, "duplicate"))
+                if provider == "generic" { Ok(generic_accepted_response(evt.event_id, "duplicate")) } else { Ok(empty_webhook_response(axum::http::StatusCode::OK)) }
             }
             Ok(Outcome::Ignored) => Ok(empty_webhook_response(axum::http::StatusCode::OK)),
             Err(Rejection::Invalid) => Err(axum::http::StatusCode::BAD_REQUEST),
@@ -2034,18 +2108,38 @@ where
                 let operation_lease = _lease.clone();
                 let key = routine_key.clone();
                 let desktop = desktop.clone();
+                let health = status.0.clone();
+                if let Ok(now) = now_millis() { health.progress(now); }
                 let result = tokio::task::spawn_blocking(move || {
                     let _lease = operation_lease;
                     if let Ok(now) = now_millis() {
-                        let _ = tick_due_cron_routines_for_binding(&b, &shared, &key, now);
+                        let cron = tick_due_cron_routines_for_binding(&b, &shared, &key, now);
+                        if let Ok(observed) = now_millis() {
+                            health.cron_result(observed, cron.as_ref().map(|_| ()).map_err(|error| *error));
+                            health.progress(observed);
+                        }
+                        if cron.is_err() { eprintln!("pharos worker cron tick failed"); }
                     }
-                    let mut model = GuardedModel {
-                        inner: factory(&b, task_cancelled.clone())?,
-                        cancelled: task_cancelled,
-                    };
-                    b.run_ready_with_desktop(shared, &mut model, Some(desktop))
+                    let iteration = (|| {
+                        let mut model = GuardedModel {
+                            inner: factory(&b, task_cancelled.clone())?,
+                            cancelled: task_cancelled,
+                        };
+                        b.run_ready_with_desktop(shared.clone(), &mut model, Some(desktop))
+                    })();
+                    if iteration.is_err() {
+                        let marked = (|| {
+                            let tenant = TenantId::parse(&b.tenant).map_err(|_| "invalid worker binding")?;
+                            let (_, runtime) = shared.tenants.authentication_runtime(&tenant).map_err(|_| "tenant unavailable")?;
+                            let mut coordinator = Coordinator::open(&runtime).map_err(|_| "coordinator unavailable")?;
+                            orchestration::block_ready_for_binding(&mut coordinator, &b.binding(), 100).map_err(|_| "blocked state unavailable")
+                        })();
+                        if marked.is_err() { eprintln!("pharos worker could not record blocked state"); }
+                    }
+                    iteration
                 })
                 .await;
+                if let Ok(now) = now_millis() { status.0.progress(now); }
                 if matches!(result, Ok(Ok(_)))
                     && !cancelled.load(std::sync::atomic::Ordering::Acquire)
                 {
@@ -2649,6 +2743,7 @@ mod runtime_tests {
                     organization_id: None,
                     team_id: None,
                     project_id: None,
+                    connection_id: None,
                     secret: SecretRef::File {
                         path: webhook_file.to_str().unwrap().into(),
                     },
@@ -2664,6 +2759,7 @@ mod runtime_tests {
                     organization_id: None,
                     team_id: None,
                     project_id: None,
+                    connection_id: None,
                     secret: SecretRef::File { path: webhook_file.to_str().unwrap().into() },
                 },
                 SubscriptionConfig {
@@ -2677,6 +2773,7 @@ mod runtime_tests {
                     organization_id: Some("org-fixture".into()),
                     team_id: Some("team-fixture".into()),
                     project_id: Some("project-fixture".into()),
+                    connection_id: None,
                     secret: SecretRef::File {
                         path: webhook_file.to_str().unwrap().into(),
                     },
@@ -2692,6 +2789,7 @@ mod runtime_tests {
                     organization_id: Some("org-b".into()),
                     team_id: Some("team-fixture".into()),
                     project_id: Some("project-fixture".into()),
+                    connection_id: None,
                     secret: SecretRef::File {
                         path: webhook_file.to_str().unwrap().into(),
                     },
@@ -2707,6 +2805,7 @@ mod runtime_tests {
                     organization_id: Some("org-fixture".into()),
                     team_id: Some("team-fixture".into()),
                     project_id: Some("project-fixture".into()),
+                    connection_id: None,
                     secret: SecretRef::File {
                         path: webhook_file.to_str().unwrap().into(),
                     },
@@ -3727,6 +3826,7 @@ mod runtime_tests {
                 organization_id: None,
                 team_id: None,
                 project_id: None,
+                connection_id: None,
                 secret: SecretRef::File {
                     path: webhook_file.to_str().unwrap().into(),
                 },
@@ -4059,6 +4159,32 @@ mod runtime_tests {
         );
         let hook_app = webhook_router(Arc::new(worker_config), bridge, lease, webhook_key.clone());
 
+        // Provider binding uses verified immutable repository identity and local
+        // revocation fences admission. The token is synthetic; no provider call.
+        let mut connections = pharos_server::connections_store::ConnectionsStore::open(&runtime, &webhook_key).unwrap();
+        let credential = connections.insert("github", &serde_json::json!({"repositoryId": 123, "accountId": 4, "repository":"example/repo"}), "synthetic-provider-token", now_millis().unwrap()).unwrap();
+        let provider_hook = WebhooksStore::open_or_init(&runtime, webhook_key.clone()).unwrap().create_provider_webhook(CreateWebhookRequest {
+            channel_id: &channel.channel_id, name: "GitHub", auth_mode: pharos_server::integrations::AuthMode::HmacSha256,
+            max_body_bytes: None, rate_per_minute: None, daily_limit: None, created_by: &owner, now_ms: now_millis().unwrap(),
+        }, "github", &credential.id).unwrap();
+        let github_body = br#"{"repository":{"id":123}}"#.to_vec();
+        let mut mac=Hmac::<Sha256>::new_from_slice(provider_hook.secret.as_bytes()).unwrap(); mac.update(&github_body);
+        let github_sig=format!("sha256={}",hex::encode(mac.finalize().into_bytes()));
+        let send_github = |path: &str, delivery: &str| axum::http::Request::builder().method("POST").uri(path)
+            .header("x-hub-signature-256", &github_sig).header("x-github-delivery",delivery).header("x-github-event","push")
+            .body(axum::body::Body::from(github_body.clone())).unwrap();
+        let gh_path=format!("/webhooks/github/{}",provider_hook.hook.hook_id);
+        assert_eq!(hook_app.clone().oneshot(send_github(&gh_path,"provider-1")).await.unwrap().status(), 200);
+        assert_eq!(hook_app.clone().oneshot(send_github(&gh_path,"provider-1")).await.unwrap().status(), 200);
+        let other_body=br#"{"repository":{"id":999}}"#;
+        let mut other_mac=Hmac::<Sha256>::new_from_slice(provider_hook.secret.as_bytes()).unwrap(); other_mac.update(other_body);
+        let wrong_scope=axum::http::Request::builder().method("POST").uri(&gh_path).header("x-hub-signature-256",format!("sha256={}",hex::encode(other_mac.finalize().into_bytes()))).header("x-github-delivery","wrong-scope").header("x-github-event","push").body(axum::body::Body::from(other_body.to_vec())).unwrap();
+        assert_eq!(hook_app.clone().oneshot(wrong_scope).await.unwrap().status(),403);
+        let wrong_path=format!("/webhooks/generic/{}",provider_hook.hook.hook_id);
+        assert_eq!(hook_app.clone().oneshot(send_github(&wrong_path,"provider-2")).await.unwrap().status(), 404);
+        assert!(connections.revoke(&credential.id,now_millis().unwrap()).unwrap());
+        assert_eq!(hook_app.clone().oneshot(send_github(&gh_path,"provider-2")).await.unwrap().status(), 403);
+
         // Sign in as human owner to use management API.
         let login = manage_app.clone(); // Use BetterAuth auth endpoint? Easier: test via direct store + manage_app agent 403.
         let agent_denied = login
@@ -4215,6 +4341,19 @@ mod runtime_tests {
             .await
             .unwrap();
         assert_eq!(res_429.status(), 429);
+        // A replay of an admitted delivery remains retrievable even when full.
+        let retry_body = br#"{"text":"ok-2"}"#.to_vec();
+        let retry = hook_app.clone().oneshot(
+            axum::http::Request::builder().method("POST")
+                .uri(format!("/webhooks/generic/{}", hmac_hook.hook.hook_id))
+                .header("x-pharos-signature", sign(&hmac_hook.secret, now, &retry_body))
+                .header("idempotency-key", "dyn-2")
+                .body(axum::body::Body::from(retry_body)).unwrap()
+        ).await.unwrap();
+        assert_eq!(retry.status(), 202);
+        let retry_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(retry.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(retry_json["status"], "duplicate");
 
         // 5) HeaderSecret hook: valid -> 202, rotate -> old secret 403, new secret 202, revoke -> 404.
         let hs_body = br#"{"text":"header secret ok"}"#.to_vec();

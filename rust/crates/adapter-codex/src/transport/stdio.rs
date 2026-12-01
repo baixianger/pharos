@@ -137,8 +137,8 @@ impl StdioAppServer {
     pub fn connect_isolated(executable: &Path, codex_home: &Path) -> Result<Self, AdapterError> {
         std::fs::create_dir_all(codex_home)
             .map_err(|error| AdapterError::new(format!("create CODEX_HOME: {error}")))?;
-        // Auth only + HITL-forcing config (see `seed_codex_home`).
-        seed_codex_home(codex_home)?;
+        // An explicitly selected home owns its own authentication and config.
+        // Runtime safety overrides are passed on the command line above.
         let stderr_log = codex_home.join("app-server.stderr.log");
         Self::connect_with_env_stderr(
             executable,
@@ -358,44 +358,6 @@ impl Drop for StdioAppServer {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-fn seed_codex_home(codex_home: &Path) -> Result<(), AdapterError> {
-    let user_home = crate::resolve::home_dir().join(".codex");
-    // Auth only — never copy the user's config.toml into the isolated home.
-    let auth_src = user_home.join("auth.json");
-    if auth_src.is_file() {
-        let dst = codex_home.join("auth.json");
-        std::fs::copy(&auth_src, &dst)
-            .map_err(|error| AdapterError::new(format!("seed auth.json: {error}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o600));
-        }
-    }
-    // Force HITL: on-request approvals, read-only sandbox, and the 0.167
-    // experimental `request_user_input` feature. The user's global config is
-    // never rewritten.
-    let config = concat!(
-        "approval_policy = \"on-request\"\n",
-        "approvals_reviewer = \"user\"\n",
-        "sandbox_mode = \"read-only\"\n",
-        "\n",
-        "[features]\n",
-        "default_mode_request_user_input = true\n",
-    );
-    let cfg_path = codex_home.join("config.toml");
-    std::fs::write(&cfg_path, config)
-        .map_err(|error| AdapterError::new(format!("write isolated config.toml: {error}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600));
-    }
-    // Ensure sessions dir exists so rollouts are not empty-race as often.
-    let _ = std::fs::create_dir_all(codex_home.join("sessions"));
-    Ok(())
 }
 
 #[cfg(test)]

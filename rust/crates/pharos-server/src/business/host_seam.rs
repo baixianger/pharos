@@ -79,13 +79,20 @@ impl HumanBusiness {
         Ok(Self {identity:identity.clone(),tenant,actor:Actor{principal:principal.into(),membership:membership.into()}})
     }
     pub(crate) async fn create_task(&self,thread:&str,key:&str,objective:&str,policy:&str)->Result<crate::collaboration::Task,HumanBusinessError> {
-        Ok(to_task(self.tenant.create_task(&self.actor,thread,key,objective,policy).await?))
+        let task=to_task(self.tenant.create_task(&self.actor,thread,key,objective,policy).await?); self.enrich_task(task).await
     }
     pub(crate) async fn task(&self,thread:&str)->Result<crate::collaboration::Task,HumanBusinessError> {
-        Ok(to_task(self.tenant.task(&self.actor,thread).await?))
+        let task=to_task(self.tenant.task(&self.actor,thread).await?); self.enrich_task(task).await
     }
     pub(crate) async fn tasks(&self,channel:&str)->Result<Vec<crate::collaboration::Task>,HumanBusinessError> {
-        Ok(self.tenant.tasks(&self.actor,channel).await?.into_iter().map(to_task).collect())
+        let mut tasks=Vec::new(); for row in self.tenant.tasks(&self.actor,channel).await? { tasks.push(self.enrich_task(to_task(row)).await?); } Ok(tasks)
+    }
+    pub(crate) async fn tasks_page(&self,channel:&str,state:Option<&str>,before:Option<&str>,limit:u32)->Result<Vec<crate::collaboration::Task>,HumanBusinessError> {
+        let mut tasks=Vec::new(); for row in self.tenant.tasks_page(&self.actor,channel,state,before,limit).await? { tasks.push(self.enrich_task(to_task(row)).await?); } Ok(tasks)
+    }
+    async fn enrich_task(&self,mut task:crate::collaboration::Task)->Result<crate::collaboration::Task,HumanBusinessError> {
+        let (author,attempts,reviews)=self.tenant.task_details(&self.actor,&task.channel_id,&task.thread_id).await?;
+        task.author=author; task.attempts=attempts; task.reviews=reviews; Ok(task)
     }
     // Internal candidate only. Transport must bind a framework session and
     // validate explicit owner session sharing before invoking worker_grant.
@@ -106,13 +113,13 @@ impl HumanBusiness {
         Ok(self.tenant.list_channels(&self.actor).await?.into_iter().map(|(id,name)|HumanChannel{id,name}).collect())
     }
     pub async fn list_threads(&self,channel:&str)->Result<Vec<HumanThread>,HumanBusinessError> {
-        Ok(self.tenant.list_threads(&self.actor,channel).await?.into_iter().map(|(id,channel_id,title)|HumanThread{id,channel_id,title}).collect())
+        Ok(self.tenant.list_threads(&self.actor,channel).await?.into_iter().map(|(id,channel_id,title,root_message_id)|HumanThread{id,channel_id,title,root_message_id}).collect())
     }
     pub async fn list_thread_messages(&self,thread:&str)->Result<Vec<HumanMessage>,HumanBusinessError> {
-        Ok(self.tenant.list_thread_messages(&self.actor,thread).await?.into_iter().map(|(id,channel_id,body,author_principal_id)|HumanMessage{id,channel_id,thread_id:thread.to_owned(),body,author_principal_id}).collect())
+        Ok(self.tenant.list_thread_messages(&self.actor,thread).await?.into_iter().map(|x|HumanMessage{id:x.id,channel_id:x.channel,thread_id:thread.to_owned(),body:x.body,author_principal_id:x.owner,author_kind:x.kind,author_actor_id:x.actor,author_session_ref:x.session,reply_to_message_id:x.reply,created_at_ms:Some(x.created_at_ms)}).collect())
     }
     pub async fn thread_page(&self,thread:&str,before:Option<&str>,after:Option<&str>,limit:u32)->Result<Vec<HumanMessage>,HumanBusinessError> {
-        Ok(self.tenant.thread_page(&self.actor,thread,before,after,limit).await?.into_iter().map(|(id,channel_id,body,author_principal_id)|HumanMessage{id,channel_id,thread_id:thread.to_owned(),body,author_principal_id}).collect())
+        Ok(self.tenant.thread_page(&self.actor,thread,before,after,limit).await?.into_iter().map(|x|HumanMessage{id:x.id,channel_id:x.channel,thread_id:thread.to_owned(),body:x.body,author_principal_id:x.owner,author_kind:x.kind,author_actor_id:x.actor,author_session_ref:x.session,reply_to_message_id:x.reply,created_at_ms:Some(x.created_at_ms)}).collect())
     }
     /// Return the committed channel identifier. UnknownCommit must be resolved
     /// by replaying the identical request key and body; never manufacture success.
@@ -144,7 +151,12 @@ impl HumanBusiness {
             id,
             channel_id: channel.to_owned(),
             title: title.trim().to_owned(),
+            root_message_id: None,
         })
+    }
+    pub async fn create_rooted_thread(&self,channel:&str,title:&str,key:&str,root:&str)->Result<HumanThread,HumanBusinessError>{
+        let id=self.tenant.create_rooted_thread(&self.actor,channel,title,key,root).await?;
+        Ok(HumanThread{id,channel_id:channel.to_owned(),title:title.trim().to_owned(),root_message_id:Some(root.to_owned())})
     }
     /// The existing HTTP route addresses a thread, so resolution and
     /// authorization occur within the message transaction.
@@ -154,22 +166,18 @@ impl HumanBusiness {
         body: &str,
         request_key: &str,
     ) -> Result<HumanMessage, HumanBusinessError> {
-        let (id, channel_id, body) = self
-            .tenant
-            .send_thread(&self.actor, thread, body, request_key)
-            .await?;
-        Ok(HumanMessage {
-            id,
-            channel_id,
-            thread_id: thread.to_owned(),
-            body,
-            author_principal_id: self.actor.principal.clone(),
-        })
+        let x = self.tenant.send_thread(&self.actor, thread, body, request_key).await?;
+        Ok(HumanMessage {id:x.id,channel_id:x.channel,thread_id:thread.to_owned(),body:x.body,author_principal_id:x.owner,author_kind:x.kind,author_actor_id:x.actor,author_session_ref:x.session,reply_to_message_id:x.reply,created_at_ms:Some(x.created_at_ms)})
     }
+    pub async fn send_thread_reply(&self, thread:&str, body:&str, request_key:&str, reply:Option<&str>) -> Result<HumanMessage, HumanBusinessError> {
+        let x=self.tenant.send_thread_reply(&self.actor,thread,body,request_key,reply).await?;
+        Ok(HumanMessage{id:x.id,channel_id:x.channel,thread_id:thread.to_owned(),body:x.body,author_principal_id:x.owner,author_kind:x.kind,author_actor_id:x.actor,author_session_ref:x.session,reply_to_message_id:x.reply,created_at_ms:Some(x.created_at_ms)})
+    }
+
 }
 
 pub(super) fn to_task(row:super::store::TaskRow)->crate::collaboration::Task {
-    crate::collaboration::Task {thread_id:row.thread_id,channel_id:row.channel_id,objective:row.objective,state:row.state,revision:row.revision,result:row.result,review_policy:row.review_policy,cancel_status:None}
+    crate::collaboration::Task {thread_id:row.thread_id,channel_id:row.channel_id,objective:row.objective,state:row.state,revision:row.revision,result:row.result,review_policy:row.review_policy,cancel_status:None,author:None,created_at:None,updated_at:None,attempts:vec![],reviews:vec![]}
 }
 
 /// Fields required by the current human message HTTP response. Wire adapters
@@ -181,6 +189,7 @@ pub struct HumanMessage {
     pub thread_id: String,
     pub body: String,
     pub author_principal_id: String,
+    pub author_kind:String, pub author_actor_id:String, pub author_session_ref:Option<String>, pub reply_to_message_id:Option<String>, pub created_at_ms:Option<i64>,
 }
 
 /// Exact fields in the existing create-channel response.
@@ -195,14 +204,15 @@ pub struct HumanThread {
     pub id: String,
     pub channel_id: String,
     pub title: String,
+    pub root_message_id: Option<String>,
 }
 
 impl HumanBusiness {
     pub(crate) async fn channel_page(&self,ch:&str,before:Option<&str>,after:Option<&str>,limit:u32)->Result<Option<Vec<super::store::channel_stream_domain::ChannelMessage>>,HumanBusinessError>{
         Ok(self.tenant.channel_page_checked(&self.actor,ch,before,after,limit).await?)
     }
-    pub(crate) async fn channel_send(&self,ch:&str,body:&str,key:&str)->Result<super::store::channel_stream_domain::ChannelMessage,HumanBusinessError>{
-        Ok(self.tenant.channel_send_checked(&self.actor,ch,body,key).await?)
+    pub(crate) async fn channel_send(&self,ch:&str,body:&str,key:&str,reply:Option<&str>)->Result<super::store::channel_stream_domain::ChannelMessage,HumanBusinessError>{
+        Ok(self.tenant.channel_send_checked(&self.actor,ch,body,key,reply).await?)
     }
     pub(crate) async fn channel_request(&self,ch:&str,key:&str)->Result<Option<super::store::channel_stream_domain::ChannelMessage>,HumanBusinessError>{
         Ok(self.tenant.channel_request_checked(&self.actor,ch,key).await?)

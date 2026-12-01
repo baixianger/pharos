@@ -127,16 +127,16 @@ fn metadata(a: &Agent) -> Value {
     json!({"id":a.id,"name":a.name,"ownerPrincipalId":a.owner,"providerType":a.provider,"sessionRef":a.session_ref,"expiresAt":a.expires,"revoked":a.revoked,"capabilities":a.capabilities})
 }
 fn origin(headers: &HeaderMap, allowed: &HashSet<String>) -> bool {
-    let mut it = headers.get_all(header::ORIGIN).iter();
-    matches!((it.next(),it.next()),(Some(v),None) if v.to_str().ok().is_some_and(|s|allowed.contains(s)))
+    crate::human_client::origin(headers, allowed)
 }
 async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     app: &App<S, A>,
     headers: &HeaderMap,
     tenant: &str,
 ) -> Result<(String, String, bool, TenantRuntime), StatusCode> {
+    if headers.contains_key(header::ORIGIN) && !crate::human_client::origin(headers, &app.origins) { return Err(StatusCode::FORBIDDEN); }
     // A bearer credential is never interpreted as a user session on these routes.
-    if headers.contains_key(header::AUTHORIZATION) {
+    if !crate::human_client::human_headers(headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let principal = app

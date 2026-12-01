@@ -209,6 +209,21 @@ impl SessionService for RemoteSessionMergedService {
         }
     }
 
+    async fn request_receipt(&self, session_id: &str, request_id: &str) -> Result<serde_json::Value, PharosApiError> {
+        self.require_local(session_id, "requestReceipt")?;
+        self.local.request_receipt(session_id, request_id).await
+    }
+
+    async fn interrupt_request(&self, session_id: &str, request_id: &str, operation_id: &str) -> Result<serde_json::Value, PharosApiError> {
+        self.require_local(session_id, "interrupt")?;
+        self.local.interrupt_request(session_id, request_id, operation_id).await
+    }
+
+    async fn interrupt_receipt(&self, session_id: &str, operation_id: &str) -> Result<serde_json::Value, PharosApiError> {
+        self.require_local(session_id, "interruptReceipt")?;
+        self.local.interrupt_receipt(session_id, operation_id).await
+    }
+
     async fn revive_session(
         &self,
         session_id: &str,
@@ -820,6 +835,37 @@ mod tests {
         let events = EventBus::new(8);
         let local: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events));
         RemoteSessionMergedService::new(local, remotes).unwrap()
+    }
+
+    struct ReceiptLocal(FakeSessionService);
+    #[async_trait]
+    impl SessionService for ReceiptLocal {
+        async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError> { self.0.list_sessions().await }
+        async fn get_session(&self, id: &str) -> Result<SessionSummary, PharosApiError> { self.0.get_session(id).await }
+        async fn list_history(&self, id: &str) -> Result<Vec<CanonicalTurn>, PharosApiError> { self.0.list_history(id).await }
+        async fn send_message(&self, id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> { self.0.send_message(id, request).await }
+        async fn steer(&self, id: &str, request: SteerSessionRequest) -> Result<(), PharosApiError> { self.0.steer(id, request).await }
+        async fn resolve_approval(&self, id: &str, request: ResolveApprovalRequest) -> Result<(), PharosApiError> { self.0.resolve_approval(id, request).await }
+        async fn progress(&self, id: &str) -> Result<SessionProgress, PharosApiError> { self.0.progress(id).await }
+        async fn list_projects(&self) -> Result<Vec<ProjectSummary>, PharosApiError> { self.0.list_projects().await }
+        async fn inventory(&self) -> Result<HostInventorySnapshot, PharosApiError> { self.0.inventory().await }
+        async fn request_receipt(&self, session: &str, request: &str) -> Result<serde_json::Value, PharosApiError> { Ok(serde_json::json!({"kind":"request", "sessionId":session,"requestId":request})) }
+        async fn interrupt_request(&self, session: &str, request: &str, operation: &str) -> Result<serde_json::Value, PharosApiError> { Ok(serde_json::json!({"kind":"interrupt", "sessionId":session,"requestId":request,"operationId":operation})) }
+        async fn interrupt_receipt(&self, session: &str, operation: &str) -> Result<serde_json::Value, PharosApiError> { Ok(serde_json::json!({"kind":"interruptReceipt", "sessionId":session,"operationId":operation})) }
+    }
+
+    #[tokio::test]
+    async fn correlated_receipts_delegate_locally_and_never_fall_through_remote_namespace() {
+        let local = Arc::new(ReceiptLocal(FakeSessionService::new(EventBus::new(8))));
+        let service = RemoteSessionMergedService::new(local, vec![Arc::new(FakeRemote::new("remote"))]).unwrap();
+        assert_eq!(service.request_receipt("local", "send").await.unwrap(), serde_json::json!({"kind":"request","sessionId":"local","requestId":"send"}));
+        assert_eq!(service.interrupt_request("local", "send", "stop").await.unwrap(), serde_json::json!({"kind":"interrupt","sessionId":"local","requestId":"send","operationId":"stop"}));
+        assert_eq!(service.interrupt_receipt("local", "stop").await.unwrap(), serde_json::json!({"kind":"interruptReceipt","sessionId":"local","operationId":"stop"}));
+        for id in ["peer:remote:rs1", "peer:missing:rs1", "peer:broken"] {
+            assert!(service.request_receipt(id, "send").await.is_err());
+            assert!(service.interrupt_request(id, "send", "stop").await.is_err());
+            assert!(service.interrupt_receipt(id, "stop").await.is_err());
+        }
     }
 
     #[tokio::test]

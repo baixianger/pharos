@@ -15,7 +15,7 @@ import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Message, MessageContent } from '@/components/ui/message'
 import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from '@/components/ui/message-scroller'
 import { createSuperAgentClient, DeskError, type DirectMessage, type SuperAgent } from '@/data/superagent-desk'
-import type { HostedTask } from '@/data/hosted-collaboration'
+import { hostedTaskCategory, type HostedTask } from '@/data/hosted-collaboration'
 
 /** Channel-scoped Super Agent conversation; placeholder when unbound or API errors. */
 export function ChannelSuperAgentPanel({
@@ -128,10 +128,10 @@ export function ChannelKanbanPanel({
   error: boolean
   onOpenThread: (threadId: string) => void
 }) {
-  const awaiting = tasks?.filter(item => item.state === 'awaiting_review') ?? []
-  const active = tasks?.filter(item => item.state !== 'awaiting_review' && item.state !== 'done') ?? []
+  const awaiting = tasks?.filter(item => hostedTaskCategory(item.state) === 'review') ?? []
+  const active = tasks?.filter(item => ['active', 'unknown'].includes(hostedTaskCategory(item.state))) ?? []
   return (
-    <section aria-label="Human Kanban" className="flex flex-col gap-2 text-sm">
+    <section aria-label="Tasks" className="flex flex-col gap-2 text-sm">
       {loading && <p role="status" className="text-xs">Loading tasks…</p>}
       {error && <Alert variant="destructive"><AlertTitle>Tasks unavailable</AlertTitle></Alert>}
       <div className="flex flex-col gap-1">
@@ -139,7 +139,7 @@ export function ChannelKanbanPanel({
         {!error && !loading && awaiting.length === 0 && <p className="text-muted-foreground text-xs">No tasks awaiting review.</p>}
         {awaiting.map(item => (
           <Button key={item.threadId} size="sm" variant="outline" className="h-8 justify-start text-xs" onClick={() => onOpenThread(item.threadId)}>
-            {item.objective} · {item.state}
+            {item.objective} · {item.state}{item.attempts?.length ? ` · ${item.attempts[item.attempts.length - 1].nodeId} · ${item.attempts[item.attempts.length - 1].sessionRef}` : ''}
           </Button>
         ))}
       </div>
@@ -148,7 +148,7 @@ export function ChannelKanbanPanel({
         {!error && !loading && active.length === 0 && <p className="text-muted-foreground text-xs">No in-flight agent tasks.</p>}
         {active.map(item => (
           <Button key={item.threadId} size="sm" variant="ghost" className="h-8 justify-start text-xs" onClick={() => onOpenThread(item.threadId)}>
-            {item.objective} · {item.state}
+            {item.objective} · {item.state}{item.attempts?.length ? ` · ${item.attempts[item.attempts.length - 1].nodeId} · ${item.attempts[item.attempts.length - 1].sessionRef}` : ''}
           </Button>
         ))}
       </div>

@@ -40,6 +40,7 @@ struct App<S, A> {
     origins: HashSet<String>,
     public_origin: String,
     webhook_key: WebhookSecretKey,
+    github_client: reqwest::Client,
 }
 
 fn now_ms() -> i64 {
@@ -68,8 +69,7 @@ fn map_error(e: WebhooksError) -> Response {
 }
 
 fn origin(h: &HeaderMap, allowed: &HashSet<String>) -> bool {
-    let mut v = h.get_all(header::ORIGIN).iter();
-    matches!((v.next(), v.next()), (Some(x), None) if x.to_str().ok().is_some_and(|s| allowed.contains(s)))
+    crate::human_client::origin(h, allowed)
 }
 
 fn is_agent_bearer(h: &HeaderMap) -> bool {
@@ -94,6 +94,7 @@ async fn human_actor_and_runtime<
     h: &HeaderMap,
     tenant: &str,
 ) -> Result<(ChatActor, TenantRuntime), Response> {
+    if h.contains_key(header::ORIGIN) && !crate::human_client::origin(h, &s.origins) { return Err(err(StatusCode::FORBIDDEN, "forbidden")); }
     if is_agent_bearer(h) {
         return Err(err(StatusCode::FORBIDDEN, "forbidden"));
     }
@@ -200,11 +201,19 @@ pub fn webhooks_manage_router<
         origins,
         public_origin: public_origin.trim_end_matches('/').to_owned(),
         webhook_key,
+        github_client: reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build().expect("GitHub client"),
     });
     Router::new()
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/webhooks",
             get(list_webhooks::<S, A>).post(create_webhook::<S, A>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/provider-webhooks",
+            post(create_provider_webhook::<S, A>),
         )
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/webhooks/{hookId}/rotate",
@@ -223,6 +232,14 @@ pub fn webhooks_manage_router<
             get(list_webhook_audit::<S, A>),
         )
         .route(
+            "/api/v1/tenants/{tenant}/connections/{connection}/github/hooks/{hook}/deliveries",
+            get(github_deliveries::<S, A>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/connections/{connection}/github/hooks/{hook}/deliveries/{delivery}/redeliver",
+            post(github_redeliver::<S, A>),
+        )
+        .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/routines",
             get(list_routines::<S, A>).post(create_routine::<S, A>),
         )
@@ -231,6 +248,164 @@ pub fn webhooks_manage_router<
             patch(update_routine::<S, A>).delete(delete_routine::<S, A>),
         )
         .with_state(state)
+}
+
+// Repository-hook recovery is deliberately scoped to the verified repository
+// on a tenant-admin connection. It does not imply a static worker binding.
+fn github_numeric_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 20 && value.bytes().all(|b| b.is_ascii_digit()) && value != "0"
+}
+fn github_repo(value: &str) -> bool {
+    let Some((owner, repo)) = value.split_once('/') else { return false };
+    [owner, repo].into_iter().all(|part| !part.is_empty() && part != "." && part != ".." && part.len() <= 100 && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
+}
+async fn github_json(mut res: reqwest::Response) -> Result<Value, ()> {
+    if !res.status().is_success() { return Err(()); }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| ())? {
+        if bytes.len().saturating_add(chunk.len()) > 1024 * 1024 { return Err(()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| ())
+}
+async fn github_recovery_context<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    s: &App<S, A>, h: &HeaderMap, tenant: &str, connection: &str, hook: &str,
+) -> Result<(String, zeroize::Zeroizing<String>, TenantRuntime, std::sync::mpsc::Sender<()>, tokio::sync::OwnedSemaphorePermit), Response> {
+    if !github_numeric_id(hook) { return Err(err(StatusCode::BAD_REQUEST, "invalidRequest")); }
+    let (actor, rt) = human_actor_and_runtime(s, h, tenant).await?;
+    let tid = TenantId::parse(tenant).map_err(|_| err(StatusCode::FORBIDDEN, "forbidden"))?;
+    match s.bridge.tenants.is_admin(&actor.actor_id, &tid).await {
+        Ok(true) => {},
+        Ok(false) | Err(AccessError::Denied) => return Err(err(StatusCode::FORBIDDEN, "forbidden")),
+        Err(_) => return Err(err(StatusCode::SERVICE_UNAVAILABLE, "unavailable")),
+    }
+    let key = s.webhook_key.clone();
+    let id = connection.to_owned();
+    static RECOVERY_SLOTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    let permit = RECOVERY_SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
+        .clone().try_acquire_owned().map_err(|_| err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let (ready, loaded) = tokio::sync::oneshot::channel::<(serde_json::Value, zeroize::Zeroizing<String>, TenantRuntime)>();
+    tokio::task::spawn_blocking(move || {
+        let result = (|| {
+            let store = pharos_server::connections_store::ConnectionsStore::open(&rt, &key)?;
+            let guard = store.admission_guard(&id)?;
+            let info = store.list()?.into_iter().find(|c| c.id == id && !c.revoked && c.provider == "github").ok_or(())?;
+            let (provider, secret) = store.load(&id)?;
+            if provider != "github" { return Err(()); }
+            if ready.send((info.identity, secret, rt)).is_ok() { let _ = wait.recv(); }
+            drop(guard);
+            Ok::<_, ()>(())
+        })();
+        // If setup failed, dropping the sender closes the receiver.
+        let _ = result;
+    });
+    let (identity, secret, rt) = match loaded.await { Ok(v) => v, _ => return Err(err(StatusCode::SERVICE_UNAVAILABLE, "connectionUnavailable")) };
+    let repo = identity["repository"].as_str().filter(|v| github_repo(v)).ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "connectionUnavailable"))?;
+    let expected_id = identity["repositoryId"].as_i64().filter(|v| *v > 0).ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "connectionUnavailable"))?;
+    let res = s.github_client.get(format!("https://api.github.com/repos/{repo}"))
+        .header("User-Agent", "Pharos").header("Accept", "application/vnd.github+json")
+        .bearer_auth(secret.as_str()).send().await.map_err(|_| err(StatusCode::BAD_GATEWAY, "providerUnavailable"))?;
+    let current = github_json(res).await.map_err(|_| err(StatusCode::BAD_GATEWAY, "providerUnavailable"))?;
+    if current["id"].as_i64() != Some(expected_id) { return Err(err(StatusCode::CONFLICT, "repositoryChanged")); }
+    Ok((repo.to_owned(), secret, rt, release, permit))
+}
+async fn github_deliveries<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(s): State<Arc<App<S, A>>>, Path((tenant, connection, hook)): Path<(String, String, String)>, h: HeaderMap,
+) -> Response {
+    let (repo, secret, _rt, _release, _permit) = match github_recovery_context(&s, &h, &tenant, &connection, &hook).await { Ok(v) => v, Err(e) => return e };
+    let res = s.github_client.get(format!("https://api.github.com/repos/{repo}/hooks/{hook}/deliveries?per_page=100"))
+        .header("User-Agent", "Pharos").header("Accept", "application/vnd.github+json").bearer_auth(secret.as_str()).send().await;
+    let Ok(res) = res else { return err(StatusCode::BAD_GATEWAY, "providerUnavailable") };
+    let Ok(Value::Array(rows)) = github_json(res).await else { return err(StatusCode::BAD_GATEWAY, "providerUnavailable") };
+    let deliveries: Vec<_> = rows.into_iter().map(|d| json!({"id":d["id"],"guid":d["guid"],"status":d["status"],"statusCode":d["status_code"],"deliveredAt":d["delivered_at"],"event":d["event"],"action":d["action"]})).collect();
+    response(StatusCode::OK, json!({"repository":repo,"hookId":hook,"deliveries":deliveries,"scope":"repositoryHook","complete":false}))
+}
+async fn github_redeliver<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(s): State<Arc<App<S, A>>>, Path((tenant, connection, hook, delivery)): Path<(String, String, String, String)>, h: HeaderMap,
+) -> Response {
+    if !origin(&h, &s.origins) { return err(StatusCode::FORBIDDEN, "forbidden"); }
+    if !github_numeric_id(&delivery) { return err(StatusCode::BAD_REQUEST, "invalidRequest"); }
+    let mut keys = h.get_all("idempotency-key").iter();
+    let request_key = match (keys.next(), keys.next()) {
+        (Some(v), None) => match v.to_str() { Ok(v) if !v.is_empty() && v.len() <= 128 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) => v.to_owned(), _ => return err(StatusCode::BAD_REQUEST, "invalidRequest") },
+        _ => return err(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let (repo, secret, rt, _release, _permit) = match github_recovery_context(&s, &h, &tenant, &connection, &hook).await { Ok(v) => v, Err(e) => return e };
+    let key = s.webhook_key.clone();
+    let rkey = request_key.clone();
+    let conn = connection.clone();
+    let hook_id = hook.clone();
+    let delivery_id = delivery.clone();
+    let reservation = tokio::task::spawn_blocking(move || {
+        let mut store = WebhooksStore::open_or_init(&rt, key)?;
+        let result = store.reserve_github_recovery(&rkey, &conn, &hook_id, &delivery_id)?;
+        Ok::<_, WebhooksError>((rt, result))
+    }).await;
+    let (rt, prior) = match reservation { Ok(Ok(v)) => v, Ok(Err(e)) => return map_error(e), Err(_) => return err(StatusCode::SERVICE_UNAVAILABLE, "unavailable") };
+    if let Some(status) = prior { return response(StatusCode::OK, json!({"status":status,"deliveryId":delivery})); }
+    let outcome = match s.github_client.post(format!("https://api.github.com/repos/{repo}/hooks/{hook}/deliveries/{delivery}/attempts"))
+        .header("User-Agent", "Pharos").header("Accept", "application/vnd.github+json").bearer_auth(secret.as_str()).send().await {
+        Ok(res) if res.status() == StatusCode::ACCEPTED => "requested",
+        Ok(res) if res.status().is_client_error() => "providerRejected",
+        // Network errors and server errors can follow a committed provider request.
+        _ => "outcomeUnknown",
+    };
+    if outcome != "outcomeUnknown" {
+        let key = s.webhook_key.clone();
+        let rkey = request_key.clone();
+        let result = tokio::task::spawn_blocking(move || WebhooksStore::open_or_init(&rt, key)?.finish_github_recovery(&rkey, outcome)).await;
+        if !matches!(result, Ok(Ok(()))) { return response(StatusCode::BAD_GATEWAY, json!({"status":"outcomeUnknown","deliveryId":delivery})); }
+    }
+    let status = if outcome == "requested" { StatusCode::ACCEPTED } else { StatusCode::BAD_GATEWAY };
+    response(status, json!({"status":outcome,"deliveryId":delivery}))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateProviderWebhookHttp { name: String, connection_id: String }
+
+async fn create_provider_webhook<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(s): State<Arc<App<S, A>>>, Path((tenant, channel)): Path<(String, String)>, h: HeaderMap, body: Body,
+) -> Response {
+    if is_agent_bearer(&h) || !origin(&h, &s.origins) { return err(StatusCode::FORBIDDEN, "forbidden"); }
+    let (actor, rt) = match human_actor_and_runtime(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let tid = match TenantId::parse(&tenant) { Ok(v) => v, Err(_) => return err(StatusCode::FORBIDDEN, "forbidden") };
+    match s.bridge.tenants.is_admin(&actor.actor_id, &tid).await {
+        Ok(true) => {}, Ok(false) | Err(AccessError::Denied) => return err(StatusCode::FORBIDDEN, "forbidden"),
+        Err(_) => return err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+    let req: CreateProviderWebhookHttp = match read_json_body(&h, body).await { Ok(v) => v, Err(e) => return e };
+    let key = s.webhook_key.clone();
+    let url = s.public_origin.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        require_channel_access(&rt, &actor, &channel, true)?;
+        let connections = pharos_server::connections_store::ConnectionsStore::open(&rt, &key).map_err(|_| WebhooksError::Unavailable)?;
+        let _guard = connections.admission_guard(&req.connection_id).map_err(|_| WebhooksError::Unavailable)?;
+        let info = connections.list().map_err(|_| WebhooksError::Unavailable)?.into_iter()
+            .find(|c| c.id == req.connection_id && !c.revoked).ok_or(WebhooksError::NotFound)?;
+        let (provider, _credential) = connections.load(&req.connection_id).map_err(|_| WebhooksError::Unavailable)?;
+        if provider != info.provider || !matches!(provider.as_str(), "github" | "linear") { return Err(WebhooksError::Conflict); }
+        if (provider == "github" && info.identity["repositoryId"].as_i64().filter(|v| *v > 0).is_none())
+            || (provider == "linear" && info.identity["organizationId"].as_str().filter(|v| !v.is_empty()).is_none()) {
+            return Err(WebhooksError::Conflict);
+        }
+        let mut store = WebhooksStore::open_or_init(&rt, key)?;
+        let created = store.create_provider_webhook(CreateWebhookRequest {
+            channel_id: &channel, name: &req.name, auth_mode: AuthMode::HmacSha256,
+            max_body_bytes: None, rate_per_minute: None, daily_limit: None,
+            created_by: &actor.actor_id, now_ms: now_ms(),
+        }, &provider, &req.connection_id)?;
+        Ok::<_, WebhooksError>((created, provider, req.connection_id))
+    }).await;
+    match result {
+        Ok(Ok((created, provider, connection_id))) => response(StatusCode::CREATED, json!({
+            "hook":webhook_json(&created.hook), "provider":provider, "connectionId":connection_id,
+            "url":format!("{}/webhooks/{}/{}", url, provider, created.hook.hook_id),
+            "secret":created.secret, "readiness":"unknown"
+        })),
+        Ok(Err(e)) => map_error(e), Err(_) => err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -318,21 +493,30 @@ async fn list_webhooks<
         Err(e) => return e,
     };
     let key = s.webhook_key.clone();
+    let public_origin = s.public_origin.clone();
     let res = tokio::task::spawn_blocking(move || {
         require_channel_access(&rt, &actor, &channel, true)?;
         let Some(store) = WebhooksStore::open_if_exists(&rt, key)? else {
             return Ok(Vec::new());
         };
-        store.list_webhooks(&channel)
+        let hooks = store.list_webhooks(&channel)?;
+        hooks.into_iter().map(|hook| {
+            let binding = store.provider_binding(&hook.hook_id)?;
+            let provider = binding.as_ref().map(|b| b.provider.as_str()).unwrap_or("generic");
+            let mut item = webhook_json(&hook);
+            item["url"] = json!(format!("{}/webhooks/{}/{}", public_origin, provider, hook.hook_id));
+            item["providerBinding"] = match binding {
+                Some(b) => json!({"provider": b.provider, "connectionId": b.connection_id}),
+                None => Value::Null,
+            };
+            Ok(item)
+        }).collect::<Result<Vec<_>, WebhooksError>>()
     })
     .await;
     match res {
         Err(_) => err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         Ok(Err(e)) => map_error(e),
-        Ok(Ok(items)) => response(
-            StatusCode::OK,
-            json!({ "webhooks": items.iter().map(webhook_json).collect::<Vec<_>>() }),
-        ),
+        Ok(Ok(items)) => response(StatusCode::OK, json!({ "webhooks": items })),
     }
 }
 
@@ -717,6 +901,8 @@ fn webhook_json(w: &WebhookSummary) -> Value {
         "ratePerMinute": w.rate_per_minute,
         "dailyLimit": w.daily_limit,
         "enabled": w.enabled,
+        // Configuration is not proof that the worker and binding are available.
+        "readiness": "unknown",
         "createdBy": w.created_by,
         "revokedAt": w.revoked_at,
         "createdAt": w.created_at,
@@ -766,6 +952,18 @@ fn routine_json(r: &RoutineRecord) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn github_recovery_paths_reject_url_injection() {
+        assert!(super::github_repo("owner/project-name"));
+        for v in ["owner/../repo", "owner/a?x=1", "https://example.com/a", "a/%2f", "a/..", "a/b/c"] {
+            assert!(!super::github_repo(v), "{v}");
+        }
+        assert!(super::github_numeric_id("123456"));
+        for v in ["", "0", "-1", "1/attempts", "1?x=2", "123456789012345678901"] {
+            assert!(!super::github_numeric_id(v), "{v}");
+        }
+    }
+
     use super::*;
     use async_trait::async_trait;
     use pharos_api::identity::ServerPrincipal;

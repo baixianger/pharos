@@ -10,15 +10,17 @@ fn error(status:StatusCode,code:&str)->Response {response(status,json!({"error":
 fn failure(e:BusinessError)->Response {match e {BusinessError::Invalid=>error(StatusCode::BAD_REQUEST,"invalidRequest"),BusinessError::Denied=>error(StatusCode::FORBIDDEN,"forbidden"),BusinessError::NotFound=>error(StatusCode::NOT_FOUND,"notFound"),BusinessError::Conflict=>error(StatusCode::CONFLICT,"conflict"),_=>error(StatusCode::SERVICE_UNAVAILABLE,"unavailable")}}
 fn valid_key(s:&str)->bool {!s.is_empty()&&s!="."&&s!=".."&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'))}
 fn key(h:&HeaderMap)->Option<&str>{let mut v=h.get_all("idempotency-key").iter();match (v.next(),v.next()){(Some(x),None)=>x.to_str().ok().filter(|s|valid_key(s)),_=>None}}
-fn origin(h:&HeaderMap,allowed:&HashSet<String>)->bool {let mut v=h.get_all(header::ORIGIN).iter();matches!((v.next(),v.next()),(Some(x),None) if x.to_str().ok().is_some_and(|s|allowed.contains(s)))}
+fn origin(h:&HeaderMap,allowed:&HashSet<String>)->bool {
+    crate::human_client::origin(h, allowed)
+}
 async fn scope(s:&App,h:&HeaderMap,tenant:&str)->Result<BusinessScope,Response>{
     // Match the currently mounted Channel stream contract: cookie only.
-    if h.contains_key(header::AUTHORIZATION){return Err(error(StatusCode::UNAUTHORIZED,"unauthorized"))}
+    if !crate::human_client::human_headers(h){return Err(error(StatusCode::UNAUTHORIZED,"unauthorized"))}
     let proof=s.authority.authenticate(h).await.map_err(|status|if status==StatusCode::BAD_REQUEST {error(status,"invalidRequest")}else{error(StatusCode::SERVICE_UNAVAILABLE,"unavailable")})?.ok_or_else(||error(StatusCode::UNAUTHORIZED,"unauthorized"))?;
     let id=TenantId::parse(tenant).map_err(|_|error(StatusCode::FORBIDDEN,"forbidden"))?;
     s.ledger.bind_postgres(&id,proof).await.map_err(failure)
 }
-fn message(x:BusinessChannelMessage)->Value {json!({"id":x.id,"channelId":x.channel_id,"author":{"kind":x.author.kind,"actorId":x.author.actor_id,"ownerPrincipalId":x.author.owner_principal_id,"sessionRef":x.author.session_ref,"origin":x.author.origin,"homeTenantId":x.author.home_tenant_id},"body":x.body,"replyToMessageId":x.reply_to_message_id})}
+fn message(x:BusinessChannelMessage)->Value {json!({"id":x.id,"channelId":x.channel_id,"author":{"kind":x.author.kind,"actorId":x.author.actor_id,"ownerPrincipalId":x.author.owner_principal_id,"sessionRef":x.author.session_ref,"origin":x.author.origin,"homeTenantId":x.author.home_tenant_id},"body":x.body,"replyToMessageId":x.reply_to_message_id,"createdAtMs":x.created_at_ms})}
 #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Page {window:Option<String>,before:Option<String>,after:Option<String>,limit:Option<u32>}
 fn valid_cursor(s:&str)->bool {!s.is_empty()&&s.len()<=256&&!s.chars().any(char::is_control)}
 pub async fn postgres_channel_stream_router(authority:PgSessionAuthority,origins:HashSet<String>)->Result<Router,&'static str>{
@@ -39,7 +41,7 @@ async fn send(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h
     let bytes=match to_bytes(body,17000).await{Ok(x)=>x,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     let data:pharos_api::channel_stream::SendChannelMessage=match serde_json::from_slice(&bytes){Ok(x)=>x,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     if data.body.trim().is_empty()||data.body.len()>16384{return error(StatusCode::BAD_REQUEST,"invalidRequest")}
-    match scope.pg_channel_send(&ch,&data.body,&k).await{Ok(x)=>response(StatusCode::OK,message(x)),Err(e)=>failure(e)}
+    match scope.pg_channel_reply(&ch,&data.body,&k,data.reply_to_message_id.as_deref()).await{Ok(x)=>response(StatusCode::OK,message(x)),Err(e)=>failure(e)}
 }
 async fn request(State(s):State<Arc<App>>,Path((tenant,ch,k)):Path<(String,String,String)>,h:HeaderMap)->Response{
     let scope=match scope(&s,&h,&tenant).await{Ok(x)=>x,Err(e)=>return e};if !valid_key(&k){return error(StatusCode::BAD_REQUEST,"invalidRequest")}

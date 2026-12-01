@@ -25,6 +25,7 @@ mod server_product_feedback_evidence_schema;
 mod server_superagent_schema;
 mod server_task_schema;
 mod server_webhook_schema;
+mod server_connection_schema;
 mod server_model_keys_schema;
 mod server_auth_schema;
 mod tenant_projects_openapi;
@@ -124,6 +125,7 @@ pub fn server_openapi_json() -> serde_json::Value {
     server_feedback_security_schema::install(&mut doc);
     server_directory_schema::install(&mut doc);
     server_webhook_schema::install(&mut doc);
+    server_connection_schema::install(&mut doc);
     server_model_keys_schema::install(&mut doc);
     server_auth_schema::install(&mut doc);
     server_files_schema::install(&mut doc);

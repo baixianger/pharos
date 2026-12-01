@@ -62,8 +62,7 @@ fn error(e: PgSuperAgentError) -> Response {
     }
 }
 fn origin(h: &HeaderMap, allowed: &HashSet<String>) -> bool {
-    let mut v = h.get_all(header::ORIGIN).iter();
-    matches!((v.next(),v.next()),(Some(x),None) if x.to_str().ok().is_some_and(|x|allowed.contains(x)))
+    crate::human_client::origin(h, allowed)
 }
 fn id(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control)

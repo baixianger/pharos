@@ -12,8 +12,17 @@ pub(crate) async fn validate<C:ConnectionTrait>(db:&C,owner:&str,app:&str)->Resu
     if !matches_reference(&actual){return Err(Error::Unavailable)}
     Ok(())
 }
+pub(crate) async fn validate_v8<C:ConnectionTrait>(db:&C,owner:&str,app:&str)->Result<(),Error>{
+    if owner.is_empty() || app.is_empty() || owner==app {return Err(Error::Unavailable)}
+    let query=CATALOG.replace("<> 56\n", "<> 52\n");
+    let row=db.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,query,[owner.into(),app.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
+    let raw:String=row.try_get("","value").map_err(|_|Error::Unavailable)?;
+    let actual:Value=serde_json::from_str(&raw).map_err(|_|Error::Unavailable)?;
+    let expected:Value=serde_json::from_str(include_str!("catalog_v8-unmeasured.json")).map_err(|_|Error::Unavailable)?;
+    if actual!=expected {return Err(Error::Unavailable)} Ok(())
+}
 fn matches_reference(actual:&Value)->bool { actual==&expected() }
-fn expected()->Value { serde_json::from_str(include_str!("catalog_v8-unmeasured.json")).expect("fixed unmeasured business v8 catalog JSON") }
+fn expected()->Value { serde_json::from_str(include_str!("catalog_v9-unmeasured.json")).expect("fixed unmeasured business v9 catalog JSON") }
 const CATALOG:&str=r#"
 WITH business_safety AS (WITH args AS (SELECT $1::text AS owner_role, $2::text AS app_role),
 roles AS (SELECT o.oid AS owner_oid, a.oid AS app_oid, a.rolsuper OR a.rolcreaterole OR a.rolcreatedb OR a.rolreplication OR a.rolbypassrls AS elevated
@@ -47,7 +56,7 @@ SELECT (
  OR EXISTS (SELECT 1 FROM pg_proc p JOIN ns ON ns.oid=p.pronamespace)
  OR EXISTS (SELECT 1 FROM pg_type t JOIN ns ON ns.oid=t.typnamespace WHERE t.typelem=0 AND t.typtype<>'c')
  -- Four exact RI trigger shapes per fixed FK; no disabled or foreign triggers.
- OR (SELECT count(*) FROM pg_trigger tr JOIN pg_class c ON c.oid=tr.tgrelid JOIN ns ON ns.oid=c.relnamespace) <> 52
+ OR (SELECT count(*) FROM pg_trigger tr JOIN pg_class c ON c.oid=tr.tgrelid JOIN ns ON ns.oid=c.relnamespace) <> 56
  OR EXISTS (SELECT 1 FROM pg_trigger tr JOIN pg_class c ON c.oid=tr.tgrelid JOIN ns ON ns.oid=c.relnamespace LEFT JOIN pg_constraint fk ON fk.oid=tr.tgconstraint LEFT JOIN pg_class source ON source.oid=fk.conrelid LEFT JOIN pg_class target ON target.oid=fk.confrelid LEFT JOIN pg_proc fn ON fn.oid=tr.tgfoid LEFT JOIN pg_namespace fn_ns ON fn_ns.oid=fn.pronamespace WHERE NOT tr.tgisinternal OR tr.tgenabled<>'O' OR tr.tgdeferrable OR tr.tginitdeferred OR tr.tgnargs<>0 OR octet_length(tr.tgargs)<>0 OR tr.tgattr::text<>'' OR tr.tgqual IS NOT NULL OR tr.tgoldtable IS NOT NULL OR tr.tgnewtable IS NOT NULL OR tr.tgtype IS DISTINCT FROM CASE fn.proname WHEN 'RI_FKey_check_ins' THEN 5 WHEN 'RI_FKey_check_upd' THEN 17 WHEN 'RI_FKey_noaction_del' THEN 9 WHEN 'RI_FKey_noaction_upd' THEN 17 ELSE NULL END OR fk.oid IS NULL OR fk.contype<>'f' OR fk.connamespace<>ns.oid OR source.relnamespace<>ns.oid OR target.relnamespace<>ns.oid OR fn_ns.nspname IS DISTINCT FROM 'pg_catalog' OR NOT ((tr.tgrelid=fk.conrelid AND fn.proname IN ('RI_FKey_check_ins','RI_FKey_check_upd')) OR (tr.tgrelid=fk.confrelid AND fn.proname IN ('RI_FKey_noaction_del','RI_FKey_noaction_upd'))))
  OR EXISTS (SELECT 1 FROM pg_constraint fk JOIN ns ON ns.oid=fk.connamespace CROSS JOIN (VALUES ('RI_FKey_check_ins'),('RI_FKey_check_upd'),('RI_FKey_noaction_del'),('RI_FKey_noaction_upd')) f(name) WHERE fk.contype='f' AND (SELECT count(*) FROM pg_trigger tr JOIN pg_proc fn ON fn.oid=tr.tgfoid WHERE tr.tgconstraint=fk.oid AND fn.proname=f.name)<>1)
  OR EXISTS (SELECT 1 FROM pg_rewrite r JOIN pg_class c ON c.oid=r.ev_class JOIN ns ON ns.oid=c.relnamespace)

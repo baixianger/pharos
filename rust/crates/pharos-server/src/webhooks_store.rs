@@ -42,6 +42,7 @@ pub const AUDIT_EVENT_TYPES: &[&str] = &[
     "rotated",
     "revoked",
     "sig_failed",
+    "admission_pending",
     "rate_limited",
     "daily_limited",
     "woken",
@@ -378,10 +379,18 @@ pub struct CreateWebhookRequest<'a> {
     pub now_ms: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderBinding {
+    pub provider: String,
+    pub connection_id: String,
+}
+
 pub struct LoadedWebhook {
     pub summary: WebhookSummary,
     pub auth_mode: AuthMode,
     pub secret: Zeroizing<Vec<u8>>,
+    /// Opaque credential revision, changed on every rotation.
+    pub revision: Vec<u8>,
 }
 
 impl fmt::Debug for LoadedWebhook {
@@ -769,6 +778,21 @@ fn open_webhooks_db(path: &Path) -> Result<Connection> {
     if actual_app != WEBHOOKS_APP || version != WEBHOOKS_VERSION {
         return Err(Error::UnsupportedDatabase);
     }
+    // Additive migration: retain reservations across process restarts and upgrades.
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS webhook_admissions (
+        tenant_id TEXT NOT NULL, hook_id TEXT NOT NULL, delivery_id TEXT NOT NULL,
+        body_digest BLOB NOT NULL, created_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, hook_id, delivery_id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS provider_webhook_bindings (
+        tenant_id TEXT NOT NULL, hook_id TEXT NOT NULL, provider TEXT NOT NULL,
+        connection_id TEXT NOT NULL, PRIMARY KEY (tenant_id, hook_id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS github_recovery_requests (
+        tenant_id TEXT NOT NULL, request_key TEXT NOT NULL, connection_id TEXT NOT NULL,
+        hook_id TEXT NOT NULL, delivery_id TEXT NOT NULL, status TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, request_key)
+    ) STRICT;")?;
     Ok(conn)
 }
 
@@ -776,6 +800,12 @@ pub struct WebhooksStore {
     db: Connection,
     tenant_id: String,
     key: WebhookSecretKey,
+}
+
+/// Serializes a validated admission against hook rotation and revocation.
+pub struct WebhookAdmission<'a> { store: &'a WebhooksStore }
+impl Drop for WebhookAdmission<'_> {
+    fn drop(&mut self) { let _ = self.store.db.execute_batch("ROLLBACK"); }
 }
 
 impl WebhooksStore {
@@ -832,13 +862,33 @@ impl WebhooksStore {
         &mut self,
         req: CreateWebhookRequest<'_>,
     ) -> std::result::Result<CreateWebhookResult, WebhooksError> {
+        self.create_webhook_inner(req, None)
+    }
+
+    pub fn create_provider_webhook(
+        &mut self, req: CreateWebhookRequest<'_>, provider: &str, connection_id: &str,
+    ) -> std::result::Result<CreateWebhookResult, WebhooksError> {
+        if !matches!(provider, "github" | "linear") { return Err(WebhooksError::Invalid("unsupported provider".into())); }
+        validate_id(connection_id, "connection_id")?;
+        self.create_webhook_inner(req, Some((provider, connection_id)))
+    }
+
+    fn create_webhook_inner(
+        &mut self, req: CreateWebhookRequest<'_>, provider: Option<(&str, &str)>,
+    ) -> std::result::Result<CreateWebhookResult, WebhooksError> {
         validate_id(req.channel_id, "channel_id")?;
         validate_id(req.created_by, "created_by")?;
         let name = validate_name(req.name)?;
-        let max_body_bytes = req.max_body_bytes.unwrap_or(DEFAULT_MAX_BODY_BYTES);
+        let provider_max = match provider.map(|p| p.0) {
+            Some("github") => 25 * 1024 * 1024,
+            Some("linear") => 1024 * 1024,
+            _ => DEFAULT_MAX_BODY_BYTES,
+        };
+        let max_body_bytes = req.max_body_bytes.unwrap_or(provider_max);
         let rate_per_minute = req.rate_per_minute.unwrap_or(DEFAULT_RATE_PER_MINUTE);
         let daily_limit = req.daily_limit.unwrap_or(DEFAULT_DAILY_LIMIT);
-        validate_hook_limits(max_body_bytes, rate_per_minute, daily_limit)?;
+        if max_body_bytes == 0 || max_body_bytes > provider_max { return Err(WebhooksError::Invalid("invalid max_body_bytes".into())); }
+        validate_hook_limits(max_body_bytes.min(MAX_ALLOWED_BODY_BYTES), rate_per_minute, daily_limit)?;
 
         let hook_id = format!("wh_{}", Uuid::new_v4().simple());
         let plaintext = generate_webhook_secret();
@@ -870,6 +920,10 @@ impl WebhooksStore {
                 req.now_ms
             ],
         )?;
+        if let Some((provider, connection_id)) = provider {
+            tx.execute("INSERT INTO provider_webhook_bindings (tenant_id, hook_id, provider, connection_id) VALUES (?1, ?2, ?3, ?4)",
+                params![self.tenant_id, hook_id, provider, connection_id])?;
+        }
         tx.execute(
             "INSERT INTO webhook_audit (
                 tenant_id, channel_id, hook_id, actor_principal, event_type, event_id, created_at
@@ -936,6 +990,51 @@ impl WebhooksStore {
             .map_err(WebhooksError::from)
     }
 
+    /// Persist an operator redelivery request before the external call. A retry
+    /// with the same key never repeats a potentially successful GitHub action.
+    pub fn reserve_github_recovery(&mut self, request_key: &str, connection: &str, hook: &str, delivery: &str) -> std::result::Result<Option<String>, WebhooksError> {
+        for (v, name) in [(request_key, "request_key"), (connection, "connection"), (hook, "hook"), (delivery, "delivery")] { validate_id(v, name)?; }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let prior: Option<(String, String, String, String)> = tx.query_row(
+            "SELECT connection_id, hook_id, delivery_id, status FROM github_recovery_requests WHERE tenant_id = ?1 AND request_key = ?2",
+            params![self.tenant_id, request_key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+        if let Some((c, h, d, status)) = prior {
+            if c != connection || h != hook || d != delivery { return Err(WebhooksError::Conflict); }
+            tx.commit()?;
+            return Ok(Some(status));
+        }
+        tx.execute("INSERT INTO github_recovery_requests VALUES (?1, ?2, ?3, ?4, ?5, 'outcomeUnknown')",
+            params![self.tenant_id, request_key, connection, hook, delivery])?;
+        tx.commit()?;
+        Ok(None)
+    }
+    pub fn finish_github_recovery(&mut self, request_key: &str, status: &str) -> std::result::Result<(), WebhooksError> {
+        if !matches!(status, "requested" | "providerRejected") { return Err(WebhooksError::Invalid("invalid recovery status".into())); }
+        self.db.execute("UPDATE github_recovery_requests SET status = ?1 WHERE tenant_id = ?2 AND request_key = ?3",
+            params![status, self.tenant_id, request_key])?;
+        Ok(())
+    }
+
+    pub fn admission_guard<'a>(&'a self, hook_id: &str, revision: &[u8]) -> std::result::Result<WebhookAdmission<'a>, WebhooksError> {
+        validate_id(hook_id, "hook_id")?;
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let current: rusqlite::Result<Option<Vec<u8>>> = self.db.query_row(
+            "SELECT secret_nonce FROM channel_webhooks WHERE tenant_id = ?1 AND hook_id = ?2 AND enabled = 1 AND revoked_at IS NULL",
+            params![self.tenant_id, hook_id], |r| r.get(0)).optional();
+        match current {
+            Ok(Some(nonce)) if nonce == revision => Ok(WebhookAdmission { store: self }),
+            Ok(Some(_)) => { let _ = self.db.execute_batch("ROLLBACK"); Err(WebhooksError::Conflict) },
+            Ok(None) => { let _ = self.db.execute_batch("ROLLBACK"); Err(WebhooksError::NotFound) },
+            Err(e) => { let _ = self.db.execute_batch("ROLLBACK"); Err(e.into()) },
+        }
+    }
+
+    pub fn provider_binding(&self, hook_id: &str) -> std::result::Result<Option<ProviderBinding>, WebhooksError> {
+        validate_id(hook_id, "hook_id")?;
+        self.db.query_row("SELECT provider, connection_id FROM provider_webhook_bindings WHERE tenant_id = ?1 AND hook_id = ?2", params![self.tenant_id, hook_id],
+            |r| Ok(ProviderBinding { provider: r.get(0)?, connection_id: r.get(1)? })).optional().map_err(WebhooksError::from)
+    }
+
     pub fn load_active_webhook(
         &self,
         hook_id: &str,
@@ -969,6 +1068,7 @@ impl WebhooksStore {
             summary,
             auth_mode,
             secret,
+            revision: nonce,
         }))
     }
 
@@ -1103,16 +1203,31 @@ impl WebhooksStore {
         Ok(RateLimitResult::Allowed)
     }
 
+    /// Reserve an authenticated delivery once. The nonce fences a request that
+    /// authenticated before a concurrent rotation or revocation committed.
+    pub fn reserve_delivery(
+        &mut self, hook_id: &str, delivery_id: &str, body_digest: &[u8],
+        revision: &[u8], now_ms: i64,
+    ) -> std::result::Result<RateLimitResult, WebhooksError> {
+        validate_id(delivery_id, "delivery_id")?;
+        self.charge_usage(hook_id, now_ms, Some((delivery_id, body_digest, revision)))
+    }
+
     /// Atomically check & increment per-minute and UTC-day usage inside `BEGIN IMMEDIATE`.
     pub fn check_and_increment_usage(
         &mut self,
         hook_id: &str,
         now_ms: i64,
     ) -> std::result::Result<RateLimitResult, WebhooksError> {
+        self.charge_usage(hook_id, now_ms, None)
+    }
+
+    fn charge_usage(
+        &mut self, hook_id: &str, now_ms: i64,
+        delivery: Option<(&str, &[u8], &[u8])>,
+    ) -> std::result::Result<RateLimitResult, WebhooksError> {
         validate_id(hook_id, "hook_id")?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (enabled, revoked_at, rate_per_minute, daily_limit): (i64, Option<i64>, i64, i64) = tx
             .query_row(
                 "SELECT enabled, revoked_at, rate_per_minute, daily_limit
@@ -1127,6 +1242,20 @@ impl WebhooksStore {
             return Err(WebhooksError::NotFound);
         }
 
+        if let Some((delivery_id, digest, revision)) = delivery {
+            let current: Vec<u8> = tx.query_row(
+                "SELECT secret_nonce FROM channel_webhooks WHERE tenant_id = ?1 AND hook_id = ?2",
+                params![self.tenant_id, hook_id], |r| r.get(0))?;
+            if current != revision { return Err(WebhooksError::Conflict); }
+            let prior: Option<Vec<u8>> = tx.query_row(
+                "SELECT body_digest FROM webhook_admissions WHERE tenant_id = ?1 AND hook_id = ?2 AND delivery_id = ?3",
+                params![self.tenant_id, hook_id, delivery_id], |r| r.get(0)).optional()?;
+            if let Some(prior) = prior {
+                if prior != digest { return Err(WebhooksError::Conflict); }
+                tx.commit()?;
+                return Ok(RateLimitResult::Allowed);
+            }
+        }
         let cur_min = now_ms.div_euclid(60_000);
         let cur_day = now_ms.div_euclid(86_400_000);
         let usage: Option<(i64, i64, i64, i64)> = tx
@@ -1172,6 +1301,17 @@ impl WebhooksStore {
                 day_count + 1
             ],
         )?;
+        if let Some((delivery_id, digest, _)) = delivery {
+            tx.execute("INSERT INTO webhook_admissions (tenant_id, hook_id, delivery_id, body_digest, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![self.tenant_id, hook_id, delivery_id, digest, now_ms])?;
+            // Durable uncertainty: the coordinator may or may not have committed
+            // when the process dies before the follow-up event update.
+            let event_id = format!("evt_{}", Uuid::new_v4().simple());
+            tx.execute("INSERT INTO webhook_events (tenant_id, hook_id, event_id, delivery_id, status, created_at) VALUES (?1, ?2, ?3, ?4, 'admission_pending', ?5)",
+                params![self.tenant_id, hook_id, event_id, delivery_id, now_ms])?;
+            tx.execute("INSERT INTO webhook_audit (tenant_id, channel_id, hook_id, actor_principal, event_type, event_id, created_at) SELECT tenant_id, channel_id, hook_id, NULL, 'admission_pending', ?1, ?2 FROM channel_webhooks WHERE tenant_id = ?3 AND hook_id = ?4",
+                params![event_id, now_ms, self.tenant_id, hook_id])?;
+        }
         tx.commit()?;
         Ok(RateLimitResult::Allowed)
     }
@@ -1266,7 +1406,7 @@ impl WebhooksStore {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if duplicate {
+        {
             let existing: Option<(String, String, i64)> = tx
                 .query_row(
                     "SELECT event_id, status, created_at
@@ -1278,11 +1418,18 @@ impl WebhooksStore {
                 )
                 .optional()?;
             if let Some((event_id, status, created_at)) = existing {
+                let was_pending = status == "admission_pending";
+                if was_pending {
+                    tx.execute("UPDATE webhook_events SET status = 'woken' WHERE tenant_id = ?1 AND hook_id = ?2 AND event_id = ?3",
+                        params![self.tenant_id, hook_id, event_id])?;
+                }
+                let status = if was_pending { "woken".to_owned() } else { status };
+                let audit_type = if duplicate && !was_pending { "duplicate" } else { "woken" };
                 tx.execute(
                     "INSERT INTO webhook_audit (
                         tenant_id, channel_id, hook_id, actor_principal, event_type, event_id, created_at
-                    ) VALUES (?1, ?2, ?3, NULL, 'duplicate', ?4, ?5)",
-                    params![self.tenant_id, channel_id, hook_id, event_id, now_ms],
+                    ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
+                    params![self.tenant_id, channel_id, hook_id, audit_type, event_id, now_ms],
                 )?;
                 tx.commit()?;
                 return Ok(WebhookEventRecord {
@@ -1296,7 +1443,8 @@ impl WebhooksStore {
             }
         }
         let event_id = format!("evt_{}", Uuid::new_v4().simple());
-        let status = if duplicate { "duplicate" } else { "woken" };
+        // A duplicate with no event row reconciles a previous accepted wake.
+        let status = "woken";
         tx.execute(
             "INSERT INTO webhook_events (
                 tenant_id, hook_id, event_id, delivery_id, status, created_at
@@ -1364,6 +1512,9 @@ impl WebhooksStore {
         let name = validate_name(req.name)?;
         if !ROUTINE_TRIGGER_KINDS.contains(&req.trigger_kind) {
             return Err(WebhooksError::Invalid("invalid trigger_kind".into()));
+        }
+        if req.trigger_kind == "linear" {
+            return Err(WebhooksError::Invalid("linear event routines are not supported".into()));
         }
         let instruction = validate_instruction(req.instruction)?;
         if let Some(tref) = req.trigger_ref {
@@ -1472,6 +1623,11 @@ impl WebhooksStore {
             .optional()?
             .ok_or(WebhooksError::NotFound)?;
 
+        // Existing unsupported event routines can be disabled or deleted, but
+        // must not be presented as configurable or runnable.
+        if cur.trigger_kind == "linear" && req.enabled != Some(false) {
+            return Err(WebhooksError::Invalid("linear event routines are not supported".into()));
+        }
         if let Some(name) = req.name {
             cur.name = validate_name(name)?;
         }
@@ -2038,6 +2194,77 @@ mod tests {
         let audit_json = serde_json::to_string(&audit).unwrap();
         assert!(!audit_json.contains(&created.secret));
         assert!(!audit_json.contains(&rotated.secret));
+    }
+
+    #[test]
+    fn provider_binding_persists_with_encrypted_hook_and_fences_revision() {
+        let (_dir, rt) = temp_runtime();
+        let key = WebhookSecretKey::derive_from_host_secret("host-secret-fixture");
+        let mut store = WebhooksStore::open_or_init(&rt, key.clone()).unwrap();
+        let created = store.create_provider_webhook(CreateWebhookRequest {
+            channel_id: "chan-1", name: "GitHub", auth_mode: AuthMode::HmacSha256,
+            max_body_bytes: None, rate_per_minute: None, daily_limit: None,
+            created_by: "user-1", now_ms: 0,
+        }, "github", "connection-1").unwrap();
+        assert_eq!(created.hook.max_body_bytes, 25 * 1024 * 1024);
+        let hook = created.hook.hook_id;
+        let loaded = store.load_active_webhook(&hook).unwrap().unwrap();
+        assert_eq!(&*loaded.secret, created.secret.as_bytes());
+        drop(store);
+        let mut store = WebhooksStore::open_or_init(&rt, key).unwrap();
+        let binding = store.provider_binding(&hook).unwrap().unwrap();
+        assert_eq!((binding.provider.as_str(), binding.connection_id.as_str()), ("github", "connection-1"));
+        { let _guard = store.admission_guard(&hook, &loaded.revision).unwrap(); }
+        store.rotate_webhook("chan-1", &hook, "user-1", 1).unwrap();
+        assert!(matches!(store.admission_guard(&hook, &loaded.revision), Err(WebhooksError::Conflict)));
+        let current = store.load_active_webhook(&hook).unwrap().unwrap();
+        store.revoke_webhook("chan-1", &hook, "user-1", 2).unwrap();
+        assert!(matches!(store.admission_guard(&hook, &current.revision), Err(WebhooksError::NotFound)));
+    }
+
+    #[test]
+    fn github_recovery_reservation_survives_restart_without_replay() {
+        let (_dir, rt) = temp_runtime();
+        let key = WebhookSecretKey::derive_from_host_secret("host-secret-fixture");
+        let mut store = WebhooksStore::open_or_init(&rt, key.clone()).unwrap();
+        assert_eq!(store.reserve_github_recovery("request-1", "connection-1", "42", "73").unwrap(), None);
+        drop(store);
+        let mut store = WebhooksStore::open_or_init(&rt, key).unwrap();
+        assert_eq!(store.reserve_github_recovery("request-1", "connection-1", "42", "73").unwrap(), Some("outcomeUnknown".into()));
+        assert_eq!(store.reserve_github_recovery("request-1", "connection-1", "42", "74"), Err(WebhooksError::Conflict));
+        store.finish_github_recovery("request-1", "requested").unwrap();
+        assert_eq!(store.reserve_github_recovery("request-1", "connection-1", "42", "73").unwrap(), Some("requested".into()));
+        assert_eq!(store.reserve_github_recovery("request-2", "connection-1", "42", "73").unwrap(), None);
+    }
+
+    #[test]
+    fn reservation_is_retry_safe_and_fences_rotation_and_revocation() {
+        let (_dir, rt) = temp_runtime();
+        let key = WebhookSecretKey::derive_from_host_secret("host-secret-fixture");
+        let mut store = WebhooksStore::open_or_init(&rt, key.clone()).unwrap();
+        let hook = store.create_webhook(CreateWebhookRequest {
+            channel_id: "chan-1", name: "Limited", auth_mode: AuthMode::HeaderSecret,
+            max_body_bytes: None, rate_per_minute: Some(1), daily_limit: Some(1),
+            created_by: "user-1", now_ms: 0,
+        }).unwrap().hook.hook_id;
+        let loaded = store.load_active_webhook(&hook).unwrap().unwrap();
+        assert_eq!(store.reserve_delivery(&hook, "delivery-1", b"digest", &loaded.revision, 1).unwrap(), RateLimitResult::Allowed);
+        let pending = store.list_audit("chan-1", &hook, 10).unwrap();
+        assert_eq!(pending[0].event_type, "admission_pending");
+        let event_id = pending[0].event_id.as_ref().unwrap();
+        assert_eq!(store.get_event(&hook, event_id).unwrap().unwrap().status, "admission_pending");
+        drop(store);
+        let mut store = WebhooksStore::open_or_init(&rt, key).unwrap();
+        assert_eq!(store.reserve_delivery(&hook, "delivery-1", b"digest", &loaded.revision, 2).unwrap(), RateLimitResult::Allowed);
+        let reconciled = store.record_event_and_audit("chan-1", &hook, "delivery-1", true, 2).unwrap();
+        assert_eq!(reconciled.status, "woken");
+        assert_eq!(store.reserve_delivery(&hook, "delivery-1", b"different", &loaded.revision, 2), Err(WebhooksError::Conflict));
+        assert_eq!(store.reserve_delivery(&hook, "delivery-2", b"digest", &loaded.revision, 2).unwrap(), RateLimitResult::MinuteLimitExceeded);
+        store.rotate_webhook("chan-1", &hook, "user-1", 3).unwrap();
+        assert_eq!(store.reserve_delivery(&hook, "delivery-1", b"digest", &loaded.revision, 4), Err(WebhooksError::Conflict));
+        let current = store.load_active_webhook(&hook).unwrap().unwrap();
+        store.revoke_webhook("chan-1", &hook, "user-1", 5).unwrap();
+        assert_eq!(store.reserve_delivery(&hook, "delivery-1", b"digest", &current.revision, 6), Err(WebhooksError::NotFound));
     }
 
     #[test]

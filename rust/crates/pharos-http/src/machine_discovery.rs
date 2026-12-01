@@ -529,9 +529,6 @@ fn merge_machine_sessions_with_limit(
         reason: any_stale.then(|| "one_or_more_provider_stores_unreadable".into()),
     });
     if limited {
-        for session in &mut merged {
-            session.inventory_stale = Some(true);
-        }
         // A size limit must never turn an actual reader failure into success.
         if observation.status != "unavailable" {
             if observation.status == "available" {
@@ -547,7 +544,7 @@ fn merge_machine_sessions_with_limit(
         total_sessions,
         observation: Some(observation),
         machine_id: machine_id.to_string(),
-        inventory_stale: any_stale || limited,
+        inventory_stale: any_stale,
         stale_providers: discovery.stale_providers,
         sessions: merged,
     }
@@ -578,11 +575,10 @@ pub fn build_machine_usage(
         annotate_system_metrics(&mut metrics, &source);
         metrics
     });
-    let any_stale = machine_sessions.inventory_stale
-        || system_metrics
-            .as_ref()
-            .and_then(|metrics| metrics.observation.as_ref())
-            .is_some_and(|o| o.status == "stale");
+    let any_stale = system_metrics
+        .as_ref()
+        .and_then(|metrics| metrics.observation.as_ref())
+        .is_some_and(|o| o.status == "stale");
     let observation = Some(MachineObservation {
         status: if !is_local {
             "unavailable"

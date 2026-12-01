@@ -152,6 +152,7 @@ pub trait ChannelBusiness {
         grant: &str,
         revision: i64,
     ) -> std::result::Result<Value, ()>;
+    fn dispatch_receipt(&mut self, _binding: &Binding, _operation: &str, _thread: &str, _node: &str, _grant: &str, _revision: i64) -> std::result::Result<Option<String>, ()> { Err(()) }
     fn operate_desktop(
         &mut self,
         _binding: &Binding,
@@ -765,7 +766,7 @@ impl crate::integrations::DurableInbox for CoordinatorInbox<'_> {
             return Err(Rejection::Forbidden);
         }
         let body = std::str::from_utf8(body).map_err(|_| Rejection::Invalid)?;
-        if body.len() > 16384 {
+        if body.len() > crate::superagent::MAX_DELIVERY_BODY_BYTES {
             return Err(Rejection::Invalid);
         }
         let (_, duplicate) = self
@@ -1110,6 +1111,10 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
             .map_err(|_| ())?;
         Ok(json!({"operationId":id}))
     }
+    fn dispatch_receipt(&mut self, b: &Binding, operation: &str, thread: &str, node: &str, grant: &str, revision: i64) -> std::result::Result<Option<String>, ()> {
+        let actor = self.actor(b, "task.dispatch")?;
+        self.store.dispatch_receipt(&actor, operation, &b.channel, thread, node, grant, revision).map_err(|_| ())
+    }
     fn operate_desktop(
         &mut self,
         b: &Binding,
@@ -1168,6 +1173,17 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
     }
 }
 
+/// Record a scheduler setup failure on queued work without altering its pins.
+pub fn block_ready_for_binding(coordinator: &mut Coordinator, binding: &Binding, limit: usize) -> Result<()> {
+    if coordinator.tenant_id() != binding.tenant { return Err(Error::NotFound); }
+    let scope = Scope { tenant: binding.tenant.clone(), channel: binding.channel.clone(), principal: binding.principal.clone(), member_instance: binding.member_instance.clone(), agent: binding.agent.clone(), model_ref: model_pin(binding).ok_or(Error::Conflict)? };
+    for id in coordinator.ready_runs(&binding.channel, limit)? {
+        if coordinator.run_scope(&id)? != scope { coordinator.mark_blocked(&id, true)?; }
+    }
+    for id in coordinator.ready_for_scope(&scope, limit)? { coordinator.mark_blocked(&id, false)?; }
+    Ok(())
+}
+
 /// One scheduler pass for a single operator-configured binding. Each run is
 /// individually scope-checked and claimed under the coordinator's channel
 /// fence; expired, revoked, or mismatched work fails closed.
@@ -1190,8 +1206,10 @@ pub fn run_ready<M: ModelPort, B: ChannelBusiness>(
         model_ref: model_pin(binding).ok_or(Error::Conflict)?,
     };
     let mut completed = Vec::new();
+    coordinator.expire_blocked(&binding.channel, limit)?;
     for run_id in coordinator.ready_runs(&binding.channel, limit)? {
         if coordinator.run_scope(&run_id)? != scope {
+            coordinator.mark_blocked(&run_id, true)?;
             completed.push((run_id, "blocked".into()));
         }
     }
@@ -1203,8 +1221,13 @@ pub fn run_ready<M: ModelPort, B: ChannelBusiness>(
         }
         // A stale binding or failed run must not starve later ready work.
         // Preserve its ledger for operator inspection; never alter its pin.
-        let status = run(coordinator, &run_id, binding, model, business)
-            .unwrap_or_else(|_| "blocked".into());
+        let status = match run(coordinator, &run_id, binding, model, business) {
+            Ok(status) => status,
+            Err(_) => {
+                coordinator.mark_blocked(&run_id, false)?;
+                coordinator.status(&run_id)?
+            }
+        };
         completed.push((run_id, status));
     }
     Ok(completed)
@@ -1513,6 +1536,25 @@ pub fn reconcile_human_inputs<B: ChannelBusiness>(
     }
 }
 
+/// Resolve an interrupted dispatch only from its exact authoritative idempotency receipt.
+/// No receipt is merely inconclusive; this function never issues the dispatch again.
+pub fn reconcile_dispatches<B: ChannelBusiness>(coordinator: &mut Coordinator, binding: &Binding, business: &mut B) -> Result<usize> {
+    if !business.authorize_history(binding) { return Err(Error::NotFound); }
+    let scope = Scope { tenant: binding.tenant.clone(), channel: binding.channel.clone(), principal: binding.principal.clone(), member_instance: binding.member_instance.clone(), agent: binding.agent.clone(), model_ref: model_pin(binding).ok_or(Error::Conflict)? };
+    let mut count = 0;
+    for (operation, run, arguments) in coordinator.unknown_dispatches(&scope)? {
+        if coordinator.direct_owner(&run)?.as_ref().is_some_and(|owner| !business.authorize_direct(binding, owner)) { continue; }
+        let Ok(value) = serde_json::from_str::<Value>(&arguments) else { continue; };
+        if !exact_keys(&value, &["threadId", "nodeId", "grantId", "revision"]) { continue; }
+        let Some((thread, node, grant, revision)) = arg(&value, "threadId", 256).zip(arg(&value, "nodeId", 256)).zip(arg(&value, "grantId", 256)).zip(value["revision"].as_i64().filter(|v| *v > 0)).map(|(((t,n),g),r)| (t,n,g,r)) else { continue; };
+        if let Ok(Some(id)) = business.dispatch_receipt(binding, &operation, thread, node, grant, revision) {
+            coordinator.reconcile(&operation, &json!({"ok":true,"result":{"operationId":id}}).to_string())?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// Reconcile only exact revision/digest-matched authoritative human reviews.
 /// The business port must recheck live actor authority and reject superseded
 /// task versions; outbox events are hints, never approval evidence.
@@ -1615,5 +1657,48 @@ impl<A: crate::agents::Authority> ChannelEventSource for SharedEventSource<'_, A
             .actor(self.binding, "channel.read")
             .map_err(|_| Error::NotFound)?;
         self.business.store.ack_event(&actor, channel, sequence)
+    }
+}
+
+#[cfg(test)]
+mod webhook_size_tests {
+    use super::*;
+    use crate::integrations::{DurableInbox, Outcome, Rejection, Source, Subscription};
+
+    #[test]
+    fn webhook_delivery_persists_full_body_and_enforces_shared_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = crate::TenantCatalog::initialize(dir.path().join("catalog")).unwrap();
+        let runtime = catalog.bootstrap(&crate::TenantId::parse("tenant-size").unwrap()).unwrap();
+        let mut coordinator = Coordinator::initialize(&runtime).unwrap();
+        let binding = Binding {
+            tenant: "tenant-size".into(), channel: "channel".into(),
+            principal: "owner".into(), member_instance: "member".into(),
+            agent: "agent".into(), model_ref: "openai".into(),
+            model_config_revision: "test".into(), max_steps: 2, max_tools: 0,
+            budget_ms: 60_000, human_input_allow_members: false,
+            human_input_max_wait_seconds: 86400,
+        };
+        let subscription = Subscription {
+            id: "hook".into(), tenant: binding.tenant.clone(),
+            channel: binding.channel.clone(), principal: binding.principal.clone(),
+            source: Source::Generic, secret: vec![0; 32],
+        };
+        let body = json!({"payload": {"nested": ["x".repeat(256 * 1024)]}, "origin": "webhook:hook"}).to_string();
+        let result = CoordinatorInbox { coordinator: &mut coordinator, binding: &binding }
+            .record(&subscription, "large", &[1; 32], "message", body.as_bytes());
+        assert_eq!(result, Ok(Outcome::Accepted));
+        let runs = coordinator.ready_runs("channel", 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(coordinator.status(&runs[0]).unwrap(), "ready");
+        let db = runtime.open_database().unwrap();
+        let saved: String = db.query_row("SELECT body FROM sa_inbox WHERE run=?1", [&runs[0]], |r| r.get(0)).unwrap();
+        assert_eq!(saved, body);
+        let message: String = db.query_row("SELECT body FROM sa_message WHERE run=?1 AND kind='user'", [&runs[0]], |r| r.get(0)).unwrap();
+        assert!(message.contains(&"x".repeat(256 * 1024)));
+        let too_large = "x".repeat(crate::superagent::MAX_DELIVERY_BODY_BYTES + 1);
+        assert_eq!(CoordinatorInbox { coordinator: &mut coordinator, binding: &binding }
+            .record(&subscription, "oversize", &[2; 32], "message", too_large.as_bytes()), Err(Rejection::Invalid));
+        assert_eq!(coordinator.ready_runs("channel", 10).unwrap().len(), 1);
     }
 }

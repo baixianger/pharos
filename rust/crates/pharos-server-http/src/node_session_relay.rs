@@ -1,0 +1,80 @@
+//! User-facing interactive session calls, scoped to the current Node owner.
+use super::*;
+use pharos_protocol::node_session::NodeSessionRequest;
+use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c))
+}
+fn valid_session(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && !id.chars().any(|c| c.is_control() || matches!(c, '/' | '\\')) && id != "." && id != ".."
+}
+
+pub(super) async fn binding<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(state: &StreamState<S, A>, headers: &HeaderMap, tenant: &str, node: &str, session: &str) -> Result<NodeBinding, Response> {
+    if !valid_session(session) || !origin_allowed(headers, &state.origins) { return Err(error(E::Forbidden)); }
+    let principal = user_principal(state, headers, tenant).await.map_err(error)?;
+    // The Node owner may open sessions discovered in its inventory, including
+    // sessions not published to a channel directory. The owner daemon resolves
+    // the exact session ID locally; other members cannot use this route.
+    let (visible, owner) = crate::directory::visible_target(state.bridge.clone(), state.nodes.clone(), tenant, &principal, node, None).await?;
+    if !visible || !owner { return Err(error(E::NotFound)); }
+    let binding = state.nodes.active_binding(tenant, node).map_err(|_| error(E::NotFound))?;
+    let tid = TenantId::parse(tenant).map_err(|_| error(E::Forbidden))?;
+    let membership = state.bridge.tenants.membership_id(&principal, &tid).await.map_err(|_| error(E::Forbidden))?;
+    if binding.principal != principal || binding.membership_id != membership { return Err(error(E::NotFound)); }
+    Ok(binding)
+}
+
+async fn execute<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(state: Arc<StreamState<S, A>>, headers: HeaderMap, tenant: String, node: String, session: String, request: NodeSessionRequest, identity: Option<(&'static str, String)>) -> Response {
+    let binding = match binding(&state, &headers, &tenant, &node, &session).await { Ok(v) => v, Err(e) => return e };
+    let serial = NEXT_OPERATION.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let op = format!("interactive-{nanos:x}-{serial:x}");
+    match state.hub.session_request(&state.connections, &binding, &op, request).await {
+        Ok(value) => success(value),
+        Err(NodeOperationBridgeError::OutcomeUnknown) => {
+            if identity.is_none() { return error(E::Unavailable); }
+            let mut value = json!({"error":{"code":"outcomeUnknown","message":"Look up the original receipt before taking further action"}});
+            if let Some((field, id)) = identity { value[field] = json!(id); }
+            (StatusCode::GATEWAY_TIMEOUT, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+        },
+        Err(NodeOperationBridgeError::NodeOffline | NodeOperationBridgeError::BindingMismatch) => error(E::Unavailable),
+        Err(NodeOperationBridgeError::CapabilityDisabled) => error(E::Forbidden),
+        Err(NodeOperationBridgeError::NodeRejected { code: Some(NodeStreamErrorCode::CapabilityDisabled | NodeStreamErrorCode::OutsideAuthorizedRoots | NodeStreamErrorCode::OwnerDenied), .. }) => error(E::Forbidden),
+        Err(NodeOperationBridgeError::NodeRejected { code: Some(NodeStreamErrorCode::InvalidRequest | NodeStreamErrorCode::InvalidPath), .. }) => error(E::Invalid),
+        Err(NodeOperationBridgeError::NodeRejected { code, .. }) => (StatusCode::BAD_GATEWAY, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code": code.map(|c| c.as_str()).unwrap_or("executionFailed")}}))).into_response(),
+        Err(_) => error(E::Unavailable),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct SendBody { request_id: String, text: String }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct InterruptBody { request_id: String, interrupt_operation_id: String }
+
+pub(super) async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap, Json(body): Json<SendBody>) -> Response {
+    if !crate::human_client::origin(&headers, &s.origins) { return error(E::Forbidden); }
+    if !valid_id(&body.request_id) || body.text.trim().is_empty() || body.text.len() > 256 * 1024 { return error(E::Invalid); }
+    let id = body.request_id.clone();
+    let req = NodeSessionRequest::Send { session_id: session.clone(), request_id: id.clone(), text: body.text };
+    execute(s, headers, tenant, node, session, req, Some(("requestId", id))).await
+}
+pub(super) async fn history<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap) -> Response {
+    let req = NodeSessionRequest::History { session_id: session.clone() }; execute(s, headers, tenant, node, session, req, None).await
+}
+pub(super) async fn receipt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session, request_id)): Path<(String,String,String,String)>, headers: HeaderMap) -> Response {
+    if !valid_id(&request_id) { return error(E::Invalid); } let req = NodeSessionRequest::RequestReceipt { session_id: session.clone(), request_id }; execute(s, headers, tenant, node, session, req, None).await
+}
+pub(super) async fn interrupt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap, Json(body): Json<InterruptBody>) -> Response {
+    if !crate::human_client::origin(&headers, &s.origins) { return error(E::Forbidden); }
+    if !valid_id(&body.request_id) || !valid_id(&body.interrupt_operation_id) || body.request_id == body.interrupt_operation_id { return error(E::Invalid); }
+    let id = body.interrupt_operation_id.clone(); let req = NodeSessionRequest::Interrupt { session_id: session.clone(), request_id: body.request_id, interrupt_operation_id: id.clone() }; execute(s, headers, tenant, node, session, req, Some(("interruptOperationId", id))).await
+}
+pub(super) async fn interrupt_receipt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session, operation_id)): Path<(String,String,String,String)>, headers: HeaderMap) -> Response {
+    if !valid_id(&operation_id) { return error(E::Invalid); } let req = NodeSessionRequest::InterruptReceipt { session_id: session.clone(), interrupt_operation_id: operation_id }; execute(s, headers, tenant, node, session, req, None).await
+}

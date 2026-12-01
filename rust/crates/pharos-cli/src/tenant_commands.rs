@@ -25,7 +25,7 @@ pub fn run(identity: bool, args: Vec<String>) -> ExitCode {
         }
     }
 }
-fn execute(identity: bool, mut args: Vec<String>) -> Result<Value, String> {
+pub(crate) fn execute(identity: bool, mut args: Vec<String>) -> Result<Value, String> {
     if args.is_empty() {
         return Err(HELP.into());
     }
@@ -354,6 +354,7 @@ fn device_login(
             .filter(|x| *x > 0 && *x <= 60)
             .ok_or("invalid device interval")?;
         eprintln!("Open {uri} and enter code {user}");
+        crate::node_onboarding::open_browser(uri);
         let deadline = std::time::Instant::now() + Duration::from_secs(expires);
         loop {
             if std::time::Instant::now() + Duration::from_secs(interval) >= deadline {
@@ -646,7 +647,7 @@ pub fn run_node(args: Vec<String>) -> ExitCode {
         }
     }
 }
-fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
+pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
     use base64::Engine;
     use ed25519_dalek::Signer;
     if args.is_empty() {
@@ -660,7 +661,7 @@ fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
         return execute_node_policy(args);
     }
     if op == "connect" {
-        return crate::node_connect::execute(args);
+        return crate::node_onboarding::connect(args);
     }
     let mut opts = HashMap::new();
     let mut it = args.into_iter();
@@ -752,7 +753,7 @@ fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
         {
             return Err("node identity and key mismatch".into());
         }
-        let mut out = OpenOptions::new()
+        let _out = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
@@ -841,6 +842,7 @@ fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
             .map_err(|_| "invalid enrollment response")?;
             let token = response["credential"]
                 .as_str()
+                .filter(|s| s.starts_with("phn1_") && s.len() <= 512 && !s.contains(['\r', '\n']))
                 .ok_or("invalid enrollment response")?;
             let node = response["nodeId"]
                 .as_str()
@@ -849,19 +851,20 @@ fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
                 return Err("server returned a mismatched node identity".into());
             }
             let data = json!({"bindingVersion":1,"base":base.as_str(),"origin":origin.as_str(),"tenant":tenant,"nodeId":node,"localNodeId":local,"credential":token});
-            use std::io::{Seek, SeekFrom};
-            if out
-                .seek(SeekFrom::Start(0))
-                .and_then(|_| out.write_all(data.to_string().as_bytes()))
-                .and_then(|_| out.set_len(data.to_string().len() as u64))
-                .and_then(|_| out.sync_all())
-                .is_err()
-            {
-                return Err(
-                    "device save failed; binding may exist, inspect and revoke it before retry"
-                        .into(),
-                );
-            }
+            // The reserved destination and pending receipt fence concurrent or
+            // interrupted enrollments. Publish complete credentials atomically.
+            let mut random = [0u8; 16];
+            std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|_| "device save failed; enrollment may exist")?;
+            let parent = device.parent().ok_or("invalid device path")?;
+            let temp = parent.join(format!(".pharos-enrollment-{}.tmp", hex::encode(random)));
+            let save = (|| -> Result<(), String> {
+                let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&temp).map_err(|_| "device save failed")?;
+                file.write_all(data.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "device save failed")?;
+                fs::rename(&temp, device).map_err(|_| "device save failed")?;
+                std::fs::File::open(parent).and_then(|d| d.sync_all()).map_err(|_| "device directory sync failed")?;
+                Ok(())
+            })();
+            if save.is_err() { let _ = fs::remove_file(&temp); return Err("device save failed; binding may exist, inspect and revoke it before retry".into()); }
             // A stale receipt is safe: it merely requires operator inspection.
             let _ = fs::remove_file(&receipt_path);
             Ok(json!({"nodeId":node,"localNodeId":local}))
@@ -1202,6 +1205,61 @@ mod recovery_tests {
         assert_ne!(saved["nodeId"], saved["localNodeId"]);
         let untouched: Value = serde_json::from_slice(&private_read(&old, true).unwrap()).unwrap();
         assert!(untouched.get("bindingVersion").is_none());
+    }
+
+    #[test]
+    fn device_authorization_mock_accepts_and_denies_without_writing_secret_on_denial() {
+        use std::os::unix::fs::PermissionsExt;
+        for approved in [true, false] {
+            let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base=format!("http://{}/",listener.local_addr().unwrap());
+            let server_base=base.clone();
+            let server=std::thread::spawn(move || {
+                for index in 0..2 {
+                    let (mut stream,_)=listener.accept().unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut raw=Vec::new(); let mut b=[0u8;2048];
+                    loop { let n=stream.read(&mut b).unwrap(); if n==0 {break} raw.extend_from_slice(&b[..n]); if let Some(pos)=raw.windows(4).position(|w|w==b"\r\n\r\n") { let h=String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase(); let len=h.lines().find_map(|l|l.strip_prefix("content-length: ").and_then(|v|v.parse::<usize>().ok())).unwrap_or(0); if raw.len()>=pos+4+len {break} } }
+                    let (status,body)=if index==0 {("200 OK",json!({"device_code":"private-code","user_code":"ABCD-EFGH","verification_uri":format!("{server_base}device"),"expires_in":60,"interval":1}))} else if approved {("200 OK",json!({"access_token":"synthetic-user-token"}))} else {("400 Bad Request",json!({"error":"access_denied"}))};
+                    let body=body.to_string(); write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+                }
+            });
+            let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("session");let parsed=Url::parse(&base).unwrap();
+            let agent=ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(3)).build();
+            let result=device_login(&agent,&parsed,&parsed,&path);
+            server.join().unwrap();
+            if approved {assert!(result.is_ok()); assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777,0o600); assert_eq!(read_session(&path,&parsed,&parsed).unwrap(),"Bearer synthetic-user-token");}
+            else {assert!(result.unwrap_err().contains("denied")); assert!(!path.exists());}
+        }
+    }
+
+    #[test]
+    fn successful_enrollment_atomically_publishes_private_node_credential() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9;32]);
+        let public=base64::engine::general_purpose::STANDARD.encode(key.verifying_key().as_bytes());
+        let node_id=format!("ed25519:{}",hex::encode(key.verifying_key().as_bytes()));
+        let server_node=node_id.clone();
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base=format!("http://{}/",listener.local_addr().unwrap());
+        let server=std::thread::spawn(move || {
+            for index in 0..3 {
+                let (mut stream,_)=listener.accept().unwrap(); stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut raw=Vec::new();let mut b=[0u8;2048];loop {let n=stream.read(&mut b).unwrap();if n==0{break}raw.extend_from_slice(&b[..n]);if let Some(pos)=raw.windows(4).position(|w|w==b"\r\n\r\n"){let h=String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();let len=h.lines().find_map(|l|l.strip_prefix("content-length: ").and_then(|v|v.parse::<usize>().ok())).unwrap_or(0);if raw.len()>=pos+4+len{break}}}
+                let body=match index {0=>json!({"id":"synthetic-user"}),1=>json!({"challengeId":"challenge","nonce":"nonce","expiresAt":4102444800_i64}),_=>json!({"nodeId":server_node,"credential":"phn1_synthetic"})}.to_string();
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        let tmp=tempfile::tempdir().unwrap();let node=tmp.path().join("node");fs::create_dir(&node).unwrap();
+        fs::write(node.join("node-identity.json"),json!({"deviceId":"local-id","signingPublicKeyB64":public}).to_string()).unwrap();
+        fs::write(node.join("signing.key"),key.to_bytes()).unwrap();fs::set_permissions(node.join("signing.key"),fs::Permissions::from_mode(0o600)).unwrap();
+        let cookie=tmp.path().join("cookie");fs::write(&cookie,json!({"base":base,"origin":base,"cookie":"session=synthetic"}).to_string()).unwrap();fs::set_permissions(&cookie,fs::Permissions::from_mode(0o600)).unwrap();
+        let device=tmp.path().join("device.json");
+        let args=vec!["enroll".into(),"--base-url".into(),base.clone(),"--origin".into(),base,"--cookie-file".into(),cookie.to_str().unwrap().into(),"--tenant".into(),"tenant-a".into(),"--node-dir".into(),node.to_str().unwrap().into(),"--device-file".into(),device.to_str().unwrap().into()];
+        let result=execute_node(args).unwrap();server.join().unwrap();
+        assert_eq!(result["nodeId"],node_id); let stored:Value=serde_json::from_slice(&private_read(&device,true).unwrap()).unwrap();assert_eq!(stored["credential"],"phn1_synthetic");
+        assert_eq!(fs::metadata(&device).unwrap().permissions().mode() & 0o777,0o600);
+        assert!(!tmp.path().join("device.json.enrollment-pending").exists());
+        assert!(!fs::read_dir(tmp.path()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".pharos-enrollment-")));
     }
 
     #[test]

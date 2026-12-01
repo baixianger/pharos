@@ -6,11 +6,11 @@ pub(super) fn install(doc: &mut Value) {
     for (name, schema) in [
         (
             "ServerSuperAgent",
-            json!({"type":"object","required":["channelId","agentId","availability"],"properties":{"channelId":{"type":"string"},"agentId":{"type":"string"},"availability":{"enum":["unknown","ready","unavailable"]}}}),
+            json!({"type":"object","required":["channelId","agentId","availability","schedulerHealth"],"properties":{"channelId":{"type":"string"},"agentId":{"type":"string"},"availability":{"enum":["unknown","ready","unavailable"]},"schedulerHealth":{"type":"object","required":["progress","lastProgressMs","lastCronSuccessMs","lastCronErrorMs","lastCronError"],"properties":{"progress":{"enum":["unknown","fresh","stale"]},"lastProgressMs":{"type":["integer","null"]},"lastCronSuccessMs":{"type":["integer","null"]},"lastCronErrorMs":{"type":["integer","null"]},"lastCronError":{"type":["string","null"]}}}}}),
         ),
         (
             "ServerSuperAgentConsent",
-            json!({"type":"object","additionalProperties":false,"required":["actions","threadIds"],"properties":{"actions":{"type":"array","maxItems":3,"uniqueItems":true,"items":{"enum":["create_thread","create_task","publish_message"]}},"threadIds":{"type":"array","maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1,"description":"At most 256 UTF-8 bytes and no control characters."}}},"allOf":[{"if":{"properties":{"actions":{"maxItems":0}}},"then":{"properties":{"threadIds":{"maxItems":0}}}},{"if":{"properties":{"threadIds":{"maxItems":0},"actions":{"minItems":1}}},"then":{"properties":{"actions":{"contains":{"const":"create_thread"}}}}}],"description":"Thread IDs require at least one action. Without thread IDs, a nonempty action list must include create_thread."}),
+            json!({"type":"object","additionalProperties":false,"required":["actions","threadIds"],"properties":{"actions":{"type":"array","maxItems":4,"uniqueItems":true,"items":{"enum":["create_thread","create_task","publish_message","dispatch_task"]}},"threadIds":{"type":"array","maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1,"description":"At most 256 UTF-8 bytes and no control characters."}}},"allOf":[{"if":{"properties":{"actions":{"maxItems":0}}},"then":{"properties":{"threadIds":{"maxItems":0}}}},{"if":{"properties":{"threadIds":{"maxItems":0},"actions":{"minItems":1}}},"then":{"properties":{"actions":{"contains":{"const":"create_thread"}}}}}],"description":"Thread IDs require at least one action. Without thread IDs, a nonempty action list must include create_thread."}),
         ),
         (
             "ServerSuperAgentSend",
@@ -26,11 +26,11 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "ServerSuperAgentRun",
-            json!({"type":"object","required":["runId","status"],"properties":{"runId":{"type":"string"},"status":{"enum":["accepted","running","waiting","completed","failed","cancelled","uncertain"]}}}),
+            json!({"type":"object","required":["runId","status","blockedReason"],"properties":{"runId":{"type":"string"},"status":{"enum":["accepted","blocked","running","waiting","completed","failed","cancelled","uncertain"]},"blockedReason":{"type":["string","null"],"enum":["scope_mismatch","retry_pending",null]}}}),
         ),
         (
             "ServerSuperAgentReceipt",
-            json!({"type":"object","required":["messageId","runId","status"],"properties":{"messageId":{"type":"string"},"runId":{"type":"string"},"status":{"enum":["accepted","running","waiting","completed","failed","cancelled","uncertain"]}}}),
+            json!({"type":"object","required":["messageId","runId","status","blockedReason"],"properties":{"messageId":{"type":"string"},"runId":{"type":"string"},"status":{"enum":["accepted","blocked","running","waiting","completed","failed","cancelled","uncertain"]},"blockedReason":{"type":["string","null"],"enum":["scope_mismatch","retry_pending",null]}}}),
         ),
         (
             "ServerSuperAgentError",
@@ -101,6 +101,13 @@ pub(super) fn install(doc: &mut Value) {
             reference("ServerSuperAgentRun"),
         ),
         (
+            format!("{prefix}/runs/{{runId}}/cancel"),
+            "post",
+            "cancelServerSuperAgentRun",
+            "200",
+            reference("ServerSuperAgentRun"),
+        ),
+        (
             format!("{prefix}/requests/{{requestId}}"),
             "get",
             "getServerSuperAgentRequest",
@@ -115,6 +122,7 @@ pub(super) fn install(doc: &mut Value) {
             "sendServerSuperAgentMessage"
             | "listServerSuperAgentMessages"
             | "getServerSuperAgentRun"
+            | "cancelServerSuperAgentRun"
             | "getServerSuperAgentRequest" => &["400", "401", "403", "404", "409", "503"],
             _ => &["400", "401", "403", "404", "503"],
         };
@@ -133,7 +141,10 @@ pub(super) fn install(doc: &mut Value) {
         for (code, r) in op["responses"].as_object_mut().unwrap() {
             r["headers"] = json!({"Cache-Control":{"required":code!="400","schema":{"const":"no-store"},"description":"Handler responses use no-store; framework extraction rejection may omit it."}});
         }
-        if method == "post" {
+        if id == "cancelServerSuperAgentRun" {
+            op["description"] = json!("Fence the owner's active run. An in-flight external effect may remain uncertain; this does not cancel an already dispatched task.");
+            op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"}},{"name":"runId","in":"path","required":true,"schema":{"type":"string"}}]);
+        } else if method == "post" {
             op["requestBody"] = json!({"required":true,"description":"application/json; maximum body 17000 bytes.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ServerSuperAgentSend"}}}});
             op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"},"description":"Exactly one trusted Origin."},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}},"description":"Exactly one value. Scoped to membership and Channel; a mismatched replay conflicts. Use the owner-scoped requests endpoint to recover an uncertain send."}]);
         } else if id == "getServerSuperAgentContextStatus" {
@@ -145,6 +156,9 @@ pub(super) fn install(doc: &mut Value) {
             op["description"] = json!(
                 "User cookie session only; Authorization headers are rejected. Current Channel membership required. Returns only this owner's private direct messages in ascending ID order; do not log content. Default mode returns nextCursor; latest mode returns previousCursor. A full page supplies its boundary cursor, otherwise it is null. Unknown query keys are rejected."
             );
+        }
+        if id == "getServerSuperAgentRun" {
+            op["parameters"] = json!([{"name":"runId","in":"path","required":true,"schema":{"type":"string"}}]);
         }
         if id == "getServerSuperAgentRequest" {
             op["parameters"] = json!([{"name":"requestId","in":"path","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}}}]);
@@ -260,6 +274,10 @@ mod tests {
             json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}])
         );
         assert!(op["responses"].get("202").is_some());
+        let actions = &doc["components"]["schemas"]["ServerSuperAgentConsent"]["properties"]["actions"];
+        assert_eq!(actions["maxItems"], 4);
+        assert_eq!(actions["items"]["enum"], json!(["create_thread", "create_task", "publish_message", "dispatch_task"]));
+
         assert_eq!(
             doc["components"]["schemas"]["ServerSuperAgentSend"]["additionalProperties"],
             false

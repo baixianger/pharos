@@ -73,6 +73,17 @@ afterEach(() => {
 })
 
 describe("human board", () => {
+  it("shows a new review while the board remains open", async () => {
+    const client = mockClient()
+    client.channels = vi.fn(async () => [{ id: "a", name: "Alpha" }])
+    let reads = 0
+    client.tasks = vi.fn(async () => ++reads === 1 ? [] : [task("New review")])
+    mount(client)
+    await screen.findByText("No task reviews")
+    expect(await screen.findByText("New review", {}, { timeout: 5000 })).toBeTruthy()
+    expect(client.tasks).toHaveBeenCalledTimes(2)
+  })
+
   it("aggregates channels, opens thread and gates review to human owner or reviewer", async () => {
     const client = mockClient()
     const { open } = mount(client)

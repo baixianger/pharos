@@ -166,6 +166,21 @@ pub enum NodeSessionError {
     Adapter(String),
 }
 
+// An explicit home is an independent Codex identity and session store. Never
+// silently copy credentials or fall back to the user's home on authentication failure.
+fn connect_node_codex(data_dir: &Path) -> Result<
+    pharos_codex_adapter::CodexSessionAdapter,
+    pharos_codex_adapter::AdapterError,
+> {
+    match std::env::var_os("PHAROS_CODEX_HOME") {
+        Some(home) => {
+            pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(Path::new(&home))
+        }
+        None => pharos_codex_adapter::CodexSessionAdapter::connect_stdio()
+            .map(|adapter| adapter.guard_legacy_home(data_dir.join("codex-home"))),
+    }
+}
+
 /// Compose Session services from caller-owned durable dependencies.
 ///
 /// The caller owns identity resolution, storage setup, and any collaboration
@@ -187,13 +202,7 @@ pub fn build_node_sessions(
     let real_sessions: RealSessionService = match adapter_choice {
         SessionAdapterChoice::None => RealSessionService::unconfigured(goals, events.clone()),
         SessionAdapterChoice::Codex => {
-            // Isolated HITL home: auth is seeded, the user's ~/.codex/config.toml
-            // is never copied (it may pin a high-reasoning model that cannot
-            // finish inside the live-suite window, or approval_policy=never).
-            let home = std::env::var_os("PHAROS_CODEX_HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("codex-home"));
-            let adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(&home)
+            let adapter = connect_node_codex(data_dir)
                 .map_err(|error| NodeSessionError::Adapter(error.to_string()))?;
             RealSessionService::with_live_adapter_on_host(
                 owner_device_id,
@@ -318,12 +327,7 @@ pub fn build_node_sessions(
                 String,
                 Box<dyn pharos_agent_session::SessionAdapter>,
             > = std::collections::HashMap::new();
-            let codex_home = std::env::var_os("PHAROS_CODEX_HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("codex-home"));
-            if let Ok(a) =
-                pharos_codex_adapter::CodexSessionAdapter::connect_stdio_isolated(&codex_home)
-            {
+            if let Ok(a) = connect_node_codex(data_dir) {
                 adapters.insert("codex".into(), Box::new(a));
             }
             if let Ok(a) = pharos_adapter_agy::AgySessionAdapter::connect() {

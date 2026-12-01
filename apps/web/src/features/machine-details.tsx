@@ -5,7 +5,6 @@ import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   FlushCardGrid,
   GridCard,
@@ -28,7 +27,7 @@ import {
 import type { MachinePageQuery, MachinePageTab } from '@/data/machine-page-query'
 import { subscribeMachineUsageLive } from '@/data/machine-usage-live'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
-import { MachineSessionsTable, type MachineSessionsFilters } from '@/features/machine-sessions-table'
+import { MachineSessionsTable, sessionArchiveQuery, type MachineSessionsFilters } from '@/features/machine-sessions-table'
 import { ProviderIcon } from '@/features/provider-icon'
 
 type Result<T> = { state: 'loading' } | { state: 'error'; error: unknown } | { state: 'ready'; value: T }
@@ -65,8 +64,7 @@ function MachineDetailsContent({
   const [usage, setUsage] = useState<Result<MachineUsage>>({ state: 'loading' })
   const [projects, setProjects] = useState<Result<MachineProjects>>({ state: 'loading' })
   const [projectsRefresh, setProjectsRefresh] = useState(0)
-  const [sessions, setSessions] = useState<Result<MachineInventory>>({ state: 'loading' })
-  const [archive, setArchive] = useState<InventoryQuery['archived']>('include')
+  const [inventory, setInventory] = useState<{ archive: InventoryQuery['archived']; result: Result<MachineInventory> }>()
   const [refresh, setRefresh] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const [pageError, setPageError] = useState<unknown>()
@@ -85,6 +83,8 @@ function MachineDetailsContent({
     dir: pageQuery?.mdir,
     cols: pageQuery?.mcols,
   })
+  const archive = sessionArchiveQuery(sessionFilters.status)
+  const sessions: Result<MachineInventory> = inventory?.archive === archive ? inventory.result : { state: 'loading' }
 
   useEffect(() => {
     if (pageQuery?.mtab === 'sessions' || pageQuery?.mtab === 'projects' || pageQuery?.mtab === 'usage') {
@@ -151,14 +151,14 @@ function MachineDetailsContent({
       onSnapshot: value => { liveSnapshot.current = true; setUsage({ state: 'ready', value }) },
       onClose: () => {
         setUsage(previous => previous.state === 'ready'
-          ? { state: 'ready', value: { ...previous.value, observation: { ...previous.value.observation, status: 'stale', source: previous.value.observation?.source ?? 'stream' } } }
+          ? { state: 'ready', value: { ...previous.value, transportStale: true } }
           : previous)
         reader.usage(false, controller.signal).then(value => {
           if (!controller.signal.aborted) setUsage({ state: 'ready', value })
         }, () => {})
       },
       onError: () => setUsage(previous => previous.state === 'ready'
-        ? { state: 'ready', value: { ...previous.value, observation: { ...previous.value.observation, status: 'stale', source: previous.value.observation?.source ?? 'stream' } } }
+        ? { state: 'ready', value: { ...previous.value, transportStale: true } }
         : previous),
     })
     return () => { controller.abort(); unsubscribe() }
@@ -180,20 +180,24 @@ function MachineDetailsContent({
     let current = true
     const epoch = generation.current
     reader.sessions(controller.signal, { archived: archive, limit: 100 }).then(
-      value => { if (current && epoch === generation.current) setSessions({ state: 'ready', value }) },
-      error => { if (current && epoch === generation.current) setSessions({ state: 'error', error }) },
+      value => {
+        if (!current || epoch !== generation.current) return
+        setPageError(undefined)
+        setLoadingMore(false)
+        setInventory({ archive, result: { state: 'ready', value } })
+      },
+      error => { if (current && epoch === generation.current) setInventory({ archive, result: { state: 'error', error } }) },
     )
     return () => { current = false; controller.abort(); pageController.current?.abort() }
   }, [reader, archive, refresh])
 
-  function resetInventory(nextArchive?: InventoryQuery['archived']) {
+  function resetInventory() {
     generation.current++
     pageController.current?.abort()
-    setSessions({ state: 'loading' })
+    setInventory(undefined)
     setPageError(undefined)
     setLoadingMore(false)
-    if (nextArchive && nextArchive !== archive) setArchive(nextArchive)
-    else setRefresh(n => n + 1)
+    setRefresh(n => n + 1)
   }
 
   async function loadMore() {
@@ -212,6 +216,8 @@ function MachineDetailsContent({
         || page.snapshotId !== previous.snapshotId
         || page.asOf !== previous.asOf
         || page.sourceComplete !== previous.sourceComplete
+        || page.transportTruncated !== previous.transportTruncated
+        || page.snapshotRows !== previous.snapshotRows
         || page.inventoryStale !== previous.inventoryStale
         || JSON.stringify(page.observation) !== JSON.stringify(previous.observation)
         || JSON.stringify(page.staleProviders) !== JSON.stringify(previous.staleProviders)
@@ -220,7 +226,7 @@ function MachineDetailsContent({
       ) {
         throw new MachineReadError('invalid-response', 'Invalid inventory page')
       }
-      setSessions({ state: 'ready', value: { ...page, sessions: [...previous.sessions, ...page.sessions] } })
+      setInventory({ archive, result: { state: 'ready', value: { ...page, sessions: [...previous.sessions, ...page.sessions] } } })
     } catch (error) {
       if (!controller.signal.aborted) setPageError(error)
     } finally {
@@ -240,8 +246,6 @@ function MachineDetailsContent({
         'flex min-w-0 flex-col gap-0',
         '[&_[data-slot=button]]:rounded-none',
         '[&_[data-slot=input]]:rounded-none',
-        '[&_[data-slot=toggle-group]]:rounded-none',
-        '[&_[data-slot=toggle]]:rounded-none',
       )}
       aria-label={displayName}
     >
@@ -286,7 +290,6 @@ function MachineDetailsContent({
                     <SessionsPanel
                       value={value}
                       projects={displayProjects}
-                      archive={archive}
                       sessionFilters={sessionFilters}
                       setSessionFilters={setSessionFilters}
                       onSelectSession={onSelectSession}
@@ -325,7 +328,6 @@ function cnHard(...parts: Array<string | false | undefined>): string {
 function SessionsPanel({
   value,
   projects,
-  archive,
   sessionFilters,
   setSessionFilters,
   onSelectSession,
@@ -337,12 +339,11 @@ function SessionsPanel({
 }: {
   value: MachineInventory
   projects: DiscoveredProject[]
-  archive: InventoryQuery['archived']
   sessionFilters: MachineSessionsFilters
   setSessionFilters: (next: MachineSessionsFilters) => void
   onSelectSession: (nodeId: string, sessionId: string) => void
   onSelectProject?: (projectIdHint: string) => void
-  resetInventory: (next?: InventoryQuery['archived']) => void
+  resetInventory: () => void
   pageError: unknown
   loadingMore: boolean
   loadMore: () => void
@@ -350,29 +351,13 @@ function SessionsPanel({
   const label = inventoryLabel(value)
   return (
     <>
-      <GridCard span={2} className="flex flex-col gap-3 p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <ToggleGroup shape="square"
-            type="single"
-            size="sm"
-            value={archive}
-            variant="outline"
-            aria-label="Archive"
-            onValueChange={next => {
-              if (next === 'include' || next === 'hide' || next === 'only') resetInventory(next)
-            }}
-          >
-            <ToggleGroupItem shape="square" value="include">All</ToggleGroupItem>
-            <ToggleGroupItem shape="square" value="hide">Active</ToggleGroupItem>
-            <ToggleGroupItem shape="square" value="only">Archived</ToggleGroupItem>
-          </ToggleGroup>
-          <Button shape="square" size="sm" variant="ghost" onClick={() => resetInventory()}>Refresh</Button>
+      <GridCard span={2} className="overflow-x-auto">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1 sm:px-6">
           {label ? (
             <span className="text-muted-foreground text-xs">{label}</span>
           ) : null}
+          <Button shape="square" className="ms-auto" size="sm" variant="ghost" onClick={resetInventory}>Refresh</Button>
         </div>
-      </GridCard>
-      <GridCard span={2} className="overflow-x-auto">
         <MachineSessionsTable
           sessions={value.sessions}
           projects={projects}
@@ -421,8 +406,8 @@ function MachinePoster({
 }) {
   const observation = usage?.systemMetrics?.observation ?? usage?.observation
   const m = observation?.status === 'unavailable' ? undefined : usage?.systemMetrics
-  const hostState = quality(observation) ?? (usage?.reachable === false ? 'Unavailable' : undefined)
-  const presenceLabel = presence === 'recent' ? 'Online' : presence === 'stale' ? 'Stale' : presence === 'unknown' ? 'Unknown' : undefined
+  const hostState = (usage?.transportStale || presence === 'stale' ? 'Stale' : quality(observation)) ?? (usage?.reachable === false ? 'Unavailable' : undefined)
+  const presenceLabel = presence === 'recent' ? 'Connected' : presence === 'stale' ? 'Stale' : presence === 'unknown' ? 'Unknown' : undefined
   const statusBits = [presenceLabel, hostState].filter(Boolean)
 
   const cpu = m?.cpuPercent
@@ -684,8 +669,9 @@ function percentDisplay(value?: number): string {
 function inventoryLabel(value: MachineInventory): string | undefined {
   const q = quality(value.observation)
   const state = q === 'Unavailable' ? 'Unavailable'
-    : value.inventoryStale || q === 'Stale' ? 'Stale'
+    : value.transportStale || value.inventoryStale || q === 'Stale' ? 'Stale'
       : q === 'Partial' || value.sourceComplete === false ? 'Partial' : undefined
-  const count = value.totalSessions !== undefined ? `Showing ${value.sessions.length} of ${value.totalSessions}` : undefined
-  return [state, count].filter(Boolean).join(' · ') || undefined
+  const count = value.totalSessions !== undefined ? `Showing ${value.sessions.length} of ${value.totalSessions}`
+    : value.nextCursor && value.snapshotRows !== undefined ? `Showing ${value.sessions.length} of ${value.snapshotRows} collected` : undefined
+  return [state, value.transportTruncated ? 'Truncated' : undefined, count].filter(Boolean).join(' · ') || undefined
 }

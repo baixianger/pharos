@@ -22,7 +22,16 @@ pub enum Availability {
 pub struct LiveAvailability {
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    health: std::sync::Arc<std::sync::Mutex<SchedulerHealth>>,
 }
+#[derive(Clone, Debug, Default)]
+pub struct SchedulerHealth {
+    pub last_progress_ms: Option<i64>,
+    pub last_cron_success_ms: Option<i64>,
+    pub last_cron_error_ms: Option<i64>,
+    pub last_cron_error: Option<&'static str>,
+}
+
 impl LiveAvailability {
     pub fn new(value: Availability) -> Self {
         let v = Self::with_cancel(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
@@ -35,6 +44,7 @@ impl LiveAvailability {
         Self {
             state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
             cancel,
+            health: Default::default(),
         }
     }
     pub fn set(&self, value: Availability) {
@@ -46,6 +56,17 @@ impl LiveAvailability {
             },
             std::sync::atomic::Ordering::SeqCst,
         );
+    }
+    pub fn progress(&self, now: i64) {
+        if let Ok(mut health) = self.health.lock() { health.last_progress_ms = Some(now); }
+    }
+    pub fn cron_result(&self, now: i64, result: std::result::Result<(), &'static str>) {
+        if let Ok(mut health) = self.health.lock() {
+            match result { Ok(()) => health.last_cron_success_ms = Some(now), Err(error) => { health.last_cron_error_ms = Some(now); health.last_cron_error = Some(error); } }
+        }
+    }
+    pub fn health(&self) -> SchedulerHealth {
+        self.health.lock().map(|h| h.clone()).unwrap_or_default()
     }
     pub fn get(&self) -> Availability {
         if self.cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -117,15 +138,18 @@ pub struct RequestReceipt {
     pub message_id: String,
     pub run_id: String,
     pub status: RunStatus,
+    pub blocked_reason: Option<&'static str>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub id: String,
     pub status: RunStatus,
+    pub blocked_reason: Option<&'static str>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunStatus {
     Accepted,
+    Blocked,
     Running,
     Waiting,
     Completed,
@@ -171,6 +195,8 @@ pub trait DirectStore: Send + Sync + 'static {
         binding: &Binding,
         request_id: &str,
     ) -> Result<RequestReceipt>;
+    /// Fence this owner's active run; unknown external effects remain uncertain.
+    fn cancel(&self, runtime: &TenantRuntime, actor: &ChatActor, binding: &Binding, run_id: &str) -> Result<Run>;
     fn run(
         &self,
         runtime: &TenantRuntime,
@@ -201,6 +227,18 @@ mod tests {
                 human_input_max_wait_seconds: 86400,
             },
         }
+    }
+    #[test]
+    fn cron_and_progress_health_are_independent_of_admission() {
+        let live = LiveAvailability::new(Availability::Ready);
+        live.progress(100);
+        live.cron_result(101, Err("routine claim unavailable"));
+        assert_eq!(live.get(), Availability::Ready);
+        assert_eq!(live.health().last_progress_ms, Some(100));
+        assert_eq!(live.health().last_cron_error_ms, Some(101));
+        live.cron_result(102, Ok(()));
+        assert_eq!(live.health().last_cron_success_ms, Some(102));
+        assert_eq!(live.health().last_cron_error_ms, Some(101));
     }
     #[test]
     fn one_configured_agent_per_tenant_channel() {

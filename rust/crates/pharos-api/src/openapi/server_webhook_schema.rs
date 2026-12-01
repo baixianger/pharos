@@ -63,6 +63,9 @@ pub(super) fn install(doc: &mut Value) {
                 "ratePerMinute": {"type": "integer"},
                 "dailyLimit": {"type": "integer"},
                 "enabled": {"type": "boolean"},
+                "readiness": {"type": "string", "enum": ["unknown"]},
+                "url": {"type": "string"},
+                "providerBinding": {"oneOf": [{"type": "null"}, {"type": "object", "required": ["provider", "connectionId"], "properties": {"provider": {"type": "string", "enum": ["github", "linear"]}, "connectionId": {"type": "string"}}}]},
                 "createdBy": {"type": "string"},
                 "revokedAt": {"type": ["integer", "null"]},
                 "createdAt": {"type": "integer"}
@@ -317,6 +320,19 @@ pub(super) fn install(doc: &mut Value) {
     });
     create_hook["responses"]["201"] = json!({"description": "Created", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ServerChannelWebhookCreateResponse"}}}});
     doc["paths"][format!("{channel_base}/webhooks")]["post"] = create_hook;
+
+    let mut create_provider_hook = json!({
+        "operationId":"createServerProviderWebhook", "x-pharos-role":"server", "security":human_security,
+        "description":"Tenant admin and Channel owner. Creates a provider webhook bound to a verified connection; returns its signing secret once. Readiness is unknown until checked.",
+        "parameters":[path_param("tenantId"), path_param("channelId"), origin_param()],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["name","connectionId"],"properties":{"name":{"type":"string"},"connectionId":{"type":"string"}}}}}},
+        "responses":err_responses()
+    });
+    create_provider_hook["responses"]["201"] = json!({"description":"Created; signing secret shown once","content":{"application/json":{"schema":{"type":"object","required":["hook","provider","connectionId","url","secret","readiness"],"properties":{"hook":{"type":"object"},"provider":{"type":"string","enum":["github","linear"]},"connectionId":{"type":"string"},"url":{"type":"string"},"secret":{"type":"string"},"readiness":{"type":"string","enum":["unknown"]}}}}}});
+    doc["paths"][format!("{channel_base}/provider-webhooks")]["post"] = create_provider_hook;
+    let recovery_base = "/api/v1/tenants/{tenantId}/connections/{connectionId}/github/hooks/{hookId}/deliveries";
+    doc["paths"][recovery_base]["get"] = json!({"operationId":"listGithubWebhookDeliveries","x-pharos-role":"server","security":human_security,"description":"Tenant admin; latest 100 deliveries for a repository hook on the verified connection.","parameters":[path_param("tenantId"),path_param("connectionId"),path_param("hookId")],"responses":{"200":{"description":"Delivery history; may be incomplete"},"403":{"description":"Forbidden"},"502":{"description":"GitHub unavailable or denied"},"503":{"description":"Connection unavailable"}}});
+    doc["paths"][format!("{recovery_base}/{{deliveryId}}/redeliver")]["post"] = json!({"operationId":"redeliverGithubWebhook","x-pharos-role":"server","security":human_security,"description":"Tenant admin; an idempotency key prevents automatic replay after an uncertain GitHub response.","parameters":[path_param("tenantId"),path_param("connectionId"),path_param("hookId"),path_param("deliveryId"),origin_param(),{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}],"responses":{"202":{"description":"Requested, not proof of delivery"},"200":{"description":"Prior request status"},"409":{"description":"Idempotency key conflict"},"502":{"description":"Provider rejected or outcome unknown"},"503":{"description":"Connection unavailable"}}});
 
     let mut list_hooks = json!({
         "operationId": "listServerChannelWebhooks",

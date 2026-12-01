@@ -122,3 +122,12 @@ describe('machine project reads', () => {
     expect(hostedFetch.mock.calls[0][0]).toBe('/api/v1/tenants/tenant-1/nodes/m1/discovered-projects')
   })
 })
+
+it('keeps transport age, source quality and truncation independent', () => {
+  const parsed = parseMachineInventory({ ...inventory, snapshotId: 's1', asOf: at, nextCursor: 's1.1', sourceComplete: false, transportTruncated: true, transportStale: false, snapshotRows: 10, totalSessions: 20 }, 'm1')
+  expect(parsed).toMatchObject({ transportTruncated: true, transportStale: false, sourceComplete: false, snapshotRows: 10, totalSessions: 20 })
+  expect(() => parseMachineInventory({ ...inventory, transportTruncated: 'yes' }, 'm1')).toThrow(MachineReadError)
+  const aged = parseMachineUsage({ ...usage, transportStale: true, sourceObservation: { status: 'partial', source: 'scan' }, systemMetrics: { ...usage.systemMetrics, observation: { status: 'stale', source: 'local' }, sourceObservation: { status: 'available', source: 'local' } } }, 'm1')
+  expect(aged.systemMetrics?.sourceObservation?.status).toBe('available')
+  expect(aged.transportStale).toBe(true)
+})

@@ -59,6 +59,7 @@ fn resolve_dsh_executable_default() -> PathBuf {
         "/home/box/.local/bin/dsh",
         "/usr/local/bin/dsh",
         "/opt/homebrew/bin/dsh",
+        "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
     ] {
         let path = PathBuf::from(candidate);
         if path.is_file() {

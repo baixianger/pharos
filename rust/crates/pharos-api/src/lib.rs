@@ -1709,8 +1709,8 @@ mod tests {
 
     #[test]
     fn contracts_version() {
-        assert_eq!(CONTRACTS_VERSION, "0.2.4");
-        assert_eq!(HealthResponse::ok_meshd().contracts_version, "0.2.4");
+        assert_eq!(CONTRACTS_VERSION, "0.4.0");
+        assert_eq!(HealthResponse::ok_meshd().contracts_version, "0.4.0");
     }
 
     #[test]
@@ -1761,7 +1761,7 @@ mod tests {
                     .is_none()
             );
         }
-        assert_eq!(doc["info"]["version"], "0.2.4");
+        assert_eq!(doc["info"]["version"], "0.4.0");
     }
 
     #[test]
@@ -2039,7 +2039,7 @@ mod session_surface_tests {
     fn surface_contract_reexports_are_additive() {
         assert_eq!(SESSION_SURFACE_CONTRACT_VERSION, 1);
         // The frozen HTTP contracts version is untouched.
-        assert_eq!(CONTRACTS_VERSION, "0.2.4");
+        assert_eq!(CONTRACTS_VERSION, "0.4.0");
         assert_eq!(
             session_surface_capability_entries_for_test(SurfaceAdapterKind::Codex).len(),
             SurfaceSectionKind::all().len()

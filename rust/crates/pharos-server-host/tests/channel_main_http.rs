@@ -214,6 +214,29 @@ async fn channel_main_http_is_durable_scoped_and_recoverable() {
             .status(),
         400
     );
+    let send_reply = |url: &str, key: &str, parent: &str| c.post(url)
+        .header(header::HOST, "pharos.constpi.com").header(header::ORIGIN, "https://pharos.constpi.com")
+        .header(header::COOKIE, &alice).header("idempotency-key", key)
+        .json(&json!({"body":"reply", "replyToMessageId":parent}));
+    let first_id = first["id"].as_str().unwrap();
+    let response = send_reply(&endpoint, "reply", first_id).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let reply: Value = response.json().await.unwrap();
+    assert_eq!(reply["replyToMessageId"], first_id);
+    assert_eq!(send_reply(&endpoint, "reply", reply["id"].as_str().unwrap()).send().await.unwrap().status(), 409);
+    assert_eq!(send_reply(&endpoint, "wrong-parent", &child.id).send().await.unwrap().status(), 404);
+    let listed: Value = get(endpoint.clone(), &alice).send().await.unwrap().json().await.unwrap();
+    assert!(listed["messages"].as_array().unwrap().iter().any(|m|m["id"]==reply["id"] && m["replyToMessageId"]==first_id));
+    let thread_endpoint = format!("{prefix}/threads/{}/messages", thread.thread_id);
+    let response = send_reply(&thread_endpoint, "thread-reply", &child.id).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let thread_reply: Value = response.json().await.unwrap();
+    assert_eq!(thread_reply["replyToMessageId"], child.id);
+    assert_eq!(send_reply(&thread_endpoint, "thread-reply", thread_reply["id"].as_str().unwrap()).send().await.unwrap().status(), 409);
+    assert_eq!(c.post(&thread_endpoint).header(header::HOST, "pharos.constpi.com").header(header::ORIGIN, "https://pharos.constpi.com").header(header::COOKIE, &alice).header("idempotency-key", "unknown").json(&json!({"body":"reply","unknown":true})).send().await.unwrap().status(),400);
+    assert_eq!(send_reply(&thread_endpoint, "wrong-thread-parent", first_id).send().await.unwrap().status(), 404);
+    let listed: Value = get(thread_endpoint.clone(), &alice).send().await.unwrap().json().await.unwrap();
+    assert!(listed["messages"].as_array().unwrap().iter().any(|m|m["id"]==thread_reply["id"] && m["replyToMessageId"]==child.id));
     assert_eq!(post("bad/key", "bad").send().await.unwrap().status(), 400);
     let r = c
         .post(format!("{prefix}/invitations"))

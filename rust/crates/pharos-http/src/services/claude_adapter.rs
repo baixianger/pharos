@@ -19,7 +19,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,12 +34,9 @@ use serde_json::{Value, json};
 
 const MAX_PENDING_NOTIFICATIONS: usize = 1_024;
 
-/// Monotonic local ids for logical Claude sessions/turns/control requests.
-static NEXT_LOCAL_ID: AtomicU64 = AtomicU64::new(1);
-
+/// Fresh identities must not collide with persisted sessions after a restart.
 fn local_id(prefix: &str) -> String {
-    let id = NEXT_LOCAL_ID.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{id}")
+    format!("{prefix}-{}", uuid::Uuid::new_v4())
 }
 
 fn claude_permission_mode(mode: Option<&str>) -> &'static str {
@@ -73,6 +70,9 @@ struct ClaudeProcess {
     shared: Arc<Mutex<Shared>>,
     cv: Arc<Condvar>,
     closed: Arc<AtomicBool>,
+    cwd: PathBuf,
+    message_uuid: Option<String>,
+    interrupt_requested: bool,
 }
 
 impl ClaudeProcess {
@@ -158,6 +158,9 @@ impl ClaudeProcess {
             shared,
             cv,
             closed,
+            cwd: cwd.map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default(),
+            message_uuid: None,
+            interrupt_requested: false,
         })
     }
 
@@ -172,10 +175,14 @@ impl ClaudeProcess {
     }
 
     fn send_user_message(&mut self, text: &str) -> Result<(), AdapterError> {
+        let uuid = uuid::Uuid::new_v4().to_string();
         self.write_json(&json!({
-            "type": "user",
+            "type": "user", "uuid": uuid,
             "message": {"role": "user", "content": [{"type": "text", "text": text}]},
-        }))
+        }))?;
+        self.message_uuid = Some(uuid);
+        self.interrupt_requested = false;
+        Ok(())
     }
 
     fn respond(&mut self, request_id: &Value, response: Value) -> Result<(), AdapterError> {
@@ -194,7 +201,24 @@ impl ClaudeProcess {
             "type": "control_request",
             "request_id": local_id("interrupt"),
             "request": {"subtype": "interrupt"},
-        }))
+        }))?;
+        self.interrupt_requested = true;
+        Ok(())
+    }
+
+    fn journal_confirms_interruption(&self) -> bool {
+        let Some(message_uuid) = self.message_uuid.as_deref() else { return false; };
+        let native_id = self.shared.lock().ok().and_then(|state| state.native_session_id.clone());
+        let Some(native_id) = native_id.filter(|id| uuid::Uuid::parse_str(id).is_ok()) else { return false; };
+        let Some(config) = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude"))) else { return false; };
+        let project: String = self.cwd.to_string_lossy().chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let path = config.join("projects").join(project).join(format!("{native_id}.jsonl"));
+        // Bound both allocation and scanning; incomplete or unavailable evidence fails closed.
+        if std::fs::metadata(&path).ok().is_none_or(|m| m.len() > 16 * 1024 * 1024) { return false; }
+        let Ok(bytes) = std::fs::read(path) else { return false; };
+        claude_journal_has_interrupt(&bytes, message_uuid)
     }
 
     fn take_native_requests(&mut self) -> Vec<Value> {
@@ -385,6 +409,51 @@ fn push(queue: &mut VecDeque<Value>, value: Value) {
         let _ = queue.pop_front();
     }
     queue.push_back(value);
+}
+
+// Only the exact native journal marker descended from this submitted UUID is
+// evidence; messages from another turn, meta messages and broken chains fail closed.
+fn claude_journal_has_interrupt(bytes: &[u8], message_uuid: &str) -> bool {
+    let records: Vec<Value> = bytes.split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok()).collect();
+    let by_id: HashMap<&str, &Value> = records.iter().filter_map(|r| Some((r.get("uuid")?.as_str()?, r))).collect();
+    if !by_id.get(message_uuid).is_some_and(|r| r.get("type").and_then(Value::as_str) == Some("user")) { return false; }
+    records.iter().any(|r| {
+        let marker = r.get("type").and_then(Value::as_str) == Some("user")
+            && r.get("isMeta").and_then(Value::as_bool) != Some(true)
+            && r.pointer("/message/role").and_then(Value::as_str) == Some("user")
+            && r.pointer("/message/content").and_then(Value::as_array).is_some_and(|parts|
+                parts.len() == 1 && parts[0].get("type").and_then(Value::as_str) == Some("text")
+                    && parts[0].get("text").and_then(Value::as_str) == Some("[Request interrupted by user]"));
+        if !marker { return false; }
+        let mut parent = r.get("parentUuid").and_then(Value::as_str);
+        for _ in 0..records.len() {
+            let Some(id) = parent else { return false; };
+            if id == message_uuid { return true; }
+            let Some(entry) = by_id.get(id) else { return false; };
+            // A later ordinary user prompt is a different turn, even though
+            // its parent chain still reaches the older prompt.
+            if entry.get("type").and_then(Value::as_str) == Some("user")
+                && entry.get("isMeta").and_then(Value::as_bool) != Some(true)
+                && entry.pointer("/message/content").and_then(Value::as_array).is_some_and(|parts|
+                    parts.iter().any(|part| part.get("type").and_then(Value::as_str) == Some("text")))
+            { return false; }
+            parent = entry.get("parentUuid").and_then(Value::as_str);
+        }
+        false
+    })
+}
+
+// A provider-authored interruption subtype remains an interruption even when
+// the provider also sets is_error. Generic execution errors stay failures.
+fn classify_claude_result(subtype: &str, is_error: bool) -> (TurnStatus, &str) {
+    if matches!(subtype, "interrupted" | "cancelled") {
+        (TurnStatus::Interrupted, subtype)
+    } else if is_error || subtype.starts_with("error") {
+        (TurnStatus::Failed, if subtype.is_empty() { "error" } else { subtype })
+    } else {
+        (TurnStatus::Completed, "completed")
+    }
 }
 
 /// Thin Claude Code session driver.
@@ -592,6 +661,14 @@ impl SessionAdapter for ClaudeCliAdapter {
         })
     }
 
+    fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        self.active.get(session_id).cloned()
+    }
+
+    fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
+        true
+    }
+
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
         let _ = self.vendor(session_id)?;
         let Some(turn_id) = self.active.get(session_id).cloned() else {
@@ -632,16 +709,20 @@ impl SessionAdapter for ClaudeCliAdapter {
             .get("is_error")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let (status, raw_status) = if is_error || subtype.starts_with("error") {
-            (
-                TurnStatus::Failed,
-                if subtype.is_empty() { "error" } else { subtype },
-            )
-        } else if subtype == "interrupted" || subtype == "cancelled" {
-            (TurnStatus::Interrupted, subtype)
-        } else {
-            (TurnStatus::Completed, "completed")
-        };
+        let (mut status, mut raw_status) = classify_claude_result(subtype, is_error);
+        let diagnostic = subtype == "error_during_execution" && is_error
+            && result.get("errors").and_then(Value::as_array).is_some_and(|errors|
+                errors.iter().any(|error| error.as_str().is_some_and(|s|
+                    s.starts_with("[ede_diagnostic] result_type=user "))));
+        let process = self.process(session_id)?;
+        if diagnostic && process.interrupt_requested {
+            if process.journal_confirms_interruption() {
+                status = TurnStatus::Interrupted;
+                raw_status = "interrupted";
+            } else {
+                return Err(AdapterError::new("Claude interrupt outcome unknown: no correlated journal marker"));
+            }
+        }
         // Error-result variants carry descriptions in `errors`, rather than
         // the success-oriented `result` string. Preserve either wire shape.
         let vendor_error = (status == TurnStatus::Failed).then(|| {
@@ -880,6 +961,72 @@ fn which(binary: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journal_marker_requires_exact_turn_ancestry_and_non_meta_message() {
+        let prompt = json!({"type":"user", "uuid":"target", "message":{"role":"user","content":[{"type":"text","text":"prompt"}]}});
+        let assistant = json!({"type":"assistant", "uuid":"a", "parentUuid":"target"});
+        let marker = json!({"type":"user", "uuid":"m", "parentUuid":"a", "message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}});
+        let encode = |values: Vec<Value>| values.iter().map(Value::to_string).collect::<Vec<_>>().join("\n").into_bytes();
+        assert!(claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), marker.clone()]), "target"));
+        assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), marker.clone()]), "target"));
+        assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), marker.clone()]), "wrong"));
+        let mut meta = marker.clone(); meta["isMeta"] = json!(true);
+        assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), meta]), "target"));
+        let later = json!({"type":"user", "uuid":"later", "parentUuid":"a", "message":{"role":"user","content":[{"type":"text","text":"next"}]}});
+        let mut stale = marker.clone(); stale["parentUuid"] = json!("later");
+        assert!(!claude_journal_has_interrupt(&encode(vec![prompt, assistant, later, stale]), "target"));
+    }
+
+    #[test]
+    fn only_explicit_interruption_subtypes_override_error_flag() {
+        assert_eq!(classify_claude_result("interrupted", true).0, TurnStatus::Interrupted);
+        assert_eq!(classify_claude_result("cancelled", true).0, TurnStatus::Interrupted);
+        assert_eq!(classify_claude_result("error_during_execution", true).0, TurnStatus::Failed);
+        assert_eq!(classify_claude_result("success", false).0, TurnStatus::Completed);
+    }
+
+    #[test]
+    fn correlated_interrupt_tracks_only_the_matching_active_session() {
+        let mut adapter = ClaudeCliAdapter {
+            executable: PathBuf::new(), processes: HashMap::new(), sessions: HashMap::new(),
+            native_sessions: HashMap::new(), active: HashMap::new(), history: HashMap::new(),
+            pending: HashMap::new(),
+        };
+        assert!(adapter.supports_correlated_interrupt("s"));
+        assert_eq!(adapter.active_turn_id("s"), None);
+        adapter.active.insert("s".into(), "turn".into());
+        assert_eq!(adapter.active_turn_id("s").as_deref(), Some("turn"));
+        assert_eq!(adapter.active_turn_id("other"), None);
+    }
+
+    #[test]
+    fn generated_identities_are_unique_across_fresh_processes() {
+        const CHILD: &str = "PHAROS_CLAUDE_ID_TEST_OUTPUT";
+        let prefixes = ["claude", "claude-turn", "claude-request", "interrupt"];
+        if let Some(path) = std::env::var_os(CHILD) {
+            let ids: Vec<_> = prefixes.iter().map(|prefix| local_id(prefix)).collect();
+            std::fs::write(path, serde_json::to_vec(&ids).unwrap()).unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut samples = Vec::new();
+        for index in 0..2 {
+            let path = dir.path().join(index.to_string());
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "services::claude_adapter::tests::generated_identities_are_unique_across_fresh_processes"])
+                .env(CHILD, &path).status().unwrap();
+            assert!(status.success());
+            let ids: Vec<String> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            for (id, prefix) in ids.iter().zip(prefixes) {
+                let suffix = id.strip_prefix(&format!("{prefix}-")).unwrap();
+                assert_eq!(uuid::Uuid::parse_str(suffix).unwrap().get_version_num(), 4);
+                assert_ne!(id, &format!("{prefix}-1"));
+            }
+            samples.push(ids);
+        }
+        assert!(samples[0].iter().zip(&samples[1]).all(|(a, b)| a != b));
+    }
 
     #[test]
     fn finds_user_installation_when_finder_path_omits_local_bin() {

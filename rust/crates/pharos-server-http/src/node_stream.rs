@@ -4,6 +4,14 @@
 //! `machineUsage`, and `machineInventory` (display-only). Server stores the latest
 //! status per `(tenant, node, session)` and machine mirrors per `(tenant, node)`.
 //! Status / usage never authorize delivery.
+#[path = "node_commands.rs"]
+mod node_commands;
+#[path = "node_owner_operations.rs"]
+mod node_owner_operations;
+#[path = "node_session_relay.rs"]
+mod node_session_relay;
+#[path = "node_session_events.rs"]
+mod node_session_events;
 use crate::nodes::verify_node_membership;
 use crate::server_identity::{
     ReadError,
@@ -141,6 +149,7 @@ pub struct NodeStreamHub {
     inner: Arc<Mutex<HubInner>>,
     /// Serializes Watch/Unwatch so a departing browser cannot Unwatch after a new one Watch'd.
     usage_fanout: Arc<Mutex<()>>,
+    events: Arc<node_session_events::Events>,
 }
 
 /// A transport outcome after a separately authorized Server operation.
@@ -177,6 +186,32 @@ impl NodeStreamHub {
         Self::default()
     }
 
+    async fn session_request(&self, connections: &MemoryConnectionHub, binding: &NodeBinding, operation_id: &str, request: pharos_protocol::node_session::NodeSessionRequest) -> Result<serde_json::Value, NodeOperationBridgeError> {
+        let key = (binding.tenant.clone(), binding.node_id.clone(), operation_id.to_owned());
+        let (sender, receiver) = oneshot::channel();
+        let frame = NodeStreamServerFrame::Dispatch { operation_id: operation_id.to_owned(), idempotency_key: operation_id.to_owned(), kind: NodeOperationKind::SessionRelay, payload: serde_json::to_value(request).map_err(|_| NodeOperationBridgeError::InvalidResult)? };
+        connections.with_node(&binding.tenant, &binding.node_id, |outbound| {
+            let mut inner = self.inner.lock().map_err(|_| NodeOperationBridgeError::NodeOffline)?;
+            let node_key = (binding.tenant.clone(), binding.node_id.clone());
+            if !inner.online.contains(&node_key) { return Err(NodeOperationBridgeError::NodeOffline); }
+            if inner.mirror_bindings.get(&node_key) != Some(&(binding.principal.clone(), binding.membership_id.clone())) { return Err(NodeOperationBridgeError::BindingMismatch); }
+            if !inner.policies.get(&node_key).is_some_and(|p| p.enabled_capabilities.contains(&NodeCapability::SessionChat)) { return Err(NodeOperationBridgeError::CapabilityDisabled); }
+            if inner.pending_operations.keys().filter(|(tenant, node, _)| tenant == &binding.tenant && node == &binding.node_id).count() >= 32 { return Err(NodeOperationBridgeError::NodeOffline); }
+            if inner.pending_operations.contains_key(&key) { return Err(NodeOperationBridgeError::DuplicateOperation); }
+            inner.pending_operations.insert(key.clone(), Some(sender));
+            if outbound.try_send(frame).is_err() { inner.pending_operations.remove(&key); return Err(NodeOperationBridgeError::NodeOffline); }
+            Ok(())
+        }).ok_or(NodeOperationBridgeError::NodeOffline)??;
+        let _pending = PendingOperation { hub: self.clone(), key };
+        let receipt = tokio::time::timeout(Duration::from_secs(70), receiver).await.map_err(|_| NodeOperationBridgeError::OutcomeUnknown)?.map_err(|_| NodeOperationBridgeError::OutcomeUnknown)?;
+        match receipt {
+            NodeStreamClientFrame::OperationReceipt { ok: true, result: Some(value), .. } => Ok(value),
+            NodeStreamClientFrame::OperationReceipt { ok: false, error_code: Some(NodeStreamErrorCode::OutcomeUnknown), .. } => Err(NodeOperationBridgeError::OutcomeUnknown),
+            NodeStreamClientFrame::OperationReceipt { ok: false, error_code, error_message, .. } => Err(NodeOperationBridgeError::NodeRejected { code: error_code, message: error_message }),
+            _ => Err(NodeOperationBridgeError::InvalidResult),
+        }
+    }
+
     /// Send an already authorized operation once over the authenticated Node stream.
     /// Grant checks and durable unknown-outcome fencing belong to the caller.
     pub async fn desktop_control(
@@ -207,7 +242,7 @@ impl NodeStreamHub {
                 let mut inner = self
                     .inner
                     .lock()
-                    .map_err(|_| NodeOperationBridgeError::OutcomeUnknown)?;
+                    .map_err(|_| NodeOperationBridgeError::NodeOffline)?;
                 let node_key = (tenant.to_owned(), node_id.to_owned());
                 if !inner.online.contains(&node_key) {
                     return Err(NodeOperationBridgeError::NodeOffline);
@@ -228,7 +263,7 @@ impl NodeStreamHub {
                     return Err(NodeOperationBridgeError::DuplicateOperation);
                 }
                 inner.pending_operations.insert(key.clone(), Some(sender));
-                if outbound.send(frame).is_err() {
+                if outbound.try_send(frame).is_err() {
                     inner.pending_operations.remove(&key);
                     return Err(NodeOperationBridgeError::NodeOffline);
                 }
@@ -294,6 +329,7 @@ impl NodeStreamHub {
     }
 
     fn bind_mirror(&self, binding: &NodeBinding) {
+        self.events.clear_node(&binding.tenant, &binding.node_id);
         if let Ok(mut g) = self.inner.lock() {
             let key = (binding.tenant.clone(), binding.node_id.clone());
             let identity = (binding.principal.clone(), binding.membership_id.clone());
@@ -341,6 +377,7 @@ impl NodeStreamHub {
     }
 
     pub fn mark_offline(&self, tenant: &str, node_id: &str) {
+        self.events.clear_node(tenant, node_id);
         if let Ok(mut g) = self.inner.lock() {
             g.online.remove(&(tenant.to_owned(), node_id.to_owned()));
             for ((pending_tenant, pending_node, _), sender) in &mut g.pending_operations {
@@ -384,10 +421,19 @@ impl NodeStreamHub {
     }
 
     pub fn set_policy(&self, tenant: &str, node_id: &str, summary: NodeCapabilityPolicySummary) {
+        if !summary.enabled_capabilities.contains(&NodeCapability::SessionChat) { self.events.clear_node(tenant, node_id); }
         if let Ok(mut g) = self.inner.lock() {
             g.policies
                 .insert((tenant.to_owned(), node_id.to_owned()), summary);
         }
+    }
+
+    fn session_events_allowed(&self, binding: &NodeBinding) -> bool {
+        self.inner.lock().ok().is_some_and(|g| {
+            let key = (binding.tenant.clone(), binding.node_id.clone());
+            g.online.contains(&key) && g.mirror_bindings.get(&key) == Some(&(binding.principal.clone(), binding.membership_id.clone()))
+                && g.policies.get(&key).is_some_and(|p| p.enabled_capabilities.contains(&NodeCapability::SessionChat))
+        })
     }
 
     /// Upsert display status.
@@ -491,18 +537,19 @@ impl NodeStreamHub {
             }
             ring = prev.ring.clone();
         }
+        let received_at_ms = Self::now_ms();
         if let Some(metrics) = snapshot.system_metrics.clone() {
-            ring.push_back((Self::now_ms(), metrics));
+            ring.push_back((received_at_ms, metrics));
             while ring.len() > USAGE_RING_CAP {
                 ring.pop_front();
             }
         }
-        let frame = machine_usage_frame(Self::now_ms(), &snapshot);
+        let frame = machine_usage_frame(received_at_ms, &snapshot);
         g.machine_usage.insert(
             key.clone(),
             MachineUsageRecord {
                 observed_at_ms,
-                received_at_ms: Self::now_ms(),
+                received_at_ms,
                 snapshot,
                 ring,
             },
@@ -725,11 +772,19 @@ impl NodeStreamHub {
         let rec = g
             .machine_usage
             .get(&(tenant.to_owned(), node_id.to_owned()))?;
-        let snapshot = staleness_adjusted_usage(
-            rec.received_at_ms.min(rec.observed_at_ms),
-            rec.snapshot.clone(),
-        );
-        serde_json::to_value(snapshot).ok()
+        let connected = g.online.contains(&(tenant.to_owned(), node_id.to_owned()));
+        let mirror_at = if connected { rec.received_at_ms.min(rec.observed_at_ms) } else { 0 };
+        let snapshot = staleness_adjusted_usage(mirror_at, rec.snapshot.clone());
+        let mut value = serde_json::to_value(&snapshot).ok()?;
+        let stale = Self::now_ms().saturating_sub(mirror_at) >= MACHINE_MIRROR_STALE.as_millis() as i64;
+        value["transportStale"] = json!(stale);
+        if stale {
+            value["sourceObservation"] = json!(rec.snapshot.observation);
+            if let Some(metrics) = rec.snapshot.system_metrics.as_ref() {
+                value["systemMetrics"]["sourceObservation"] = json!(metrics.observation);
+            }
+        }
+        Some(value)
     }
 
     /// Latest usage as a browser stream frame, if the Node has reported one.
@@ -742,11 +797,19 @@ impl NodeStreamHub {
         let rec = g
             .machine_usage
             .get(&(tenant.to_owned(), node_id.to_owned()))?;
-        let snapshot = staleness_adjusted_usage(
-            rec.received_at_ms.min(rec.observed_at_ms),
-            rec.snapshot.clone(),
-        );
-        Some(machine_usage_frame(rec.received_at_ms, &snapshot))
+        let connected = g.online.contains(&(tenant.to_owned(), node_id.to_owned()));
+        let mirror_at = if connected { rec.received_at_ms.min(rec.observed_at_ms) } else { 0 };
+        let snapshot = staleness_adjusted_usage(mirror_at, rec.snapshot.clone());
+        let mut frame = machine_usage_frame(rec.received_at_ms, &snapshot);
+        let stale = Self::now_ms().saturating_sub(mirror_at) >= MACHINE_MIRROR_STALE.as_millis() as i64;
+        frame["snapshot"]["transportStale"] = json!(stale);
+        if stale {
+            frame["snapshot"]["sourceObservation"] = json!(rec.snapshot.observation);
+            if let Some(metrics) = rec.snapshot.system_metrics.as_ref() {
+                frame["snapshot"]["systemMetrics"]["sourceObservation"] = json!(metrics.observation);
+            }
+        }
+        Some(frame)
     }
 
     pub fn get_machine_inventory(&self, tenant: &str, node_id: &str) -> Option<serde_json::Value> {
@@ -783,19 +846,15 @@ impl NodeStreamHub {
             return Ok(None);
         };
         let page = record.pages.get(index).ok_or(E::Invalid)?;
-        let mut inventory = page.inventory.clone();
+        let inventory = page.inventory.clone();
         let now = Self::now_ms();
-        if now.saturating_sub(record.received_at_ms.min(record.observed_at_ms))
-            >= MACHINE_MIRROR_STALE.as_millis() as i64
-        {
-            inventory.inventory_stale = true;
-        }
+        let transport_stale = !g.online.contains(&key) || now.saturating_sub(record.received_at_ms.min(record.observed_at_ms))
+            >= MACHINE_MIRROR_STALE.as_millis() as i64;
         let transport_truncated = inventory.total_sessions.is_some();
-        if record.pages.len() > 1 {
-            inventory.total_sessions.get_or_insert(record.rows);
-        }
         let mut response = serde_json::to_value(inventory).map_err(|_| E::Unavailable)?;
         response["transportTruncated"] = json!(transport_truncated);
+        response["transportStale"] = json!(transport_stale);
+        response["snapshotRows"] = json!(record.rows);
         response["snapshotId"] = json!(record.snapshot_id.to_string());
         response["nextCursor"] = if index + 1 < record.pages.len() {
             json!(format!("{}.{}", record.snapshot_id, index + 1))
@@ -871,6 +930,12 @@ impl NodeStreamHub {
     /// Apply a decoded client frame for an authenticated Node binding.
     pub fn apply_client_frame(&self, binding: &NodeBinding, frame: NodeStreamClientFrame) -> bool {
         match frame {
+            NodeStreamClientFrame::SessionEvent { subscription_id, session_id, seq, event } => {
+                self.session_events_allowed(binding) && self.events.receive(binding, &subscription_id, &session_id, seq, event)
+            }
+            NodeStreamClientFrame::SessionEventClosed { subscription_id, session_id, .. } => {
+                self.events.closed(binding, &subscription_id, &session_id); true
+            }
             NodeStreamClientFrame::Hello {
                 node_id,
                 policy_summary,
@@ -972,6 +1037,7 @@ impl NodeStreamHub {
                 }
                 true
             }
+            NodeStreamClientFrame::CommandReady { .. } | NodeStreamClientFrame::CommandRequest { .. } => false,
             NodeStreamClientFrame::Pong { .. }
             | NodeStreamClientFrame::OperationAck { .. }
             | NodeStreamClientFrame::StreamChunk { .. } => true,
@@ -1047,6 +1113,12 @@ fn staleness_adjusted_usage(
             obs.source = "server_mirror".into();
         }
         snapshot.observation = Some(obs);
+        if let Some(metrics) = snapshot.system_metrics.as_mut() {
+            let obs = metrics.observation.get_or_insert_with(|| pharos_protocol::session_intent::MachineObservation {
+                status: "stale".into(), source: "server_mirror".into(), sampled_at: None, reason: None,
+            });
+            obs.status = "stale".into();
+        }
     }
     snapshot
 }
@@ -1116,7 +1188,7 @@ fn origin_allowed(h: &HeaderMap, origins: &HashSet<String>) -> bool {
             .filter(|s| s.is_ascii() && *s != "null")
             .is_some_and(|s| origins.contains(s)),
         // Same-origin browser GETs often omit Origin; require Host to match an allowed origin.
-        (None, None) => host_matches_allowed_origins(h, origins),
+        (None, None) => (crate::human_client::human_headers(h) && h.contains_key(header::AUTHORIZATION)) || host_matches_allowed_origins(h, origins),
         _ => false,
     }
 }
@@ -1164,6 +1236,7 @@ async fn user_principal<S: SessionAuthenticator, A: MembershipAuthority + Send +
     headers: &HeaderMap,
     tenant: &str,
 ) -> Result<String, E> {
+    if !crate::human_client::human_headers(headers) { return Err(E::Unauthorized); }
     let principal = state
         .bridge
         .sessions
@@ -1227,6 +1300,11 @@ where
         origins,
     });
     Router::new()
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/fs/list", axum::routing::post(node_owner_operations::fs::<S,A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/projects", axum::routing::post(node_owner_operations::project::<S,A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions", axum::routing::post(node_owner_operations::session::<S,A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/shell", axum::routing::post(node_owner_operations::shell::<S,A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/operations/{operation_id}/stream", get(node_owner_operations::unsupported_stream::<S,A>))
         .route(
             "/api/v1/tenants/{tenant}/nodes/me/stream",
             get(connect_stream::<S, A>),
@@ -1239,6 +1317,12 @@ where
             "/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/status",
             get(get_session_status::<S, A>),
         )
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/messages", axum::routing::post(node_session_relay::send::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/events", get(node_session_events::events::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/history", get(node_session_relay::history::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/requests/{request_id}", get(node_session_relay::receipt::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/interrupt-request", axum::routing::post(node_session_relay::interrupt::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/interrupt-operations/{operation_id}", get(node_session_relay::interrupt_receipt::<S, A>))
         .route(
             "/api/v1/tenants/{tenant}/nodes/{node_id}/usage",
             get(get_machine_usage::<S, A>),
@@ -1333,7 +1417,7 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
     if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await {
         return;
     }
-    let (outbound_tx, mut outbound_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (outbound_tx, mut outbound_rx) = tokio::sync::mpsc::channel(crate::connection_hub::NODE_OUTBOUND_CAPACITY);
     let Some(generation) = connections.register_with(
         &binding.tenant,
         &binding.node_id,
@@ -1373,19 +1457,30 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
     }
     {
         let _fanout = business.usage_fanout.lock().ok();
-        let _ = connections.with_current(&binding.tenant, &binding.node_id, generation, || {
+        let queued = connections.with_current(&binding.tenant, &binding.node_id, generation, || {
             let watching = business.inner.lock().ok().is_some_and(|g| {
                 g.watch_refcount
                     .get(&(binding.tenant.clone(), binding.node_id.clone()))
                     .is_some_and(|count| *count > 0)
             });
-            if watching {
-                let _ = outbound_tx.send(NodeStreamServerFrame::WatchMachineUsage {
-                    interval_ms: USAGE_WATCH_INTERVAL_MS,
-                });
-            }
-        });
+            !watching || outbound_tx.try_send(NodeStreamServerFrame::WatchMachineUsage {
+                interval_ms: USAGE_WATCH_INTERVAL_MS,
+            }).is_ok()
+        }).unwrap_or(false);
+        if !queued {
+            eprintln!("Node initial usage watch could not be queued; disconnecting stream");
+            connections.unregister_with(&binding.tenant, &binding.node_id, generation, || business.mark_offline(&binding.tenant, &binding.node_id));
+            return;
+        }
     }
+    let command_store = match TenantId::parse(&binding.tenant) {
+        Ok(id) => bridge.tenants.resolve(&binding.principal, &id).await.ok()
+            .and_then(|(_, runtime)| runtime.collaboration().ok()),
+        Err(_) => None,
+    };
+    let (command_wake, mut command_wakes) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let mut command_subscription = None;
+    let mut command_grant: Option<String> = None;
     drop(outbound_tx);
     let mut heartbeat =
         tokio::time::interval(Duration::from_millis(HEARTBEAT_INTERVAL_MS.max(1_000)));
@@ -1397,6 +1492,12 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
     loop {
         tokio::select! {
             biased;
+            Some(()) = command_wakes.recv() => {
+                if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await { break; }
+                if let (Some(store), Some(grant)) = (&command_store, &command_grant) {
+                    node_commands::deliver(store, &binding, grant, &connections, generation);
+                }
+            }
             outbound = outbound_rx.recv() => {
                 let Some(frame) = outbound else { break; };
                 if connections.with_current(&binding.tenant, &binding.node_id, generation, || ()).is_none() { break; }
@@ -1410,6 +1511,7 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
                     break;
                 }
                 if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await { break; }
+                if command_grant.is_some() { let _ = command_wake.send(()); }
                 let ts = NodeStreamHub::now_ms();
                 let ping = NodeStreamServerFrame::Ping { ts };
                 if connections.with_current(&binding.tenant, &binding.node_id, generation, || ()).is_none() { break; }
@@ -1441,6 +1543,41 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
                 if frame.is_err() && report.is_none() {
                     continue;
                 }
+                if let Ok(NodeStreamClientFrame::CommandReady { grant_id }) = &frame {
+                    if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await { break; }
+                    if let Some(store) = &command_store {
+                        if store.grant(&binding.node_id, grant_id).is_ok_and(|g| g.owner_principal == binding.principal && g.member_key == node_commands::owner(&binding).member_key()) {
+                            if connections.with_current(&binding.tenant, &binding.node_id, generation, || business.touch_node(&binding.tenant, &binding.node_id)).is_none() { break; }
+                            last_activity = tokio::time::Instant::now();
+                            let wake = command_wake.clone();
+                            command_subscription = Some(store.subscribe_commands(&binding.node_id, grant_id, Arc::new(move || { let _ = wake.send(()); })));
+                            command_grant = Some(grant_id.clone());
+                            let _ = command_wake.send(());
+                        }
+                    }
+                    continue;
+                }
+                let command_request = match &frame {
+                    Ok(NodeStreamClientFrame::OperationReceipt { operation_id, ok:true, result:Some(value), .. }) => {
+                        value.get("requestId").and_then(serde_json::Value::as_str).zip(value.get("commandReceipt"))
+                            .map(|(id, body)| (id.to_owned(), operation_id.clone(), pharos_protocol::node_stream::CommandAction::Receipt, body.clone()))
+                    }
+                    Ok(NodeStreamClientFrame::CommandRequest { request_id, operation_id, action, body })
+                        if *action != pharos_protocol::node_stream::CommandAction::Receipt => Some((request_id.clone(), operation_id.clone(), *action, body.clone())),
+                    _ => None,
+                };
+                if let Some((request_id, operation_id, action, body)) = command_request {
+                    if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await { break; }
+                    let result = connections.with_current(&binding.tenant, &binding.node_id, generation, || {
+                        business.touch_node(&binding.tenant, &binding.node_id);
+                        command_store.as_ref().and_then(|store| node_commands::request(store, &binding, &operation_id, action, body))
+                    }).flatten();
+                    last_activity = tokio::time::Instant::now();
+                    let reply = NodeStreamServerFrame::CommandResult { request_id, result };
+                    if !matches!(connections.with_current_sender(&binding.tenant, &binding.node_id, generation, |tx| tx.try_send(reply)), Some(Ok(()))) { eprintln!("Node command result could not be queued; disconnecting stream"); break; }
+                    let _ = command_wake.send(());
+                    continue;
+                }
                 let Some(accepted) = connections.with_current(&binding.tenant, &binding.node_id, generation, || {
                     if let Ok(frame) = frame {
                         business.touch_node(&binding.tenant, &binding.node_id);
@@ -1463,6 +1600,7 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
         }
     }
 
+    drop(command_subscription);
     connections.unregister_with(&binding.tenant, &binding.node_id, generation, || {
         business.mark_offline(&binding.tenant, &binding.node_id)
     });
@@ -1664,11 +1802,11 @@ impl Drop for UsageWatchGuard {
             .hub
             .unsubscribe_machine_usage(&self.tenant, &self.node_id)
         {
-            let _ = self.connections.send_to_node(
+            if let Err(error) = self.connections.send_to_node(
                 &self.tenant,
                 &self.node_id,
                 NodeStreamServerFrame::UnwatchMachineUsage {},
-            );
+            ) { eprintln!("Node usage unwatch could not be queued: {error:?}"); }
         }
     }
 }
@@ -1687,7 +1825,7 @@ async fn stream_machine_usage<
         Ok(p) => p,
         Err(e) => return error(e),
     };
-    if !origin_allowed(&headers, &state.origins) {
+    if !crate::human_client::origin(&headers, &state.origins) {
         return error(E::Forbidden);
     }
     let binding = match require_node_owner(&state, &tenant, &node_id, &principal).await {
@@ -1717,13 +1855,13 @@ async fn handle_usage_stream<
             .unwrap_or_else(|err| err.into_inner());
         let (rx, started) = hub.subscribe_machine_usage(&tenant, &node_id);
         if started {
-            let _ = connections.send_to_node(
+            if let Err(error) = connections.send_to_node(
                 &tenant,
                 &node_id,
                 NodeStreamServerFrame::WatchMachineUsage {
                     interval_ms: USAGE_WATCH_INTERVAL_MS,
                 },
-            );
+            ) { eprintln!("Node usage watch could not be queued: {error:?}"); }
         }
         rx
     };
@@ -1878,10 +2016,68 @@ mod tests {
     use pharos_protocol::node_stream::{NODE_STREAM_PROTOCOL_VERSION, NodeCapability};
 
     #[tokio::test]
+    async fn session_bridge_requires_owner_binding_and_correlates_receipt() {
+        use pharos_protocol::node_session::NodeSessionRequest;
+        let hub = NodeStreamHub::new();
+        let connections = MemoryConnectionHub::new();
+        let (sender, mut outbound) = tokio::sync::mpsc::channel(crate::connection_hub::NODE_OUTBOUND_CAPACITY);
+        connections.register_node("tenant", "node", sender).unwrap();
+        let binding = NodeBinding { tenant: "tenant".into(), principal: "owner".into(), node_id: "node".into(), local_node_id: "local".into(), membership_id: "current".into() };
+        hub.bind_mirror(&binding);
+        hub.mark_online("tenant", "node");
+        hub.set_policy("tenant", "node", NodeCapabilityPolicySummary { authorized_roots: vec![], enabled_capabilities: vec![NodeCapability::SessionChat], enabled_agents: vec![], updated_at_ms: 0 });
+        let mut stale = binding.clone(); stale.membership_id = "old".into();
+        let request = || NodeSessionRequest::History { session_id: "session".into() };
+        assert_eq!(hub.session_request(&connections, &stale, "wrong", request()).await, Err(NodeOperationBridgeError::BindingMismatch));
+        let waiting = hub.session_request(&connections, &binding, "operation", request());
+        let reply = async {
+            let frame = outbound.recv().await.unwrap();
+            assert!(matches!(frame, NodeStreamServerFrame::Dispatch { ref operation_id, kind: NodeOperationKind::SessionRelay, .. } if operation_id == "operation"));
+            hub.apply_client_frame(&binding, NodeStreamClientFrame::OperationReceipt { operation_id: "operation".into(), ok: true, result: Some(json!([{"turn":"canonical"}])), error_code: None, error_message: None });
+        };
+        let (result, ()) = tokio::join!(waiting, reply);
+        assert_eq!(result.unwrap(), json!([{"turn":"canonical"}]));
+        let waiting = hub.session_request(&connections, &binding, "uncertain", request());
+        let reply = async {
+            let _ = outbound.recv().await.unwrap();
+            hub.apply_client_frame(&binding, NodeStreamClientFrame::OperationReceipt { operation_id: "uncertain".into(), ok: false, result: None, error_code: Some(NodeStreamErrorCode::OutcomeUnknown), error_message: None });
+        };
+        let (result, ()) = tokio::join!(waiting, reply);
+        assert_eq!(result, Err(NodeOperationBridgeError::OutcomeUnknown));
+    }
+
+    #[tokio::test]
+    async fn session_queue_full_and_closed_are_known_not_sent() {
+        use pharos_protocol::node_session::NodeSessionRequest;
+        let hub = NodeStreamHub::new();
+        let connections = MemoryConnectionHub::new();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        sender.try_send(NodeStreamServerFrame::Ping { ts: 1 }).unwrap();
+        connections.register_node("tenant", "node", sender).unwrap();
+        let binding = NodeBinding { tenant: "tenant".into(), principal: "owner".into(), node_id: "node".into(), local_node_id: "local".into(), membership_id: "current".into() };
+        hub.bind_mirror(&binding); hub.mark_online("tenant", "node");
+        hub.set_policy("tenant", "node", NodeCapabilityPolicySummary { authorized_roots: vec![], enabled_capabilities: vec![NodeCapability::SessionChat], enabled_agents: vec![], updated_at_ms: 0 });
+        let request = || NodeSessionRequest::Send { session_id: "session".into(), request_id: "request".into(), text: "hello".into() };
+        assert_eq!(hub.session_request(&connections, &binding, "full", request()).await, Err(NodeOperationBridgeError::NodeOffline));
+        assert!(!hub.inner.lock().unwrap().pending_operations.contains_key(&("tenant".into(), "node".into(), "full".into())));
+        receiver.try_recv().unwrap();
+        let pending = hub.session_request(&connections, &binding, "sent", request());
+        let disconnect = async {
+            assert!(matches!(receiver.recv().await, Some(NodeStreamServerFrame::Dispatch { .. })));
+            hub.mark_offline("tenant", "node");
+        };
+        let (result, ()) = tokio::join!(pending, disconnect);
+        assert_eq!(result, Err(NodeOperationBridgeError::OutcomeUnknown));
+        hub.mark_online("tenant", "node");
+        drop(receiver);
+        assert_eq!(hub.session_request(&connections, &binding, "closed", request()).await, Err(NodeOperationBridgeError::NodeOffline));
+    }
+
+    #[tokio::test]
     async fn desktop_bridge_checks_capability_and_correlates_authenticated_receipt() {
         let hub = NodeStreamHub::new();
         let connections = MemoryConnectionHub::new();
-        let (sender, mut outbound) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut outbound) = tokio::sync::mpsc::channel(crate::connection_hub::NODE_OUTBOUND_CAPACITY);
         connections.register_node("tenant", "node", sender).unwrap();
         let binding = NodeBinding {
             tenant: "tenant".into(),
@@ -2102,6 +2298,34 @@ mod tests {
     }
 
     #[test]
+    fn usage_mirror_preserves_source_quality_when_aged_or_disconnected() {
+        let hub = NodeStreamHub::new();
+        let mut snapshot = usage_with_cpu(42.0);
+        snapshot.observation = Some(pharos_protocol::session_intent::MachineObservation {
+            status: "partial".into(), source: "owner".into(), sampled_at: None, reason: Some("partial_tokens".into()),
+        });
+        snapshot.system_metrics.as_mut().unwrap().observation = Some(pharos_protocol::session_intent::MachineObservation {
+            status: "available".into(), source: "os".into(), sampled_at: None, reason: None,
+        });
+        hub.mark_online("t", "n");
+        hub.upsert_machine_usage("t", "n", NodeStreamHub::now_ms(), snapshot.clone()).unwrap();
+        let fresh = hub.get_machine_usage("t", "n").unwrap();
+        assert_eq!(fresh["transportStale"], false);
+        assert_eq!(fresh["observation"]["status"], "partial");
+        assert_eq!(fresh["systemMetrics"]["observation"]["status"], "available");
+        hub.mark_offline("t", "n");
+        let disconnected = hub.get_machine_usage("t", "n").unwrap();
+        assert_eq!(disconnected["transportStale"], true);
+        assert_eq!(disconnected["observation"]["status"], "stale");
+        assert_eq!(disconnected["sourceObservation"]["status"], "partial");
+        assert_eq!(disconnected["systemMetrics"]["observation"]["status"], "stale");
+        assert_eq!(disconnected["systemMetrics"]["sourceObservation"]["status"], "available");
+        hub.upsert_machine_usage("t", "old", NodeStreamHub::now_ms() - 181_000, snapshot).unwrap();
+        hub.mark_online("t", "old");
+        assert_eq!(hub.get_machine_usage("t", "old").unwrap()["systemMetrics"]["observation"]["status"], "stale");
+    }
+
+    #[test]
     fn inventory_pages_publish_atomically_and_cursor_stays_bound_to_snapshot() {
         let hub = NodeStreamHub::new();
         let page = |id: &str| {
@@ -2134,7 +2358,8 @@ mod tests {
         );
         let first = hub.get_machine_inventory("t", "n").unwrap();
         let cursor = first["nextCursor"].as_str().unwrap();
-        assert_eq!(first["totalSessions"], 2);
+        assert_eq!(first["snapshotRows"], 2);
+        assert!(first.get("totalSessions").is_none());
         assert_eq!(first["transportTruncated"], false);
         assert_eq!(first["observation"]["reason"], "unknown_provider");
         assert_eq!(first["sourceComplete"], false);
@@ -2204,6 +2429,7 @@ mod tests {
         assert_eq!(rec.ring.len(), USAGE_RING_CAP);
         assert_eq!(rec.ring.front().unwrap().1.cpu_percent, Some(9.0));
         assert_eq!(rec.ring.back().unwrap().0, rec.received_at_ms);
+        assert_eq!(frame["observedAtMs"].as_i64(), Some(rec.received_at_ms));
     }
 
     #[test]

@@ -46,7 +46,7 @@ async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
     h: &HeaderMap,
     t: &str,
 ) -> Result<(ChatActor, TenantRuntime), Response> {
-    if h.contains_key(header::AUTHORIZATION) {
+    if !crate::human_client::human_headers(h) {
         return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
     let p = s
@@ -88,8 +88,7 @@ async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
     ))
 }
 fn request_key<'a>(h: &'a HeaderMap, origins: &HashSet<String>) -> Result<&'a str, Response> {
-    let mut o = h.get_all(header::ORIGIN).iter();
-    if !matches!((o.next(),o.next()),(Some(v),None) if v.to_str().ok().is_some_and(|s|origins.contains(s)))
+    if !crate::human_client::origin(h, origins)
     {
         return Err(error(StatusCode::FORBIDDEN, "forbidden"));
     }
@@ -183,8 +182,7 @@ struct DecideRequest {
     source_revision: String,
 }
 fn require_origin(h: &HeaderMap, origins: &HashSet<String>) -> Result<(), Response> {
-    let mut o = h.get_all(header::ORIGIN).iter();
-    if matches!((o.next(),o.next()),(Some(v),None) if v.to_str().ok().is_some_and(|s|origins.contains(s)))
+    if crate::human_client::origin(h, origins)
     {
         Ok(())
     } else {

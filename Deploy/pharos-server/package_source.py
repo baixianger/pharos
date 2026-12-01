@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import tarfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 DENIED_COMPONENTS = {'.git', 'target', 'internal', 'node_modules', 'dist', '__pycache__', '.ssh'}
@@ -19,6 +20,7 @@ DENIED_NAME = re.compile(r'(^\.env($|\.)|(^|[._-])(secret|secrets|credential|cre
 WEB_ROOT_FILES = {'package.json', 'package-lock.json', 'index.html', 'vite.config.ts', 'tsconfig.json', 'tsconfig.app.json', 'tsconfig.node.json'}
 WEB_SUFFIXES = {'.ts', '.tsx', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.woff', '.woff2'}
 WEB_EXACT_RESOURCES = {
+    'apps/web/src/components/ui/README.md',
     'apps/web/public/provider-icons/LICENSE',
     'apps/web/public/third-party-licenses/shadcn-code-block-MIT.txt',
 }
@@ -41,6 +43,10 @@ def reviewed_web_resource(path):
 # Only these explicit Cargo targets outside src are permitted into a release bundle.
 # New or changed target declarations require review; tests/examples are not built.
 EXPLICIT_OUTSIDE_SRC = {
+    'rust/crates/pharos-daemon/examples/chat_api_acceptance.rs',
+    'rust/crates/pharos-daemon/examples/node_directory_bridge_fixture.rs',
+    'rust/crates/pharos-daemon/examples/node_hitl_bridge_fixture.rs',
+    'rust/crates/pharos-daemon/examples/owner_session_counted_fixture.rs',
     'rust/crates/pharos-server/examples/pg_measured_init.rs',
     'rust/crates/pharos-server/examples/pg_node_init.rs',
     'rust/crates/pharos-server/examples/superagent_go_smoke.rs',
@@ -202,9 +208,17 @@ def candidate_files():
     files = [ROOT / 'rust/Cargo.toml', ROOT / 'rust/Cargo.lock']
     crates = ROOT / 'rust/crates'
     explicit = []
-    for crate in sorted(crates.iterdir()):
+    workspace = tomllib.loads((ROOT / 'rust/Cargo.toml').read_text(encoding='utf-8'))
+    members = workspace.get('workspace', {}).get('members', [])
+    if not members or len(members) != len(set(members)):
+        raise ValueError('invalid workspace members')
+    for member in sorted(members):
+        parts = Path(member).parts
+        if len(parts) != 2 or parts[0] != 'crates' or parts[1] in ('.', '..'):
+            raise ValueError('unsupported workspace member: ' + str(member))
+        crate = crates / parts[1]
         if crate.is_symlink() or not crate.is_dir():
-            raise ValueError('unexpected crate entry: ' + str(crate.relative_to(ROOT)))
+            raise ValueError('missing or linked workspace crate: ' + member)
         files.append(crate / 'Cargo.toml')
         explicit.extend(explicit_target_paths(crate))
         build = crate / 'build.rs'
@@ -224,6 +238,8 @@ def candidate_files():
     files.extend(web / name for name in sorted(WEB_ROOT_FILES))
     for dirname in ('src', 'public', 'registry-blocks'):
         directory = web / dirname
+        if dirname == 'registry-blocks' and not directory.exists() and not directory.is_symlink():
+            continue  # optional, absent after component migration
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError('missing or linked web tree: ' + str(directory.relative_to(ROOT)))
         for p in sorted(directory.rglob('*')):

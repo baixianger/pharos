@@ -64,6 +64,7 @@ class PackageTests(unittest.TestCase):
             'Deploy/pharos-server/README.md',
         ):
             put(self.root, name)
+        put(self.root, 'rust/Cargo.toml', '[workspace]\nmembers = ["crates/unit"]\n')
         put(self.root, 'apps/web/vendor/dsh/MANIFEST.json', json.dumps({'packages': []}))
         self.patch = mock.patch.object(package, 'ROOT', self.root)
         self.patch.start()
@@ -92,6 +93,14 @@ class PackageTests(unittest.TestCase):
         with mock.patch.object(sys, 'argv', ['package_source', str(output)]), contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 package.main()
+
+    def test_workspace_members_exclude_legacy_and_missing_members_fail(self):
+        put(self.root, 'rust/crates/legacy/examples/old.rs', 'legacy')
+        names = {p.relative_to(self.root).as_posix() for p in package.candidate_files()}
+        self.assertNotIn('rust/crates/legacy/examples/old.rs', names)
+        put(self.root, 'rust/Cargo.toml', '[workspace]\nmembers = ["crates/unit", "crates/missing"]\n')
+        with self.assertRaisesRegex(ValueError, 'missing or linked workspace crate'):
+            package.candidate_files()
 
     def test_forbidden_name_and_symlink_rejected(self):
         put(self.root, 'rust/crates/unit/src/private.key.rs')

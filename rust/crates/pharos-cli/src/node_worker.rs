@@ -1,5 +1,6 @@
 //! Explicit outbound worker. The local journal fences every external send.
 pub(crate) mod hitl;
+pub(crate) mod stream;
 pub(crate) mod directory;
 use crate::node_audit::{AuditEvent, AuditLog, Decision};
 use crate::node_policy::{Capability, CapabilityPolicy};
@@ -125,6 +126,20 @@ fn http_with_host(
     }
     serde_json::from_slice(&bytes).map_err(|_| "invalid response")
 }
+// Shared by the independently configured outbound HTTP clients.
+fn server_origin(base: &Url, origin: &Url) -> Result<Option<String>, &'static str> {
+    let local = matches!(base.host_str(), Some("127.0.0.1" | "::1" | "localhost"));
+    let split = local && base.scheme() == "http" && origin.scheme() == "https";
+    if (!local && base.scheme() != "https")
+        || !matches!(base.scheme(), "http" | "https")
+        || (base.origin() != origin.origin() && !split)
+        || [base, origin].iter().any(|u| u.host_str().is_none() || u.path() != "/"
+            || !u.username().is_empty() || u.password().is_some()
+            || u.query().is_some() || u.fragment().is_some())
+    { return Err("invalid server origin"); }
+    Ok((base.origin() != origin.origin()).then(|| origin[url::Position::BeforeHost..url::Position::AfterPort].to_owned()))
+}
+
 fn classify_interrupt_http_error(status:u16, body:&Value)->Result<Value,&'static str> {
     if status==502 && body["error"]["code"]=="unsupportedOperation" && body["error"]["field"]=="interrupt" {
         return Ok(json!({"state":"unsupported"}));
@@ -172,9 +187,10 @@ struct Worker {
     token: String,
     tenant: String,
     node: String,
-    policy: CapabilityPolicy,
+    policy_file: Option<PathBuf>,
     audit: AuditLog,
     _lock: File,
+    stream: Option<std::sync::Arc<stream::Link>>,
 }
 impl Worker {
     #[cfg(test)]
@@ -232,7 +248,7 @@ impl Worker {
         {
             return Err("insecure journal directory");
         }
-        let policy = match policy_file {
+        let _policy = match policy_file {
             Some(path) => {
                 CapabilityPolicy::load_from_file(path).map_err(|_| "invalid or insecure policy file")?
             }
@@ -280,10 +296,12 @@ impl Worker {
             token,
             tenant,
             node,
-            policy,
+            policy_file: policy_file.map(Path::to_path_buf),
             audit,
             _lock: lock,
+            stream: None,
         };
+        w.cleanup_temps()?;
         w.grant()?;
         Ok(w)
     }
@@ -295,8 +313,20 @@ impl Worker {
         cap: Capability,
         stage_op: &str,
     ) -> Result<(), &'static str> {
+        self.authorize_command_inner(c, g, cap, stage_op, true)
+    }
+    fn authorize_command_inner(
+        &self, c: &Value, g: &Value, cap: Capability, stage_op: &str, record_allow: bool,
+    ) -> Result<(), &'static str> {
         let subject = g["sessionRef"].as_str().unwrap_or(self.node.as_str());
-        if !self.policy.allows(cap) {
+        let policy = match self.policy_file.as_deref() {
+            Some(path) => CapabilityPolicy::load_from_file(path).map_err(|_| {
+                let _ = self.audit.record(&AuditEvent { actor: stage_op, capability: cap.as_str(), subject, decision: Decision::Denied, reason: Some("invalid or insecure policy file") });
+                "invalid or insecure policy file"
+            })?,
+            None => CapabilityPolicy::new(&[], [Capability::SessionChat]).map_err(|_| "failed to build default policy")?,
+        };
+        if !policy.allows(cap) {
             let _ = self.audit.record(&AuditEvent {
                 actor: stage_op,
                 capability: cap.as_str(),
@@ -311,7 +341,7 @@ impl Worker {
             .or_else(|| c["projectPath"].as_str())
             .or_else(|| g["projectPath"].as_str())
         {
-            if let Err(err) = self.policy.authorize_path(cap, Path::new(path_str)) {
+            if let Err(err) = policy.authorize_path(cap, Path::new(path_str)) {
                 let reason = err.to_string();
                 let _ = self.audit.record(&AuditEvent {
                     actor: stage_op,
@@ -323,7 +353,7 @@ impl Worker {
                 return Err("path rejected by node policy");
             }
         }
-        self.audit
+        if record_allow { self.audit
             .record(&AuditEvent {
                 actor: stage_op,
                 capability: cap.as_str(),
@@ -331,7 +361,7 @@ impl Worker {
                 decision: Decision::Allowed,
                 reason: None,
             })
-            .map_err(|_| "audit log write failed")?;
+            .map_err(|_| "audit log write failed")?; }
         Ok(())
     }
     fn grant(&self) -> Result<Value, &'static str> {
@@ -376,6 +406,23 @@ impl Worker {
         tail: &[&str],
         body: Option<Value>,
     ) -> Result<Value, &'static str> {
+        if tail.first() == Some(&"commands") {
+            let link = self.stream.as_ref().ok_or("node commands require node connect WebSocket transport")?;
+            // Server<->Node commands are WebSocket-only: never fall back to HTTP.
+            if !link.connected() {
+                return Err("node command path is WebSocket-only; stream disconnected");
+            }
+            if let ["commands", op, action] = tail {
+                let action = match *action {
+                    "receipt" => pharos_protocol::node_stream::CommandAction::Receipt,
+                    "cancel-control" => pharos_protocol::node_stream::CommandAction::CancelControl,
+                    "cancel-report" => pharos_protocol::node_stream::CommandAction::CancelReport,
+                    _ => return Err("invalid stream command action"),
+                };
+                return link.call(op, action, body.unwrap_or(Value::Null));
+            }
+            return Err("invalid stream command path");
+        }
         http_with_host(
             method,
             &self.url(tail)?,
@@ -391,12 +438,33 @@ impl Worker {
             30,
         )
     }
+    // Called only while holding the exclusive worker lock. Temporary files never
+    // represent committed state, so recovery always reads the canonical journal.
+    fn cleanup_temps(&self) -> Result<(), &'static str> {
+        for entry in fs::read_dir(&self.dir).map_err(|_| "cannot read journal")? {
+            let entry = entry.map_err(|_| "cannot read journal")?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(stem) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp")) else { continue };
+            let mut parts = stem.split('.');
+            let Some(op) = parts.next() else { continue };
+            if !safe_id(op) && !op.strip_prefix("cancel-").is_some_and(safe_id) { continue; }
+            let rest: Vec<_> = parts.collect();
+            if !rest.is_empty() && !(rest.len() == 2 && rest.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))) { continue; }
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|_| "cannot inspect journal temp")?;
+            if metadata.is_file() && !metadata.file_type().is_symlink() && metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0 && metadata.nlink() == 1 {
+                fs::remove_file(entry.path()).map_err(|_| "cannot remove journal temp")?;
+            }
+        }
+        Ok(())
+    }
     fn save(&self, op: &str, value: &Value) -> Result<(), &'static str> {
         if !safe_id(op) && !op.strip_prefix("cancel-").is_some_and(safe_id) {
             return Err("invalid operation ID");
         }
         let target = self.dir.join(format!("{op}.json"));
-        let temp = self.dir.join(format!(".{op}.tmp"));
+        static TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let temp = self.dir.join(format!(".{op}.{}.{}.tmp", std::process::id(), TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -516,7 +584,7 @@ impl Worker {
         let op = text(&c, "operationId")?.to_owned();
         let g = self.grant()?;
         self.validate(&c, &g)?;
-        self.authorize_command(&c, &g, Capability::SessionChat, "session.send")?;
+        self.authorize_command_inner(&c, &g, Capability::SessionChat, "session.send", false)?;
         let ack = self.receipt(&c, "started", Value::Null)?;
         let expiry = ack["leaseExpiresAt"]
             .as_u64()
@@ -542,6 +610,10 @@ impl Worker {
             &["api", "v1", "sessions", text(&g, "sessionId")?, "messages"],
         )?;
         self.save(&op, &json!({"command":c,"state":"external_start"}))?;
+        if let Err(error) = self.authorize_command(&c, &g, Capability::SessionChat, "session.send") {
+            self.save(&op, &json!({"command":c,"state":"accepted"}))?;
+            return Err(error);
+        }
         let done = std::sync::atomic::AtomicBool::new(false);
         let response = thread::scope(|scope| {
             let monitor = scope.spawn(|| self.monitor_cancel(&c, &g, &done));
@@ -620,6 +692,9 @@ impl Worker {
         if journal_path.exists() { if let Ok(saved)=read_json(&journal_path) {let _=self.recover_cancel(&saved);} return; }
         let mut stop_id: Option<String> = None;
         while !done.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some(link) = &self.stream {
+                if !link.wait_cancel(op, done) { return; }
+            }
             let Ok(g) = self.grant() else { return; };
             if &g != execution_grant || self.validate(c, &g).is_err() { return; }
             let control = self.call("POST", &["commands",op,"cancel-control"], Some(json!({"attemptId":c["attemptId"],"leaseEpoch":c["leaseEpoch"]})));
@@ -633,7 +708,7 @@ impl Worker {
                         }
                         return;
                     }
-                    if self.authorize_command(c, &g, Capability::SessionChat, "session.cancel").is_err() {
+                    if self.authorize_command_inner(c, &g, Capability::SessionChat, "session.cancel", false).is_err() {
                         if self.save(&journal, &json!({"command":c,"state":"not_authorized","cancelRevision":revision})).is_ok() {
                             let _ = self.cancel_report(c, revision, "not_authorized");
                         }
@@ -652,6 +727,10 @@ impl Worker {
                     let Some(stop_id)=stop_id.as_ref() else { return; };
                     if self.save(&journal, &json!({"command":c,"state":"external_start","cancelRevision":revision,"interruptOperationId":stop_id,"executionGrant":cancel_grant_scope(&g)})).is_err() { return; }
                     if self.grant().ok().as_ref() != Some(execution_grant) { return; }
+                    if self.authorize_command(c, &g, Capability::SessionChat, "session.cancel").is_err() {
+                        if self.save(&journal, &json!({"command":c,"state":"not_authorized","cancelRevision":revision})).is_ok() { let _ = self.cancel_report(c, revision, "not_authorized"); }
+                        return;
+                    }
                     let mut reply = interrupt_http(&url, token.trim(), op, &stop_id);
                     if reply.is_err() {
                         if self.grant().ok().as_ref()!=Some(execution_grant) || self.validate(c,execution_grant).is_err() { return; }
@@ -708,60 +787,13 @@ impl Worker {
         }
         let g = self.grant()?;
         self.call("PUT",&["grants",text(&g,"grantId")?],Some(json!({"channelId":g["channelId"],"sessionRef":g["sessionRef"],"projectRef":g["projectRef"],"allowedOperations":["session.send"],"expiresAt":g["expiresAt"],"revision":g["revision"],"enabled":g["enabled"]})))?;
-        let claim = self.call("POST", &["commands", "claim"], Some(json!({})))?;
-        if !claim["command"].is_null() {
-            self.process(claim["command"].clone())?;
-        }
+        // Commands arrive only as WebSocket Dispatch frames. No HTTP claim, even offline.
         Ok(())
     }
 }
-pub(crate) fn run(args: Vec<String>) -> ExitCode {
-    let result = (|| -> Result<(), &'static str> {
-        let mut device = None;
-        let mut grant = None;
-        let mut journal = None;
-        let mut policy_file: Option<PathBuf> = None;
-        let mut audit_log: Option<PathBuf> = None;
-        let mut once = false;
-        let mut it = args.iter();
-        while let Some(arg) = it.next() {
-            match arg.as_str() {
-                "--device-file" if device.is_none() => device = it.next(),
-                "--grant-file" if grant.is_none() => grant = it.next(),
-                "--journal-dir" if journal.is_none() => journal = it.next(),
-                "--policy-file" if policy_file.is_none() => {
-                    policy_file = Some(PathBuf::from(it.next().ok_or("invalid worker arguments")?));
-                }
-                "--audit-log" if audit_log.is_none() => {
-                    audit_log = Some(PathBuf::from(it.next().ok_or("invalid worker arguments")?));
-                }
-                "--once" if !once => once = true,
-                _ => return Err("invalid worker arguments"),
-            }
-        }
-        let worker = Worker::open_with_options(
-            Path::new(device.ok_or("device file required")?),
-            Path::new(grant.ok_or("grant file required")?),
-            Path::new(journal.ok_or("journal directory required")?),
-            policy_file.as_deref(),
-            audit_log.as_deref(),
-        )?;
-        loop {
-            worker.step()?;
-            if once {
-                break;
-            }
-            thread::sleep(Duration::from_secs(3));
-        }
-        Ok(())
-    })();
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("node-worker: {e}");
-            ExitCode::FAILURE
-        }
-    }
+pub(crate) fn run(_args: Vec<String>) -> ExitCode {
+    eprintln!("node-worker: HTTP command polling was removed; use pharos node connect with --grant-file and --journal-dir");
+    ExitCode::FAILURE
 }
 
 fn receipt_body(command: &Value, kind: &str, result: Value) -> Value {
@@ -799,6 +831,68 @@ mod cancellation_tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::AtomicBool;
 
+    // Command peers speak the same typed frames as the WebSocket reader; owner REST stays separate.
+    struct CommandPeer {
+        attachment: Option<stream::Attachment>,
+        thread: Option<thread::JoinHandle<()>>,
+    }
+    impl Drop for CommandPeer {
+        fn drop(&mut self) {
+            self.attachment.take();
+            self.thread.take().unwrap().join().unwrap();
+        }
+    }
+    fn command_peer(
+        worker: &mut Worker,
+        mut handle: impl FnMut(&str, pharos_protocol::node_stream::CommandAction, Value) -> Option<Value> + Send + 'static,
+    ) -> CommandPeer {
+        use pharos_protocol::node_stream::{CommandAction, NodeStreamClientFrame};
+        let link = std::sync::Arc::new(stream::Link::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let attachment = link.attach(tx);
+        worker.stream = Some(link.clone());
+        let peer = thread::spawn(move || {
+            while let Ok(frame) = rx.recv() {
+                let (id, op, action, body) = match frame {
+                    NodeStreamClientFrame::CommandRequest {request_id, operation_id, action, body} => (request_id, operation_id, action, body),
+                    NodeStreamClientFrame::OperationReceipt {operation_id, result:Some(v), ..} => (v["requestId"].as_str().unwrap().to_owned(), operation_id, CommandAction::Receipt, v["commandReceipt"].clone()),
+                    _ => panic!("unexpected command frame"),
+                };
+                link.result(&id, handle(&op, action, body));
+            }
+        });
+        CommandPeer {attachment:Some(attachment), thread:Some(peer)}
+    }
+
+    #[test]
+    fn policy_reload_and_crash_temp_preserve_canonical_fence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = "http://127.0.0.1:12345/";
+        let device = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","credential":"device-token"});
+        let grant = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":tmp.path().join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true});
+        for (name, value) in [("device", device.to_string()), ("grant", grant.to_string()), ("token", "owner".into())] {
+            let path=tmp.path().join(name); fs::write(&path,value).unwrap(); fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let dir=tmp.path().join("journal"); fs::create_dir(&dir).unwrap(); fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let policy=tmp.path().join("policy");
+        CapabilityPolicy::new(&[], [Capability::SessionChat]).unwrap().save_to_file(&policy).unwrap();
+        let w=Worker::open_with_options(&tmp.path().join("device"), &tmp.path().join("grant"), &dir, Some(&policy), None).unwrap();
+        let c=json!({"operationId":"op","attemptId":"op","nodeId":"node","channelId":"channel","grantId":"grant","grantRevision":1,"sessionRef":"opaque","projectRef":null,"operation":"session.send","leaseEpoch":1,"leaseExpiresAt":now()+3600,"objective":"hello"});
+        assert!(w.authorize_command(&c,&grant,Capability::SessionChat,"session.send").is_ok());
+        CapabilityPolicy::new(&[], [Capability::FsBrowse]).unwrap().save_to_file(&policy).unwrap();
+        assert!(w.authorize_command(&c,&grant,Capability::SessionChat,"session.send").is_err());
+        assert!(w.authorize_command(&c,&grant,Capability::SessionChat,"session.cancel").is_err());
+        w.save("op", &json!({"command":c,"state":"external_start"})).unwrap();
+        drop(w);
+        let residue=dir.join(".op.tmp"); fs::write(&residue,b"partial").unwrap(); fs::set_permissions(&residue,fs::Permissions::from_mode(0o600)).unwrap();
+        let w=Worker::open_with_options(&tmp.path().join("device"), &tmp.path().join("grant"), &dir, Some(&policy), None).unwrap();
+        assert!(!residue.exists());
+        assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"external_start");
+        assert!(w.process(c).is_err());
+        assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"uncertain");
+        w.save("op", &json!({"state":"uncertain"})).unwrap();
+    }
+
     #[test]
     fn completed_results_are_bounded_and_explain_missing_or_truncated_output() {
         let command = json!({"attemptId":"op","leaseEpoch":1});
@@ -829,33 +923,21 @@ mod cancellation_tests {
         fs::set_permissions(dir.path().join("journal"), fs::Permissions::from_mode(0o700)).unwrap();
         let command = json!({"operationId":"op","attemptId":"op","leaseEpoch":1});
         let result = completed_result(&command, &json!({"assistantText":["large output ".repeat(2000)]}));
+        let mut worker = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
         let expected = result.clone();
-        let server = thread::spawn(move || {
-            for attempt in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                let mut raw = Vec::new(); let mut buffer = [0; 4096];
-                let (end, len) = loop {
-                    let n = stream.read(&mut buffer).unwrap(); assert!(n > 0); raw.extend_from_slice(&buffer[..n]);
-                    if let Some(i) = raw.windows(4).position(|v| v == b"\r\n\r\n") {
-                        let header = String::from_utf8_lossy(&raw[..i]);
-                        let len = header.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap();
-                        break (i + 4, len);
-                    }
-                };
-                while raw.len() < end + len { let n = stream.read(&mut buffer).unwrap(); assert!(n > 0); raw.extend_from_slice(&buffer[..n]); }
-                let body: Value = serde_json::from_slice(&raw[end..end + len]).unwrap();
-                assert_eq!(body["kind"], "completed"); assert_eq!(body["result"], expected);
-                if attempt == 1 { write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap(); }
-            }
+        let peer = command_peer(&mut worker, move |_, _, body| {
+            assert_eq!(body["kind"], "completed"); assert_eq!(body["result"], expected); None
         });
-        let worker = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
         worker.save("op", &json!({"command":command,"state":"pending_receipt","kind":"completed","result":result})).unwrap();
-        assert!(worker.process(command.clone()).is_err()); drop(worker);
-        let reopened = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
+        assert!(worker.process(command.clone()).is_err()); drop(peer); drop(worker);
+        let mut reopened = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
+        let peer = command_peer(&mut reopened, |_, _, body| {assert_eq!(body["kind"], "completed"); Some(json!({"ok":true}))});
         reopened.process(command).unwrap();
         assert_eq!(read_json(&dir.path().join("journal/op.json")).unwrap()["state"], "done");
-        server.join().unwrap();
+        // No command HTTP request was made, including the lost-ack recovery.
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        drop(peer);
     }
 
     #[test]
@@ -886,8 +968,8 @@ mod cancellation_tests {
                 let body=response.to_string();write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
             }
         });
-        let worker=Worker::open(&dir.path().join("device"),&dir.path().join("grant"),&dir.path().join("journal")).unwrap();worker.monitor_cancel(&c,&grant,&AtomicBool::new(false));drop(worker);
-        let reopened=Worker::open(&dir.path().join("device"),&dir.path().join("grant"),&dir.path().join("journal")).unwrap();reopened.step().unwrap();
+        let mut worker=Worker::open(&dir.path().join("device"),&dir.path().join("grant"),&dir.path().join("journal")).unwrap();let peer=command_peer(&mut worker,|_, action, _| Some(match action { pharos_protocol::node_stream::CommandAction::CancelControl=>json!({"cancelRevision":4}), _=>json!({"ok":true}) }));worker.stream.as_ref().unwrap().cancel("op");worker.monitor_cancel(&c,&grant,&AtomicBool::new(false));drop(peer);drop(worker);
+        let mut reopened=Worker::open(&dir.path().join("device"),&dir.path().join("grant"),&dir.path().join("journal")).unwrap();let _peer=command_peer(&mut reopened,|_,_,_|Some(json!({"ok":true})));reopened.step().unwrap();
         assert_eq!(posts.load(Ordering::SeqCst),1);assert_eq!(gets.load(Ordering::SeqCst),2);
         assert_eq!(read_json(&dir.path().join("journal/cancel-op.json")).unwrap()["state"],"unknown");
         stop.store(true,Ordering::Release);server.join().unwrap();
@@ -978,11 +1060,16 @@ mod cancellation_tests {
                 write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
             }
         });
-        let worker=Worker::open(&tmp.path().join("device"),&tmp.path().join("grant"),&tmp.path().join("journal")).unwrap();
+        let mut worker=Worker::open(&tmp.path().join("device"),&tmp.path().join("grant"),&tmp.path().join("journal")).unwrap();
+        let counts=reports.clone();
+        let peer=command_peer(&mut worker,move |_,action,body| {Some(match action { pharos_protocol::node_stream::CommandAction::CancelControl=>json!({"cancelRevision":4}), pharos_protocol::node_stream::CommandAction::CancelReport=>{assert_eq!(body["status"],"not_authorized");counts.fetch_add(1,Ordering::SeqCst);json!({"ok":true})}, _=>panic!("unexpected receipt") })});
+        worker.stream.as_ref().unwrap().cancel("op");
         worker.monitor_cancel(&c,&grant,&AtomicBool::new(false));
         assert_eq!(read_json(&tmp.path().join("journal/cancel-op.json")).unwrap()["state"],"not_authorized");
-        drop(worker);
-        let reopened=Worker::open(&tmp.path().join("device"),&tmp.path().join("grant"),&tmp.path().join("journal")).unwrap();
+        drop(peer);drop(worker);
+        let mut reopened=Worker::open(&tmp.path().join("device"),&tmp.path().join("grant"),&tmp.path().join("journal")).unwrap();
+        let counts=reports.clone();
+        let _peer=command_peer(&mut reopened,move |_,_,body| {assert_eq!(body["status"],"not_authorized");counts.fetch_add(1,Ordering::SeqCst);Some(json!({"ok":true}))});
         reopened.step().unwrap();
         stop.store(true,Ordering::Release); server.join().unwrap();
         assert_eq!(reports.load(Ordering::SeqCst),2);
@@ -1027,30 +1114,58 @@ mod cancellation_tests {
         write_private(&tmp.path().join("token"), b"owner-token");
         fs::create_dir(tmp.path().join("journal")).unwrap();
         fs::set_permissions(tmp.path().join("journal"), fs::Permissions::from_mode(0o700)).unwrap();
-        let worker = Worker::open(&tmp.path().join("device"), &tmp.path().join("grant"), &tmp.path().join("journal")).unwrap();
+        let mut worker = Worker::open(&tmp.path().join("device"), &tmp.path().join("grant"), &tmp.path().join("journal")).unwrap();
         let c = json!({"operationId":"op","attemptId":"op","nodeId":"node","channelId":"channel","grantId":"grant","grantRevision":1,"sessionRef":"opaque","projectRef":null,"operation":"session.send","leaseEpoch":1,"leaseExpiresAt":expiry,"objective":"hello"});
         let grant_path = tmp.path().join("grant");
         let mut replacement = grant.clone();
         replacement["sessionId"] = json!("new-session");
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0; 4096];
-            let n = stream.read(&mut buf).unwrap();
-            assert!(String::from_utf8_lossy(&buf[..n]).contains("/cancel-control"));
-            fs::write(&grant_path, replacement.to_string()).unwrap();
-            let body = r#"{"cancelRevision":4}"#;
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
-            listener.set_nonblocking(true).unwrap();
-            thread::sleep(Duration::from_millis(250));
-            assert!(matches!(listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock), "unexpected interrupt request");
+        let peer=command_peer(&mut worker,move |_, action, _| {
+            assert_eq!(action,pharos_protocol::node_stream::CommandAction::CancelControl);
+            fs::write(&grant_path,replacement.to_string()).unwrap();
+            Some(json!({"cancelRevision":4}))
         });
+        worker.stream.as_ref().unwrap().cancel("op");
         worker.monitor_cancel(&c, &grant, &AtomicBool::new(false));
-        server.join().unwrap();
+        drop(peer);
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
         assert!(!tmp.path().join("journal/cancel-op.json").exists());
     }
 
     #[test]
-    fn running_send_is_cancelled_through_independent_control_and_canonical_receipt() {
+    fn standalone_http_worker_is_disabled_before_opening_files_or_network() { assert_ne!(run(vec!["--once".into()]), ExitCode::SUCCESS); }
+    #[test]
+    fn commands_never_use_http_without_a_stream_or_after_disconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let private = |name: &str, value: Value| {
+            let p = dir.path().join(name);
+            fs::write(&p, value.to_string()).unwrap();
+            fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        private("device", json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","credential":"test-token"}));
+        private("grant", json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":dir.path().join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true}));
+        fs::create_dir(dir.path().join("journal")).unwrap();
+        fs::set_permissions(dir.path().join("journal"), fs::Permissions::from_mode(0o700)).unwrap();
+        let mut worker = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
+        let reject = |worker: &Worker| {
+            for tail in [vec!["commands", "claim"], vec!["commands", "op", "receipt"], vec!["commands", "op", "cancel-control"], vec!["commands", "op", "cancel-report"]] {
+                assert!(worker.call("POST", &tail, Some(json!({}))).is_err());
+            }
+            assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        };
+        reject(&worker);
+        let peer = command_peer(&mut worker, |_, _, _| Some(json!({"ok":true})));
+        assert!(worker.call("POST", &["commands", "claim"], Some(json!({}))).is_err());
+        assert_eq!(worker.call("POST", &["commands", "op", "receipt"], Some(json!({}))).unwrap()["ok"], true);
+        drop(peer);
+        reject(&worker);
+    }
+    #[test]
+    fn stream_cancel_stops_inflight_send_and_emits_one_terminal_receipt() { running_cancel(true); }
+    fn running_cancel(stream_mode: bool) {
         use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
         let tmp = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1065,12 +1180,38 @@ mod cancellation_tests {
         write_private(&tmp.path().join("token"), b"owner-token");
         fs::create_dir(tmp.path().join("journal")).unwrap();
         fs::set_permissions(tmp.path().join("journal"), fs::Permissions::from_mode(0o700)).unwrap();
-        let worker = Worker::open(&tmp.path().join("device"), &tmp.path().join("grant"), &tmp.path().join("journal")).unwrap();
+        let mut worker = Worker::open(&tmp.path().join("device"), &tmp.path().join("grant"), &tmp.path().join("journal")).unwrap();
         let command = json!({"operationId":"op","attemptId":"op","nodeId":"node","channelId":"channel","grantId":"grant","grantRevision":1,"sessionRef":"opaque","projectRef":null,"operation":"session.send","leaseEpoch":1,"leaseExpiresAt":expiry,"objective":"hello"});
         let stopped = Arc::new(AtomicBool::new(false));
         let interrupted = Arc::new(AtomicBool::new(false));
         let calls = Arc::new(AtomicUsize::new(0));
         let receipts = Arc::new(AtomicUsize::new(0));
+        let link=std::sync::Arc::new(stream::Link::default());
+        let mut attachment=None;
+        let mut receipt_peer=None;
+        if stream_mode {
+            let (tx,rx)=std::sync::mpsc::channel();attachment=Some(link.attach(tx));worker.stream=Some(link.clone());
+            let peer=link.clone();let counted=receipts.clone();
+            receipt_peer=Some(thread::spawn(move || {
+                use pharos_protocol::node_stream::{NodeStreamClientFrame,CommandAction};
+                while let Ok(frame)=rx.recv() {
+                    let (request_id,operation_id,action,body)=match frame {
+                        NodeStreamClientFrame::CommandRequest {request_id,operation_id,action,body} => (request_id,operation_id,action,body),
+                        NodeStreamClientFrame::OperationReceipt {operation_id,result:Some(value),..} => (value["requestId"].as_str().unwrap().to_owned(),operation_id,CommandAction::Receipt,value["commandReceipt"].clone()),
+                        _ => panic!("unexpected stream frame"),
+                    };
+                    assert_eq!(operation_id,"op");
+                    let reply=match action {
+                        CommandAction::Receipt if body["kind"]=="started" => json!({"leaseExpiresAt":expiry}),
+                        CommandAction::Receipt => { assert_eq!(body["kind"],"cancelled");assert_eq!(body["cancelRevision"],4);counted.fetch_add(1,Ordering::SeqCst);json!({"ok":true}) },
+                        CommandAction::CancelControl => json!({"cancelRevision":4}),
+                        _ => panic!("unexpected cancellation report"),
+                    };
+                    peer.result(&request_id,Some(reply));
+                }
+            }));
+        }
+        let server_link=link.clone();
         let (server_stop, server_interrupted, server_calls, server_receipts) = (stopped.clone(), interrupted.clone(), calls.clone(), receipts.clone());
         let journal_dir = tmp.path().join("journal");
         let server = thread::spawn(move || {
@@ -1083,6 +1224,7 @@ mod cancellation_tests {
                         stream.set_nonblocking(false).unwrap();
                         let (interrupted,calls,receipts) = (server_interrupted.clone(),server_calls.clone(),server_receipts.clone());
                         let journal_dir=journal_dir.clone();
+                        let server_link=server_link.clone();
                         handlers.push(thread::spawn(move || {
                             let mut raw = Vec::new(); let mut buf = [0u8;4096];
                             let (end,len) = loop {
@@ -1098,7 +1240,7 @@ mod cancellation_tests {
                             let body: Value=serde_json::from_slice(&raw[end..end+len]).unwrap_or(Value::Null);
                             let response = if first.contains("/cancel-control ") { json!({"cancelRevision":4}) }
                             else if first.contains("/interrupt-request ") { assert_eq!(body["requestId"],"op"); let operation=body["interruptOperationId"].as_str().unwrap(); calls.fetch_add(1,Ordering::SeqCst); interrupted.store(true,Ordering::Release); json!({"sessionId":"session","operationId":operation,"requestId":"op","state":"dispatched","turnId":"turn_1","terminalStatus":null}) }
-                            else if first.contains("/messages ") { let deadline=std::time::Instant::now()+Duration::from_secs(5); while !interrupted.load(Ordering::Acquire) && std::time::Instant::now()<deadline { thread::sleep(Duration::from_millis(10)); } assert!(interrupted.load(Ordering::Acquire)); while std::time::Instant::now()<deadline && !read_json(&journal_dir.join("cancel-op.json")).is_ok_and(|v|v["state"]=="dispatched") { thread::sleep(Duration::from_millis(10)); } assert!(read_json(&journal_dir.join("cancel-op.json")).is_ok_and(|v|v["state"]=="dispatched")); json!({"sessionId":"session","turnId":"turn_1","status":"cancelled","assistantText":[]}) }
+                            else if first.contains("/messages ") { if stream_mode { server_link.cancel("op");server_link.cancel("op"); } let deadline=std::time::Instant::now()+Duration::from_secs(5); while !interrupted.load(Ordering::Acquire) && std::time::Instant::now()<deadline { thread::sleep(Duration::from_millis(10)); } assert!(interrupted.load(Ordering::Acquire)); while std::time::Instant::now()<deadline && !read_json(&journal_dir.join("cancel-op.json")).is_ok_and(|v|v["state"]=="dispatched") { thread::sleep(Duration::from_millis(10)); } assert!(read_json(&journal_dir.join("cancel-op.json")).is_ok_and(|v|v["state"]=="dispatched")); json!({"sessionId":"session","turnId":"turn_1","status":"cancelled","assistantText":[]}) }
                             else if first.contains("/receipt ") { if body["kind"]=="started" { json!({"leaseExpiresAt":expiry}) } else { assert_eq!(body["kind"],"cancelled"); assert_eq!(body["cancelRevision"],4); receipts.fetch_add(1,Ordering::SeqCst); json!({"ok":true}) } }
                             else { panic!("unexpected path {first}") };
                             let body=response.to_string(); write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
@@ -1111,6 +1253,7 @@ mod cancellation_tests {
             for h in handlers { h.join().unwrap(); }
         });
         worker.start(command).unwrap();
+        drop(attachment);if let Some(peer)=receipt_peer { peer.join().unwrap(); }
         stopped.store(true,Ordering::Release);
         server.join().unwrap();
         assert_eq!(calls.load(Ordering::SeqCst),1);
@@ -1227,22 +1370,13 @@ mod cancellation_tests {
             }
         });
 
-        let code = run(vec![
-            "--device-file".into(),
-            tmp.path().join("device").display().to_string(),
-            "--grant-file".into(),
-            tmp.path().join("grant").display().to_string(),
-            "--journal-dir".into(),
-            tmp.path().join("journal").display().to_string(),
-            "--policy-file".into(),
-            policy_path.display().to_string(),
-            "--once".into(),
-        ]);
+        let worker=Worker::open_with_options(&tmp.path().join("device"),&tmp.path().join("grant"),&tmp.path().join("journal"),Some(&policy_path),None).unwrap();
+        let result=worker.start(command);
         stopped.store(true, Ordering::Release);
         owner_srv.join().unwrap();
         server_srv.join().unwrap();
 
-        assert_ne!(code, ExitCode::SUCCESS);
+        assert!(result.is_err());
         assert_eq!(owner_hits.load(Ordering::SeqCst), 0);
         assert_eq!(receipt_hits.load(Ordering::SeqCst), 0);
         let audit_text = fs::read_to_string(tmp.path().join("journal/audit.jsonl")).unwrap();
@@ -1373,7 +1507,7 @@ mod cancellation_tests {
             }
         });
 
-        let worker = Worker::open_with_options(
+        let mut worker = Worker::open_with_options(
             &base_dir.join("device"),
             &base_dir.join("grant"),
             &base_dir.join("journal"),
@@ -1382,6 +1516,7 @@ mod cancellation_tests {
         )
         .unwrap();
 
+        let _peer=command_peer(&mut worker,move |_,_,_|Some(json!({"leaseExpiresAt":expiry,"ok":true})));
         // 1. Command outside authorized roots is refused before owner HTTP.
         let outside_cmd = json!({"operationId":"op-out","attemptId":"op-out","nodeId":"node","channelId":"channel","grantId":"grant","grantRevision":1,"sessionRef":"opaque-sess","projectRef":null,"cwd":outside_dir,"operation":"session.send","leaseEpoch":1,"leaseExpiresAt":expiry,"objective":"hello"});
         assert_eq!(worker.start(outside_cmd), Err("path rejected by node policy"));
@@ -1437,7 +1572,7 @@ mod cancellation_tests {
             .save_to_file(&policy_path)
             .unwrap();
 
-        let worker = Worker::open_with_options(
+        let mut worker = Worker::open_with_options(
             &tmp.path().join("device"),
             &tmp.path().join("grant"),
             &tmp.path().join("journal"),
@@ -1525,6 +1660,9 @@ mod cancellation_tests {
             }
         });
 
+        let counts=report_hits.clone();
+        let _peer=command_peer(&mut worker,move |_,action,body| {Some(match action {pharos_protocol::node_stream::CommandAction::CancelControl=>json!({"cancelRevision":7}),pharos_protocol::node_stream::CommandAction::CancelReport=>{assert_eq!(body["status"],"not_authorized");counts.fetch_add(1,Ordering::SeqCst);json!({"ok":true})},_=>panic!("unexpected receipt")})});
+        worker.stream.as_ref().unwrap().cancel("op-cancel");
         worker.monitor_cancel(&cmd, &grant, &AtomicBool::new(false));
         stopped.store(true, Ordering::Release);
         owner_srv.join().unwrap();

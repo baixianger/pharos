@@ -77,6 +77,7 @@ function Board({
     queryKey: [...base, "channels"],
     queryFn: ({ signal }) => api.channels(tenant, signal),
     retry: false,
+    refetchInterval: 3000,
   })
   const availableChannels =
     channels.isSuccess && !channels.isError
@@ -88,6 +89,7 @@ function Board({
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         api.tasks(tenant, channel.id, signal),
       retry: false,
+      refetchInterval: 3000,
     })),
   })
   const memberQueries = useQueries({
@@ -96,6 +98,7 @@ function Board({
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         api.members(tenant, channel.id, signal),
       retry: false,
+      refetchInterval: 3000,
     })),
   })
   const [selection, setSelection] = useState<{
@@ -331,6 +334,9 @@ function Board({
                 {displayReview?.result}
               </CardContent>
             </Card>
+            {displayReview.author && <p className="text-xs">Author · {displayReview.author}</p>}
+            {displayReview.attempts?.map(attempt => <p key={attempt.operationId} className="text-xs">{attempt.nodeId} · {attempt.sessionRef} · {attempt.state}{attempt.dispatcher ? ` · ${attempt.dispatcher}` : ''}</p>)}
+            {displayReview.reviews?.map(review => <p key={review.id} className="text-xs">{review.reviewer} · {review.approved ? 'Approved' : 'Rejected'} · r{review.revision}</p>)}
             <DialogFooter>
               <Button
                 variant="outline"

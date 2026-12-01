@@ -349,7 +349,7 @@ async fn initialize_component(
             std::io::stdout().flush().map_err(|_| E::Unavailable)?;
             if unsafe { libc::raise(libc::SIGSTOP) } != 0 { return Err(E::Unavailable); }
         }
-        tx.execute_raw(stmt("INSERT INTO pharos_business.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES (8,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_| E::Unavailable)?;
+        tx.execute_raw(stmt("INSERT INTO pharos_business.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES (9,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_| E::Unavailable)?;
         let role=quoted(&app_id.2);
         exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_business TO {role}")).await?;
         exec(&tx,&format!("GRANT SELECT ON pharos_business.manifest TO {role}")).await?;

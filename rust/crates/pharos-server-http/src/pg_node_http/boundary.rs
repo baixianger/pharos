@@ -5,11 +5,7 @@ use axum::{body::{Body,to_bytes},http::{HeaderMap,header}};
 use std::collections::HashSet;
 
 pub(super) fn origin_allowed(headers:&HeaderMap,origins:&HashSet<String>)->bool {
-    let mut values=headers.get_all(header::ORIGIN).iter();
-    match (values.next(),values.next()) {
-        (Some(value),None)=>value.to_str().ok().filter(|s|s.is_ascii() && *s!="null").is_some_and(|s|origins.contains(s)),
-        _=>false,
-    }
+    crate::human_client::origin(headers, origins)
 }
 pub(super) fn bearer(headers:&HeaderMap)->Option<&str> {
     if headers.contains_key(header::COOKIE) { return None }

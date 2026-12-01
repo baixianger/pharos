@@ -109,6 +109,11 @@ fn signature(secret: &[u8], header: &str, body: &[u8], github: bool) -> bool {
     mac.update(body);
     mac.verify_slice(&bytes).is_ok()
 }
+pub fn verify_github_signature(secret: &[u8], header: &str, body: &[u8]) -> bool { signature(secret, header, body, true) }
+/// Verify the Linear signature before resolving a signed issue via its API.
+pub fn verify_linear_signature(secret: &[u8], header: &str, body: &[u8]) -> bool {
+    signature(secret, header, body, false)
+}
 /// Generic hook scheme (ADR-0013): header `t=<unix ms>,v1=<hex>`, where `v1` is
 /// HMAC-SHA256 over `"<t>."` followed by the raw body, and `t` is within five
 /// minutes of now. Replays inside the window are absorbed by the inbox's
@@ -190,6 +195,15 @@ pub fn accept(
 ) -> Result<Outcome, Rejection> {
     accept_with_mode(inbox, sub, delivery, now_ms, AuthMode::HmacSha256)
 }
+/// Scope returned by a trusted provider API lookup for this exact issue.
+/// The lookup must use a verified, non-revoked Linear connection, not webhook data.
+pub struct LinearIssueScope {
+    pub issue_id: String,
+    pub organization_id: String,
+    pub team_id: String,
+    pub project_id: Option<String>,
+}
+
 /// Verify raw bytes and source with explicit generic `AuthMode` before the inbox sees any input.
 pub fn accept_with_mode(
     inbox: &mut impl DurableInbox,
@@ -198,13 +212,26 @@ pub fn accept_with_mode(
     now_ms: i64,
     auth_mode: AuthMode,
 ) -> Result<Outcome, Rejection> {
+    accept_with_linear_resolver(inbox, sub, delivery, now_ms, auth_mode, |_| Err(Rejection::Unavailable))
+}
+
+/// Resolve comment issue scope only after the raw payload signature is verified.
+/// Resolver errors fail closed and must not be interpreted as a scope match.
+pub fn accept_with_linear_resolver(
+    inbox: &mut impl DurableInbox,
+    sub: &Subscription,
+    delivery: &Delivery<'_>,
+    now_ms: i64,
+    auth_mode: AuthMode,
+    resolve_issue: impl FnOnce(&str) -> Result<LinearIssueScope, Rejection>,
+) -> Result<Outcome, Rejection> {
     if !nonempty(&sub.id, 256)
         || !nonempty(&sub.tenant, 256)
         || !nonempty(&sub.channel, 256)
         || !nonempty(&sub.principal, 512)
         || !nonempty(delivery.delivery_id, 256)
         || delivery.body.is_empty()
-        || delivery.body.len() > MAX_BODY
+        || delivery.body.len() > match sub.source { Source::Github { .. } => 25 * 1024 * 1024, Source::Linear { .. } => 1024 * 1024, Source::Generic => MAX_BODY }
     {
         return Err(Rejection::Invalid);
     }
@@ -252,26 +279,34 @@ pub fn accept_with_mode(
             team_id,
             project_id,
         } => {
-            if body["organizationId"].as_str() != Some(organization_id.as_str())
-                || team_id
-                    .as_ref()
-                    .is_some_and(|id| body["data"]["teamId"].as_str() != Some(id.as_str()))
-            {
+            if body["organizationId"].as_str() != Some(organization_id.as_str()) {
                 return Err(Rejection::Forbidden);
             }
-            let sent = body["webhookTimestamp"]
-                .as_i64()
-                .ok_or(Rejection::Invalid)?;
-            if now_ms.abs_diff(sent) > 60_000 {
+            let sent = body["webhookTimestamp"].as_i64().ok_or(Rejection::Invalid)?;
+            if now_ms.abs_diff(sent) > 60_000 { return Err(Rejection::Forbidden); }
+            if !matches!((body["type"].as_str(), body["action"].as_str()), (Some("Issue" | "Comment"), Some("create" | "update" | "remove"))) {
+                return Ok(Outcome::Ignored);
+            }
+            let is_comment = body["type"].as_str() == Some("Comment");
+            if is_comment && (team_id.is_some() || project_id.is_some()) {
+                let issue_id = body["data"]["issueId"].as_str()
+                    .filter(|id| nonempty(id, 256)).ok_or(Rejection::Forbidden)?;
+                let scope = resolve_issue(issue_id)?;
+                if scope.issue_id != issue_id || scope.organization_id != *organization_id
+                    || team_id.as_ref().is_some_and(|id| *id != scope.team_id)
+                    || project_id.as_ref().is_some_and(|id| scope.project_id.as_ref() != Some(id))
+                {
+                    return Err(Rejection::Forbidden);
+                }
+            } else if team_id.as_ref().is_some_and(|id| body["data"]["teamId"].as_str() != Some(id.as_str())) {
                 return Err(Rejection::Forbidden);
             }
-            // Only the Issue webhook's signed projectId is currently authoritative.
-            // A project-scoped Comment lacks a proven project relation; no wake.
+            // Issue project is signed in the payload; Comment scope is resolved above.
             if let Some(project) = project_id {
-                if body["type"].as_str() != Some("Issue") {
+                if !is_comment && body["type"].as_str() != Some("Issue") {
                     return Ok(Outcome::Ignored);
                 }
-                if body["data"]["projectId"].as_str() != Some(project.as_str()) {
+                if !is_comment && body["data"]["projectId"].as_str() != Some(project.as_str()) {
                     return Ok(Outcome::Ignored);
                 }
             }
@@ -316,8 +351,8 @@ pub fn accept_with_mode(
     } else {
         Sha256::digest(delivery.body).into()
     };
-    // Only bounded identifiers and an explicit truncation marker enter the model
-    // wake; the digest above still covers the complete, signed raw body.
+    // Preset providers keep their bounded summaries. Generic below preserves the
+    // JSON payload; the digest always covers the complete authenticated raw body.
     let bounded = |v: &Value| -> Option<String> {
         let text = match v {
             Value::String(s) => s.clone(),
@@ -338,25 +373,31 @@ pub fn accept_with_mode(
         "repositoryId": bounded(&body["repository"]["id"]),
         "installationId": bounded(&body["installation"]["id"]),
         "organizationId": bounded(&body["organizationId"]),
+        "issueId": bounded(&body["data"]["issueId"]),
         "objectId": bounded(&body["data"]["id"]).or_else(|| bounded(&body["issue"]["id"])).or_else(|| bounded(&body["pull_request"]["id"])).or_else(|| bounded(&body["workflow_run"]["id"])),
         "number": bounded(&body["issue"]["number"]).or_else(|| bounded(&body["pull_request"]["number"])),
         "url": bounded(&body["url"]).or_else(|| bounded(&body["repository"]["html_url"])),
         "payloadOmitted": true,
     });
     if matches!(sub.source, Source::Generic) {
-        // Untrusted external text: bounded, and always marked with its origin so
-        // it can never be mistaken for a member message (ADR-0009 item 3).
-        // Control characters other than newline and tab are dropped so the text
-        // cannot imitate terminal or prompt framing.
-        let text: String = body["text"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-            .take(4096)
-            .collect();
-        summary["origin"] = serde_json::json!(format!("webhook:{}", sub.id));
-        summary["text"] = serde_json::json!(text);
+        // Preserve the complete JSON as untrusted input. Keep routing metadata
+        // outside it so caller keys cannot replace the verified hook origin.
+        fn sanitize(value: &mut Value) {
+            match value {
+                Value::String(s) => s.retain(|c| !c.is_control() || matches!(c, '\n' | '\t')),
+                Value::Array(values) => values.iter_mut().for_each(sanitize),
+                Value::Object(values) => values.values_mut().for_each(sanitize),
+                _ => {}
+            }
+        }
+        let mut payload = body.clone();
+        sanitize(&mut payload);
+        summary = serde_json::json!({
+            "provider": provider,
+            "event": event,
+            "origin": format!("webhook:{}", sub.id),
+            "payload": payload,
+        });
     }
     let summary = summary.to_string();
     inbox.record(
@@ -438,6 +479,28 @@ mod generic_tests {
     }
 
     #[test]
+    fn linear_comment_requires_verified_issue_scope_after_signature() {
+        let body = format!(r#"{{"organizationId":"org","type":"Comment","action":"create","webhookTimestamp":{NOW},"data":{{"id":"comment","issueId":"issue"}}}}"#);
+        let mut mac = HmacSha256::new_from_slice(SECRET).unwrap();
+        mac.update(body.as_bytes());
+        let sig = hex::encode(mac.finalize().into_bytes());
+        let sub = Subscription { id: "l".into(), tenant: "t".into(), channel: "c".into(), principal: "p".into(), source: Source::Linear { organization_id: "org".into(), team_id: Some("team".into()), project_id: Some("project".into()) }, secret: SECRET.to_vec() };
+        let d = Delivery { delivery_id: "d", signature: &sig, event: None, body: body.as_bytes() };
+        let mut inbox = Capture { seen: vec![] };
+        assert_eq!(accept(&mut inbox, &sub, &d, NOW), Err(Rejection::Unavailable));
+        let resolve = |team: &str| LinearIssueScope { issue_id: "issue".into(), organization_id: "org".into(), team_id: team.into(), project_id: Some("project".into()) };
+        assert_eq!(accept_with_linear_resolver(&mut inbox, &sub, &d, NOW, AuthMode::HmacSha256, |_| Ok(resolve("other"))), Err(Rejection::Forbidden));
+        assert!(inbox.seen.is_empty());
+        assert_eq!(accept_with_linear_resolver(&mut inbox, &sub, &d, NOW, AuthMode::HmacSha256, |_| { let mut scope = resolve("team"); scope.project_id = Some("other".into()); Ok(scope) }), Err(Rejection::Forbidden));
+        assert_eq!(accept_with_linear_resolver(&mut inbox, &sub, &d, NOW, AuthMode::HmacSha256, |_| { let mut scope = resolve("team"); scope.organization_id = "other".into(); Ok(scope) }), Err(Rejection::Forbidden));
+        assert_eq!(accept_with_linear_resolver(&mut inbox, &sub, &d, NOW, AuthMode::HmacSha256, |_| Ok(resolve("team"))), Ok(Outcome::Accepted));
+        let summary: Value = serde_json::from_slice(&inbox.seen[0].2).unwrap();
+        assert_eq!(summary["issueId"], "issue");
+        let bad = Delivery { signature: "invalid", ..d };
+        assert_eq!(accept_with_linear_resolver(&mut inbox, &sub, &bad, NOW, AuthMode::HmacSha256, |_| panic!("lookup before authentication")), Err(Rejection::Forbidden));
+    }
+
+    #[test]
     fn valid_delivery_is_accepted_and_marked_with_its_origin() {
         let body = br#"{"text":"build failed on main"}"#;
         let (outcome, inbox) = deliver(&sign(NOW, body), Some("ci"), body);
@@ -447,7 +510,37 @@ mod generic_tests {
         let summary: Value = serde_json::from_slice(&inbox.seen[0].2).unwrap();
         assert_eq!(summary["provider"], "generic");
         assert_eq!(summary["origin"], "webhook:hook-1");
-        assert_eq!(summary["text"], "build failed on main");
+        assert_eq!(summary["payload"]["text"], "build failed on main");
+        assert!(summary.get("payloadOmitted").is_none());
+    }
+
+    #[test]
+    fn generic_preserves_nested_json_and_sanitizes_all_string_values() {
+        let body = br#"{"text":"a\u001bb\nc\td\re","origin":"untrusted","extra":{"items":[{"value":"x\u0000y\u007fz"},42,true,null]}}"#;
+        let (outcome, inbox) = deliver(&sign(NOW, body), None, body);
+        assert_eq!(outcome, Ok(Outcome::Accepted));
+        let summary: Value = serde_json::from_slice(&inbox.seen[0].2).unwrap();
+        assert_eq!(summary["origin"], "webhook:hook-1");
+        assert_eq!(summary["payload"]["origin"], "untrusted");
+        assert_eq!(summary["payload"]["text"], "ab\nc\tde");
+        assert_eq!(summary["payload"]["extra"]["items"], serde_json::json!([{"value":"xyz"},42,true,null]));
+    }
+
+    #[test]
+    fn generic_accepts_whole_json_at_hard_body_limit() {
+        for value in [serde_json::json!([1, {"extra": true}]), serde_json::json!(null), serde_json::json!("top-level")] {
+            let body = value.to_string();
+            let (outcome, inbox) = deliver(&sign(NOW, body.as_bytes()), None, body.as_bytes());
+            assert_eq!(outcome, Ok(Outcome::Accepted));
+            let summary: Value = serde_json::from_slice(&inbox.seen[0].2).unwrap();
+            assert_eq!(summary["payload"], value);
+        }
+        let body = serde_json::json!({"extra": "x".repeat(256 * 1024 - 12)}).to_string();
+        assert_eq!(body.len(), 256 * 1024);
+        let (outcome, inbox) = deliver(&sign(NOW, body.as_bytes()), None, body.as_bytes());
+        assert_eq!(outcome, Ok(Outcome::Accepted));
+        let summary: Value = serde_json::from_slice(&inbox.seen[0].2).unwrap();
+        assert_eq!(summary["payload"].to_string(), body);
     }
 
     #[test]
@@ -539,14 +632,14 @@ mod generic_tests {
     }
 
     #[test]
-    fn text_is_truncated_and_event_label_is_sanitized() {
+    fn full_text_is_preserved_and_event_label_is_sanitized() {
         let long = "x".repeat(5000);
         let body = format!(r#"{{"text":"{long}"}}"#).into_bytes();
         let (outcome, inbox) = deliver(&sign(NOW, &body), Some("bad\nlabel"), &body);
         assert_eq!(outcome, Ok(Outcome::Accepted));
         assert_eq!(inbox.seen[0].1, "message");
         let summary: Value = serde_json::from_slice(&inbox.seen[0].2).unwrap();
-        assert_eq!(summary["text"].as_str().unwrap().chars().count(), 4096);
+        assert_eq!(summary["payload"]["text"].as_str().unwrap().chars().count(), 5000);
     }
 
     #[test]
@@ -569,7 +662,7 @@ mod generic_tests {
             .into_bytes();
         let (_, inbox) = deliver(&sign(NOW, &body), None, &body);
         let summary: Value = serde_json::from_slice(&inbox.seen[0].2).unwrap();
-        assert_eq!(summary["text"], "a[31mb\nc\td");
+        assert_eq!(summary["payload"]["text"], "a[31mb\nc\td");
     }
 
     #[test]

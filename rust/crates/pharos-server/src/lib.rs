@@ -34,6 +34,8 @@ pub mod maintenance;
 #[cfg(feature = "identity")]
 pub mod model_keys_store;
 #[cfg(feature = "identity")]
+pub mod connections_store;
+#[cfg(feature = "identity")]
 pub mod native_human_queue;
 #[cfg(feature = "identity")]
 pub mod node_hitl;

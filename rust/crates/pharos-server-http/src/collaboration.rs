@@ -8,7 +8,7 @@ use crate::server_identity::{
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
@@ -25,6 +25,11 @@ struct App<S, A> {
     bridge: Arc<IdentityTenantBridge<S, A>>,
     nodes: NodeStore,
     origins: HashSet<String>,
+}
+/// Server<->Node commands (claim, receipts, cancel control/report) are WebSocket-only.
+async fn node_commands_websocket_only() -> Response {
+    eprintln!("HTTP Node command rejected: WebSocket required");
+    err(StatusCode::GONE, "nodeCommandsWebSocketOnly")
 }
 fn err(status: StatusCode, code: &str) -> Response {
     (
@@ -46,8 +51,7 @@ fn success(v: Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response()
 }
 fn origin(h: &HeaderMap, allowed: &HashSet<String>) -> bool {
-    let mut a = h.get_all(header::ORIGIN).iter();
-    matches!((a.next(),a.next()),(Some(v),None) if v.to_str().ok().is_some_and(|s|allowed.contains(s)))
+    crate::human_client::origin(h, allowed)
 }
 fn key(h: &HeaderMap) -> Option<&str> {
     let mut a = h.get_all("idempotency-key").iter();
@@ -88,6 +92,7 @@ async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
     tenant: &str,
     capability: Option<&str>,
 ) -> Result<(ChatActor, TenantRuntime), Response> {
+    if h.contains_key(header::ORIGIN) && !crate::human_client::origin(h, &s.origins) { return Err(err(StatusCode::FORBIDDEN, "forbidden")); }
     let is_agent = h
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -248,19 +253,19 @@ pub fn collaboration_router<
         )
         .route(
             "/api/v1/tenants/{tenant}/nodes/me/commands/claim",
-            post(claim::<S, A>),
+            post(node_commands_websocket_only),
         )
         .route(
             "/api/v1/tenants/{tenant}/nodes/me/commands/{operation}/receipt",
-            post(receipt::<S, A>),
+            post(node_commands_websocket_only),
         )
         .route(
             "/api/v1/tenants/{tenant}/nodes/me/commands/{operation}/cancel-control",
-            post(cancel_control::<S, A>),
+            post(node_commands_websocket_only),
         )
         .route(
             "/api/v1/tenants/{tenant}/nodes/me/commands/{operation}/cancel-report",
-            post(cancel_report::<S, A>),
+            post(node_commands_websocket_only),
         )
         .with_state(Arc::new(App {
             bridge,
@@ -271,7 +276,7 @@ pub fn collaboration_router<
 }
 fn task_json(x: pharos_server::collaboration::Task) -> Value {
     let digest = x.result_digest();
-    json!({"threadId":x.thread_id,"objective":x.objective,"state":x.state,"revision":x.revision,"result":x.result,"resultDigest":digest,"reviewPolicy":x.review_policy,"cancelStatus":x.cancel_status})
+    json!({"threadId":x.thread_id,"objective":x.objective,"state":x.state,"revision":x.revision,"result":x.result,"resultDigest":digest,"reviewPolicy":x.review_policy,"cancelStatus":x.cancel_status,"author":x.author,"createdAt":x.created_at,"updatedAt":x.updated_at,"attempts":x.attempts,"reviews":x.reviews})
 }
 async fn task<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     State(s): State<Arc<App<S, A>>>,
@@ -514,150 +519,6 @@ async fn dispatch<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync 
         Err(e) => failure(e),
     }
 }
-async fn claim<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
-    State(s): State<Arc<App<S, A>>>,
-    Path(t): Path<String>,
-    h: HeaderMap,
-    b: Body,
-) -> Response {
-    let (n, r, owner) = match node(&s, &h, &t).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let v = match body(&h, b).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    if v != json!({}) {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    };
-    match r.collaboration().and_then(|s| s.claim(&n, &owner)) {
-        Ok(None) => success(json!({"command":null})),
-        Ok(Some(c)) => success(
-            json!({"command":{"operationId":c.operation_id,"attemptId":c.operation_id,"threadId":c.thread_id,"channelId":c.channel_id,"nodeId":c.node_id,"grantId":c.grant_id,"grantRevision":c.grant_revision,"sessionRef":c.session_ref,"projectRef":c.project_ref,"leaseEpoch":c.lease_epoch,"leaseExpiresAt":c.lease_expires,"operation":"session.send","objective":c.objective}}),
-        ),
-        Err(e) => failure(e),
-    }
-}
-async fn receipt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
-    State(s): State<Arc<App<S, A>>>,
-    Path((t, op)): Path<(String, String)>,
-    h: HeaderMap,
-    b: Body,
-) -> Response {
-    let (n, r, owner) = match node(&s, &h, &t).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let v = match body(&h, b).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    if serde_json::from_value::<pharos_api::hosted::CommandReceipt>(v.clone()).is_err() {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    }
-    let (attempt, epoch, kind) = match (
-        text(&v, "attemptId"),
-        v.get("leaseEpoch").and_then(Value::as_i64),
-        text(&v, "kind"),
-    ) {
-        (Some(a), Some(e), Some(k)) => (a, e, k),
-        _ => return err(StatusCode::BAD_REQUEST, "invalidRequest"),
-    };
-    if attempt != op {
-        return err(StatusCode::CONFLICT, "conflict");
-    };
-    let result = match v.get("result") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(s.as_str()),
-        _ => return err(StatusCode::BAD_REQUEST, "invalidRequest"),
-    };
-    let cancel_revision = v.get("cancelRevision").and_then(Value::as_i64);
-    if (kind == "cancelled") != cancel_revision.is_some()
-        || (kind == "cancelled" && result.is_some())
-    {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    }
-    match r.collaboration().and_then(|s| {
-        if let Some(revision) = cancel_revision {
-            s.cancelled_receipt(&n, &owner, &op, epoch, revision)
-        } else {
-            s.receipt(&n, &owner, &op, epoch, kind, result)
-        }
-    }) {
-        Ok(expiry) => success(json!({"ok":true,"leaseExpiresAt":expiry})),
-        Err(e) => failure(e),
-    }
-}
-async fn cancel_control<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
-    State(s): State<Arc<App<S, A>>>,
-    Path((t, op)): Path<(String, String)>,
-    h: HeaderMap,
-    b: Body,
-) -> Response {
-    let (n, r, owner) = match node(&s, &h, &t).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let v = match body(&h, b).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    if serde_json::from_value::<pharos_api::hosted::CancelControl>(v.clone()).is_err() {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    }
-    let Some(epoch) = v.get("leaseEpoch").and_then(Value::as_i64) else {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    };
-    if v.as_object().is_none_or(|o| o.len() != 2) || text(&v, "attemptId") != Some(op.as_str()) {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    }
-    match r
-        .collaboration()
-        .and_then(|s| s.cancel_control(&n, &owner, &op, epoch))
-    {
-        Ok(revision) => success(json!({"cancelRevision":revision})),
-        Err(e) => failure(e),
-    }
-}
-async fn cancel_report<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
-    State(s): State<Arc<App<S, A>>>,
-    Path((t, op)): Path<(String, String)>,
-    h: HeaderMap,
-    b: Body,
-) -> Response {
-    let (n, r, owner) = match node(&s, &h, &t).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let v = match body(&h, b).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    if serde_json::from_value::<pharos_api::hosted::CancelReport>(v.clone()).is_err() {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    }
-    let (Some(epoch), Some(revision), Some(status)) = (
-        v.get("leaseEpoch").and_then(Value::as_i64),
-        v.get("cancelRevision").and_then(Value::as_i64),
-        text(&v, "status"),
-    ) else {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    };
-    if v.as_object().is_none_or(|o| o.len() != 4)
-        || text(&v, "attemptId") != Some(op.as_str())
-        || !matches!(status, "unsupported" | "uncertain" | "not_authorized")
-    {
-        return err(StatusCode::BAD_REQUEST, "invalidRequest");
-    }
-    match r
-        .collaboration()
-        .and_then(|s| s.cancel_report(&n, &owner, &op, epoch, revision, status))
-    {
-        Ok(()) => success(json!({"ok":true})),
-        Err(e) => failure(e),
-    }
-}
 async fn review<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     State(s): State<Arc<App<S, A>>>,
     Path((t, th)): Path<(String, String)>,
@@ -795,14 +656,16 @@ async fn targets<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
 async fn tasks<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     State(s): State<Arc<App<S, A>>>,
     Path((t, c)): Path<(String, String)>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
     h: HeaderMap,
 ) -> Response {
     let (actor, r) = match user(&s, &h, &t, Some("channel.read")).await {
         Ok(v) => v,
         Err(e) => return e,
     };
-    match r.collaboration().and_then(|s| s.tasks(&actor, &c)) {
-        Ok(v) => success(json!({"tasks":v.into_iter().map(task_json).collect::<Vec<_>>()})),
+    let limit = match query.get("limit").map(|v| v.parse::<u32>()).transpose() { Ok(v) => v.unwrap_or(100), Err(_) => return err(StatusCode::BAD_REQUEST, "invalidRequest") };
+    match r.collaboration().and_then(|s| s.tasks_page(&actor, &c, query.get("state").map(String::as_str), query.get("before").map(String::as_str), limit)) {
+        Ok(v) => { let cursor = if v.len() == limit as usize { v.last().map(|t| t.thread_id.clone()) } else { None }; success(json!({"tasks":v.into_iter().map(task_json).collect::<Vec<_>>(),"nextCursor":cursor})) },
         Err(e) => failure(e),
     }
 }
