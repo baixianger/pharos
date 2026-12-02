@@ -140,13 +140,15 @@ mod v4_reference_tests {
         assert_ne!(v,expected());
     }
     #[test]
-    fn fixed_v6_reference_is_distinct_and_rejects_drift() {
+    fn fixed_v9_reference_is_distinct_and_rejects_drift() {
         let v=expected();
         assert_eq!(v["tables"].as_array().unwrap().len(),12);
-        assert_eq!(v["columns"].as_array().unwrap().len(),102);
+        assert_eq!(v["columns"].as_array().unwrap().len(),103);
         assert_eq!(v["columns"].as_array().unwrap().iter().filter(|x|x[3]==true).count(),94);
-        assert_eq!(v["constraints"].as_array().unwrap().len(),56);
-        assert_eq!(v["indexes"].as_array().unwrap().len(),18);
+        assert_eq!(v["constraints"].as_array().unwrap().len(),58);
+        assert_eq!(v["indexes"].as_array().unwrap().len(),19);
+        let retained_v6:serde_json::Value=serde_json::from_str(include_str!("catalog_v6-unmeasured.json")).unwrap();
+        assert_ne!(v,retained_v6);assert!(!matches_reference(&retained_v6));
         assert_ne!(v,v4_reference());assert!(matches_reference(&v));
         for field in ["tables","columns","constraints","indexes"] {let mut changed=v.clone();changed[field].as_array_mut().unwrap().pop();assert!(!matches_reference(&changed))}
         let mut changed=v.clone();changed["safe"]=false.into();assert!(!matches_reference(&changed));

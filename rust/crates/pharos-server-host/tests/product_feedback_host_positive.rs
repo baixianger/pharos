@@ -223,7 +223,8 @@ async fn fixture() {
     competing.worker = Some(loaded_again.clone());
     let denied =
         pharos_server_host::router(root.clone(), web.clone(), secret.into(), competing).await;
-    assert!(matches!(denied, Err(ref e) if e.to_string() == "configured worker already running"));
+    // Owner-operation exclusivity is checked before the separate worker lease.
+    assert!(matches!(denied, Err(ref e) if e.to_string() == "owner operation store unavailable"));
     cancel.store(true, Ordering::Release);
     drop(host);
     owner.cancel_and_wait().await.unwrap();
