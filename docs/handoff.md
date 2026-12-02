@@ -76,6 +76,8 @@ Current runtime uses the one `pharos` CLI for `serve`, `serve --role node`, `nod
 
 ### 2026-11-28 — Phase 3: Super Agent context + Compact (ADR-0021)
 
+Historical prototype entry. The current durable worker uses per-user thresholds (default85%, null resets), documented in [the current interface](api/superagent-context.md) and [ADR-0021](adr/0021-super-agent-context-and-compaction.md); this older in-memory default-off switch is not mounted.
+
 - **What:** `SuperAgentContextHub` + HTTP routes for `status` / `compact` / `auto-compact` settings; percent from used/window; durable summary + compaction event; auto threshold **default off**; vendor `compactionSupported` flags (claude/codex/cursor/opencode/dsh).
 - **Tests:** hub unit (member forbidden on compact; admin reduces percent; auto off until set).
 - **Open:** Persist on PG Super Agent instance; Node vendor compact adapters; mount on production host.
