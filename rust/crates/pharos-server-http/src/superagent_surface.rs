@@ -154,6 +154,10 @@ pub fn superagent_surface_router<
     Router::new()
         .route("/api/v1/tenants/{tenant}/superagents", get(list::<S, A, D>))
         .route(
+            "/api/v1/tenants/{tenant}/superagents/settings",
+            get(context_settings::<S, A, D>).patch(update_context_settings::<S, A, D>),
+        )
+        .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent",
             get(single::<S, A, D>),
         )
@@ -195,6 +199,45 @@ pub fn superagent_surface_router<
             direct,
             origins,
         }))
+}
+
+async fn context_settings<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S,A,D>>>, Path(tenant): Path<String>, headers: HeaderMap,
+) -> Response {
+    let (actor, runtime) = match user(&s, &headers, &tenant).await { Ok(v) => v, Err(e) => return e };
+    match pharos_server::superagent::Coordinator::open(&runtime)
+        .and_then(|c| c.context_compression_percent(&actor.owner_principal_id)) {
+        Ok(percent) => response(StatusCode::OK, json!({"contextCompressionPercent":percent})),
+        Err(e) => failure(e),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ContextSettingsPatch {
+    // Value distinguishes a required null (reset) from an absent field.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    context_compression_percent: Value,
+}
+
+async fn update_context_settings<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S,A,D>>>, Path(tenant): Path<String>, headers: HeaderMap, body: Body,
+) -> Response {
+    if !origin(&headers, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    let (actor, runtime) = match user(&s, &headers, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let bytes = match to_bytes(body, 1024).await { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let patch: ContextSettingsPatch = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let percent = if patch.context_compression_percent.is_null() { None } else {
+        match patch.context_compression_percent.as_u64().filter(|v| (1..=100).contains(v)) {
+            Some(v) => Some(v as u8),
+            None => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+        }
+    };
+    match pharos_server::superagent::Coordinator::open(&runtime)
+        .and_then(|c| c.set_context_compression_percent(&actor.owner_principal_id, percent)) {
+        Ok(percent) => response(StatusCode::OK, json!({"contextCompressionPercent":percent})),
+        Err(e) => failure(e),
+    }
 }
 
 async fn compaction_view<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(

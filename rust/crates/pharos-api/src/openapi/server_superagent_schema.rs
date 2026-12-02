@@ -5,6 +5,10 @@ pub(super) fn install(doc: &mut Value) {
     let schemas = doc["components"]["schemas"].as_object_mut().unwrap();
     for (name, schema) in [
         (
+            "ServerSuperAgentContextSettings",
+            json!({"type":"object","additionalProperties":false,"required":["contextCompressionPercent"],"properties":{"contextCompressionPercent":{"type":"integer","minimum":1,"maximum":100,"default":85,"description":"Automatic compaction trigger as a percentage of the current model context window. Per authenticated user within this tenant."}}}),
+        ),
+        (
             "ServerSuperAgentCompactionSize",
             json!({"type":"object","description":"Size of the compacted prefix before compaction or the new summary afterwards, not the complete request context. Estimated tokens are serialized bytes divided by four, rounded up.","required":["messageCount","serializedBytes","estimatedTokens","tokenEstimateMethod"],"properties":{"messageCount":{"type":"integer","minimum":0},"serializedBytes":{"type":"integer","minimum":0},"estimatedTokens":{"type":"integer","minimum":0},"tokenEstimateMethod":{"const":"serialized_bytes_div_4"}}}),
         ),
@@ -57,6 +61,14 @@ pub(super) fn install(doc: &mut Value) {
     let base = "/api/v1/tenants/{tenantId}";
     let prefix = "/channels/{channelId}/superagent";
     let entries = vec![
+        (
+            "/superagents/settings".to_string(), "get", "getServerSuperAgentContextSettings", "200",
+            reference("ServerSuperAgentContextSettings"),
+        ),
+        (
+            "/superagents/settings".to_string(), "patch", "updateServerSuperAgentContextSettings", "200",
+            reference("ServerSuperAgentContextSettings"),
+        ),
         (
             "/superagents".to_string(),
             "get",
@@ -174,7 +186,13 @@ pub(super) fn install(doc: &mut Value) {
         for (code, r) in op["responses"].as_object_mut().unwrap() {
             r["headers"] = json!({"Cache-Control":{"required":code!="400","schema":{"const":"no-store"},"description":"Handler responses use no-store; framework extraction rejection may omit it."}});
         }
-        if id == "cancelServerSuperAgentRun" {
+        if matches!(id, "getServerSuperAgentContextSettings" | "updateServerSuperAgentContextSettings") {
+            op["description"] = json!("Current tenant membership and human cookie session required. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. PATCH requires an allowed Origin; null resets to 85 percent.");
+            if method == "patch" {
+                op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"}}]);
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["contextCompressionPercent"],"properties":{"contextCompressionPercent":{"type":["integer","null"],"minimum":1,"maximum":100}}}}}});
+            }
+        } else if id == "cancelServerSuperAgentRun" {
             op["description"] = json!(
                 "Fence the owner's active run. An in-flight external effect may remain uncertain; this does not cancel an already dispatched task."
             );

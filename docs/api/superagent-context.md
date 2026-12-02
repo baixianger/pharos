@@ -33,7 +33,13 @@ Compaction retains the current user message, refuses incomplete tools, rechecks 
 
 ## Configuration and scope
 
-The existing automatic path has a fixed85% high-water check. User-configurable settings remain separate work; this interface does not claim that a settings switch already controls it. Node-hosted Claude/Codex/etc. retain their native compaction mechanisms. This work adds no Web skin or Node vendor-compact forwarding.
+`GET /api/v1/tenants/{tenantId}/superagents/settings` returns the authenticated user's saved default as `{"contextCompressionPercent":85}`. `PATCH` to the same path accepts a required integer from 1 to 100 inclusive; `{"contextCompressionPercent":40}` triggers automatic compaction at 40% of each model's own context window. `null` resets to the server default of 85%. This is the trigger threshold, not a target summary size or compression ratio.
+
+Settings persist per principal within the tenant, across channels, agents, restarts and membership renewal. Current tenant membership and a human cookie session are required; PATCH also requires an allowed Origin. There is no caller-supplied user ID. Empty objects, unknown fields, fractional percentages and out-of-range values return400; responses are `Cache-Control: no-store`.
+
+The worker reads the preference at each safe checkpoint. Private direct runs use the human caller's setting; shared/background runs use the configured binding owner's setting. The unrounded provider input/window ratio drives the check; missing input or capacity never triggers it. Existing history-scope, tool-completion and lease fences still apply, and a lease attempts automatic compaction at most once. A changed threshold does not queue an idle run or interrupt an in-flight model request. This additive settings table does not alter Coordinator v3 journal schema or require an offline migration.
+
+Node-hosted Claude/Codex/etc. retain their native compaction mechanisms. There is no Web settings control or Node vendor-compact forwarding.
 
 The Host currently supports OpenCode Go and OpenAI model references. Reading OpenRouter's catalog does not enable OpenRouter as an execution provider. Model catalogs advertise capacity; completion responses report consumption. Category-specific exact token counts require a matching tokenizer or provider counting interface and are not invented here.
 

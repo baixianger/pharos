@@ -1133,6 +1133,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(member.status(), 200);
+        let settings_url = format!("{base}/api/v1/tenants/{tenant}/superagents/settings");
+        let get_settings = |cookie: &str| client.get(&settings_url).header("host", "pharos.constpi.com").header("cookie", cookie);
+        let patch_settings = |cookie: &str| client.patch(&settings_url).header("host", "pharos.constpi.com").header("origin", "https://pharos.constpi.com").header("cookie", cookie);
+        assert_eq!(get_settings(&alice).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 85);
+        let saved = patch_settings(&alice).json(&serde_json::json!({"contextCompressionPercent":40})).send().await.unwrap();
+        assert_eq!(saved.status(), 200);
+        assert_eq!(saved.headers()["cache-control"], "no-store");
+        assert_eq!(saved.json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 40);
+        assert_eq!(get_settings(&alice).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 40);
+        assert_eq!(get_settings(&bob).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 85);
+        for invalid in [
+            serde_json::json!({}), serde_json::json!({"contextCompressionPercent":0}),
+            serde_json::json!({"contextCompressionPercent":101}), serde_json::json!({"contextCompressionPercent":40.5}),
+            serde_json::json!({"contextCompressionPercent":"40"}), serde_json::json!({"contextCompressionPercent":40,"principal":"bob"}),
+        ] {
+            assert_eq!(patch_settings(&alice).json(&invalid).send().await.unwrap().status(), 400, "{invalid}");
+        }
+        assert_eq!(client.patch(&settings_url).header("host", "pharos.constpi.com").header("cookie", &alice).json(&serde_json::json!({"contextCompressionPercent":50})).send().await.unwrap().status(), 403);
+        assert_eq!(client.patch(&settings_url).header("host", "pharos.constpi.com").header("cookie", &alice).header("origin", "https://evil.example").json(&serde_json::json!({"contextCompressionPercent":50})).send().await.unwrap().status(), 403);
+        assert_eq!(client.get(&settings_url).header("host", "pharos.constpi.com").send().await.unwrap().status(), 401);
+        assert_eq!(client.get(&settings_url).header("host", "pharos.constpi.com").header("cookie", &alice).header("authorization", "Bearer synthetic").send().await.unwrap().status(), 401);
+        assert_eq!(client.get(format!("{base}/api/v1/tenants/foreign/superagents/settings")).header("host", "pharos.constpi.com").header("cookie", &alice).send().await.unwrap().status(), 403);
+        assert_eq!(patch_settings(&bob).json(&serde_json::json!({"contextCompressionPercent":65})).send().await.unwrap().status(), 200);
+        assert_eq!(get_settings(&alice).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 40);
+        assert_eq!(patch_settings(&alice).json(&serde_json::json!({"contextCompressionPercent":null})).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 85);
         let probe = surface
             .send(&runtime, &user, &work, "pre-http", "probe", &consent)
             .expect("local direct probe after invitation");

@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub mod human_input;
 pub mod compact;
 pub mod context;
+pub mod settings;
 pub mod migration;
 pub mod rig_adapter;
 pub mod configured_model;

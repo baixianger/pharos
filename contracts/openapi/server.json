@@ -5820,6 +5820,22 @@
         ],
         "type": "object"
       },
+      "ServerSuperAgentContextSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "contextCompressionPercent": {
+            "default": 85,
+            "description": "Automatic compaction trigger as a percentage of the current model context window. Per authenticated user within this tenant.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contextCompressionPercent"
+        ],
+        "type": "object"
+      },
       "ServerSuperAgentEffect": {
         "properties": {
           "operationId": {
@@ -40048,6 +40064,480 @@
                           "properties": {
                             "code": {
                               "const": "forbidden"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/superagents/settings": {
+      "get": {
+        "description": "Current tenant membership and human cookie session required. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. PATCH requires an allowed Origin; null resets to 85 percent.",
+        "operationId": "getServerSuperAgentContextSettings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentContextSettings"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "notFound"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "complete"
+      },
+      "patch": {
+        "description": "Current tenant membership and human cookie session required. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. PATCH requires an allowed Origin; null resets to 85 percent.",
+        "operationId": "updateServerSuperAgentContextSettings",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "contextCompressionPercent": {
+                    "maximum": 100,
+                    "minimum": 1,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "contextCompressionPercent"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSuperAgentContextSettings"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "notFound"
                             }
                           }
                         }

@@ -3015,6 +3015,18 @@ fn automatic_compaction_requires_high_reported_context_usage() {
     use pharos_server::superagent::{rig_adapter, ModelUsage};
     use rig_core::completion::message::{AssistantContent, AssistantMessage};
 
+    struct CompactionBusiness;
+    impl ChannelBusiness for CompactionBusiness {
+        fn authorize_history(&mut self, _: &Binding) -> bool { true }
+        fn authorize_direct(&mut self, _: &Binding, _: &pharos_server::superagent::DirectOwner) -> bool { true }
+        fn authorize_direct_thread(&mut self, _: &Binding, _: &pharos_server::superagent::DirectOwner, _: &str) -> bool { true }
+        fn read_thread(&mut self, _: &Binding, _: &str) -> Result<Value, ()> { Ok(json!({})) }
+        fn create_task(&mut self, _: &Binding, _: &str, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+        fn dispatch_task(&mut self, _: &Binding, _: &str, _: &str, _: &str, _: &str, _: i64) -> Result<Value, ()> { Err(()) }
+        fn publish_message(&mut self, _: &Binding, _: &str, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+        fn request_human_review(&mut self, _: &Binding, _: &str, _: &str) -> Result<Value, ()> { Err(()) }
+    }
+
     struct Script {
         step: usize,
         usage: Option<ModelUsage>,
@@ -3045,7 +3057,12 @@ fn automatic_compaction_requires_high_reported_context_usage() {
             Ok("summary".into())
         }
     }
-    for (usage, expected_summaries) in [(Some(84), 0), (Some(85), 1), (None, 0)] {
+    for (threshold, usage, direct, expected_summaries) in [
+        (None, Some(84), false, 0), (None, Some(85), false, 1), (None, None, false, 0),
+        (Some(40), Some(39), false, 0), (Some(40), Some(40), false, 1),
+        (Some(100), Some(99), false, 0), (Some(100), Some(100), false, 1),
+        (Some(40), Some(40), true, 1), (Some(95), Some(90), true, 0),
+    ] {
         let root = std::env::temp_dir().join(format!("pharos-auto-compact-{}", uuid::Uuid::new_v4()));
         let catalog = TenantCatalog::initialize(&root).unwrap();
         let runtime = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
@@ -3057,15 +3074,21 @@ fn automatic_compaction_requires_high_reported_context_usage() {
             human_input_allow_members: false, human_input_max_wait_seconds: 86400,
         };
         let run = orchestration::enqueue(&mut coordinator, &binding, "event", "A sufficiently long input for compaction to summarize faithfully.").unwrap();
+        coordinator.set_context_compression_percent(if direct { "alice" } else { "principal" }, threshold).unwrap();
+        // A private caller's default wins over the worker owner's default.
+        if direct { coordinator.set_context_compression_percent("principal", Some(85)).unwrap(); }
         // A run assembled from earlier conversation has a prior user message
         // before its current one. Keep that boundary explicit in this fixture.
         let db = runtime.open_database().unwrap();
+        if direct {
+            db.execute("INSERT INTO sa_direct(run,channel,agent,owner,member_instance,request_id,body,consent) VALUES(?1,'channel','agent','alice','alice-member','request','input',?2)", rusqlite::params![run, json!({"channelId":"channel","actions":[],"threadIds":[]}).to_string()]).unwrap();
+        }
         db.execute("UPDATE sa_message SET seq=seq+1 WHERE run=?1", [&run]).unwrap();
         db.execute("INSERT INTO sa_message(seq,run,kind,body) VALUES(1,?1,'user',?2)",
             rusqlite::params![run, rig_adapter::user_message("An earlier conversation with enough detail to summarize.").unwrap()]).unwrap();
         drop(db);
         let mut model = Script { step: 0, usage: None, reported: usage, summaries: 0 };
-        assert_eq!(orchestration::run(&mut coordinator, &run, &binding, &mut model, &mut Business).unwrap(), "complete");
+        assert_eq!(orchestration::run(&mut coordinator, &run, &binding, &mut model, &mut CompactionBusiness).unwrap(), "complete");
         assert_eq!(model.summaries, expected_summaries, "reported usage {usage:?}");
         drop(coordinator);
         std::fs::remove_dir_all(root).unwrap();

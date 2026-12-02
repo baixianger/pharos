@@ -213,11 +213,11 @@ pub fn recover_exclusive_startup<B: ChannelBusiness>(coordinator: &mut Coordinat
     let scope = Scope { tenant: binding.tenant.clone(), channel: binding.channel.clone(), principal: binding.principal.clone(), member_instance: binding.member_instance.clone(), model_ref: model_pin(binding).ok_or(Error::Conflict)?, agent: binding.agent.clone() };
     coordinator.recover_scoped(&scope)
 }
-fn context_needs_compaction(usage: &serde_json::Value) -> bool {
+fn context_needs_compaction(usage: &serde_json::Value, threshold: u8) -> bool {
     let used = usage.pointer("/usage/inputTokens").and_then(|v| v.as_u64());
     let window = usage.pointer("/usage/contextWindow").and_then(|v| v.as_u64());
     used.zip(window).is_some_and(|(used, window)| {
-        window > 0 && (used as u128) * 100 >= (window as u128) * 85
+        window > 0 && (used as u128) * 100 >= (window as u128) * u128::from(threshold)
     })
 }
 
@@ -709,6 +709,11 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
             }
         }
         let usage = coordinator.context_usage_for_run(run)?;
+        // Direct conversations belong to the human caller, which can differ
+        // from the configured worker owner. Shared/background work uses owner.
+        let preference_owner = direct_owner.as_ref().map(|owner| owner.principal.as_str())
+            .unwrap_or(&binding.principal);
+        let threshold = coordinator.context_compression_percent(preference_owner)?;
         let high_context = usage.as_ref().is_some_and(|value| {
             let Some(source_run) = value.get("runId").and_then(|v| v.as_str()) else { return false };
             let matching_history = if source_run == run {
@@ -718,7 +723,7 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
                     source.channel == scope.channel && source.agent == scope.agent && source.model_ref == scope.model_ref
                 }) && coordinator.direct_owner(source_run).ok().flatten().as_ref() == direct_owner.as_ref()
             } else { false };
-            matching_history && context_needs_compaction(value)
+            matching_history && context_needs_compaction(value, threshold)
         });
         let mut summarizer = AuthorizedSummary {
             model: &mut *model,
