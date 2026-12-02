@@ -1,10 +1,14 @@
 ---
-summary: Super Agent 按 Channel 实例跟踪 context 用量（与成员 session 同一套 percent/环）；一键 Compact（确认）把旧轮次压成持久摘要并保留全文 transcript；可选自动阈值（默认关）；成员 session 在厂商支持时转发 compact，不支持则隐藏。为提议，尚无实现；UI 延后。
+summary: Super Agent 已有持久用量、手动压缩和85%高上下文自动压缩路径；可配置阈值仍是内存原型，与默认关闭的决定未统一；原始账本保留，成员厂商 compact 转发未闭环。
 ---
 
 # Super Agent context tracking and compaction
 
-状态：**部分落地（Partial）** — `pharos-server-http::superagent_context` 提供 in-memory status / compact / auto-compact（默认关）与厂商能力位；尚未接 PG Super Agent 实例与 Node 厂商 compact 转发。扩展 [ADR-0017](0017-super-agent.md) 与状态/用量面（[ADR-0016](0016-agent-status-via-hooks.md)）。**Web 展示延后。**
+状态：**部分落地（Partial）**。2026-12-02核对当前源码：`superagent_surface` 已从持久 Coordinator 读取最近用量、模型窗口与压缩状态；手动压缩请求进入队列，由 worker 在安全点写入持久摘要和历史水位，原始 `sa_message` 保留。另有 `orchestration.rs::context_needs_compaction` 的85%高上下文自动路径，每次运行至多自动尝试一次；它没有读取下方可配置的开关。`superagent_context` 的可配置 in-memory auto-compact 仍是独立原型。不能将“可配置阈值未接通”误写为“没有任何自动压缩”。PG 路径和 Node 厂商 compact 转发不在本次源码核对的完成范围。扩展 [ADR-0017](0017-super-agent.md) 与状态/用量面（[ADR-0016](0016-agent-status-via-hooks.md)）。**Web 展示延后。**
+
+当前手动入口返回 `202 {status: "queued"}`，空闲会话或重复排队返回409；它尚不等同于下方目标契约中的 `before/after` 响应。实现见 `rust/crates/pharos-server/src/superagent/compact.rs`、`rust/crates/pharos-server-http/src/superagent_surface.rs`；持久摘要恢复及保留原始账本的回归见 `rust/crates/pharos-server/tests/superagent.rs`。这里记录源码实现状态，不代替部署上的真实模型压缩验收。
+
+**实现差异待统一：** 下方决定要求可选自动压缩默认关闭，但当前高上下文自动路径没有该开关，且其失败没有写入手动请求使用的 `compactionState`。这是现有代码与目标契约的差异，本次仅纠正文档，不据此宣称已修复或已改变运行策略。
 
 Vendor compact/skills 能力于 **2026-11-28** 对照官方文档与 `docs/research/vendor-integration/` 核对（见 Sources）。实现前再核源码。
 
@@ -54,10 +58,10 @@ Vendor compact/skills 能力于 **2026-11-28** 对照官方文档与 `docs/resea
 - 摘要与事件可含任务标题，**不得**写入密钥或 bridge token。
 - 外部桥（[0020](0020-external-chat-bridges.md)）上的审批是否允许，仍属 0020 未决；本 ADR 不打开外部 Compact。
 
-## 需要做的事（Server/Node）
+## 后续需要核对或完成的事（Server/Node）
 
-- Super Agent 实例绑定 usage 观测与 coalesce（对齐 0016 percent-only）。
-- Compact worker：摘要模型调用、transcript 水位、事件写入。
+- 已有持久 usage 观测、摘要模型调用与 transcript 水位；继续核对 PG 路径、事件写入及目标响应契约，不再按全新能力重复实现。
+- 统一85%高上下文自动路径与可配置、默认关闭的目标契约，并让自动压缩失败可观测；不把内存原型测通过等同于持久执行链通过。
 - Node：各厂商 compact 适配器 + `supported` 能力位；集成测本地 CLI（Claude/Codex/OpenCode 优先）。
 
 ## Sources（2026-11-28）
@@ -74,4 +78,4 @@ Vendor compact/skills 能力于 **2026-11-28** 对照官方文档与 `docs/resea
 
 - 摘要有损；durable summary 质量依赖模型与提示，需验收「决定/待办不丢」。
 - Cursor 的 % 在两次 compact 之间可能陈旧（`preCompact` 快照）——展示须标明观测时刻。
-- 无实现则不得声称 Compact 已可用。
+- 已有实现的部分仍须按部署路径验收；未接通的自动阈值或厂商转发不得声称已可用。

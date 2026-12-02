@@ -1,5 +1,5 @@
 ---
-summary: 每个 Channel 可创建带密钥的入站 Webhook，外部系统 POST 后持久入库并立即返回 202，再唤醒该 Channel 的 SuperAgent；Webhook 内容按不可信输入处理，只能唤醒和发消息，不能直接派发执行；地址与密钥 Agent 不可见；Routine 把定时、Webhook、GitHub/Linear 统一为触发器。
+summary: 每个 Channel 的入站 Webhook 验签持久化后异步唤醒 SuperAgent，SA 按既有授权自主使用工具与派工，不因来源禁用；载荷不直接取得执行权限；Routine 事件关联尚未实现。
 ---
 
 # Channel 入站 Webhook
@@ -48,5 +48,5 @@ summary: 每个 Channel 可创建带密钥的入站 Webhook，外部系统 POST 
 
 ## 代价与限制
 
-- URL 与密钥泄露后，攻击者最多能消耗该 Webhook 的限额并投递不可信消息，不能直接执行，但可能被用于刷用量。
-- 无实现与验收，不能据此声称 Webhook 已可用。
+- URL 与密钥持有者可以提交影响模型的不可信输入，SA 可能据此使用其既有授权工具；不能绕过工具权限与 Node grant，但也不能将限流或验签称为后续动作隔离。按上方 Owner 决定，不新增 Webhook 来源工具禁用规则。
+- 验签、持久去重和唤醒已有实现（`pharos-server::integrations`、`pharos-server-host::worker`）；可用性仍以具体部署的验收为准，不能由本 ADR 推定。
