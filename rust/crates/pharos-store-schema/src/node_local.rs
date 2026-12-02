@@ -34,13 +34,16 @@ pub fn lifecycle_lease(path: &Path, exclusive: bool) -> Result<std::fs::File, St
     Ok(file)
 }
 
-/// Explicit, offline v1-to-v3 migration. The caller must first stop all old
+/// Explicit, offline v1-to-v4 migration. The caller must first stop all old
 /// Node binaries, which do not participate in the cooperative lifetime lease.
 /// Backup is never overwritten or deleted, including on failure.
 pub fn migrate_lifecycle_v1(path: &Path, backup: &Path) -> Result<(), String> { migrate_lifecycle(path, backup, 1) }
 
-/// Explicit offline v2-to-v3 migration with retained backup.
+/// Explicit offline v2-to-v4 migration with retained backup.
 pub fn migrate_lifecycle_v2(path: &Path, backup: &Path) -> Result<(), String> { migrate_lifecycle(path, backup, 2) }
+
+/// Explicit offline v3-to-v4 migration with retained backup.
+pub fn migrate_lifecycle_v3(path: &Path, backup: &Path) -> Result<(), String> { migrate_lifecycle(path, backup, 3) }
 
 fn migrate_lifecycle(path: &Path, backup: &Path, old_version: i64) -> Result<(), String> {
     if !path.is_absolute() || !backup.is_absolute() || path == backup { return Err("distinct absolute paths required".into()); }
@@ -62,7 +65,7 @@ fn migrate_lifecycle(path: &Path, backup: &Path, old_version: i64) -> Result<(),
     let mut db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
     db.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e| e.to_string())?;
     let expected_v1 = Connection::open_in_memory().map_err(|e| e.to_string())?;
-    expected_v1.execute_batch(if old_version == 1 { include_str!("node_lifecycle_v1.sql") } else { include_str!("node_lifecycle_v2.sql") }).map_err(|e| e.to_string())?;
+    expected_v1.execute_batch(match old_version { 1 => include_str!("node_lifecycle_v1.sql"), 2 => include_str!("node_lifecycle_v2.sql"), 3 => include_str!("node_lifecycle_v3.sql"), _ => return Err("unsupported source version".into()) }).map_err(|e| e.to_string())?;
     let valid = |db: &Connection| -> Result<bool, String> {
         let app: i64=db.pragma_query_value(None,"application_id",|r|r.get(0)).map_err(|e|e.to_string())?;
         let version: i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -85,14 +88,16 @@ fn migrate_lifecycle(path: &Path, backup: &Path, old_version: i64) -> Result<(),
     let tx=db.transaction_with_behavior(TransactionBehavior::Exclusive).map_err(|e|e.to_string())?;
     if !valid(&tx)? { return Err("database changed after backup".into()); }
     let mut tables = vec!["session_lifecycle","discovered_sessions","session_metadata","session_queue","session_turn_history","sqlite_sequence"];
-    if old_version == 2 { tables.push("session_request_receipts"); }
+    if old_version >= 2 { tables.push("session_request_receipts"); }
+    if old_version >= 3 { tables.push("session_interrupt_operations"); }
     for table in tables {
         let query=format!("SELECT EXISTS(SELECT * FROM main.{table} EXCEPT SELECT * FROM saved.{table}) OR EXISTS(SELECT * FROM saved.{table} EXCEPT SELECT * FROM main.{table})");
         let different:bool=tx.query_row(&query,[],|r|r.get(0)).map_err(|e|e.to_string())?;
         if different { return Err("database changed after backup".into()); }
     }
     if old_version == 1 { tx.execute_batch("CREATE TABLE session_request_receipts (session_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL, turn_json TEXT, PRIMARY KEY(session_id, request_id));").map_err(|e|e.to_string())?; }
-    tx.execute_batch(INTERRUPT_V3_DDL).map_err(|e|e.to_string())?;
+    if old_version < 3 { tx.execute_batch(INTERRUPT_V3_DDL).map_err(|e|e.to_string())?; }
+    tx.execute_batch("CREATE TABLE claude_unsubmitted_sessions (session_id TEXT PRIMARY KEY);").map_err(|e|e.to_string())?;
     tx.pragma_update(None,"user_version",NodeLocalKind::Lifecycle.version()).map_err(|e|e.to_string())?;
     let expected_v2=Connection::open_in_memory().map_err(|e|e.to_string())?;
     expected_v2.execute_batch(NodeLocalKind::Lifecycle.ddl()).map_err(|e|e.to_string())?;
@@ -137,12 +142,12 @@ impl NodeLocalKind {
     }
     fn ddl(self) -> &'static str {
         match self {
-            Self::Lifecycle => include_str!("node_lifecycle_v3.sql"),
+            Self::Lifecycle => include_str!("node_lifecycle_v4.sql"),
             Self::Goals => include_str!("node_goals_v1.sql"),
         }
     }
     fn version(self) -> i64 {
-        match self { Self::Lifecycle => 3, Self::Goals => 1 }
+        match self { Self::Lifecycle => 4, Self::Goals => 1 }
     }
 }
 
@@ -429,6 +434,64 @@ mod tests {
 #[cfg(test)]
 mod interrupt_v3_migration_tests {
     use super::*;
+
+    #[test]
+    fn v3_migration_rejects_conflict_lease_and_drift_then_preserves_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle.sqlite");
+        let backup = dir.path().join("backup.sqlite");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        drop(options.open(&path).unwrap());
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("node_lifecycle_v3.sql")).unwrap();
+        db.pragma_update(None, "application_id", NodeLocalKind::Lifecycle.application_id()).unwrap();
+        db.pragma_update(None, "user_version", 3).unwrap();
+        db.execute("INSERT INTO session_request_receipts VALUES ('s','r','fingerprint','accepted',NULL)", []).unwrap();
+        db.execute("INSERT INTO session_interrupt_operations(operation_id,session_id,request_id,request_fingerprint,body_fingerprint,state) VALUES ('op','s','r','fingerprint','body','pending')", []).unwrap();
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+
+        std::fs::write(&backup, b"existing backup").unwrap();
+        assert!(migrate_lifecycle_v3(&path, &backup).is_err());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"existing backup");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let lease = lifecycle_lease(&path, false).unwrap();
+        let lease_backup = dir.path().join("lease-backup.sqlite");
+        assert!(migrate_lifecycle_v3(&path, &lease_backup).is_err());
+        assert!(!lease_backup.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        drop(lease);
+
+        let drift = dir.path().join("drift.sqlite");
+        std::fs::copy(&path, &drift).unwrap();
+        let db = Connection::open(&drift).unwrap();
+        db.execute_batch("CREATE TABLE unexpected(x)").unwrap();
+        drop(db);
+        let drift_before = std::fs::read(&drift).unwrap();
+        let drift_backup = dir.path().join("drift-backup.sqlite");
+        assert!(migrate_lifecycle_v3(&drift, &drift_backup).is_err());
+        assert_eq!(std::fs::read(&drift).unwrap(), drift_before);
+        assert!(!drift_backup.exists());
+
+        let good_backup = dir.path().join("good-backup.sqlite");
+        migrate_lifecycle_v3(&path, &good_backup).unwrap();
+        let current = open(&path, NodeLocalKind::Lifecycle).unwrap();
+        let receipt: (String, String) = current.query_row("SELECT fingerprint,state FROM session_request_receipts WHERE session_id='s' AND request_id='r'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let interrupt: (String, String) = current.query_row("SELECT request_fingerprint,state FROM session_interrupt_operations WHERE operation_id='op'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let proofs: i64 = current.query_row("SELECT count(*) FROM claude_unsubmitted_sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(receipt, ("fingerprint".into(), "accepted".into()));
+        assert_eq!(interrupt, ("fingerprint".into(), "pending".into()));
+        assert_eq!(proofs, 0);
+        let saved = Connection::open_with_flags(&good_backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let version: i64 = saved.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        let saved_interrupt: String = saved.query_row("SELECT body_fingerprint FROM session_interrupt_operations WHERE operation_id='op'", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 3);
+        assert_eq!(saved_interrupt, "body");
+    }
+
     #[test]
     fn v2_backup_lease_and_drift_are_checked() {
         let dir = tempfile::tempdir().unwrap();

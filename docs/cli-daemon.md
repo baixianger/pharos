@@ -84,6 +84,30 @@ The Node records execution intent before effects and the final receipt before
 sending it; unacknowledged receipts are sent again after reconnection. A Node
 restart with unfinished execution reports unknown instead of executing it again.
 
+Hosted Super Agent task recovery also keeps the original operation and attempt.
+Before a new provider send, Node stores a nonsecret snapshot of the exact grant
+mapping in its private journal. While the authenticated stream is connected,
+unfinished records may query only that local Session's original request receipt.
+A matching terminal receipt is reported over WebSocket; Node never submits the
+provider send again. The current grant and policy must still authorize that exact
+mapping. Expired, revoked or changed grants and legacy records without the full
+snapshot remain unresolved; they do not prevent other valid records from being
+processed. This recovery applies to unknown execution outcomes, not human-decision
+holds. A model's final prose is not an execution receipt: clients must read the
+task and attempt ledger before showing work as completed.
+
+Claude sessions created by the current Node keep durable proof until their first
+provider send. A never-submitted session may start after a daemon restart while
+retaining its public Pharos ID; a real vendor ID resumes its existing context.
+Legacy sessions without a real vendor ID or proof, and sessions with earlier
+admitted requests but no vendor ID, fail closed. Empty history alone cannot prove
+that a provider never received work. Pure Node lifecycle stores use v4; existing
+v1/v2/v3 stores require the [offline migration](deployment/server-refactor.md),
+with all Node processes stopped and a new retained backup. Combined-mode storage
+and pure Node storage remain separate; migrating one does not migrate the other.
+A matching Claude interruption marker confirms the turn stopped; it does not undo
+prior writes or guarantee remote/background tool work has stopped.
+
 For a native Server that loads worker configuration, build
 `cargo build --locked --manifest-path rust/Cargo.toml -p pharos-server-host --features worker`.
 The default build has no worker support and rejects a supplied worker file.

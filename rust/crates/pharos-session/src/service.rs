@@ -444,7 +444,7 @@ impl AdapterSessionService {
                 message: "the native session has an active operation".into(),
                 activity: Vec::new(),
             })?;
-        self.revive_existing_session_under_gate(session_id, mode_override)
+        self.revive_existing_session_under_gate(session_id, mode_override, None)
     }
 
     // Called only while the per-session send gate is held.
@@ -452,6 +452,7 @@ impl AdapterSessionService {
         &self,
         session_id: &str,
         mode_override: Option<&str>,
+        current_request: Option<&str>,
     ) -> Result<SessionSummary, SessionError> {
         if self.lifecycle.is_deleted(session_id)? {
             return Err(SessionError::new(format!(
@@ -508,7 +509,10 @@ impl AdapterSessionService {
                         == normalize_agent_label(&self.agent_type);
                 (
                     meta.workspace_path,
-                    meta.native_id.or_else(|| Some(session_id.to_owned())),
+                    meta.native_id.or_else(|| {
+                        (normalize_agent_label(&meta.agent_type) != "claude")
+                            .then(|| session_id.to_owned())
+                    }),
                     meta.title,
                     mode_override.map(str::to_owned).or(meta.mode),
                     meta.model,
@@ -560,30 +564,46 @@ impl AdapterSessionService {
             });
         }
 
-        let resume_target = native_id.clone().unwrap_or_else(|| session_id.to_owned());
-        let started = {
+        // Claude's process-local key is not a vendor session ID. Older rows
+        // persisted that key as native_id before the CLI emitted its real ID.
+        let native_id = native_id.filter(|id| {
+            !(normalize_agent_label(&resolved_agent_type) == "claude"
+                && id.strip_prefix("claude-").is_some_and(|s| uuid::Uuid::parse_str(s).is_ok()))
+        });
+        let persisted_turns = self.lifecycle.list_session_turns(session_id)?;
+        if native_id.is_none() && !persisted_turns.is_empty() {
+            return Err(SessionError::new("cannot revive session with history and no native session id"));
+        }
+        if native_id.is_none() && normalize_agent_label(&resolved_agent_type) == "claude"
+            && !self.lifecycle.claude_fresh_start_proven(session_id, current_request)?
+        {
+            return Err(SessionError::new("cannot prove Claude session was never submitted"));
+        }
+        let (started, observed_native) = {
             let mut adapter = self.adapter.lock();
-            adapter
-                .resume_session_for(
+            let request = StartSessionRequest {
+                workspace_path: workspace_path.clone(),
+                model: model.clone(),
+                mode: mode.clone(),
+            };
+            let started = if let Some(ref target) = native_id {
+                adapter.resume_session_for(
                     session_id,
-                    StartSessionRequest {
-                        workspace_path: workspace_path.clone(),
-                        model: model.clone(),
-                        mode: mode.clone(),
-                    },
-                    &resume_target,
+                    request,
+                    target,
                 )
-                .map_err(|error| Self::map_adapter_lifecycle_error("revive", session_id, error))?
+            } else if normalize_agent_label(&resolved_agent_type) == "claude" {
+                adapter.start_session_for_provider(pharos_protocol::AdapterKind::Claude, request)
+            } else {
+                return Err(SessionError::new("cannot revive session without a native session id"));
+            }.map_err(|error| Self::map_adapter_lifecycle_error("revive", session_id, error))?;
+            let observed = adapter.native_session_id(&started.session_id);
+            (started, observed)
         };
 
         let now = rfc3339_now();
         let ts_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
-        let final_native_id = native_id.or(Some(started.vendor_thread_id.clone()));
-        let persisted_turns = if existing.is_none() {
-            self.lifecycle.list_session_turns(session_id)?
-        } else {
-            Vec::new()
-        };
+        let final_native_id = native_id.or(observed_native);
 
         let summary = {
             let mut sessions = self
@@ -1145,9 +1165,10 @@ impl AdapterSessionService {
                 }
             }
             .map_err(|e| SessionError::Adapter(e.to_string()))?;
-            let native_id = adapter
-                .native_session_id(&started.session_id)
-                .or_else(|| Some(started.vendor_thread_id.clone()));
+            let native_id = adapter.native_session_id(&started.session_id).or_else(|| {
+                (normalize_agent_label(&agent_type) != "claude")
+                    .then(|| started.vendor_thread_id.clone())
+            });
             (started, native_id, agent_type)
         };
         self.lifecycle.clear_tombstone(&started.session_id)?;
@@ -1204,6 +1225,9 @@ impl AdapterSessionService {
                 created_at_ms: ts_ms,
                 updated_at_ms: ts_ms,
             })?;
+        if normalize_agent_label(&agent_type) == "claude" {
+            self.lifecycle.mark_claude_unsubmitted(&summary.session_id)?;
+        }
         emit_session_updated(self.events.as_ref(), summary.clone());
         Ok(summary)
     }
@@ -1382,7 +1406,7 @@ impl SessionService for AdapterSessionService {
             }
         };
         if needs_wake && self.supports_resume() {
-            let _ = self.revive_existing_session_under_gate(session_id, None)?;
+            let _ = self.revive_existing_session_under_gate(session_id, None, request.request_id.as_deref())?;
         }
 
         // Expose the active state before dispatch: some providers wait for the
@@ -1399,6 +1423,9 @@ impl SessionService for AdapterSessionService {
             }
         }
         let mut adapter_sid = self.resolve_adapter_session_id(session_id);
+        // This is durable even for requests without an id. After this point a
+        // crash cannot prove that the provider never received the prompt.
+        self.lifecycle.consume_claude_unsubmitted(session_id)?;
         // Do not hold the adapter lock across the whole turn: a provider can
         // ask a question mid-turn, and the web layer must be able to poll that
         // frame and deliver the human's answer while the turn is still open.
@@ -1418,7 +1445,7 @@ impl SessionService for AdapterSessionService {
                         rec.summary.status = SessionActivityStatus::Stopped;
                     }
                 }
-                let _ = self.revive_existing_session_under_gate(session_id, None)?;
+                let _ = self.revive_existing_session_under_gate(session_id, None, request.request_id.as_deref())?;
                 adapter_sid = self.resolve_adapter_session_id(session_id);
                 if let Ok(mut sessions) = self.sessions.lock()
                     && let Some(rec) = sessions.get_mut(session_id)
@@ -3432,7 +3459,7 @@ mod tests {
         }
 
         fn native_session_id(&self, _session_id: &str) -> Option<String> {
-            self.rotated_native.lock().unwrap().clone()
+            self.rotated_native.lock().unwrap().clone().or_else(|| Some("vendor-orig-1".into()))
         }
 
         fn interrupt(
@@ -3655,6 +3682,130 @@ mod tests {
         assert!(matches!(error, SessionError::UnsupportedOperation { .. }));
         assert!(resumed.lock().unwrap().is_empty());
         assert!(service.list_sessions().unwrap().is_empty());
+    }
+
+    struct UnstartedClaudeAdapter {
+        starts: Arc<std::sync::atomic::AtomicUsize>,
+        sends: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SessionAdapter for UnstartedClaudeAdapter {
+        fn kind(&self) -> pharos_protocol::AdapterKind { pharos_protocol::AdapterKind::Claude }
+        fn manifest(&self) -> pharos_api::AdapterManifest {
+            pharos_api::AdapterManifest { id: "fake.claude".into(), kind: self.kind(), capabilities: vec![] }
+        }
+        fn supports_resume(&self) -> bool { true }
+        fn start_session(&mut self, _: StartSessionRequest) -> Result<pharos_agent_session::StartedSession, AdapterError> {
+            self.starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let id = "claude-0e6d429b-59ce-4490-91c4-1a8c74292b88".to_owned();
+            Ok(pharos_agent_session::StartedSession { session_id: id.clone(), vendor_thread_id: id })
+        }
+        fn send_prompt(&mut self, _: &str, _: &str, _: PromptMode) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+            self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(AdapterError::new("unexpected send"))
+        }
+        fn interrupt(&mut self, _: &str) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> { Err(AdapterError::new("unexpected interrupt")) }
+        fn wait_turn(&mut self, _: &str, _: &str, _: Duration) -> Result<pharos_agent_session::TurnOutcome, AdapterError> { Err(AdapterError::new("unexpected wait")) }
+        fn read_turns(&mut self, _: &str) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> { Ok(vec![]) }
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn claude_fresh_restart_requires_durable_unsubmitted_proof() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempdir().unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap());
+        let starts = Arc::new(AtomicUsize::new(0));
+        let sends = Arc::new(AtomicUsize::new(0));
+        let make_service = || AdapterSessionService::new(
+            Box::new(UnstartedClaudeAdapter { starts: starts.clone(), sends: sends.clone() }),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),
+            Arc::new(RecordingEventSink::new()), "local", "claude",
+        ).with_lifecycle_store(lifecycle.clone());
+        let original = make_service();
+        let session = original.start_session("/tmp", None).unwrap();
+        assert_eq!(lifecycle.get_session_metadata(&session.session_id).unwrap().unwrap().native_id, None);
+        drop(original);
+        let recovered = make_service();
+        recovered.revive_existing_session(&session.session_id, None).unwrap();
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        drop(recovered);
+
+        // A prior accepted request with no turn is ambiguous even when a new
+        // request is admitted for the restart attempt.
+        lifecycle.admit_session_request(&session.session_id, "old", "hash").unwrap();
+        let recovered = make_service();
+        assert!(recovered.send_message(&session.session_id, SendSessionMessageRequest {
+            text: "new".into(), request_id: Some("new".into()),
+        }).is_err());
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        drop(recovered);
+
+        // No request ID is needed to persist a prior dispatch intent.
+        let other = "claude-1e6d429b-59ce-4490-91c4-1a8c74292b88";
+        lifecycle.upsert_session_metadata(&SessionMetadataRecord {
+            session_id: other.into(), host_id: "local".into(), agent_type: "claude".into(),
+            workspace_path: "/tmp".into(), native_id: None, mode: None, model: None,
+            title: "Claude".into(), created_at_ms: 1, updated_at_ms: 1,
+        }).unwrap();
+        lifecycle.mark_claude_unsubmitted(other).unwrap();
+        lifecycle.consume_claude_unsubmitted(other).unwrap();
+        let recovered = make_service();
+        assert!(recovered.send_message(other, SendSessionMessageRequest { text: "new".into(), request_id: None }).is_err());
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn node_v3_upgrade_preserves_history_and_allows_new_provider_sends() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("node.sqlite");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        db.execute_batch(include_str!("../../pharos-store-schema/src/node_lifecycle_v3.sql")).unwrap();
+        db.pragma_update(None, "application_id", 0x50484c31_i64).unwrap();
+        db.pragma_update(None, "user_version", 3).unwrap();
+        db.execute("INSERT INTO session_request_receipts VALUES ('old','r','f','accepted',NULL)", []).unwrap();
+        drop(db);
+        assert!(LifecycleStore::open_node_path(&path).is_err());
+        pharos_store_schema::node_local::migrate_lifecycle_v3(&path, &dir.path().join("backup.sqlite")).unwrap();
+        let lifecycle = Arc::new(LifecycleStore::open_node_path(&path).unwrap());
+        assert_eq!(lifecycle.session_request("old", "r").unwrap().unwrap().0, "accepted");
+        assert!(!lifecycle.claude_fresh_start_proven("old", None).unwrap());
+        for provider in ["claude", "codex"] {
+            let starts = Arc::new(AtomicUsize::new(0));
+            let sends = Arc::new(AtomicUsize::new(0));
+            let service = AdapterSessionService::new(
+                Box::new(UnstartedClaudeAdapter { starts: starts.clone(), sends: sends.clone() }),
+                pharos_goals::open_goals_db(dir.path()).unwrap(),
+                Arc::new(RecordingEventSink::new()), "local", provider,
+            ).with_lifecycle_store(lifecycle.clone());
+            let session = service.start_session("/tmp", None).unwrap();
+            let _ = service.send_message(&session.session_id, SendSessionMessageRequest { text: "first".into(), request_id: None });
+            assert_eq!(sends.load(Ordering::SeqCst), 1, "{provider} dispatch reached adapter");
+            assert!(!lifecycle.claude_fresh_start_proven(&session.session_id, None).unwrap());
+        }
+    }
+
+    #[test]
+    fn new_node_store_allows_claude_and_other_provider_first_send() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for provider in ["claude", "codex"] {
+            let dir = tempdir().unwrap();
+            let lifecycle = Arc::new(LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap());
+            let sends = Arc::new(AtomicUsize::new(0));
+            let service = AdapterSessionService::new(
+                Box::new(UnstartedClaudeAdapter { starts: Arc::new(AtomicUsize::new(0)), sends: sends.clone() }),
+                pharos_goals::open_goals_db(dir.path()).unwrap(),
+                Arc::new(RecordingEventSink::new()), "local", provider,
+            ).with_lifecycle_store(lifecycle.clone());
+            let session = service.start_session("/tmp", None).unwrap();
+            let _ = service.send_message(&session.session_id, SendSessionMessageRequest { text: "first".into(), request_id: None });
+            assert_eq!(sends.load(Ordering::SeqCst), 1, "{provider} dispatch reached adapter");
+        }
     }
 
     #[test]

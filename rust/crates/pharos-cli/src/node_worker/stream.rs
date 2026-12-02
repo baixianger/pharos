@@ -139,7 +139,9 @@ impl StreamWorker {
                         reconcile = true;
                         advertise = true;
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if worker.has_unresolved_requests() { reconcile = true; }
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
                 // No HTTP reconciliation while disconnected; recovery runs on the next stream attach.

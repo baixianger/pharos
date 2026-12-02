@@ -114,10 +114,10 @@ jobs:
       - name: Channel Kanban behavior
         working-directory: rust
         run: cargo test --locked -p pharos-http --lib kanban
-      - name: Node lifecycle and goals storage
+      - name: Node session lifecycle and goals storage
         working-directory: rust
         run: |
-          cargo test --locked -p pharos-session --lib lifecycle_store::tests
+          cargo test --locked -p pharos-session --lib
           cargo test --locked -p pharos-goals --lib
       - name: Collect real-router Kanban contract samples
         working-directory: rust

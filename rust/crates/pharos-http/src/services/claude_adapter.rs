@@ -424,7 +424,7 @@ fn claude_journal_has_interrupt(bytes: &[u8], message_uuid: &str) -> bool {
             && r.pointer("/message/role").and_then(Value::as_str) == Some("user")
             && r.pointer("/message/content").and_then(Value::as_array).is_some_and(|parts|
                 parts.len() == 1 && parts[0].get("type").and_then(Value::as_str) == Some("text")
-                    && parts[0].get("text").and_then(Value::as_str) == Some("[Request interrupted by user]"));
+                    && matches!(parts[0].get("text").and_then(Value::as_str), Some("[Request interrupted by user]" | "[Request interrupted by user for tool use]")));
         if !marker { return false; }
         let mut parent = r.get("parentUuid").and_then(Value::as_str);
         for _ in 0..records.len() {
@@ -971,10 +971,21 @@ mod tests {
         assert!(claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), marker.clone()]), "target"));
         assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), marker.clone()]), "target"));
         assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), marker.clone()]), "wrong"));
+        let tool_result = json!({"type":"user", "uuid":"tool-result", "parentUuid":"a", "message":{"role":"user","content":[{"type":"tool_result","is_error":true}]}});
+        let mut tool_marker = marker.clone(); tool_marker["parentUuid"] = json!("tool-result");
+        tool_marker["message"]["content"][0]["text"] = json!("[Request interrupted by user for tool use]");
+        assert!(claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), tool_result.clone(), tool_marker.clone()]), "target"));
+        assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), tool_result.clone(), tool_marker.clone()]), "wrong"));
+        let mut near = tool_marker.clone(); near["message"]["content"][0]["text"] = json!("[Request interrupted by user for tool use] extra");
+        assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), tool_result.clone(), near]), "target"));
+        let mut meta_tool = tool_marker.clone(); meta_tool["isMeta"] = json!(true);
+        assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), tool_result.clone(), meta_tool]), "target"));
         let mut meta = marker.clone(); meta["isMeta"] = json!(true);
         assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), meta]), "target"));
         let later = json!({"type":"user", "uuid":"later", "parentUuid":"a", "message":{"role":"user","content":[{"type":"text","text":"next"}]}});
         let mut stale = marker.clone(); stale["parentUuid"] = json!("later");
+        let mut stale_tool = tool_marker; stale_tool["parentUuid"] = json!("later");
+        assert!(!claude_journal_has_interrupt(&encode(vec![prompt.clone(), assistant.clone(), later.clone(), stale_tool]), "target"));
         assert!(!claude_journal_has_interrupt(&encode(vec![prompt, assistant, later, stale]), "target"));
     }
 

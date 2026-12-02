@@ -1,5 +1,5 @@
 //! Durable SQLite bookkeeping for session lifecycle (archive / restore / delete
-//! tombstones & idempotency. Legacy general stores and Node-local v3 use separate schemas.
+//! tombstones & idempotency. Legacy general stores and Node-local v4 use separate schemas.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -431,6 +431,8 @@ impl LifecycleStore {
             .map_err(|error| SessionError::new(format!("session history ddl: {error}")))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS session_request_receipts (session_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL, turn_json TEXT, PRIMARY KEY(session_id, request_id));")
             .map_err(|error| SessionError::new(format!("session request receipt ddl: {error}")))?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS claude_unsubmitted_sessions (session_id TEXT PRIMARY KEY);")
+            .map_err(|error| SessionError::Storage(format!("claude unsubmitted ddl: {error}")))?;
         conn.execute_batch(pharos_store_schema::node_local::INTERRUPT_GENERAL_DDL).map_err(|_| interrupt_storage())?;
         for migration in MIGRATIONS {
             let already: Option<i64> = conn
@@ -1062,6 +1064,26 @@ impl LifecycleStore {
         let old: String = conn.query_row("SELECT fingerprint FROM session_request_receipts WHERE session_id=?1 AND request_id=?2", params![session,request], |r| r.get(0)).map_err(|e| SessionError::Storage(e.to_string()))?;
         if old != fingerprint { return Err(SessionError::IdempotencyConflict("request id reused with different input".into())); }
         Ok(false)
+    }
+
+    pub fn mark_claude_unsubmitted(&self, session: &str) -> Result<(), SessionError> {
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.execute("INSERT INTO claude_unsubmitted_sessions(session_id) VALUES (?1)", [session])
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn claude_fresh_start_proven(&self, session: &str, current_request: Option<&str>) -> Result<bool, SessionError> {
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM claude_unsubmitted_sessions WHERE session_id=?1) AND NOT EXISTS(SELECT 1 FROM session_turn_history WHERE session_id=?1) AND NOT EXISTS(SELECT 1 FROM session_request_receipts WHERE session_id=?1 AND (?2 IS NULL OR request_id<>?2))", params![session, current_request], |r| r.get(0))
+            .map_err(|e| SessionError::Storage(e.to_string()))
+    }
+
+    pub fn consume_claude_unsubmitted(&self, session: &str) -> Result<(), SessionError> {
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        conn.execute("DELETE FROM claude_unsubmitted_sessions WHERE session_id=?1", [session])
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        Ok(())
     }
 
     pub fn update_session_request(&self, session: &str, request: &str, state: &str, turn: Option<&CanonicalTurn>) -> Result<(), SessionError> {
@@ -2325,6 +2347,7 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "claude_unsubmitted_sessions",
                 "discovered_sessions",
                 "session_interrupt_operations",
                 "session_lifecycle",

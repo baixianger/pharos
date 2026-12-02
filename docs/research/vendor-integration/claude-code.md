@@ -64,6 +64,7 @@ User global `~/.claude/settings.json` on the Pro currently has **no hooks** (onl
 - Live process metadata uses `sessionId` — **Verified (on-disk)** in `~/.claude/sessions/<pid>.json`
 - CLI can pre-assign it: `--session-id <uuid>` (must be a valid UUID) — **Verified (CLI help)**
 - Resume by id, name, or **absolute `.jsonl` path**: `claude --resume <id|name|path>` — **Verified (vendor docs + CLI help)**
+- Rechecked 2026-12-02: [Claude Code's session documentation](https://code.claude.com/docs/en/how-claude-code-works) describes resume as reopening an existing conversation with its existing ID. A Pharos `claude-<uuid>` process key is not that vendor ID; do not pass it to `--resume`.
 - `--continue` / `-c` resumes the most recent session in the **current directory** — **Verified (CLI help)**
 - `--fork-session` (with `--resume` / `--continue`) and `/branch` mint a **new** session id — **Verified (vendor docs)**
 - `--name` sets a display name used by the picker / resume-by-name — **Verified (CLI help)**
@@ -331,3 +332,7 @@ There is **no** Claude equivalent of Codex app-server that Pharos should adopt i
 ## Machine quota wiring check — 2026-11-30
 
 Official costs documentation describes `/usage` for plan usage. Pharos already delegates its native usage read to the pinned Magpie Claude CLI reader; session-token sums do not supply five-hour or weekly limits. [Official reference](https://code.claude.com/docs/en/costs). Split Node now initializes both native readers using its private data root, matching the legacy combined-host setup. No vendor sign-in or renewal is performed by this change.
+
+## Interrupted tool marker (2026-12-02)
+
+A dedicated local Claude turn produced the exact journal marker `[Request interrupted by user for tool use]` after its tool result. The existing correlated-interrupt check accepts that marker and `[Request interrupted by user]` only when descended from the submitted prompt UUID without a later ordinary user turn. An [Anthropic Claude Code issue](https://github.com/anthropics/claude-code/issues/86001) independently reports this tool-use variant and cautions that interruption does not establish that a running tool had no side effects. Marker evidence establishes the interrupted turn, not reversal of effects.

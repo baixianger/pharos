@@ -166,7 +166,7 @@ fn interrupt_http(url: &Url, token: &str, request_id: &str, interrupt_operation_
     serde_json::from_slice(&bytes).map_err(|_| "invalid response")
 }
 fn cancel_grant_scope(g: &Value) -> Value {
-    json!({"base":g["base"],"origin":g["origin"],"tenant":g["tenant"],"nodeId":g["nodeId"],"grantId":g["grantId"],"channelId":g["channelId"],"sessionRef":g["sessionRef"],"sessionId":g["sessionId"],"projectRef":g["projectRef"],"ownerBase":g["ownerBase"],"ownerTokenFile":g["ownerTokenFile"],"allowedOperations":g["allowedOperations"],"expiresAt":g["expiresAt"],"revision":g["revision"],"enabled":g["enabled"]})
+    json!({"base":g["base"],"origin":g["origin"],"tenant":g["tenant"],"nodeId":g["nodeId"],"grantId":g["grantId"],"channelId":g["channelId"],"sessionRef":g["sessionRef"],"sessionId":g["sessionId"],"projectRef":g["projectRef"],"projectPath":g["projectPath"],"ownerBase":g["ownerBase"],"ownerTokenFile":g["ownerTokenFile"],"allowedOperations":g["allowedOperations"],"expiresAt":g["expiresAt"],"revision":g["revision"],"enabled":g["enabled"]})
 }
 fn interrupt_receipt_state(value: Value, session: &str, request: &str, operation: &str) -> Result<&'static str, &'static str> {
     use pharos_api::{NodeInterruptReceipt,NodeInterruptState,NodeInterruptTerminal};
@@ -482,6 +482,9 @@ impl Worker {
             .map_err(|_| "journal directory sync failed")
     }
     fn validate(&self, c: &Value, g: &Value) -> Result<(), &'static str> {
+        self.validate_scope(c, g, true)
+    }
+    fn validate_scope(&self, c: &Value, g: &Value, require_live_lease: bool) -> Result<(), &'static str> {
         let op = text(c, "operationId")?;
         let attempt = text(c, "attemptId")?;
         if !safe_id(op)
@@ -497,7 +500,7 @@ impl Worker {
             || c["leaseEpoch"].as_u64().filter(|n| *n > 0).is_none()
             || c["leaseExpiresAt"]
                 .as_u64()
-                .filter(|n| *n > now())
+                .filter(|n| !require_live_lease || *n > now())
                 .is_none()
             || c["objective"]
                 .as_str()
@@ -513,12 +516,11 @@ impl Worker {
     }
     fn uncertain(&self, c: &Value, reason: &str) -> Result<(), &'static str> {
         let op = text(c, "operationId")?;
-        self.save(
-            op,
-            &json!({"command":c,"state":"uncertain","reason":reason}),
-        )?;
+        let existing = read_json(&self.dir.join(format!("{op}.json")))?;
+        let scope = existing["executionGrant"].clone();
+        self.save(op, &json!({"command":c,"state":"uncertain","reason":reason,"executionGrant":scope}))?;
         self.receipt(c, "uncertain", Value::String(reason.into()))?;
-        self.save(op, &json!({"command":c,"state":"done_uncertain"}))?;
+        self.save(op, &json!({"command":c,"state":"done_uncertain","reason":reason,"executionGrant":scope}))?;
         Err("operation outcome uncertain; reconciliation required")
     }
     fn process(&self, c: Value) -> Result<(), &'static str> {
@@ -538,7 +540,7 @@ impl Worker {
             if old != new {
                 return Err("operation redelivery mismatch");
             }
-            if j["state"] == "done" || j["state"] == "done_uncertain" {
+            if j["state"] == "done" {
                 return Ok(());
             }
             if j["state"] == "accepted" && j["command"] != c {
@@ -562,15 +564,17 @@ impl Worker {
             }
             return match j["state"].as_str() {
                 Some("pending_receipt") => {
+                    self.validate_recovery_scope(&c, &j)?;
                     self.receipt(&c, text(&j, "kind")?, j["result"].clone())?;
                     self.save(&op, &json!({"command":c,"state":"done"}))
                 }
                 Some("pending_cancel_receipt") => {
+                    self.validate_recovery_scope(&c, &j)?;
                     self.cancel_receipt(&c, j["cancelRevision"].as_u64().ok_or("invalid cancellation journal")?)?;
                     self.save(&op, &json!({"command":c,"state":"done"}))
                 }
-                Some("done") | Some("done_uncertain") => Ok(()),
-                Some("external_start") | Some("uncertain") => self.uncertain(&c, "outcome_unknown"),
+                Some("done") => Ok(()),
+                Some("external_start") | Some("uncertain") | Some("done_uncertain") => self.reconcile_request(&j),
                 Some("accepted") => self.start(c),
                 _ => Err("invalid journal state"),
             };
@@ -609,7 +613,7 @@ impl Worker {
             &owner,
             &["api", "v1", "sessions", text(&g, "sessionId")?, "messages"],
         )?;
-        self.save(&op, &json!({"command":c,"state":"external_start"}))?;
+        self.save(&op, &json!({"command":c,"state":"external_start","executionGrant":cancel_grant_scope(&g)}))?;
         if let Err(error) = self.authorize_command(&c, &g, Capability::SessionChat, "session.send") {
             self.save(&op, &json!({"command":c,"state":"accepted"}))?;
             return Err(error);
@@ -637,7 +641,7 @@ impl Worker {
                 let cancel = read_json(&self.dir.join(format!("cancel-{op}.json")))?;
                 if !matches!(cancel["state"].as_str(),Some("dispatched"|"terminal_cancelled")) || cancel["command"] != c || turn["turnId"].as_str().filter(|v|!v.is_empty()).is_none() || cancel["turnId"].as_str() != turn["turnId"].as_str() { return self.uncertain(&c, "unattributed_cancellation"); }
                 let revision = cancel["cancelRevision"].as_u64().ok_or("invalid cancellation journal")?;
-                self.save(&op, &json!({"command":c,"state":"pending_cancel_receipt","cancelRevision":revision}))?;
+                self.save(&op, &json!({"command":c,"state":"pending_cancel_receipt","cancelRevision":revision,"executionGrant":cancel_grant_scope(&g)}))?;
                 self.cancel_receipt(&c, revision)?;
                 return self.save(&op, &json!({"command":c,"state":"done"}));
             }
@@ -647,10 +651,70 @@ impl Worker {
         };
         self.save(
             &op,
-            &json!({"command":c,"state":"pending_receipt","kind":kind,"result":result}),
+            &json!({"command":c,"state":"pending_receipt","kind":kind,"result":result,"executionGrant":cancel_grant_scope(&g)}),
         )?;
         self.receipt(&c, kind, result)?;
         self.save(&op, &json!({"command":c,"state":"done"}))
+    }
+    fn validate_recovery_scope(&self, c: &Value, j: &Value) -> Result<Value, &'static str> {
+        let g = self.grant()?;
+        self.validate_scope(c, &g, false)?;
+        if !j["executionGrant"].as_object().is_some_and(|scope| scope.contains_key("projectPath"))
+            || j["executionGrant"] != cancel_grant_scope(&g) {
+            return Err("execution grant unavailable or changed");
+        }
+        self.authorize_command_inner(c, &g, Capability::SessionChat, "session.reconcile", false)?;
+        Ok(g)
+    }
+    // Reconcile only the exact existing request; never resend an uncertain command.
+    fn reconcile_request(&self, j: &Value) -> Result<(), &'static str> {
+        let c = &j["command"];
+        let op = text(c, "operationId")?;
+        if j["state"] != "external_start" && j["reason"] != "outcome_unknown" {
+            return Err("non-recoverable uncertain outcome");
+        }
+        let g = self.validate_recovery_scope(c, j)?;
+        let owner = Url::parse(text(&g, "ownerBase")?).map_err(|_| "invalid owner URL")?;
+        let token_bytes = private(Path::new(text(&g, "ownerTokenFile")?))?;
+        let token = std::str::from_utf8(&token_bytes).map_err(|_| "invalid owner token")?.trim();
+        if token.is_empty() || token.contains(['\r', '\n']) { return Err("invalid owner token"); }
+        let session = text(&g, "sessionId")?;
+        let url = endpoint(&owner, &["api", "v1", "sessions", session, "requests", op])?;
+        let result = http("GET", &url, token, None, None, 1);
+        let current = self.grant()?;
+        if current != g { return Err("grant changed during reconciliation"); }
+        self.validate_scope(c, &current, false)?;
+        self.authorize_command_inner(c, &current, Capability::SessionChat, "session.reconcile", false)?;
+        let response = match result { Ok(v) => v, Err(_) => {
+            if j["state"] != "done_uncertain" { let _ = self.uncertain(c, "outcome_unknown"); }
+            return Ok(());
+        }};
+        let turn = &response["turn"];
+        if response["sessionId"] != session || response["requestId"] != op || response["state"] != "terminal"
+            || turn["sessionId"] != session || turn["turnId"].as_str().filter(|v| !v.is_empty()).is_none() {
+            if j["state"] != "done_uncertain" { let _ = self.uncertain(c, "outcome_unknown"); }
+            return Ok(());
+        }
+        let (kind, result) = match turn["status"].as_str() {
+            Some("completed") => ("completed", Value::String(completed_result(c, turn))),
+            Some("failed") => ("failed", Value::String("provider_failed".into())),
+            Some("cancelled") => {
+                let cancel = read_json(&self.dir.join(format!("cancel-{op}.json"))).ok();
+                let Some(cancel) = cancel.filter(|cancel| matches!(cancel["state"].as_str(), Some("dispatched" | "terminal_cancelled"))
+                    && cancel["command"] == *c && cancel["turnId"] == turn["turnId"]) else {
+                    if j["state"] != "done_uncertain" { let _ = self.uncertain(c, "outcome_unknown"); }
+                    return Ok(());
+                };
+                let revision = cancel["cancelRevision"].as_u64().ok_or("invalid cancellation journal")?;
+                self.save(op, &json!({"command":c,"state":"pending_cancel_receipt","cancelRevision":revision,"executionGrant":cancel_grant_scope(&g)}))?;
+                self.cancel_receipt(c, revision)?;
+                return self.save(op, &json!({"command":c,"state":"done"}));
+            }
+            _ => { if j["state"] != "done_uncertain" { let _ = self.uncertain(c, "outcome_unknown"); } return Ok(()); }
+        };
+        self.save(op, &json!({"command":c,"state":"pending_receipt","kind":kind,"result":result,"executionGrant":cancel_grant_scope(&g)}))?;
+        self.receipt(c, kind, result)?;
+        self.save(op, &json!({"command":c,"state":"done"}))
     }
     fn cancel_receipt(&self, c: &Value, revision: u64) -> Result<(), &'static str> {
         self.call("POST", &["commands",text(c,"operationId")?,"receipt"], Some(json!({"attemptId":c["attemptId"],"leaseEpoch":c["leaseEpoch"],"kind":"cancelled","result":null,"cancelRevision":revision})))?;
@@ -751,6 +815,17 @@ impl Worker {
             thread::sleep(Duration::from_secs(1));
         }
     }
+    fn has_unresolved_requests(&self) -> bool {
+        fs::read_dir(&self.dir).ok().into_iter().flatten().filter_map(Result::ok)
+            .filter(|e| e.path().extension().and_then(|v| v.to_str()) == Some("json") && !e.file_name().to_string_lossy().starts_with("cancel-"))
+            .filter_map(|e| read_json(&e.path()).ok())
+            .any(|j| {
+                let eligible = j["state"] == "external_start"
+                    || (matches!(j["state"].as_str(), Some("uncertain" | "done_uncertain")) && j["reason"] == "outcome_unknown")
+                    || matches!(j["state"].as_str(), Some("pending_receipt" | "pending_cancel_receipt"));
+                eligible && self.validate_recovery_scope(&j["command"], &j).is_ok()
+            })
+    }
     fn step(&self) -> Result<(), &'static str> {
         let status = self.call("GET", &[], None)?;
         if status["nodeId"] != self.node {
@@ -770,19 +845,19 @@ impl Worker {
                 continue;
             }
             let j = read_json(&p)?;
-            if j["state"] == "pending_receipt" || j["state"] == "pending_cancel_receipt"
-                || (j["state"] == "accepted"
-                    && j["command"]["leaseExpiresAt"]
-                        .as_u64()
-                        .is_some_and(|expiry| expiry > now()))
-            {
+            if matches!(j["state"].as_str(), Some("pending_receipt" | "pending_cancel_receipt")) {
+                // Leave unauthorized or legacy records intact; a failed WSS receipt
+                // remains pending and will be retried on a later pass.
+                if self.validate_recovery_scope(&j["command"], &j).is_ok() {
+                    let _ = self.process(j["command"].clone());
+                }
+            } else if j["state"] == "accepted" && j["command"]["leaseExpiresAt"]
+                .as_u64().is_some_and(|expiry| expiry > now()) {
                 self.process(j["command"].clone())?;
             }
-            if j["state"] == "external_start" || j["state"] == "uncertain" {
-                return self.uncertain(
-                    &j["command"],
-                    j["reason"].as_str().unwrap_or("outcome_unknown"),
-                );
+            if matches!(j["state"].as_str(), Some("external_start" | "uncertain" | "done_uncertain")) {
+                // A failed or nonterminal lookup must not block other commands.
+                let _ = self.reconcile_request(&j);
             }
         }
         let g = self.grant()?;
@@ -865,6 +940,84 @@ mod cancellation_tests {
     }
 
     #[test]
+    fn reconciliation_queries_exact_request_and_fences_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let device = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","credential":"device-token"});
+        let grant = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":tmp.path().join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true});
+        for (name, value) in [("device", device.to_string()), ("grant", grant.to_string()), ("token", "owner".into())] {
+            let path=tmp.path().join(name); fs::write(&path,value).unwrap(); fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let dir=tmp.path().join("journal"); fs::create_dir(&dir).unwrap(); fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let mut w=Worker::open_with_options(&tmp.path().join("device"), &tmp.path().join("grant"), &dir, None, None).unwrap();
+        let c=json!({"operationId":"op","attemptId":"op","nodeId":"node","channelId":"channel","grantId":"grant","grantRevision":1,"sessionRef":"opaque","projectRef":null,"operation":"session.send","leaseEpoch":1,"leaseExpiresAt":1,"objective":"hello"});
+        let legacy=json!({"command":c,"state":"done_uncertain"});
+        assert!(w.reconcile_request(&legacy).is_err());
+        let mut changed=cancel_grant_scope(&grant); changed["sessionId"]=json!("other");
+        assert!(w.reconcile_request(&json!({"command":c,"state":"done_uncertain","executionGrant":changed})).is_err());
+        let server=thread::spawn(move || {
+            for response in [json!({"sessionId":"wrong","requestId":"op","state":"terminal","turn":{"sessionId":"session","turnId":"t","status":"completed"}}),
+                json!({"sessionId":"session","requestId":"wrong","state":"terminal","turn":{"sessionId":"session","turnId":"t","status":"completed"}}),
+                json!({"sessionId":"session","requestId":"op","state":"running"}),
+                json!({"sessionId":"session","requestId":"op","state":"terminal","turn":{"sessionId":"session","turnId":"t","status":"completed","assistantText":["result"]}})] {
+                let (mut stream,_)=listener.accept().unwrap(); let mut buf=[0;4096]; let n=stream.read(&mut buf).unwrap();
+                assert!(String::from_utf8_lossy(&buf[..n]).starts_with("GET /api/v1/sessions/session/requests/op "));
+                let body=response.to_string(); write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        let peer=command_peer(&mut w, |op, action, body| {
+            assert_eq!(op,"op"); assert!(matches!(action, pharos_protocol::node_stream::CommandAction::Receipt));
+            assert_eq!(body["kind"],"completed"); assert_eq!(body["result"],"result"); Some(json!({"ok":true}))
+        });
+        let j=json!({"command":c,"state":"done_uncertain","reason":"outcome_unknown","executionGrant":cancel_grant_scope(&grant)});
+        w.save("op", &j).unwrap();
+        w.reconcile_request(&j).unwrap(); assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"done_uncertain");
+        w.reconcile_request(&j).unwrap(); assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"done_uncertain");
+        w.reconcile_request(&j).unwrap(); assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"done_uncertain");
+        w.reconcile_request(&j).unwrap(); assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"done");
+        server.join().unwrap(); drop(peer);
+    }
+
+    #[test]
+    fn pending_recovery_rechecks_grant_policy_and_ignores_cancel_journal() {
+        let tmp=tempfile::tempdir().unwrap(); let base="http://127.0.0.1:12345/";
+        let device=json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","credential":"device-token"});
+        let grant=json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":tmp.path().join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true});
+        for (name,value) in [("device",device.to_string()),("grant",grant.to_string()),("token","owner".into())] { let p=tmp.path().join(name); fs::write(&p,value).unwrap(); fs::set_permissions(p,fs::Permissions::from_mode(0o600)).unwrap(); }
+        let dir=tmp.path().join("journal"); fs::create_dir(&dir).unwrap(); fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let policy=tmp.path().join("policy"); CapabilityPolicy::new(&[],[Capability::SessionChat]).unwrap().save_to_file(&policy).unwrap();
+        let mut w=Worker::open_with_options(&tmp.path().join("device"),&tmp.path().join("grant"),&dir,Some(&policy),None).unwrap();
+        let c=json!({"operationId":"op","attemptId":"op","nodeId":"node","channelId":"channel","grantId":"grant","grantRevision":1,"sessionRef":"opaque","projectRef":null,"operation":"session.send","leaseEpoch":1,"leaseExpiresAt":1,"objective":"hello"});
+        let peer=command_peer(&mut w, |_,_,_| panic!("recovery must not send receipt"));
+        for state in ["pending_receipt","pending_cancel_receipt"] {
+            let pending=json!({"command":c,"state":state,"kind":"completed","result":"ok","cancelRevision":1,"executionGrant":cancel_grant_scope(&grant)});
+            w.save("op",&pending).unwrap();
+            CapabilityPolicy::new(&[],[Capability::FsBrowse]).unwrap().save_to_file(&policy).unwrap();
+            assert!(w.process(c.clone()).is_err());
+            CapabilityPolicy::new(&[],[Capability::SessionChat]).unwrap().save_to_file(&policy).unwrap();
+            let mut changed=grant.clone(); changed["projectPath"]=json!("/changed");
+            fs::write(tmp.path().join("grant"),changed.to_string()).unwrap();
+            assert!(w.process(c.clone()).is_err());
+            fs::write(tmp.path().join("grant"),grant.to_string()).unwrap();
+            let mut legacy=pending.clone(); legacy["executionGrant"].as_object_mut().unwrap().remove("projectPath");
+            w.save("op",&legacy).unwrap(); assert!(w.process(c.clone()).is_err());
+        }
+        w.save("op",&json!({"command":c,"state":"done"})).unwrap();
+        w.save("cancel-op",&json!({"command":c,"state":"external_start","executionGrant":cancel_grant_scope(&grant)})).unwrap();
+        assert!(!w.has_unresolved_requests());
+        w.save("op",&json!({"command":c,"state":"done_uncertain","reason":"needs_human","executionGrant":cancel_grant_scope(&grant)})).unwrap();
+        assert!(!w.has_unresolved_requests());
+        assert!(w.reconcile_request(&read_json(&dir.join("op.json")).unwrap()).is_err());
+        drop(peer);
+        let peer=command_peer(&mut w, |_,_,body| { assert_eq!(body["kind"],"uncertain"); assert_eq!(body["result"],"needs_human"); Some(json!({"ok":true})) });
+        assert!(w.uncertain(&c,"needs_human").is_err());
+        assert_eq!(read_json(&dir.join("op.json")).unwrap()["reason"],"needs_human");
+        assert!(!w.has_unresolved_requests());
+        drop(peer);
+    }
+
+    #[test]
     fn policy_reload_and_crash_temp_preserve_canonical_fence() {
         let tmp = tempfile::tempdir().unwrap();
         let base = "http://127.0.0.1:12345/";
@@ -889,7 +1042,7 @@ mod cancellation_tests {
         assert!(!residue.exists());
         assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"external_start");
         assert!(w.process(c).is_err());
-        assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"uncertain");
+        assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"external_start");
         w.save("op", &json!({"state":"uncertain"})).unwrap();
     }
 
@@ -921,14 +1074,14 @@ mod cancellation_tests {
         private_write(&dir.path().join("grant"), grant.to_string().as_bytes());
         fs::create_dir(dir.path().join("journal")).unwrap();
         fs::set_permissions(dir.path().join("journal"), fs::Permissions::from_mode(0o700)).unwrap();
-        let command = json!({"operationId":"op","attemptId":"op","leaseEpoch":1});
+        let command = json!({"operationId":"op","attemptId":"op","nodeId":"node","channelId":"channel","grantId":"grant","grantRevision":1,"sessionRef":"opaque","projectRef":null,"operation":"session.send","leaseEpoch":1,"leaseExpiresAt":1,"objective":"hello"});
         let result = completed_result(&command, &json!({"assistantText":["large output ".repeat(2000)]}));
         let mut worker = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
         let expected = result.clone();
         let peer = command_peer(&mut worker, move |_, _, body| {
             assert_eq!(body["kind"], "completed"); assert_eq!(body["result"], expected); None
         });
-        worker.save("op", &json!({"command":command,"state":"pending_receipt","kind":"completed","result":result})).unwrap();
+        worker.save("op", &json!({"command":command,"state":"pending_receipt","kind":"completed","result":result,"executionGrant":cancel_grant_scope(&grant)})).unwrap();
         assert!(worker.process(command.clone()).is_err()); drop(peer); drop(worker);
         let mut reopened = Worker::open(&dir.path().join("device"), &dir.path().join("grant"), &dir.path().join("journal")).unwrap();
         let peer = command_peer(&mut reopened, |_, _, body| {assert_eq!(body["kind"], "completed"); Some(json!({"ok":true}))});
@@ -938,6 +1091,45 @@ mod cancellation_tests {
         listener.set_nonblocking(true).unwrap();
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         drop(peer);
+    }
+
+    #[test]
+    fn step_isolates_legacy_and_retries_receipt_on_same_connection() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let tmp=tempfile::tempdir().unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let base=format!("http://{}/",listener.local_addr().unwrap());
+        let device=json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","credential":"device-token"});
+        let grant=json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":tmp.path().join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true});
+        for (name,value) in [("device",device.to_string()),("grant",grant.to_string()),("token","owner".into())] { let p=tmp.path().join(name); fs::write(&p,value).unwrap(); fs::set_permissions(p,fs::Permissions::from_mode(0o600)).unwrap(); }
+        let dir=tmp.path().join("journal"); fs::create_dir(&dir).unwrap(); fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let mut w=Worker::open(&tmp.path().join("device"),&tmp.path().join("grant"),&dir).unwrap();
+        let command=|op| json!({"operationId":op,"attemptId":op,"nodeId":"node","channelId":"channel","grantId":"grant","grantRevision":1,"sessionRef":"opaque","projectRef":null,"operation":"session.send","leaseEpoch":1,"leaseExpiresAt":1,"objective":"hello"});
+        let c=command("op"); let legacy=command("legacy");
+        w.save("legacy",&json!({"command":legacy,"state":"pending_receipt","kind":"completed","result":"old"})).unwrap();
+        w.save("op",&json!({"command":c,"state":"pending_receipt","kind":"completed","result":"ok","executionGrant":cancel_grant_scope(&grant)})).unwrap();
+        let server=thread::spawn(move || { for _ in 0..4 {
+            let (mut stream,_)=listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut data=Vec::new(); let mut buf=[0;4096];
+            let header_end=loop { let n=stream.read(&mut buf).unwrap(); assert!(n>0); data.extend_from_slice(&buf[..n]); if let Some(i)=data.windows(4).position(|w| w==b"\r\n\r\n") { break i+4; } };
+            let headers=String::from_utf8_lossy(&data[..header_end]);
+            let length=headers.lines().find_map(|line| line.split_once(':').and_then(|(name,value)| name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap()))).unwrap_or(0);
+            let is_get=headers.starts_with("GET /api/v1/tenants/tenant/nodes/me ");
+            if !is_get { assert!(headers.starts_with("PUT /api/v1/tenants/tenant/nodes/me/grants/grant ")); }
+            while data.len() < header_end+length { let n=stream.read(&mut buf).unwrap(); assert!(n>0); data.extend_from_slice(&buf[..n]); }
+            let body=if is_get {"{\"nodeId\":\"node\"}"} else {"{}"};
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        }});
+        let attempts=Arc::new(AtomicUsize::new(0)); let count=attempts.clone();
+        let peer=command_peer(&mut w,move |op,_,body| { assert_eq!(op,"op"); assert_eq!(body["kind"],"completed"); if count.fetch_add(1,Ordering::SeqCst)==0 {None} else {Some(json!({"ok":true}))} });
+        assert!(w.has_unresolved_requests()); w.step().unwrap();
+        assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"pending_receipt");
+        assert!(w.has_unresolved_requests()); w.step().unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst),2);
+        assert_eq!(read_json(&dir.join("op.json")).unwrap()["state"],"done");
+        assert_eq!(read_json(&dir.join("legacy.json")).unwrap()["state"],"pending_receipt");
+        assert!(!w.has_unresolved_requests()); server.join().unwrap(); drop(peer);
     }
 
     #[test]

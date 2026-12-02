@@ -11,9 +11,9 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
             .ok_or("migration kind required")?;
         if !matches!(
             kind,
-            "migrate-lifecycle" | "migrate-lifecycle-v2" | "migrate-approvals" | "migrate-questions"
+            "migrate-lifecycle" | "migrate-lifecycle-v2" | "migrate-lifecycle-v3" | "migrate-approvals" | "migrate-questions"
         ) {
-            return Err("usage: pharos node-store migrate-lifecycle|migrate-lifecycle-v2|migrate-approvals|migrate-questions --db ABSOLUTE --backup NEW_ABSOLUTE --confirm-stopped".into());
+            return Err("usage: pharos node-store migrate-lifecycle|migrate-lifecycle-v2|migrate-lifecycle-v3|migrate-approvals|migrate-questions --db ABSOLUTE --backup NEW_ABSOLUTE --confirm-stopped".into());
         }
         let (mut db, mut backup, mut stopped) = (None, None, false);
         while let Some(arg) = it.next() {
@@ -32,6 +32,7 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
         match kind {
             "migrate-lifecycle" => pharos_daemon::migrate_node_lifecycle_v1(db, backup),
             "migrate-lifecycle-v2" => pharos_daemon::migrate_node_lifecycle_v2(db, backup),
+            "migrate-lifecycle-v3" => pharos_daemon::migrate_node_lifecycle_v3(db, backup),
             "migrate-approvals" => pharos_daemon::migrate_approval_v1(db, backup),
             "migrate-questions" => pharos_daemon::migrate_question_v1(db, backup),
             _ => unreachable!(),
