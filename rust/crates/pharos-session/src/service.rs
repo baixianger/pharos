@@ -299,7 +299,7 @@ impl AdapterSessionService {
         };
         let mut adapter = self.adapter.lock();
         if !adapter.supports_correlated_interrupt(&adapter_sid) {
-            return Err(SessionError::UnsupportedOperation { operation:"interrupt".into(), message:"provider has no correlated interrupt capability".into() });
+            return Err(SessionError::UnsupportedOperation { operation:"interrupt".into(), message:"provider cannot atomically target the requested turn; no cancellation was sent".into() });
         }
         if adapter.active_turn_id(&adapter_sid).as_deref() != Some(turn_id.as_str()) {
             return Err(SessionError::IdempotencyConflict("provider active turn mismatch or unavailable".into()));
@@ -2370,6 +2370,34 @@ mod tests {
         assert_eq!(service.durable_interrupt("s","request-1","op").unwrap(),receipt);
         assert!(service.durable_interrupt("s","request-1","different").is_err());
 
+    }
+
+    #[test]
+    fn unsupported_correlated_interrupt_never_calls_provider() {
+        use pharos_agent_session::{InterruptOutcome, StartedSession, StartedTurn, TurnOutcome};
+        use pharos_api::AdapterManifest;
+        use pharos_protocol::AdapterKind;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct UnsafeCancel(Arc<AtomicUsize>);
+        impl SessionAdapter for UnsafeCancel {
+            fn kind(&self) -> AdapterKind { AdapterKind::Dsh }
+            fn manifest(&self) -> AdapterManifest { FakeAdapter::new("s").manifest() }
+            fn start_session(&mut self, r: StartSessionRequest) -> Result<StartedSession, AdapterError> { FakeAdapter::new("s").start_session(r) }
+            fn send_prompt(&mut self, s: &str, p: &str, m: PromptMode) -> Result<StartedTurn, AdapterError> { FakeAdapter::new("s").send_prompt(s,p,m) }
+            fn interrupt(&mut self, s: &str) -> Result<InterruptOutcome, AdapterError> { self.0.fetch_add(1, Ordering::SeqCst); FakeAdapter::new("s").interrupt(s) }
+            fn wait_turn(&mut self, s: &str, t: &str, d: Duration) -> Result<TurnOutcome, AdapterError> { FakeAdapter::new("s").wait_turn(s,t,d) }
+            fn read_turns(&mut self, _: &str) -> Result<Vec<TurnOutcome>, AdapterError> { Ok(Vec::new()) }
+            fn close(&mut self) {}
+        }
+        let dir = tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = AdapterSessionService::new(Box::new(UnsafeCancel(calls.clone())), GoalsStore::open_path(&dir.path().join("goals.db")).unwrap(), Arc::new(RecordingEventSink::default()), "host", "dsh");
+        service.start_session("/tmp", None).unwrap();
+        service.lifecycle.admit_session_request("s", "r", "f").unwrap();
+        service.active_requests.lock().unwrap().insert("s".into(), ("r".into(), Some("t".into())));
+        let err = service.durable_interrupt("s", "r", "op").unwrap_err();
+        assert!(matches!(err, SessionError::UnsupportedOperation { operation, message } if operation == "interrupt" && message.contains("no cancellation was sent")));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

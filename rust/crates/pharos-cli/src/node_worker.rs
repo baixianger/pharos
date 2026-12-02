@@ -142,7 +142,7 @@ fn server_origin(base: &Url, origin: &Url) -> Result<Option<String>, &'static st
 
 fn classify_interrupt_http_error(status:u16, body:&Value)->Result<Value,&'static str> {
     if status==502 && body["error"]["code"]=="unsupportedOperation" && body["error"]["field"]=="interrupt" {
-        return Ok(json!({"state":"unsupported"}));
+        return Ok(json!({"state":"unsupported", "reason":body["error"]["message"].as_str()}));
     }
     Err("request failed or outcome uncertain")
 }
@@ -738,12 +738,12 @@ impl Worker {
                         reply = http("GET",&receipt_url,token.trim(),None,None,30);
                     }
                     if self.grant().ok().as_ref()!=Some(execution_grant) || self.validate(c,execution_grant).is_err() { return; }
-                    let (state,turn_id) = match reply {
-                        Ok(v) if v["state"] == "unsupported" => ("unsupported",None),
-                        Ok(v) => {let state=interrupt_receipt_state(v.clone(),text(&g,"sessionId").unwrap_or(""),op,stop_id).unwrap_or("uncertain");(state,v["turnId"].as_str().map(str::to_owned))},
-                        Err(_) => ("uncertain",None),
+                    let (state,turn_id,reason) = match reply {
+                        Ok(v) if v["state"] == "unsupported" => ("unsupported",None,v["reason"].as_str().map(str::to_owned)),
+                        Ok(v) => {let state=interrupt_receipt_state(v.clone(),text(&g,"sessionId").unwrap_or(""),op,stop_id).unwrap_or("uncertain");(state,v["turnId"].as_str().map(str::to_owned),None)},
+                        Err(_) => ("uncertain",None,None),
                     };
-                    if self.save(&journal, &json!({"command":c,"state":state,"turnId":turn_id,"cancelRevision":revision,"interruptOperationId":stop_id,"executionGrant":cancel_grant_scope(&g)})).is_err() { return; }
+                    if self.save(&journal, &json!({"command":c,"state":state,"turnId":turn_id,"reason":reason,"cancelRevision":revision,"interruptOperationId":stop_id,"executionGrant":cancel_grant_scope(&g)})).is_err() { return; }
                     if matches!(state,"unsupported"|"uncertain"|"unknown") && self.grant().ok().as_ref()==Some(execution_grant) && self.validate(c,execution_grant).is_ok() { let _ = self.cancel_report(c, revision, if state=="unknown" {"uncertain"} else {state}); }
                     if state != "pending" { return; }
                 }
@@ -1079,8 +1079,10 @@ mod cancellation_tests {
     #[test]
     fn explicit_provider_unsupported_is_not_reported_as_transport_uncertainty() {
         // Deterministic classification (no socket race).
-        let body:Value=serde_json::from_str(r#"{"error":{"code":"unsupportedOperation","field":"interrupt"}}"#).unwrap();
-        assert_eq!(classify_interrupt_http_error(502,&body).unwrap()["state"],"unsupported");
+        let body:Value=serde_json::from_str(r#"{"error":{"code":"unsupportedOperation","field":"interrupt","message":"no cancellation was sent"}}"#).unwrap();
+        let classified = classify_interrupt_http_error(502,&body).unwrap();
+        assert_eq!(classified["state"],"unsupported");
+        assert_eq!(classified["reason"],"no cancellation was sent");
         assert!(classify_interrupt_http_error(502,&json!({"error":{"code":"other"}})).is_err());
         assert!(classify_interrupt_http_error(500,&body).is_err());
 

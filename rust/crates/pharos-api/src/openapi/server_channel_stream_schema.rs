@@ -36,7 +36,7 @@ pub(super) fn install(doc: &mut Value) {
             "ServerChannelMainMessage",
         ),
     ] {
-        let mut op = json!({"operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"incomplete","security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],"description":"User cookie session only; Authorization headers are rejected. Current tenant and Channel membership required. This is the shared Channel main stream, not a child Thread.","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}}}});
+        let mut op = json!({"operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"complete","security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],"description":"User cookie session only; Authorization headers are rejected. Current tenant and Channel membership required. This is the shared Channel main stream, not a child Thread.","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}}}});
         let statuses: &[&str] = if method == "post" {
             &["400", "401", "403", "404", "409", "503"]
         } else {

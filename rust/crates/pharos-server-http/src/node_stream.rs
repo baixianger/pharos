@@ -6,6 +6,8 @@
 //! Status / usage never authorize delivery.
 #[path = "node_commands.rs"]
 mod node_commands;
+#[path = "owner_operation_store.rs"]
+pub mod owner_operation_store;
 #[path = "node_owner_operations.rs"]
 mod node_owner_operations;
 #[path = "node_session_relay.rs"]
@@ -31,7 +33,7 @@ use pharos_api::{CONTRACTS_VERSION, MACHINE_INVENTORY_MAX_BYTES, MachineSessions
 use pharos_protocol::node_stream::{
     NodeCapability, NodeCapabilityPolicySummary, NodeDesktopControlRequest,
     NodeDesktopControlResult, NodeOperationKind, NodeStreamClientFrame, NodeStreamErrorCode,
-    NodeStreamServerFrame,
+    NodeStreamServerFrame, NODE_STREAM_PROTOCOL_VERSION,
 };
 use pharos_protocol::session_intent::{
     MachineProjectsSnapshot, MachineSystemMetrics, MachineUsageSnapshot,
@@ -939,9 +941,9 @@ impl NodeStreamHub {
             NodeStreamClientFrame::Hello {
                 node_id,
                 policy_summary,
-                ..
+                protocol_version,
             } => {
-                if node_id != binding.node_id {
+                if node_id != binding.node_id || protocol_version != NODE_STREAM_PROTOCOL_VERSION {
                     return false;
                 }
                 self.mark_online(&binding.tenant, &binding.node_id);
@@ -1129,6 +1131,7 @@ struct StreamState<S, A> {
     hub: NodeStreamHub,
     connections: Arc<MemoryConnectionHub>,
     origins: HashSet<String>,
+    owner_operations: Option<Arc<owner_operation_store::OwnerOperationStore>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1292,19 +1295,23 @@ where
     S: SessionAuthenticator,
     A: MembershipAuthority + Send + Sync + 'static,
 {
-    let state = Arc::new(StreamState {
-        bridge,
-        nodes,
-        hub,
-        connections,
-        origins,
-    });
+    node_stream_router_with_operations(bridge, nodes, hub, connections, origins, None)
+}
+
+pub fn node_stream_router_with_operations<S, A>(
+    bridge: Arc<IdentityTenantBridge<S, A>>, nodes: NodeStore, hub: NodeStreamHub,
+    connections: Arc<MemoryConnectionHub>, origins: HashSet<String>,
+    owner_operations: Option<Arc<owner_operation_store::OwnerOperationStore>>,
+) -> Router
+where S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static {
+    let state = Arc::new(StreamState { bridge, nodes, hub, connections, origins, owner_operations });
     Router::new()
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/fs/list", axum::routing::post(node_owner_operations::fs::<S,A>))
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/projects", axum::routing::post(node_owner_operations::project::<S,A>))
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions", axum::routing::post(node_owner_operations::session::<S,A>))
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/shell", axum::routing::post(node_owner_operations::shell::<S,A>))
-        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/operations/{operation_id}/stream", get(node_owner_operations::unsupported_stream::<S,A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/operations/{operation_id}", get(node_owner_operations::get_operation::<S,A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/operations/{operation_id}/stream", get(node_owner_operations::stream::<S,A>))
         .route(
             "/api/v1/tenants/{tenant}/nodes/me/stream",
             get(connect_stream::<S, A>),
@@ -1369,8 +1376,9 @@ async fn connect_stream<S: SessionAuthenticator, A: MembershipAuthority + Send +
     let connections = state.connections.clone();
     let nodes = state.nodes.clone();
     let tenants = state.bridge.clone();
+    let owner_operations = state.owner_operations.clone();
     ws.on_upgrade(move |socket| {
-        handle_socket(socket, binding, token, nodes, tenants, hub, connections)
+        handle_socket(socket, binding, token, nodes, tenants, hub, connections, owner_operations)
     })
 }
 
@@ -1413,10 +1421,28 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
     bridge: Arc<IdentityTenantBridge<S, A>>,
     business: NodeStreamHub,
     connections: Arc<MemoryConnectionHub>,
+    owner_operations: Option<Arc<owner_operation_store::OwnerOperationStore>>,
 ) {
     if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await {
         return;
     }
+    // Welcome precedes Hello for the existing Node handshake, but no connection
+    // is registered or made dispatchable until authenticated v2 Hello arrives.
+    let welcome = NodeStreamServerFrame::Welcome { heartbeat_interval_ms: HEARTBEAT_INTERVAL_MS };
+    let Ok(text) = serde_json::to_string(&welcome) else { return };
+    if !send_node_frame(&mut socket, Message::Text(text.into())).await { return; }
+    let hello = match tokio::time::timeout(Duration::from_secs(10), socket.recv()).await {
+        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<NodeStreamClientFrame>(&text).ok(),
+        _ => None,
+    };
+    let policy = match hello {
+        Some(NodeStreamClientFrame::Hello { protocol_version: NODE_STREAM_PROTOCOL_VERSION, node_id, policy_summary }) if node_id == binding.node_id => policy_summary,
+        _ => {
+            let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1002, reason: "Node stream v2 Hello required".into() }))).await;
+            return;
+        }
+    };
+    if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await { return; }
     let (outbound_tx, mut outbound_rx) = tokio::sync::mpsc::channel(crate::connection_hub::NODE_OUTBOUND_CAPACITY);
     let Some(generation) = connections.register_with(
         &binding.tenant,
@@ -1424,6 +1450,7 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
         outbound_tx.clone(),
         || {
             business.bind_mirror(&binding);
+            business.set_policy(&binding.tenant, &binding.node_id, policy);
             business.mark_online(&binding.tenant, &binding.node_id);
         },
     ) else {
@@ -1443,17 +1470,6 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
         .is_none()
     {
         return;
-    }
-    let welcome = NodeStreamServerFrame::Welcome {
-        heartbeat_interval_ms: HEARTBEAT_INTERVAL_MS,
-    };
-    if let Ok(text) = serde_json::to_string(&welcome) {
-        if !send_node_frame(&mut socket, Message::Text(text.into())).await {
-            connections.unregister_with(&binding.tenant, &binding.node_id, generation, || {
-                business.mark_offline(&binding.tenant, &binding.node_id)
-            });
-            return;
-        }
     }
     {
         let _fanout = business.usage_fanout.lock().ok();
@@ -1531,6 +1547,10 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
                     Message::Pong(_) | Message::Binary(_) => continue,
                 };
                 let frame = serde_json::from_str::<NodeStreamClientFrame>(&text);
+                if matches!(frame, Ok(NodeStreamClientFrame::Hello { .. })) {
+                    let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1002, reason: "duplicate Hello".into() }))).await;
+                    break;
+                }
                 let report = match &frame {
                     Ok(NodeStreamClientFrame::AgentStatus { pharos_session_id, observed_at_ms, .. }) => Some(("agentStatus", format!("{}:{}", pharos_session_id, observed_at_ms), false)),
                     Ok(NodeStreamClientFrame::MachineUsage { observed_at_ms, snapshot }) => Some(("machineUsage", observed_at_ms.to_string(), serde_json::to_vec(snapshot).map_or(true, |v| v.len() > MACHINE_USAGE_MAX_BYTES))),
@@ -1577,6 +1597,36 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
                     if !matches!(connections.with_current_sender(&binding.tenant, &binding.node_id, generation, |tx| tx.try_send(reply)), Some(Ok(()))) { eprintln!("Node command result could not be queued; disconnecting stream"); break; }
                     let _ = command_wake.send(());
                     continue;
+                }
+                if let (Some(store), Ok(inbound)) = (&owner_operations, &frame) {
+                    let op = match inbound {
+                        NodeStreamClientFrame::OperationReceipt { operation_id, .. } | NodeStreamClientFrame::StreamChunk { operation_id, .. } => Some(operation_id),
+                        _ => None,
+                    };
+                    if let Some((wire_op, op)) = op.and_then(|wire| wire.strip_prefix("owner~").and_then(|v| v.split_once('~')).map(|(_, key)| key).filter(|key| node_owner_operations::valid_key(key) && node_owner_operations::wire_id(&binding, key) == *wire).map(|key| (wire, key))) {
+                        if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await { break; }
+                        let identity = owner_operation_store::OperationIdentity { tenant: binding.tenant.clone(), node: binding.node_id.clone(), principal: binding.principal.clone(), membership_id: binding.membership_id.clone(), idempotency_key: op.to_owned() };
+                        let persisted = connections.with_current(&binding.tenant, &binding.node_id, generation, || -> Result<bool, ()> {
+                            if store.get(&identity, op).map_err(|_| ())?.is_none() { return Ok(false); }
+                            let value = serde_json::to_value(inbound).map_err(|_| ())?;
+                            match inbound {
+                                NodeStreamClientFrame::OperationReceipt { ok, result, error_code, .. } => {
+                                    if (*ok && (result.is_none() || error_code.is_some())) || (!*ok && (result.is_some() || error_code.is_none())) { return Err(()); }
+                                    store.finish(&identity, op, &value).map_err(|_| ())
+                                },
+                                NodeStreamClientFrame::StreamChunk { .. } => { store.append_event(&identity, op, &value).map_err(|_| ())?; Ok(false) },
+                                _ => Ok(false),
+                            }
+                        });
+                        match persisted {
+                            Some(Ok(true)) => {
+                                let ack = NodeStreamServerFrame::OperationReceiptAck { operation_id: wire_op.clone(), receipt: inbound.clone() };
+                                if !matches!(connections.with_current_sender(&binding.tenant, &binding.node_id, generation, |tx| tx.try_send(ack)), Some(Ok(()))) { break; }
+                            },
+                            Some(Ok(false)) => {},
+                            _ => break,
+                        }
+                    }
                 }
                 let Some(accepted) = connections.with_current(&binding.tenant, &binding.node_id, generation, || {
                     if let Ok(frame) = frame {

@@ -57,9 +57,9 @@ Current runtime uses the one `pharos` CLI for `serve`, `serve --role node`, `nod
 
 ### 2026-11-28 — Phase 6: Skill store + extension registry (ADR-0022)
 
-- **What:** `SkillExtensionRegistry` — Channel skill drafts/distill/approve, enabled `skillIds` for briefs; MCP extension register with pending approval when tools/credentials added; audit log; reject live secret material in `credential_ref`.
+- **What:** `SkillExtensionRegistry` is an in-memory prototype for skill and MCP extension metadata, approval state and audit. It is not connected to HTTP routes, the worker, or Super Agent MCP calls; `credential_ref` is only a reference field, not credential resolution.
 - **Tests:** distill→approve→brief ids; extension pending until admin approve.
-- **Open:** PG persistence; Node export to vendor skill dirs; HTTP OpenAPI mount.
+- **Open:** durable persistence; HTTP routes; MCP client and OAuth lifecycle; worker and Super Agent wiring; Node export to vendor skill dirs.
 
 ### 2026-11-28 — Phase 5: Bridge connector contract (ADR-0020)
 

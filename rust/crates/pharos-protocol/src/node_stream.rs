@@ -4,7 +4,7 @@ use crate::session_intent::{MachineProjectsSnapshot, MachineUsageSnapshot};
 use serde::{Deserialize, Serialize};
 
 /// Protocol version carried in `Hello`.
-pub const NODE_STREAM_PROTOCOL_VERSION: u32 = 1;
+pub const NODE_STREAM_PROTOCOL_VERSION: u32 = 2;
 
 /// Granular Node execution capabilities enforced locally by the Node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -306,6 +306,10 @@ pub enum NodeStreamServerFrame {
         kind: NodeOperationKind,
         payload: serde_json::Value,
     },
+    /// Confirms durable storage of this exact receipt; stale acknowledgements
+    /// must not suppress replay of a later receipt for the same operation.
+    #[serde(rename_all = "camelCase")]
+    OperationReceiptAck { operation_id: String, receipt: NodeStreamClientFrame },
     #[serde(rename_all = "camelCase")]
     Cancel { operation_id: String },
     #[serde(rename_all = "camelCase")]

@@ -25,6 +25,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
+mod operation_journal;
 mod session_relay;
 mod session_events;
 
@@ -352,6 +353,11 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
         (Some(grant), Some(journal)) => Some(crate::node_worker::stream::StreamWorker::open(&config.device_file, grant, journal, &config.policy_file)?),
         _ => None,
     };
+    let scope = serde_json::to_string(&(config.base_url.as_str(), config.origin.as_str(), &config.tenant, &identity.node_id)).map_err(|e| e.to_string())?;
+    let journal = match operation_journal::Journal::open_scoped(&config.device_file, scope) {
+        Ok(journal) => Some(std::sync::Arc::new(std::sync::Mutex::new(journal))),
+        Err(error) => { eprintln!("owner operation journal unavailable: {error}"); None }
+    };
     let cache = std::sync::Arc::new(std::sync::Mutex::new(ReceiptCache::new()));
     let in_flight = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
     let mut failure_streak = 0usize;
@@ -373,12 +379,16 @@ pub fn run_with_config(config: ConnectConfig) -> Result<Value, String> {
                 continue;
             }
         };
+        // A re-enrolled identity must not use another node's operation journal.
+        // Other stream lanes remain available until the process is restarted.
+        let session_journal = if current_identity.node_id == identity.node_id { journal.clone() } else { None };
         match run_single_session(
             &config,
             &current_identity,
             &audit,
             owner.as_ref(),
             &cache,
+            &session_journal,
             &in_flight,
             hosted_worker.as_ref(),
         ) {
@@ -464,6 +474,7 @@ fn run_single_session(
     audit: &std::sync::Arc<AuditLog>,
     owner: Option<&OwnerEndpoint>,
     cache: &std::sync::Arc<std::sync::Mutex<ReceiptCache>>,
+    journal: &Option<std::sync::Arc<std::sync::Mutex<operation_journal::Journal>>>,
     in_flight: &std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
     hosted_worker: Option<&crate::node_worker::stream::StreamWorker>,
 ) -> Result<usize, String> {
@@ -495,6 +506,8 @@ fn run_single_session(
         policy_summary: last_summary.clone(),
     })?;
 
+    let mut journal_cursor = 0usize;
+    let mut last_journal_replay = Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now);
     let mut ops_handled = 0usize;
     let mut last_policy_check = Instant::now();
     let mut last_machine_mirror = Instant::now()
@@ -560,6 +573,18 @@ fn run_single_session(
     }
 
     loop {
+        // Bounded replay continues after a reconnect, including operations that
+        // finish on an older connection after this session has started.
+        if last_journal_replay.elapsed() >= Duration::from_secs(1) {
+            last_journal_replay = Instant::now();
+            if let Some(j) = journal.as_ref() {
+                match j.lock().map_err(|_| "operation journal lock failed".to_string()).and_then(|j| j.next_receipt(&mut journal_cursor)) {
+                    Ok(Some(receipt)) => ws.send_json(&receipt)?,
+                    Ok(None) => (),
+                    Err(error) => eprintln!("operation receipt replay failed: {error}"),
+                }
+            }
+        }
         if last_policy_check.elapsed() >= policy_poll_interval {
             last_policy_check = Instant::now();
             if let Ok(fresh_policy) = load_or_default_policy(&config.policy_file) {
@@ -656,12 +681,19 @@ fn run_single_session(
                     NodeStreamServerFrame::CommandResult { request_id, result } => {
                         if let Some(worker) = hosted_worker { worker.link.result(&request_id, result); }
                     }
+                    NodeStreamServerFrame::OperationReceiptAck { operation_id, receipt } => {
+                        if let Some(j) = journal.as_ref() {
+                            if let Ok(mut j) = j.lock() {
+                                if let Err(error) = j.acknowledge(&operation_id, &receipt) { eprintln!("operation acknowledgement persistence failed: {error}"); }
+                            }
+                        }
+                    }
                     NodeStreamServerFrame::Cancel { operation_id } => {
                         if let Some(worker) = hosted_worker { worker.link.cancel(&operation_id); }
                     }
                     NodeStreamServerFrame::Dispatch {
                         operation_id,
-                        idempotency_key: _,
+                        idempotency_key,
                         kind,
                         payload,
                     } => {
@@ -678,10 +710,26 @@ fn run_single_session(
                         ws.send_json(&NodeStreamClientFrame::OperationAck {
                             operation_id: operation_id.clone(),
                         })?;
+                        let durable = matches!(kind, NodeOperationKind::FsBrowse | NodeOperationKind::ProjectCreate | NodeOperationKind::SessionCreate | NodeOperationKind::ShellExec);
+                        if durable {
+                            let decision = journal.as_ref().ok_or_else(|| "journal unavailable".to_string())
+                                .and_then(|j| j.lock().map_err(|_| "journal lock failed".to_string()))
+                                .and_then(|mut j| j.begin(&operation_id, &idempotency_key, kind, &payload));
+                            let decision = match decision {
+                                Ok(decision) => decision,
+                                Err(error) => { eprintln!("owner operation refused: {error}"); ws.send_json(&error_receipt(&operation_id, NodeStreamErrorCode::OutcomeUnknown, "operation journal unavailable"))?; continue; }
+                            };
+                            match decision {
+                                operation_journal::Begin::Execute => (),
+                                operation_journal::Begin::Pending => continue,
+                                operation_journal::Begin::Receipt(receipt) => { ws.send_json(&receipt)?; continue; },
+                                operation_journal::Begin::Conflict => { ws.send_json(&error_receipt(&operation_id, NodeStreamErrorCode::InvalidRequest, "operation identity conflict"))?; continue; }
+                            }
+                        }
                         let (cached, start) = {
                             let cache_guard =
                                 cache.lock().map_err(|_| "receipt cache lock failed")?;
-                            let cached = cache_guard.get(&operation_id).cloned();
+                            let cached = if durable { None } else { cache_guard.get(&operation_id).cloned() };
                             let start = if cached.is_none() {
                                 in_flight
                                     .lock()
@@ -709,6 +757,7 @@ fn run_single_session(
                         let owner = owner.cloned();
                         let node_id = identity.node_id.clone();
                         let cache = cache.clone();
+                        let journal = journal.clone();
                         let in_flight = in_flight.clone();
                         let mut output = dispatch_tx.clone();
                         std::thread::spawn(move || {
@@ -745,7 +794,10 @@ fn run_single_session(
                                     )
                                 }
                             };
-                            if let Ok(mut cache) = cache.lock() {
+                            if durable {
+                                let saved = journal.as_ref().ok_or_else(|| "operation journal unavailable".to_string()).and_then(|j| j.lock().map_err(|_| "operation journal lock failed".to_string())).and_then(|mut j| j.complete(&operation_id, receipt.clone()));
+                                if let Err(error) = saved { eprintln!("operation receipt persistence failed: {error}"); return; }
+                            } else if let Ok(mut cache) = cache.lock() {
                                 cache.insert(operation_id.clone(), receipt.clone());
                             }
                             if let Ok(mut in_flight) = in_flight.lock() {
@@ -1848,12 +1900,12 @@ fn handle_shell_exec(
                 } else {
                     stderr_acc.push_str(&text);
                 }
-                ws.send_json(&NodeStreamClientFrame::StreamChunk {
+                let _ = ws.send_json(&NodeStreamClientFrame::StreamChunk {
                     operation_id: operation_id.to_string(),
                     seq,
                     stream: stream.to_string(),
                     data: text,
-                })?;
+                });
                 seq += 1;
             } else {
                 truncated = true;
@@ -1895,12 +1947,12 @@ fn handle_shell_exec(
                     } else {
                         stderr_acc.push_str(&text);
                     }
-                    ws.send_json(&NodeStreamClientFrame::StreamChunk {
+                    let _ = ws.send_json(&NodeStreamClientFrame::StreamChunk {
                         operation_id: operation_id.to_string(),
                         seq,
                         stream: stream.to_string(),
                         data: text,
-                    })?;
+                    });
                     seq += 1;
                 } else {
                     truncated = true;
@@ -1918,16 +1970,32 @@ fn handle_shell_exec(
         let _ = h.join();
     }
 
-    Ok(ok_receipt(
-        operation_id,
-        json!({
-            "exitCode": exit_status.unwrap_or(-1),
-            "stdout": stdout_acc,
-            "stderr": stderr_acc,
-            "truncated": truncated,
-            "timedOut": timed_out,
-        }),
-    ))
+    Ok(bounded_shell_receipt(operation_id, exit_status.unwrap_or(-1), &stdout_acc, &stderr_acc, truncated, timed_out))
+}
+
+// A JSON string can expand up to sixfold (e.g. NUL becomes \u0000).
+// Bound the serialized frame, not the pre-encoding output bytes.
+fn bounded_shell_receipt(operation_id: &str, exit_code: i32, stdout: &str, stderr: &str, truncated: bool, timed_out: bool) -> NodeStreamClientFrame {
+    const BUDGET: usize = MAX_FRAME_BYTES - 64 * 1024;
+    fn prefix(s: &str, mut n: usize) -> &str {
+        n = n.min(s.len());
+        while !s.is_char_boundary(n) { n -= 1; }
+        &s[..n]
+    }
+    let make = |n: usize, shortened: bool| {
+        let out = prefix(stdout, n);
+        let err = prefix(stderr, n.saturating_sub(stdout.len()));
+        ok_receipt(operation_id, json!({"exitCode":exit_code,"stdout":out,"stderr":err,"truncated":truncated || shortened,"timedOut":timed_out}))
+    };
+    let total = stdout.len().saturating_add(stderr.len());
+    let complete = make(total, false);
+    if serde_json::to_vec(&complete).is_ok_and(|v| v.len() <= BUDGET) { return complete; }
+    let (mut lo, mut hi) = (0, total);
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if serde_json::to_vec(&make(mid, true)).is_ok_and(|v| v.len() <= BUDGET) { lo = mid; } else { hi = mid - 1; }
+    }
+    make(lo, true)
 }
 
 fn mirror_observed_at_ms() -> i64 {
@@ -1970,7 +2038,7 @@ fn flush_machine_usage(
     refresh_quota: bool,
 ) -> Result<(), String> {
     let observed_at_ms = mirror_observed_at_ms();
-    if let Ok(mut usage) = call_owner_json_query(
+    let mut usage = call_owner_json_query(
         owner,
         "GET",
         &["api", "v1", "machines", "local", "usage"],
@@ -1980,20 +2048,22 @@ fn flush_machine_usage(
             &[]
         },
         None,
-    ) {
-        if let Some(obj) = usage.as_object_mut() {
-            obj.insert("machineId".into(), json!(enrolled_node_id));
-        }
-        if let Ok(snapshot) =
-            serde_json::from_value::<pharos_protocol::session_intent::MachineUsageSnapshot>(usage)
-        {
-            ws.send_json(&NodeStreamClientFrame::MachineUsage {
-                observed_at_ms,
-                snapshot,
-            })?;
-        }
+    ).map_err(|error| {
+        eprintln!("Node usage collection failed: {error}");
+        error
+    })?;
+    if let Some(obj) = usage.as_object_mut() {
+        obj.insert("machineId".into(), json!(enrolled_node_id));
     }
-    Ok(())
+    let snapshot = serde_json::from_value::<pharos_protocol::session_intent::MachineUsageSnapshot>(usage)
+        .map_err(|_| {
+            eprintln!("Node usage collection failed: invalid usage snapshot");
+            "invalid usage snapshot".to_string()
+        })?;
+    ws.send_json(&NodeStreamClientFrame::MachineUsage {
+        observed_at_ms,
+        snapshot,
+    })
 }
 
 /// Read a stable owner snapshot in bounded pages so a large owner response
@@ -2034,6 +2104,14 @@ fn collect_owner_inventory(
             as_of = page.as_of.clone();
         } else if source_complete != page.source_complete || as_of != page.as_of {
             return Err("owner inventory metadata changed".into());
+        }
+        if result.as_ref().is_some_and(|inventory| {
+            inventory.machine_id != page.machine_id
+                || inventory.observation != page.observation
+                || inventory.inventory_stale != page.inventory_stale
+                || inventory.stale_providers != page.stale_providers
+        }) {
+            return Err("owner inventory source metadata changed".into());
         }
         snapshot_id = Some(page.snapshot_id);
         let inventory = result.get_or_insert_with(|| pharos_api::MachineSessionsResponse {
@@ -2792,6 +2870,77 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
+    fn shell_receipt_bounds_json_escaped_output_and_preserves_utf8() {
+        let output = "\0".repeat(1024 * 1024);
+        let frame = bounded_shell_receipt("op", 0, &output, "尾", false, false);
+        let bytes = serde_json::to_vec(&frame).unwrap();
+        assert!(bytes.len() <= MAX_FRAME_BYTES - 64 * 1024);
+        let NodeStreamClientFrame::OperationReceipt { result: Some(result), .. } = frame else { panic!("expected receipt") };
+        assert_eq!(result["truncated"], true);
+        assert!(result["stdout"].as_str().unwrap().len() < output.len());
+        let utf8 = "界".repeat(400_000);
+        let frame = bounded_shell_receipt("op", 0, &utf8, "", false, false);
+        assert!(serde_json::to_vec(&frame).unwrap().len() <= MAX_FRAME_BYTES - 64 * 1024);
+        let NodeStreamClientFrame::OperationReceipt { result: Some(result), .. } = frame else { panic!("expected receipt") };
+        assert!(utf8.starts_with(result["stdout"].as_str().unwrap()));
+        let mixed = bounded_shell_receipt("op", 1, &"\0".repeat(500_000), &"\0".repeat(500_000), false, false);
+        assert!(serde_json::to_vec(&mixed).unwrap().len() <= MAX_FRAME_BYTES - 64 * 1024);
+        let NodeStreamClientFrame::OperationReceipt { result: Some(result), .. } = mixed else { panic!("expected receipt") };
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["stdout"].as_str().unwrap().len(), 500_000);
+        assert!(result["stderr"].as_str().unwrap().len() < 500_000);
+    }
+    #[test]
+    fn usage_collection_reports_invalid_owner_snapshot() {
+        use std::net::TcpListener;
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("token");
+        fs::write(&token, "test-token").unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            socket.read(&mut request).unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        });
+        let owner = OwnerEndpoint { base: Url::parse(&format!("http://{address}")).unwrap(), token_file: token };
+        let mut reports = Vec::new();
+        assert_eq!(flush_machine_usage(&owner, "node", &mut reports, false), Err("invalid usage snapshot".into()));
+        assert!(reports.is_empty());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn inventory_rejects_source_metadata_changes_between_pages() {
+        use std::net::TcpListener;
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("token");
+        fs::write(&token, "test-token").unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for (cursor, reason) in [(Some("next"), "unknown"), (None, "failed")] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                socket.read(&mut request).unwrap();
+                let body = json!({
+                    "machineId": "local", "snapshotId": "same", "asOf": "now",
+                    "nextCursor": cursor, "sourceComplete": false,
+                    "observation": {"status": "partial", "source": "native", "reason": reason},
+                    "inventoryStale": false, "staleProviders": [], "sessions": []
+                }).to_string();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let owner = OwnerEndpoint { base: Url::parse(&format!("http://{address}")).unwrap(), token_file: token };
+        assert_eq!(collect_owner_inventory(&owner), Err("owner inventory source metadata changed".into()));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn session_create_translates_body_to_owner_contract() {
         use std::net::TcpListener;
         let dir = tempfile::tempdir().unwrap();
@@ -3020,7 +3169,7 @@ mod tests {
                                 node_id,
                                 policy_summary,
                             } => {
-                                assert_eq!(protocol_version, 1);
+                                assert_eq!(protocol_version, NODE_STREAM_PROTOCOL_VERSION);
                                 assert_eq!(node_id, "ed25519:testnode");
                                 assert_eq!(
                                     policy_summary.authorized_roots,
@@ -3082,8 +3231,10 @@ mod tests {
                                 let frame: NodeStreamClientFrame =
                                     serde_json::from_str(&raw).unwrap();
                                 receipts_srv.lock().unwrap().push(frame.clone());
-                                if matches!(frame, NodeStreamClientFrame::OperationReceipt { .. }) {
-                                    break;
+                                if let NodeStreamClientFrame::OperationReceipt { ref operation_id, .. } = frame {
+                                    let ack = NodeStreamServerFrame::OperationReceiptAck { operation_id: operation_id.clone(), receipt: frame.clone() };
+                                    socket.send(Message::Text(serde_json::to_string(&ack).unwrap().into())).await.unwrap();
+                                    if operation_id == op_id { break; }
                                 }
                             }
                         }
@@ -3112,8 +3263,10 @@ mod tests {
                             let frame: NodeStreamClientFrame =
                                 serde_json::from_str(&raw).unwrap();
                             receipts_srv.lock().unwrap().push(frame.clone());
-                            if matches!(frame, NodeStreamClientFrame::OperationReceipt { .. }) {
-                                break;
+                            if let NodeStreamClientFrame::OperationReceipt { ref operation_id, .. } = frame {
+                                let ack = NodeStreamServerFrame::OperationReceiptAck { operation_id: operation_id.clone(), receipt: frame.clone() };
+                                socket.send(Message::Text(serde_json::to_string(&ack).unwrap().into())).await.unwrap();
+                                if operation_id == "op-shell-ok" { break; }
                             }
                         }
 

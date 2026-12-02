@@ -685,6 +685,8 @@ async fn router_inner(
         Some(invitations::router(auth.clone(), trusted, checked_identity.clone(), access, store, config.origin.clone()))
     } else { None };
     let access = checked_access()?;
+    let owner_operations = Arc::new(pharos_server_http::node_stream::owner_operation_store::OwnerOperationStore::open(&root, host_lease.clone())
+        .map_err(|_| "owner operation store unavailable")?);
     let nodes = handles.nodes;
     let bridge = Arc::new(IdentityTenantBridge {
         sessions: BetterAuthSessions(auth.clone()),
@@ -962,12 +964,13 @@ async fn router_inner(
             node_connections.clone(),
             node_streams.clone(),
         ))
-        .merge(pharos_server_http::node_stream::node_stream_router_with_connections(
+        .merge(pharos_server_http::node_stream::node_stream_router_with_operations(
             bridge,
             nodes,
             node_streams,
             node_connections,
             HashSet::from([config.origin.clone()]),
+            Some(owner_operations),
         ))
         .merge({
             #[cfg(feature = "worker")]

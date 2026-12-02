@@ -390,6 +390,10 @@ pub(super) fn install(doc: &mut Value) {
                 }
             });
         }
+        // These mounted read endpoints have typed success bodies and no request body.
+        if matches!(id, "listHostedChannels" | "listHostedThreads" | "listHostedTasks" | "getHostedTask") {
+            op["x-pharos-schema-status"] = json!("complete");
+        }
         doc["paths"][format!("{base}{suffix}")][method] = op;
     }
 }

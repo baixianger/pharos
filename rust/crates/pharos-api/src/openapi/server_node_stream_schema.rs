@@ -333,11 +333,11 @@ pub(super) fn install(doc: &mut Value) {
         "NodeOperationResponse".into(),
         json!({
             "type": "object",
-            "required": ["operationId", "ok", "result"],
+            "required": ["operationId", "status", "receipt"],
             "properties": {
-                "operationId": {"type": "string"},
-                "ok": {"type": "boolean"},
-                "result": {}
+                "operationId": {"type": "string", "description":"The saved Idempotency-Key."},
+                "status": {"type":"string", "enum":["pending","outcomeUnknown","completed","failed"]},
+                "receipt": {"type":["object","null"], "description":"Canonical Node receipt; completed and failed are terminal. For shell.exec inspect result.exitCode and result.timedOut to determine the command outcome."}
             }
         }),
     );
@@ -534,6 +534,8 @@ pub(super) fn install(doc: &mut Value) {
         }
     });
 
+    // Node stream v2 is required for durable owner operations. Upgrade Node
+    // before Server; v1 Hello is rejected before that connection can dispatch.
     for (suffix, op_id, req_schema, desc) in [
         (
             "/fs/list",
@@ -566,25 +568,27 @@ pub(super) fn install(doc: &mut Value) {
             "x-pharos-role": "server",
             "x-pharos-schema-status": "incomplete",
             "security": user_sec,
-            "description": desc,
+            "description": format!("{desc} Node stream protocol v2 is required; upgrade Node before Server."),
             "parameters": [
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
-                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}}
+                {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}},
+                {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type":"string", "minLength":1, "maxLength":128, "pattern":"^[A-Za-z0-9._~\\-]+$"}, "description":"Stable operation ID; save before submitting. A new attempt after a known failure requires a new key."}
             ],
             "requestBody": {
                 "required": true,
                 "content": {"application/json": {"schema": {"$ref": format!("#/components/schemas/{req_schema}")}}}
             },
             "responses": {
-                "200": {"description": "Operation settled", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeOperationResponse"}}}},
+                "202": {"description": "Operation recorded and dispatched at most once; operationId equals the Idempotency-Key.", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeOperationResponse"}}}},
+                "200": {"description": "Existing operation for the same key and payload; no redispatch.", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeOperationResponse"}}}},
                 "504": {"description": "Outcome unknown; operationId identifies the original attempt. Do not retry automatically."},
                 "400": {"description": "Invalid request or path", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
-                "403": {"description": "Forbidden, capability disabled, or outside authorized roots", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
+                "403": {"description": "Forbidden or capability disabled; known unqueued operations include operationId and failed status."},
                 "404": {"description": "Node not found in tenant", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "409": {"description": "Idempotency or state conflict", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "502": {"description": "Remote node execution failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
-                "503": {"description": "Node offline or service unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+                "503": {"description": "Node offline or store unavailable. A known unqueued operation includes operationId and failed status; a storage error requires lookup with the same key."}
             }
         });
     }
@@ -627,10 +631,16 @@ pub(super) fn install(doc: &mut Value) {
         "responses": {"101": {"description": "WebSocket upgrade; JSON messages are SessionUpdated, TurnCompleted or sessionResyncRequired with seq", "x-pharos-message-schema": {"type":"object", "required":["eventType","seq"], "properties":{"eventType":{"type":"string"},"seq":{"type":"integer","minimum":0},"sessionId":{"type":"string"}}}} , "401":{"description":"Unauthenticated"}, "403":{"description":"Forbidden"}, "404":{"description":"Session not visible"}}
     });
 
+    let operation_parameters = json!([{"name":"tenant","in":"path","required":true,"schema":{"type":"string"}},{"name":"nodeId","in":"path","required":true,"schema":{"type":"string"}},{"name":"opId","in":"path","required":true,"schema":{"type":"string"}}]);
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/operations/{opId}"] = json!({
+        "get": {"operationId":"getNodeOperation", "x-pharos-role":"server", "security":user_sec,
+            "description":"Read the original owner operation by its saved Idempotency-Key. outcomeUnknown must not be automatically retried; a late receipt can settle it.",
+            "parameters":operation_parameters, "responses":{"200":{"description":"Operation status and receipt", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeOperationResponse"}}}},"401":{"description":"Unauthenticated"},"403":{"description":"Forbidden"},"404":{"description":"Operation not found"},"503":{"description":"Store unavailable"}}}
+    });
     doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/operations/{opId}/stream"] = json!({
         "get": {"operationId":"streamNodeOperation", "x-pharos-role":"server", "security":user_sec,
-            "description":"Operation chunk streaming and replay are unsupported; shell output is returned in the settled operation result.",
-            "parameters":[{"name":"tenant","in":"path","required":true,"schema":{"type":"string"}},{"name":"nodeId","in":"path","required":true,"schema":{"type":"string"}},{"name":"opId","in":"path","required":true,"schema":{"type":"string"}}],
-            "responses":{"501":{"description":"Operation stream unsupported"},"401":{"description":"Unauthenticated"},"403":{"description":"Forbidden"},"404":{"description":"Node not found"}}}
+            "description":"Owner-authorized WebSocket. Replay events received by the Server after the given sequence, then follow new events. Chunks lost during Node disconnection are not replayed; compare their Node seq for gaps and read final shell output in the receipt. An eventsTruncated marker indicates the Server event limit; subsequent chunks are ignored and their sequence conflicts are not checked. Unknown outcomes are never retried automatically.",
+            "parameters":[{"name":"tenant","in":"path","required":true,"schema":{"type":"string"}},{"name":"nodeId","in":"path","required":true,"schema":{"type":"string"}},{"name":"opId","in":"path","required":true,"schema":{"type":"string"}},{"name":"after","in":"query","required":false,"schema":{"type":"integer","minimum":0}}],
+            "responses":{"101":{"description":"WebSocket upgrade; JSON messages contain seq and event"},"401":{"description":"Unauthenticated"},"403":{"description":"Forbidden"},"404":{"description":"Operation not found"},"503":{"description":"Store unavailable"}}}
     });
 }

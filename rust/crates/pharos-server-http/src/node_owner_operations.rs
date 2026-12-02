@@ -1,9 +1,7 @@
 //! Owner-authorized synchronous operations over the authenticated Node stream.
 use super::*;
 use serde::Deserialize;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT: AtomicU64 = AtomicU64::new(1);
+use super::owner_operation_store::{CreateOutcome, OperationIdentity};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -47,101 +45,67 @@ fn optional(s: &Option<String>) -> bool {
     s.as_deref().is_none_or(field)
 }
 
+fn identity(binding: &NodeBinding, key: &str) -> OperationIdentity {
+    OperationIdentity { tenant: binding.tenant.clone(), node: binding.node_id.clone(), principal: binding.principal.clone(), membership_id: binding.membership_id.clone(), idempotency_key: key.to_owned() }
+}
+pub(super) fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key != "." && key != ".." && key.len() <= 128 && key.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c))
+}
+pub(super) fn wire_id(binding: &NodeBinding, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let encoded = serde_json::to_vec(&[&binding.tenant, &binding.node_id, &binding.principal, &binding.membership_id, &key.to_owned()]).expect("identity serialization");
+    format!("owner~{:x}~{}", Sha256::digest(encoded), key)
+}
+fn conflict() -> Response {
+    (StatusCode::CONFLICT, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code":"idempotencyConflict"}}))).into_response()
+}
+fn operation_view(op: &super::owner_operation_store::Operation) -> serde_json::Value {
+    json!({"operationId":op.operation_id,"status":op.status,"receipt":op.receipt})
+}
+
 async fn run<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
-    s: Arc<StreamState<S, A>>,
-    h: HeaderMap,
-    tenant: String,
-    node: String,
-    kind: NodeOperationKind,
-    payload: serde_json::Value,
+    s: Arc<StreamState<S, A>>, h: HeaderMap, tenant: String, node: String,
+    kind: NodeOperationKind, payload: serde_json::Value, original_payload: serde_json::Value,
 ) -> Response {
-    if !crate::human_client::origin(&h, &s.origins) {
-        return error(E::Forbidden);
-    }
-    // These routes do not implement idempotency keys or async delivery.
-    if h.contains_key("idempotency-key") {
-        return error(E::Invalid);
-    }
-    let binding = match node_session_relay::binding(&s, &h, &tenant, &node, "owner-operation").await
-    {
-        Ok(b) => b,
-        Err(e) => return e,
+    if !crate::human_client::origin(&h, &s.origins) { return error(E::Forbidden); }
+    let mut keys = h.get_all("idempotency-key").iter();
+    let key = match (keys.next().and_then(|v| v.to_str().ok()), keys.next()) {
+        (Some(key), None) if valid_key(key) => key.to_owned(),
+        _ => return error(E::Invalid),
     };
-    let id = format!(
-        "owner-{:x}-{:x}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let key = (tenant.clone(), node.clone(), id.clone());
-    let (tx, rx) = oneshot::channel();
-    let frame = NodeStreamServerFrame::Dispatch {
-        operation_id: id.clone(),
-        idempotency_key: id.clone(),
-        kind,
-        payload,
+    let binding = match node_session_relay::binding(&s, &h, &tenant, &node, "owner-operation").await { Ok(b) => b, Err(e) => return e };
+    let Some(store) = &s.owner_operations else { return error(E::Unavailable) };
+    let id = identity(&binding, &key);
+    let op = match store.create(&id, &key, kind.as_str(), &original_payload) {
+        Ok(CreateOutcome::Existing(op)) => return (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(operation_view(&op))).into_response(),
+        Ok(CreateOutcome::Conflict) => return conflict(),
+        Ok(CreateOutcome::Created(op)) => op,
+        Err(_) => return error(E::Unavailable),
     };
-    let sent = s
-        .connections
-        .with_node(&tenant, &node, |outbound| {
-            let mut inner = s
-                .hub
-                .inner
-                .lock()
-                .map_err(|_| NodeOperationBridgeError::NodeOffline)?;
-            let nk = (tenant.clone(), node.clone());
-            if !inner.online.contains(&nk) {
-                return Err(NodeOperationBridgeError::NodeOffline);
-            }
-            if inner.mirror_bindings.get(&nk)
-                != Some(&(binding.principal.clone(), binding.membership_id.clone()))
-            {
-                return Err(NodeOperationBridgeError::BindingMismatch);
-            }
-            if !inner
-                .policies
-                .get(&nk)
-                .is_some_and(|p| p.enabled_capabilities.contains(&kind.required_capability()))
-            {
-                return Err(NodeOperationBridgeError::CapabilityDisabled);
-            }
-            if inner
-                .pending_operations
-                .keys()
-                .filter(|(t, n, _)| t == &tenant && n == &node)
-                .count()
-                >= 32
-            {
-                return Err(NodeOperationBridgeError::NodeOffline);
-            }
-            inner.pending_operations.insert(key.clone(), Some(tx));
-            if outbound.try_send(frame).is_err() {
-                inner.pending_operations.remove(&key);
-                return Err(NodeOperationBridgeError::NodeOffline);
-            }
-            Ok(())
-        })
-        .unwrap_or(Err(NodeOperationBridgeError::NodeOffline));
-    if let Err(e) = sent {
-        return match e {
-            NodeOperationBridgeError::CapabilityDisabled => error(E::Forbidden),
-            _ => error(E::Unavailable),
+    let frame = NodeStreamServerFrame::Dispatch { operation_id:wire_id(&binding, &key), idempotency_key:key.clone(), kind, payload };
+    let dispatch = s.connections.with_node(&tenant, &node, |outbound| {
+        let inner = s.hub.inner.lock().map_err(|_| NodeOperationBridgeError::NodeOffline)?;
+        let nk = (tenant.clone(), node.clone());
+        if !inner.online.contains(&nk) { return Err(NodeOperationBridgeError::NodeOffline); }
+        if inner.mirror_bindings.get(&nk) != Some(&(binding.principal.clone(), binding.membership_id.clone())) { return Err(NodeOperationBridgeError::BindingMismatch); }
+        if !inner.policies.get(&nk).is_some_and(|p| p.enabled_capabilities.contains(&kind.required_capability())) { return Err(NodeOperationBridgeError::CapabilityDisabled); }
+        outbound.try_send(frame).map_err(|_| NodeOperationBridgeError::NodeOffline)
+    }).unwrap_or(Err(NodeOperationBridgeError::NodeOffline));
+    if let Err(reason) = dispatch {
+        let (status, code) = match reason {
+            NodeOperationBridgeError::CapabilityDisabled => (StatusCode::FORBIDDEN, NodeStreamErrorCode::CapabilityDisabled),
+            NodeOperationBridgeError::BindingMismatch => (StatusCode::FORBIDDEN, NodeStreamErrorCode::OwnerDenied),
+            _ => (StatusCode::SERVICE_UNAVAILABLE, NodeStreamErrorCode::NodeOffline),
         };
+        let receipt = NodeStreamClientFrame::OperationReceipt { operation_id:wire_id(&binding, &key), ok:false, result:None, error_code:Some(code), error_message:None };
+        let Ok(value) = serde_json::to_value(receipt) else { return error(E::Unavailable) };
+        if !matches!(store.finish(&id, &key, &value), Ok(true)) { return error(E::Unavailable); }
+        let op = match store.get(&id, &key) { Ok(Some(v)) => v, _ => return error(E::Unavailable) };
+        return (status, [(header::CACHE_CONTROL, "no-store")], Json(operation_view(&op))).into_response();
     }
-    let _pending = PendingOperation {
-        hub: s.hub.clone(),
-        key,
-    };
-    let receipt = tokio::time::timeout(Duration::from_secs(130), rx).await;
-    match receipt {
-        Ok(Ok(NodeStreamClientFrame::OperationReceipt { ok:true, result:Some(result), .. })) => success(json!({"operationId":id,"ok":true,"result":result})),
-        Ok(Ok(NodeStreamClientFrame::OperationReceipt { ok:false, error_code:Some(NodeStreamErrorCode::CapabilityDisabled | NodeStreamErrorCode::OutsideAuthorizedRoots | NodeStreamErrorCode::OwnerDenied), .. })) => error(E::Forbidden),
-        Ok(Ok(NodeStreamClientFrame::OperationReceipt { ok:false, error_code:Some(NodeStreamErrorCode::InvalidRequest | NodeStreamErrorCode::InvalidPath), .. })) => error(E::Invalid),
-        Ok(Ok(NodeStreamClientFrame::OperationReceipt { ok:false, error_code:Some(code), .. })) if code != NodeStreamErrorCode::OutcomeUnknown => (StatusCode::BAD_GATEWAY, [(header::CACHE_CONTROL, "no-store")], Json(json!({"operationId":id,"error":{"code":code.as_str()}}))).into_response(),
-        _ => (StatusCode::GATEWAY_TIMEOUT, [(header::CACHE_CONTROL, "no-store")], Json(json!({"operationId":id,"error":{"code":"outcomeUnknown","message":"Operation may have executed; do not retry automatically"}}))).into_response(),
-    }
+    let store = store.clone(); let timer_id = id.clone(); let timer_key = key.clone();
+    tokio::spawn(async move { tokio::time::sleep(Duration::from_secs(130)).await; let _ = store.unknown(&timer_id, &timer_key); });
+    (StatusCode::ACCEPTED, [(header::CACHE_CONTROL, "no-store")], Json(operation_view(&op))).into_response()
 }
 
 macro_rules! handler {
@@ -154,8 +118,9 @@ macro_rules! handler {
             Path((tenant, node)): Path<(String, String)>,
             h: HeaderMap,
             Query(query): Query<std::collections::HashMap<String, String>>,
-            Json(body): Json<$ty>,
+            Json(original_payload): Json<serde_json::Value>,
         ) -> Response {
+            let body: $ty = match serde_json::from_value(original_payload.clone()) { Ok(v) => v, Err(_) => return error(E::Invalid) };
             if !query.is_empty() || !($validate)(&body) {
                 return error(E::Invalid);
             }
@@ -166,6 +131,7 @@ macro_rules! handler {
                 node,
                 NodeOperationKind::$kind,
                 ($payload)(body),
+                original_payload,
             )
             .await
         }
@@ -231,23 +197,58 @@ handler!(
     }
 );
 
-pub(super) async fn unsupported_stream<
-    S: SessionAuthenticator,
-    A: MembershipAuthority + Send + Sync + 'static,
->(
-    State(s): State<Arc<StreamState<S, A>>>,
-    Path((tenant, node, _op)): Path<(String, String, String)>,
-    h: HeaderMap,
+pub(super) async fn get_operation<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(s): State<Arc<StreamState<S,A>>>, Path((tenant,node,op)): Path<(String,String,String)>, h: HeaderMap,
 ) -> Response {
-    if let Err(e) = node_session_relay::binding(&s, &h, &tenant, &node, "owner-operation").await {
-        return e;
-    }
-    (StatusCode::NOT_IMPLEMENTED, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code":"unsupported","message":"Operation stream and replay are not supported"}}))).into_response()
+    if !valid_key(&op) { return error(E::Invalid); }
+    let binding = match node_session_relay::binding(&s, &h, &tenant, &node, "owner-operation").await { Ok(b) => b, Err(e) => return e };
+    let Some(store) = &s.owner_operations else { return error(E::Unavailable) };
+    match store.get(&identity(&binding, &op), &op) { Ok(Some(v)) => success(operation_view(&v)), Ok(None) => error(E::NotFound), Err(_) => error(E::Unavailable) }
+}
+
+pub(super) async fn stream<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(s): State<Arc<StreamState<S,A>>>, Path((tenant,node,op)): Path<(String,String,String)>, h: HeaderMap,
+    Query(query): Query<std::collections::HashMap<String,String>>, ws: WebSocketUpgrade,
+) -> Response {
+    if !valid_key(&op) || query.keys().any(|k| k != "after") { return error(E::Invalid); }
+    let after = match query.get("after") { Some(v) => match v.parse::<i64>() { Ok(n) if n >= 0 => n, _ => return error(E::Invalid) }, None => 0 };
+    let binding = match node_session_relay::binding(&s, &h, &tenant, &node, "owner-operation").await { Ok(b) => b, Err(e) => return e };
+    let Some(store) = &s.owner_operations else { return error(E::Unavailable) };
+    match store.get(&identity(&binding, &op), &op) { Ok(Some(_)) => {}, Ok(None) => return error(E::NotFound), Err(_) => return error(E::Unavailable) }
+    ws.max_message_size(1024).on_upgrade(move |mut socket| async move {
+        let mut cursor = after;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop { tokio::select! {
+            msg = socket.recv() => if matches!(msg, None | Some(Err(_)) | Some(Ok(Message::Close(_)))) { break },
+            _ = tick.tick() => {
+                let current = node_session_relay::binding(&s, &h, &tenant, &node, "owner-operation").await;
+                if !matches!(current, Ok(ref b) if b.principal == binding.principal && b.membership_id == binding.membership_id) { break; }
+                let Some(store) = &s.owner_operations else { break };
+                let events = match store.events(&identity(&binding, &op), &op, cursor, 128) { Ok(v) => v, Err(_) => break };
+                for event in events {
+                    let current = tokio::time::timeout(Duration::from_secs(5), node_session_relay::binding(&s, &h, &tenant, &node, "owner-operation")).await;
+                    if !matches!(current, Ok(Ok(ref b)) if b.principal == binding.principal && b.membership_id == binding.membership_id) { return; }
+                    cursor = event.sequence;
+                    let frame = Message::Text(json!({"seq":event.sequence,"event":event.event}).to_string().into());
+                    if !matches!(tokio::time::timeout(Duration::from_secs(5), socket.send(frame)).await, Ok(Ok(()))) { return; }
+                }
+            }
+        }}
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wire_identity_changes_with_owner_and_membership() {
+        let mut b = NodeBinding { tenant:"tenant".into(), node_id:"node".into(), principal:"owner".into(), membership_id:"member".into(), local_node_id:"local".into() };
+        let original = wire_id(&b, "key");
+        b.membership_id = "other-member".into();
+        assert_ne!(original, wire_id(&b, "key"));
+        b.membership_id = "member".into(); b.principal = "other-owner".into();
+        assert_ne!(original, wire_id(&b, "key"));
+    }
     #[test]
     fn owner_operations_reject_bad_paths_and_unknown_fields() {
         assert!(path("/tmp/project"));

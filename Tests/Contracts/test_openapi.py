@@ -64,6 +64,33 @@ class OpenAPIContractTests(unittest.TestCase):
         self.document["x-pharos-coverage"] = "complete"
         self.assertTrue(any("advertised as complete" in item for item in CHECKER.inspect(self.document)["issues"]))
 
+    def test_completed_server_core_operations_have_typed_successes(self):
+        server = json.loads((ROOT / "contracts/openapi/server.json").read_text())
+        expected = {
+            "listServerChannelMainMessages", "sendServerChannelMainMessage", "getServerChannelMainRequest",
+            "listHostedMembers", "addHostedUserMember", "addHostedAgentMember", "listHostedMessages", "createHostedMessage",
+            "listHostedChannels", "listHostedThreads", "listHostedTasks", "getHostedTask",
+            "listServerSuperAgents", "getServerSuperAgent", "getServerSuperAgentContextStatus",
+            "sendServerSuperAgentMessage", "listServerSuperAgentMessages", "getServerSuperAgentRun",
+            "cancelServerSuperAgentRun", "getServerSuperAgentRequest",
+        }
+        operations = {op["operationId"]: op for item in server["paths"].values()
+                      for method, op in item.items() if method in CHECKER.METHODS}
+        self.assertTrue(expected <= operations.keys())
+        for name in expected:
+            with self.subTest(operation=name):
+                op = operations[name]
+                self.assertEqual(op["x-pharos-schema-status"], "complete")
+                successes = [r for code, r in op["responses"].items() if code.startswith("2")]
+                self.assertTrue(successes)
+                for response in successes:
+                    schema = response["content"]["application/json"]["schema"]
+                    self.assertTrue("$ref" in schema or schema.get("type"))
+                if "requestBody" in op:
+                    schema = op["requestBody"]["content"]["application/json"]["schema"]
+                    self.assertTrue("$ref" in schema or schema.get("type"))
+        self.assertEqual(operations["listServerSuperAgentSkills"]["x-pharos-schema-status"], "incomplete")
+
 
 if __name__ == "__main__":
     unittest.main()

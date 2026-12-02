@@ -53,12 +53,32 @@ further action. Browser event subscriptions signal a resync on connection and
 sequence loss; history and receipts are canonical, and events are not a durable
 replay log.
 
-Server exposes the synchronous owner operations `fs/list`, project creation,
-Session creation and shell execution through the enrolled Node's WebSocket.
-The Node policy bounds allowed roots and capabilities. The generic operation
-stream currently returns HTTP 501; generic operations have no durable status
-query. After an uncertain response, reconcile the actual resource before any
-explicit retry.
+Server exposes the owner operations `fs/list`, project creation, Session creation
+and shell execution through the enrolled Node's WebSocket. The Node policy
+bounds allowed roots and capabilities. API contract 0.5.0 requires an
+`Idempotency-Key` saved by the client before submission. A newly queued operation
+returns HTTP 202 with `operationId`, `status` and `receipt`; it does not wait for
+execution. Repeating the same key and JSON body returns the original record
+(HTTP 200), and reusing that key for a different operation or body returns 409.
+Clients migrating from 0.4.0 must stop treating the POST body as the final result. Node stream protocol v2 requires upgrading and restarting the Node before the Server; older Node Hello frames are rejected before dispatch.
+
+Read `GET …/nodes/{nodeId}/operations/{operationId}` for the durable record,
+including while the Node is offline. The enrolling owner and current tenant
+membership are checked on each read. A known failure to queue is `failed`
+(403 for a disabled capability or 503 for an offline Node). `outcomeUnknown`
+means execution may have occurred; keep the same key and reconcile that record,
+never submit a replacement operation. A late final receipt can resolve unknown
+outcomes. `completed` means the execution protocol finished; for shell commands
+also inspect `receipt.result.exitCode` and `timedOut`.
+
+`GET …/operations/{operationId}/stream?after={seq}` upgrades to WebSocket and
+replays the Server's persisted events after that cursor. Chunk events are bounded
+progress hints, and `eventsTruncated` signals their storage limit. The final
+receipt contains cumulative, bounded output; read the record to recover output
+missed during a disconnection. The Server does not replay the operation itself.
+The Node records execution intent before effects and the final receipt before
+sending it; unacknowledged receipts are sent again after reconnection. A Node
+restart with unfinished execution reports unknown instead of executing it again.
 
 For a native Server that loads worker configuration, build
 `cargo build --locked --manifest-path rust/Cargo.toml -p pharos-server-host --features worker`.

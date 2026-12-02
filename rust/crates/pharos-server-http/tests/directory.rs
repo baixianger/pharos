@@ -15,7 +15,8 @@ use pharos_server::{
 use pharos_server_http::{
     directory::directory_router,
     channel_stream::channel_stream_router,
-    node_stream::{node_stream_router, NodeStreamHub},
+    node_stream::{node_stream_router_with_operations, owner_operation_store::{OwnerOperationStore, OperationIdentity}, NodeStreamHub},
+    connection_hub::MemoryConnectionHub,
     server_identity::{
         ReadError,
         tenant_bridge::{IdentityTenantBridge, SessionAuthenticator},
@@ -161,10 +162,12 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     let nodes_for_revoke = nodes.clone();
     let streams = NodeStreamHub::new();
     let directory_streams = streams.clone();
+    let owner_store = Arc::new(OwnerOperationStore::open(&root, Arc::new(pharos_server::maintenance::HostLease::acquire(&root).unwrap())).unwrap());
+    let router_store = owner_store.clone();
     let server = tokio::spawn(async move {
         let router = directory_router(bridge.clone(), nodes.clone(), directory_streams.clone(), ["http://localhost".to_owned()].into_iter().collect())
             .merge(channel_stream_router(bridge.clone(), ["http://localhost".to_owned()].into_iter().collect()))
-            .merge(node_stream_router(bridge, nodes, directory_streams, ["http://localhost".to_owned()].into_iter().collect()));
+            .merge(node_stream_router_with_operations(bridge, nodes, directory_streams, Arc::new(MemoryConnectionHub::new()), ["http://localhost".to_owned()].into_iter().collect(), Some(router_store)));
         axum::serve(listener, router)
             .await
             .unwrap()
@@ -185,6 +188,20 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
             .status(),
         401
     );
+    // The owner can recover a submitted operation while its Node is offline;
+    // reusing the key never dispatches, and a different original body conflicts.
+    let op_url = format!("{base}/nodes/{node}/fs/list");
+    let submit = |body: serde_json::Value| client.post(&op_url).header("cookie", "fixture=alice").header("origin", "http://localhost").header("idempotency-key", "saved-op").json(&body);
+    let first = submit(serde_json::json!({"path":"/tmp"})).send().await.unwrap();
+    assert_eq!(first.status(), 503);
+    assert_eq!(first.json::<serde_json::Value>().await.unwrap()["status"], "failed");
+    assert_eq!(submit(serde_json::json!({"path":"/tmp"})).send().await.unwrap().status(), 200);
+    assert_eq!(submit(serde_json::json!({"path":"/other"})).send().await.unwrap().status(), 409);
+    let op_status = format!("{base}/nodes/{node}/operations/saved-op");
+    assert_eq!(client.get(&op_status).bearer_auth("fixture-bob").send().await.unwrap().status(), 404);
+    assert_eq!(client.get(&op_status).bearer_auth("fixture-alice").send().await.unwrap().json::<serde_json::Value>().await.unwrap()["status"], "failed");
+    let identity = OperationIdentity { tenant: ta.as_str().into(), node: node.clone(), principal: "alice".into(), membership_id: "alice-1".into(), idempotency_key: "saved-op".into() };
+    assert!(owner_store.finish(&identity, "saved-op", &serde_json::json!({"type":"operationReceipt","operationId":"saved-op","ok":true,"result":{"entries":[]}})).is_err());
     // The same human can use a device token without an Origin. Cookie writes
     // require the configured Origin; Node/Agent and mixed credentials fail.
     assert_eq!(client.get(format!("{base}/nodes")).bearer_auth("fixture-alice").send().await.unwrap().status(), 200);
@@ -223,6 +240,89 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     let disconnected: serde_json::Value = get("/nodes", "alice").send().await.unwrap().json().await.unwrap();
     assert_eq!(disconnected["nodes"][0]["presence"], "stale");
     assert_eq!(disconnected["nodes"][0]["lastSeenAt"], live["nodes"][0]["lastSeenAt"]);
+
+    // Exercise the real WebSocket transport: a Node receipt is persisted before
+    // its acknowledgement, and the owner can replay the stored chunk.
+    {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+        use pharos_protocol::node_stream::{NodeStreamClientFrame, NodeStreamServerFrame, NodeCapabilityPolicySummary, NodeCapability, NODE_STREAM_PROTOCOL_VERSION};
+        let mut v1_req = format!("ws://{addr}/api/v1/tenants/{}/nodes/me/stream", ta.as_str()).into_client_request().unwrap();
+        v1_req.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let (mut v1, _) = tokio_tungstenite::connect_async(v1_req).await.unwrap();
+        let _welcome = v1.next().await.unwrap().unwrap();
+        let before_hello = client.post(&op_url).header("cookie","fixture=alice").header("origin","http://localhost").header("idempotency-key","pre-hello").json(&serde_json::json!({"path":"/tmp"})).send().await.unwrap();
+        assert_eq!(before_hello.status(), 503);
+        let old_hello = NodeStreamClientFrame::Hello { protocol_version:1, node_id:node.clone(), policy_summary: NodeCapabilityPolicySummary { authorized_roots:vec!["/tmp".into()], enabled_capabilities:vec![NodeCapability::FsBrowse], enabled_agents:vec![], updated_at_ms:1 } };
+        v1.send(Message::Text(serde_json::to_string(&old_hello).unwrap().into())).await.unwrap();
+        let rejected = tokio::time::timeout(std::time::Duration::from_secs(3), v1.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(rejected, Message::Close(Some(ref frame)) if u16::from(frame.code)==1002));
+        let mut req = format!("ws://{addr}/api/v1/tenants/{}/nodes/me/stream", ta.as_str()).into_client_request().unwrap();
+        req.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let (mut socket, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let _welcome = socket.next().await.unwrap().unwrap();
+        let hello = NodeStreamClientFrame::Hello { protocol_version: NODE_STREAM_PROTOCOL_VERSION, node_id:node.clone(), policy_summary: NodeCapabilityPolicySummary { authorized_roots:vec!["/tmp".into()], enabled_capabilities:vec![NodeCapability::FsBrowse,NodeCapability::ShellExec], enabled_agents:vec![], updated_at_ms:1 } };
+        socket.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
+        // Observe the policy mirror instead of guessing when Hello was applied.
+        for _ in 0..100 {
+            let response = client.get(format!("{base}/nodes/{node}/capabilities")).bearer_auth("fixture-alice").send().await.unwrap();
+            if response.text().await.unwrap().contains("fs.browse") { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // An obsolete Node must not replace the active v2 connection.
+        let mut obsolete_req = format!("ws://{addr}/api/v1/tenants/{}/nodes/me/stream", ta.as_str()).into_client_request().unwrap();
+        obsolete_req.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let (mut obsolete, _) = tokio_tungstenite::connect_async(obsolete_req).await.unwrap();
+        let _ = obsolete.next().await.unwrap().unwrap();
+        obsolete.send(Message::Text(serde_json::to_string(&old_hello).unwrap().into())).await.unwrap();
+        assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(3), obsolete.next()).await.unwrap().unwrap().unwrap(), Message::Close(Some(ref frame)) if u16::from(frame.code)==1002));
+        let response = client.post(format!("{base}/nodes/{node}/shell")).header("cookie","fixture=alice").header("origin","http://localhost").header("idempotency-key","ws-op").json(&serde_json::json!({"cwd":"/tmp","command":"printf","args":["observedmissing"]})).send().await.unwrap();
+        assert_eq!(response.status(), 202);
+        assert_eq!(response.json::<serde_json::Value>().await.unwrap()["status"], "pending");
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(3), socket.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
+        let dispatch: NodeStreamServerFrame = serde_json::from_str(&frame).unwrap();
+        let wire_id = match dispatch { NodeStreamServerFrame::Dispatch { operation_id, idempotency_key, .. } => { assert_eq!(idempotency_key,"ws-op"); operation_id }, _ => panic!("expected dispatch") };
+        let i = OperationIdentity { idempotency_key:"ws-op".into(), ..identity.clone() };
+        assert!(owner_store.unknown(&i, "ws-op").unwrap());
+        let interim = client.get(format!("{base}/nodes/{node}/operations/ws-op")).bearer_auth("fixture-alice").send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert_eq!(interim["status"], "outcomeUnknown");
+        let chunk = NodeStreamClientFrame::StreamChunk { operation_id:wire_id.clone(), seq:0, stream:"stdout".into(), data:"observed".into() };
+        socket.send(Message::Text(serde_json::to_string(&chunk).unwrap().into())).await.unwrap();
+        for seq in 1..1030 {
+            let progress = NodeStreamClientFrame::StreamChunk { operation_id:wire_id.clone(), seq, stream:"stdout".into(), data:"x".into() };
+            socket.send(Message::Text(serde_json::to_string(&progress).unwrap().into())).await.unwrap();
+        }
+        let receipt = NodeStreamClientFrame::OperationReceipt { operation_id:wire_id.clone(), ok:true, result:Some(serde_json::json!({"stdout":format!("observed{}missing", "x".repeat(1029)),"stderr":"","exitCode":0})), error_code:None, error_message:None };
+        socket.send(Message::Text(serde_json::to_string(&receipt).unwrap().into())).await.unwrap();
+        let ack = tokio::time::timeout(std::time::Duration::from_secs(30), socket.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
+        assert!(matches!(serde_json::from_str::<NodeStreamServerFrame>(&ack).unwrap(), NodeStreamServerFrame::OperationReceiptAck { operation_id, receipt:ref r } if operation_id==wire_id && r==&receipt));
+        let status = client.get(format!("{base}/nodes/{node}/operations/ws-op")).bearer_auth("fixture-alice").send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert_eq!(status["status"], "completed");
+        assert_eq!(status["receipt"]["result"]["stdout"], format!("observed{}missing", "x".repeat(1029)));
+        let mut watch_req = format!("ws://{addr}/api/v1/tenants/{}/nodes/{node}/operations/ws-op/stream?after=0", ta.as_str()).into_client_request().unwrap();
+        watch_req.headers_mut().insert("authorization", "Bearer fixture-alice".parse().unwrap());
+        let (mut watch, _) = tokio_tungstenite::connect_async(watch_req).await.unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let item = tokio::time::timeout(std::time::Duration::from_secs(3), watch.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
+            seen.push(serde_json::from_str::<serde_json::Value>(&item).unwrap());
+        }
+        assert!(seen.iter().any(|e| e["event"]["data"] == "observed"));
+        assert!(!seen.iter().any(|e| e["event"]["data"] == "missing"));
+        let mut cursor = 0;
+        let mut all = Vec::new();
+        loop {
+            let page = owner_store.events(&i, "ws-op", cursor, 128).unwrap();
+            if page.is_empty() { break; }
+            cursor = page.last().unwrap().sequence;
+            all.extend(page);
+        }
+        assert!(all.iter().any(|e| e.event["data"] == "observed"));
+        assert!(all.iter().any(|e| e.event["eventsTruncated"] == true));
+        assert!(all.iter().any(|e| e.event["status"] == "completed"));
+        socket.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
+        assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(3), socket.next()).await.unwrap(), None | Some(Ok(Message::Close(_)))));
+    }
 
     let write = |path: &str| client.put(format!("{base}{path}")).bearer_auth(&token);
     assert_eq!(

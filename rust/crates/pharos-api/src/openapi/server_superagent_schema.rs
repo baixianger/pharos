@@ -116,7 +116,7 @@ pub(super) fn install(doc: &mut Value) {
         ),
     ];
     for (suffix, method, id, status, response) in entries {
-        let mut op = json!({"operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"incomplete","security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],"description":"User cookie session only; Authorization headers are rejected. Channel membership is required. Private messages and run/request recovery are scoped to the requesting membership and Channel; do not log message content. A 202 accepted receipt confirms a committed wake, not model completion.","responses":{(status):{"description":"Success","content":{"application/json":{"schema":response}}}}});
+        let mut op = json!({"operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"complete","security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],"description":"User cookie session only; Authorization headers are rejected. Channel membership is required. Private messages and run/request recovery are scoped to the requesting membership and Channel; do not log message content. A 202 accepted receipt confirms a committed wake, not model completion.","responses":{(status):{"description":"Success","content":{"application/json":{"schema":response}}}}});
         let statuses: &[&str] = match id {
             "listServerSuperAgents" => &["400", "401", "403", "503"],
             "sendServerSuperAgentMessage"

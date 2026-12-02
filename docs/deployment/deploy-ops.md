@@ -1,20 +1,26 @@
 ---
-summary: Standard Deploy Ops runbook for Pharos Server — build linux/amd64 images in GitHub Actions, verify before pushing to GHCR, deploy only by pinned sha256 digest, and run store migrations offline.
+summary: Deploy pinned linux/amd64 images with verified source and offline business-store migrations; prefer CI, with an owner-authorized Linux-container lane for the current test server.
 ---
 
 # Pharos Server Deploy Ops Standard
 
 This runbook defines the standard build, verification, distribution, migration, cutover, and rollback workflow for `pharos-server-host` (`ghcr.io/baixianger/pharos-server`).
 
-## Rule 1 — Build `linux/amd64` images only in GitHub Actions
+## Rule 1 — Prefer native Linux CI builds
 
-Never compile Linux release images on small test/production servers (constrained 2-vCPU boxes) and never cross-compile or copy macOS builds (macOS links ICU 79 while the Debian Bookworm runtime requires ICU 72 via `RUST_ICU_MAJOR_VERSION_NUMBER=72` and `libicu72`).
+Never compile Linux release images on small test/production servers (constrained 2-vCPU boxes) or copy a macOS executable into a Linux image (macOS links ICU 79 while the Debian Bookworm runtime requires ICU 72 via `RUST_ICU_MAJOR_VERSION_NUMBER=72` and `libicu72`).
 
-Always build `linux/amd64` release images through [server-image.yml](../../.github/workflows/server-image.yml) on GitHub Actions `ubuntu-latest`:
+The normal release path is [server-image.yml](../../.github/workflows/server-image.yml) on GitHub Actions `ubuntu-latest`:
 
 - Runs natively on `linux/amd64` with 4 vCPUs (`CARGO_BUILD_JOBS=4`) and BuildKit GitHub Actions layer cache (`type=gha`).
 - Packages the working-tree source closure via [package_source.py](../../Deploy/pharos-server/package_source.py) before building, preserving the same secret-checked file allowlist and `SOURCE-MANIFEST.json` verification as manual releases.
 - Local builds of [Dockerfile](../../Deploy/pharos-server/Dockerfile) retain `ARG CARGO_BUILD_JOBS=1` as a safe default for constrained hosts.
+
+For the current owner-authorized test deployment, building with Linux Rust inside a `linux/amd64` Docker container on the Mac and transferring a verified image archive is also allowed. This is a test-ready lane, not a production-readiness claim. Verify archive/image/ELF hashes, architecture, runtime libraries and the actual running executable; preserve the active worker mounts and an image-only rollback.
+
+Feed the reviewed source archive into this lane and verify its SHA256 and every manifest entry **inside the compilation stage** before compiling. Frozen local directory contexts have retained same-size baseline files in this environment despite a matching host-side manifest. Compare the compiled Linux API export and the public `/openapi.json` with the intended snapshot; a Cargo exit code alone is insufficient. Preserve the source archive, manifest, build recipe and verification results with the deployment record.
+
+API 0.5.0 requires Node stream v2. Upgrade and restart the Node before the Server; the Server rejects older Hello frames before registration or dispatch. A temporary Super Agent grant is separate authority: if it has expired, preserve its journal and remove it from the ordinary Node connection command, or explicitly provision a fresh scoped grant through the normal owner flow. Do not silently extend the old grant.
 
 ## Rule 2 — Pre-push verification gate
 
@@ -61,7 +67,7 @@ python3 Scripts/verify_linux_server_image.py \
 
 ## Rule 4 — Offline store initialization and migrations
 
-`pharos-server-host serve` opens already initialized stores and never bootstraps or migrates schemas at startup. Follow [offline-store-upgrade.md](../operations/offline-store-upgrade.md) whenever a release adds stores or bumps a schema version:
+`pharos-server-host serve` opens already initialized business stores and never bootstraps or migrates their schemas at startup. The private auxiliary owner-operation journal can create its empty database under the held Host lease; existing incompatible or damaged journals are rejected, not repaired. Follow [offline-store-upgrade.md](../operations/offline-store-upgrade.md) whenever a release adds business stores or bumps a schema version:
 
 1. **Stop all writers**: Stop the `server` container (`docker compose ... stop server`) and independently verify via `docker ps` / process list that no `pharos-server-host` or worker processes remain running against `/srv/pharos/data`.
 2. **Back up persistent state**: Create a private backup of `/srv/pharos/data` (including SQLite `-wal` and `-shm` files) before running any mutation command.

@@ -713,7 +713,6 @@ impl SessionAdapter for DshSessionAdapter {
                         "session.list",
                         "message.send",
                         "session.observe",
-                        "turn.interrupt",
                     ]
                     .map(str::to_owned),
                 )
@@ -1303,6 +1302,7 @@ mod tests {
         let (mux_port, _mux_rx, _mux_handle) = mock_mux_host(MockMuxScript::default());
         let mut adapter = DshSessionAdapter::connect_mock(http_port, "fixture-token", mux_port).unwrap();
         assert!(!adapter.supports_correlated_interrupt("fixture-session"));
+        assert!(!adapter.manifest().capabilities.contains(&"turn.interrupt".to_owned()));
         adapter.transport.cancel_session("fixture-session")
             .unwrap_or_else(|_| panic!("fixture cancellation RPC failed"));
         let captured = http_rx.recv_timeout(Duration::from_secs(2))

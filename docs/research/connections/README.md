@@ -1,4 +1,12 @@
+---
+summary: Reserve separate webhook notification and authorized MCP reading paths; cloud MCP OAuth is future work, while test-ready focuses on existing Server, Node and Super Agent flows.
+---
+
 # Connections 调研：通用第三方服务接入（按需调用）
+
+2026-12-02 范围更新：本轮目标是现有远端测试服务器的 test-ready，不实现完整云端 MCP/OAuth 或聚合平台。现有 GitHub/Linear 凭据连接服务于 Webhook；它不等于已向 Super Agent 提供平台读取工具。后续统一 `Connections → Connect` 应保存用户授权的连接，由用户明确授予 Channel 使用；Server 加密保存令牌，支持厂商提供的刷新及撤销，刷新失效时才要求重新授权。OAuth 浏览器回调通常带一次性授权码，由 Server 换取令牌，令牌不交给模型。
+
+Webhook 通知与 MCP 主动读取分别验收。本地路线可以由 Super Agent 派任务给 Node 上已配置并获准使用 MCP 的具体 Agent；不能把“电脑安装过 MCP”视为任意 Agent 自动可用。以下目录、方案及工期仍是调研设想，不是本轮实施清单。
 
 状态：调研（Research），2026-11-29。供后续 ADR（建议编号 0025「Connections」）使用。
 资料来源：各厂商官方定价页、文档与源码仓库，检索日期 2026-11-29（链接见文末）。价格随时会变，签约前请复核。

@@ -119,7 +119,7 @@ impl NativeHumanExclusiveLease {
 }
 impl HostLease {
     /// Bind a checked capability to this lease's canonical owned root.
-    pub(crate) fn valid_for_root(&self, root: &Path) -> bool {
+    pub fn valid_for_root(&self, root: &Path) -> bool {
         root.is_absolute() && self.0.valid() && root.canonicalize().is_ok_and(|p| p == self.0.root)
     }
     pub fn acquire(root: &Path) -> Result<Self> {
