@@ -160,6 +160,14 @@ jobs:
           "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/validate_kanban_dto.py
           "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/validate_kanban_errors.py
           "$RUNNER_TEMP/kanban-venv/bin/python" Tests/Contracts/validate_server.py
+          "$RUNNER_TEMP/kanban-venv/bin/python" Scripts/backend-regression.py run --profile contracts --output "$RUNNER_TEMP/backend-contracts.json"
+      - name: Preserve backend contracts report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-contracts-${{ matrix.os }}
+          path: ${{ runner.temp }}/backend-contracts.json
+          if-no-files-found: warn
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -310,6 +318,18 @@ jobs:
           grep -Fx 'private_intake_and_return_run_idempotently_through_real_stores: test' "$RUNNER_TEMP/product-feedback-runtime-tests.txt"
           grep -Fx 'aborted_runner_keeps_lease_until_blocking_pass_finishes: test' "$RUNNER_TEMP/product-feedback-runtime-tests.txt"
           cargo test --locked -p pharos-server-host --features worker --test product_feedback_runtime -j 1
+      - name: Backend Node and Server joint gate
+        run: Scripts/ci_backend_joint_gate.sh
+      - name: Preserve backend joint gate logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-joint-gate
+          path: |
+            ${{ runner.temp }}/backend-joint.*/*.log
+            ${{ runner.temp }}/backend-joint.*/*.txt
+            ${{ runner.temp }}/backend-joint.*/binaries.json
+          if-no-files-found: warn
       - name: Native typed Node joint gate
         run: Scripts/ci_native_typed_gate.sh
       - name: Prepare fresh Auth contract for identity fixture

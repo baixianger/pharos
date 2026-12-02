@@ -4,6 +4,10 @@ summary: One pharos CLI supplies the daemon and outbound Node connection; hosted
 
 # CLI and daemon
 
+## Directory operation traversal
+
+Node `fs.browse` and `project.create` keep directory descriptors through traversal and final use. Every component rejects symlinks after policy authorization; listings omit symlink entries. Directory traversal requires search permission, and listing additionally requires read permission on the final directory. This path admission does not sandbox a Coding Agent or shell process. Architecture and regression entry: [architecture](architecture.md), [Tests](../Tests/README.md).
+
 ## Install and run
 
 Install the `pharos` CLI once. It supplies the combined API/WS daemon

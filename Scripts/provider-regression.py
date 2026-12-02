@@ -1341,11 +1341,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--fail-on-bump", action="store_true", help="Exit 3 if any CLI bumped")
     p_ver.set_defaults(func=cmd_versions)
 
-    p_ev = sub.add_parser("evidence", help="Inspect local evidence availability and content hashes")
-    p_ev.add_argument("--json-out", help="Write a new evidence report (refuses overwrite)")
-    p_ev.add_argument("--strict", action="store_true", help="Fail if any recorded artifact is unavailable")
-    p_ev.set_defaults(func=cmd_evidence)
-
     p_run = sub.add_parser("run", help="Run targeted regression checks and write machine-readable report")
     add_filters(p_run)
     p_run.add_argument("--run-id", help="Custom run identifier")

@@ -1,0 +1,162 @@
+{
+  "suites": {
+    "contracts": {
+      "kind": "unittest",
+      "directory": "Tests/Contracts",
+      "pattern": "test_*.py",
+      "required": [
+        "test_openapi.OpenAPIContractTests.test_server_core_client_operations_are_published"
+      ]
+    },
+    "provider-runner": {
+      "kind": "unittest",
+      "directory": "Tests/ProviderRegression",
+      "pattern": "test_runner.py",
+      "required": [
+        "test_runner.ComparisonTests.test_empty_reports_are_invalid_instead_of_no_regressions"
+      ]
+    },
+    "server-gates": {
+      "kind": "external",
+      "path": "Scripts/ci_server_gates.sh"
+    },
+    "native-typed": {
+      "kind": "external",
+      "path": "Scripts/ci_native_typed_gate.sh"
+    },
+    "provider-matrix": {
+      "kind": "external",
+      "path": "Scripts/provider-regression.py"
+    },
+    "gate-controls": {
+      "kind": "unittest",
+      "directory": "Tests/Backend",
+      "pattern": "test_backend_regression.py",
+      "required": [
+        "test_backend_regression.GateTests.test_equal_count_wrong_ids_fail",
+        "test_backend_regression.GateTests.test_empty_missing_report_and_missing_required_fail"
+      ]
+    },
+    "deployment": {
+      "kind": "unittest",
+      "directory": "Tests/Deployment",
+      "pattern": "test_*.py",
+      "required": [
+        "test_dependency_closure.DependencyClosureTest.test_bad_or_empty_input_fails_closed"
+      ]
+    },
+    "joint": {
+      "kind": "external",
+      "path": "Scripts/ci_backend_joint_gate.sh"
+    },
+    "identity-acceptance": {
+      "kind": "external",
+      "path": "Tests/CLI/run_identity_acceptance.sh"
+    },
+    "pg-identity": {
+      "kind": "external",
+      "path": "Scripts/ci_pg_identity_gate.py"
+    },
+    "image-smoke": {
+      "kind": "external",
+      "path": "Scripts/verify_linux_server_image.py"
+    }
+  },
+  "profiles": {
+    "contracts": [
+      "contracts",
+      "provider-runner",
+      "gate-controls",
+      "deployment"
+    ],
+    "native": [
+      "server-gates",
+      "native-typed",
+      "provider-matrix",
+      "joint",
+      "identity-acceptance",
+      "pg-identity",
+      "image-smoke"
+    ]
+  },
+  "requirements": {
+    "AUTH": {
+      "suites": [
+        "identity-acceptance",
+        "server-gates"
+      ],
+      "state": "implemented",
+      "live": "Device enrollment, reuse and revocation require an owned Linux Server and Mac Node."
+    },
+    "WSSESSION": {
+      "suites": [
+        "server-gates",
+        "provider-matrix",
+        "joint"
+      ],
+      "state": "partial",
+      "live": "Dedicated real sessions must prove WSS-only send, exact cancel, receipt, reconnect and restart; the joint gate uses owned fixtures and does not replace real provider acceptance."
+    },
+    "NODE": {
+      "suites": [
+        "native-typed",
+        "server-gates"
+      ],
+      "state": "partial",
+      "live": "Owner fs/project/session/shell, policy, 202/GET/WS and recovery require dedicated real-stack verification."
+    },
+    "PROVIDER": {
+      "suites": [
+        "provider-matrix",
+        "provider-runner"
+      ],
+      "state": "partial",
+      "live": "Use provider matrix per adapter/version; real probes require authorization. DSH exact turn cancel is unsupported and must refuse safely."
+    },
+    "COLLAB": {
+      "suites": [
+        "server-gates",
+        "joint"
+      ],
+      "state": "partial",
+      "live": "SA model to authorized Node result and human review requires a real grant and dedicated resources; board must match task."
+    },
+    "MACHINE": {
+      "suites": [
+        "server-gates"
+      ],
+      "state": "partial",
+      "live": "Verify fresh usage and all inventory pages; sourceComplete=false remains partial."
+    },
+    "INTEGRATION": {
+      "suites": [
+        "server-gates"
+      ],
+      "state": "partial",
+      "live": "Real Linear delivery blocked without authorized personal token; cloud MCP OAuth reserved. Fixture tests do not prove external delivery."
+    },
+    "STORAGE": {
+      "suites": [
+        "pg-identity",
+        "server-gates"
+      ],
+      "state": "partial",
+      "live": "Owned PG and SQLite fixtures must cover migration and recovery; ignored fixture cases are not automatically executed."
+    },
+    "API": {
+      "suites": [
+        "contracts",
+        "server-gates"
+      ],
+      "state": "partial",
+      "live": "Compare actual wire and exported snapshots; OpenAPI overall remains partial."
+    },
+    "DELIVERY": {
+      "suites": [
+        "image-smoke"
+      ],
+      "state": "partial",
+      "live": "Exact candidate image/install and real Linux/Mac smoke are release evidence, not automatically current passes."
+    }
+  }
+}

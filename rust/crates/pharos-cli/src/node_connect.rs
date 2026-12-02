@@ -20,11 +20,12 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
+mod authorized_directories;
 mod operation_journal;
 mod session_relay;
 mod session_events;
@@ -1350,6 +1351,15 @@ fn map_policy_error(err: &PolicyError) -> NodeStreamErrorCode {
     }
 }
 
+fn directory_error_code(error: &std::io::Error) -> NodeStreamErrorCode {
+    match error.raw_os_error() {
+        Some(libc::ELOOP) => NodeStreamErrorCode::OutsideAuthorizedRoots,
+        Some(libc::ENOTDIR) => NodeStreamErrorCode::InvalidPath,
+        _ if error.kind() == std::io::ErrorKind::InvalidInput => NodeStreamErrorCode::InvalidPath,
+        _ => NodeStreamErrorCode::ExecutionFailed,
+    }
+}
+
 fn handle_fs_browse(
     policy: &CapabilityPolicy,
     audit: &AuditLog,
@@ -1376,74 +1386,13 @@ fn handle_fs_browse(
             Err(receipt) => return receipt,
         };
 
-    // Open with O_NOFOLLOW to close TOCTOU symlink swaps after policy check.
-    let dir_file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_RDONLY)
-        .open(&canonical)
-    {
-        Ok(f) => f,
-        Err(err) => {
-            let code = if err.raw_os_error() == Some(libc::ELOOP) {
-                NodeStreamErrorCode::OutsideAuthorizedRoots
-            } else {
-                NodeStreamErrorCode::ExecutionFailed
-            };
-            return error_receipt(operation_id, code, format!("cannot open directory: {err}"));
-        }
+    let Some(root) = policy.roots().iter().find(|r| canonical.starts_with(r)) else {
+        return error_receipt(operation_id, NodeStreamErrorCode::OutsideAuthorizedRoots, "path is outside authorized roots");
     };
-    let Ok(meta) = dir_file.metadata() else {
-        return error_receipt(
-            operation_id,
-            NodeStreamErrorCode::ExecutionFailed,
-            "cannot inspect directory",
-        );
+    let mut entries = match authorized_directories::browse(root, &canonical) {
+        Ok(entries) => entries,
+        Err(err) => return error_receipt(operation_id, directory_error_code(&err), format!("cannot browse directory: {err}")),
     };
-    if !meta.is_dir() {
-        return error_receipt(
-            operation_id,
-            NodeStreamErrorCode::InvalidPath,
-            "target is not a directory",
-        );
-    }
-    drop(dir_file);
-
-    let read_dir = match fs::read_dir(&canonical) {
-        Ok(rd) => rd,
-        Err(err) => {
-            return error_receipt(
-                operation_id,
-                NodeStreamErrorCode::ExecutionFailed,
-                format!("read_dir failed: {err}"),
-            );
-        }
-    };
-    let mut entries: Vec<(String, &'static str, String)> = Vec::new();
-    for item in read_dir {
-        let Ok(entry) = item else { continue };
-        let entry_path = entry.path();
-        let Ok(smeta) = fs::symlink_metadata(&entry_path) else {
-            continue;
-        };
-        if smeta.file_type().is_symlink() {
-            // Skip any symlink pointing outside authorized roots.
-            let Ok(resolved) = fs::canonicalize(&entry_path) else {
-                continue;
-            };
-            if !policy.roots().iter().any(|r| resolved.starts_with(r)) {
-                continue;
-            }
-        }
-        let kind = if smeta.is_dir() {
-            "dir"
-        } else if smeta.is_file() {
-            "file"
-        } else {
-            "other"
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        entries.push((name, kind, entry_path.to_string_lossy().into_owned()));
-    }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let truncated = entries.len() > MAX_FS_ENTRIES;
     entries.truncate(MAX_FS_ENTRIES);
@@ -1487,77 +1436,13 @@ fn handle_project_create(
             Err(receipt) => return receipt,
         };
 
-    // Safely create missing components inside the canonical authorized root without following symlinks.
-    let Some(matching_root) = policy
-        .roots()
-        .iter()
-        .find(|r| canonical.starts_with(r))
-        .cloned()
-    else {
-        return error_receipt(
-            operation_id,
-            NodeStreamErrorCode::OutsideAuthorizedRoots,
-            "path is outside authorized roots",
-        );
+    let Some(root) = policy.roots().iter().find(|r| canonical.starts_with(r)) else {
+        return error_receipt(operation_id, NodeStreamErrorCode::OutsideAuthorizedRoots, "path is outside authorized roots");
     };
-    let rel = match canonical.strip_prefix(&matching_root) {
-        Ok(r) => r,
-        Err(_) => {
-            return error_receipt(
-                operation_id,
-                NodeStreamErrorCode::OutsideAuthorizedRoots,
-                "path is outside authorized roots",
-            );
-        }
+    let created = match authorized_directories::create(root, &canonical) {
+        Ok(created) => created,
+        Err(err) => return error_receipt(operation_id, directory_error_code(&err), format!("cannot create directory: {err}")),
     };
-    let mut cursor = matching_root;
-    let mut created = false;
-    for comp in rel.components() {
-        let Component::Normal(seg) = comp else {
-            return error_receipt(
-                operation_id,
-                NodeStreamErrorCode::InvalidPath,
-                "invalid path component",
-            );
-        };
-        cursor.push(seg);
-        match fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return error_receipt(
-                        operation_id,
-                        NodeStreamErrorCode::InvalidPath,
-                        "path component is a symlink or non-directory",
-                    );
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if let Err(cerr) = DirBuilder::new().mode(0o755).create(&cursor) {
-                    if cerr.kind() != std::io::ErrorKind::AlreadyExists {
-                        return error_receipt(
-                            operation_id,
-                            NodeStreamErrorCode::ExecutionFailed,
-                            format!("mkdir failed: {cerr}"),
-                        );
-                    }
-                } else {
-                    created = true;
-                }
-            }
-            Err(err) => {
-                return error_receipt(
-                    operation_id,
-                    NodeStreamErrorCode::ExecutionFailed,
-                    format!("stat failed: {err}"),
-                );
-            }
-        }
-    }
-    let _ = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_RDONLY)
-        .open(&canonical)
-        .map_err(|err| format!("cannot verify created directory: {err}"));
 
     ok_receipt(
         operation_id,

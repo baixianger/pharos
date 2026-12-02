@@ -1599,28 +1599,12 @@ async fn handle_socket<S: SessionAuthenticator, A: MembershipAuthority + Send + 
                     continue;
                 }
                 if let (Some(store), Ok(inbound)) = (&owner_operations, &frame) {
-                    let op = match inbound {
-                        NodeStreamClientFrame::OperationReceipt { operation_id, .. } | NodeStreamClientFrame::StreamChunk { operation_id, .. } => Some(operation_id),
-                        _ => None,
-                    };
-                    if let Some((wire_op, op)) = op.and_then(|wire| wire.strip_prefix("owner~").and_then(|v| v.split_once('~')).map(|(_, key)| key).filter(|key| node_owner_operations::valid_key(key) && node_owner_operations::wire_id(&binding, key) == *wire).map(|key| (wire, key))) {
+                    if let Some((wire_op, op)) = node_owner_operations::inbound_key(&binding, inbound) {
                         if !stream_credential_valid(&nodes, &bridge.tenants, &token, &binding).await { break; }
-                        let identity = owner_operation_store::OperationIdentity { tenant: binding.tenant.clone(), node: binding.node_id.clone(), principal: binding.principal.clone(), membership_id: binding.membership_id.clone(), idempotency_key: op.to_owned() };
-                        let persisted = connections.with_current(&binding.tenant, &binding.node_id, generation, || -> Result<bool, ()> {
-                            if store.get(&identity, op).map_err(|_| ())?.is_none() { return Ok(false); }
-                            let value = serde_json::to_value(inbound).map_err(|_| ())?;
-                            match inbound {
-                                NodeStreamClientFrame::OperationReceipt { ok, result, error_code, .. } => {
-                                    if (*ok && (result.is_none() || error_code.is_some())) || (!*ok && (result.is_some() || error_code.is_none())) { return Err(()); }
-                                    store.finish(&identity, op, &value).map_err(|_| ())
-                                },
-                                NodeStreamClientFrame::StreamChunk { .. } => { store.append_event(&identity, op, &value).map_err(|_| ())?; Ok(false) },
-                                _ => Ok(false),
-                            }
-                        });
+                        let persisted = connections.with_current(&binding.tenant, &binding.node_id, generation, || node_owner_operations::persist_inbound(store, &binding, op, inbound));
                         match persisted {
                             Some(Ok(true)) => {
-                                let ack = NodeStreamServerFrame::OperationReceiptAck { operation_id: wire_op.clone(), receipt: inbound.clone() };
+                                let ack = NodeStreamServerFrame::OperationReceiptAck { operation_id: wire_op.to_owned(), receipt: inbound.clone() };
                                 if !matches!(connections.with_current_sender(&binding.tenant, &binding.node_id, generation, |tx| tx.try_send(ack)), Some(Ok(()))) { break; }
                             },
                             Some(Ok(false)) => {},

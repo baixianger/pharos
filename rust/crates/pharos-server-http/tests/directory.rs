@@ -162,12 +162,14 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     let nodes_for_revoke = nodes.clone();
     let streams = NodeStreamHub::new();
     let directory_streams = streams.clone();
+    let connections = Arc::new(MemoryConnectionHub::new());
+    let router_connections = connections.clone();
     let owner_store = Arc::new(OwnerOperationStore::open(&root, Arc::new(pharos_server::maintenance::HostLease::acquire(&root).unwrap())).unwrap());
     let router_store = owner_store.clone();
     let server = tokio::spawn(async move {
         let router = directory_router(bridge.clone(), nodes.clone(), directory_streams.clone(), ["http://localhost".to_owned()].into_iter().collect())
             .merge(channel_stream_router(bridge.clone(), ["http://localhost".to_owned()].into_iter().collect()))
-            .merge(node_stream_router_with_operations(bridge, nodes, directory_streams, Arc::new(MemoryConnectionHub::new()), ["http://localhost".to_owned()].into_iter().collect(), Some(router_store)));
+            .merge(node_stream_router_with_operations(bridge, nodes, directory_streams, router_connections, ["http://localhost".to_owned()].into_iter().collect(), Some(router_store)));
         axum::serve(listener, router)
             .await
             .unwrap()
@@ -320,8 +322,46 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
         assert!(all.iter().any(|e| e.event["data"] == "observed"));
         assert!(all.iter().any(|e| e.event["eventsTruncated"] == true));
         assert!(all.iter().any(|e| e.event["status"] == "completed"));
-        socket.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
-        assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(3), socket.next()).await.unwrap(), None | Some(Ok(Message::Close(_)))));
+
+        // A replaced connection cannot persist or acknowledge a late receipt.
+        let response = client.post(&op_url).header("cookie","fixture=alice").header("origin","http://localhost").header("idempotency-key","generation-op").json(&serde_json::json!({"path":"/tmp"})).send().await.unwrap();
+        assert_eq!(response.status(), 202);
+        let dispatch: NodeStreamServerFrame = serde_json::from_str(&tokio::time::timeout(std::time::Duration::from_secs(3), socket.next()).await.unwrap().unwrap().unwrap().into_text().unwrap()).unwrap();
+        let generation_wire = match dispatch { NodeStreamServerFrame::Dispatch { operation_id, .. } => operation_id, _ => panic!("expected dispatch") };
+        let old_generation = connections.with_node_generation(ta.as_str(), &node, |g, _| g).unwrap();
+        let mut replacement_req = format!("ws://{addr}/api/v1/tenants/{}/nodes/me/stream", ta.as_str()).into_client_request().unwrap();
+        replacement_req.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let (mut replacement, _) = tokio_tungstenite::connect_async(replacement_req).await.unwrap();
+        let _welcome = replacement.next().await.unwrap().unwrap();
+        replacement.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if connections.with_node_generation(ta.as_str(), &node, |g, _| g).is_some_and(|g| g != old_generation) { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let late = NodeStreamClientFrame::OperationReceipt { operation_id:generation_wire.clone(), ok:true, result:Some(serde_json::json!({"entries":["late"]})), error_code:None, error_message:None };
+        let _ = socket.send(Message::Text(serde_json::to_string(&late).unwrap().into())).await;
+        let old_reply = tokio::time::timeout(std::time::Duration::from_millis(300), socket.next()).await;
+        assert!(!matches!(old_reply, Ok(Some(Ok(Message::Text(ref text)))) if matches!(serde_json::from_str::<NodeStreamServerFrame>(text), Ok(NodeStreamServerFrame::OperationReceiptAck { .. }))));
+        let generation_id = OperationIdentity { idempotency_key:"generation-op".into(), ..identity.clone() };
+        assert_eq!(owner_store.get(&generation_id, "generation-op").unwrap().unwrap().status, "pending");
+        let final_receipt = NodeStreamClientFrame::OperationReceipt { operation_id:generation_wire.clone(), ok:true, result:Some(serde_json::json!({"entries":["current"]})), error_code:None, error_message:None };
+        for _ in 0..2 {
+            replacement.send(Message::Text(serde_json::to_string(&final_receipt).unwrap().into())).await.unwrap();
+            let ack = tokio::time::timeout(std::time::Duration::from_secs(3), replacement.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
+            assert!(matches!(serde_json::from_str::<NodeStreamServerFrame>(&ack).unwrap(), NodeStreamServerFrame::OperationReceiptAck { operation_id, receipt:ref r } if operation_id==generation_wire && r==&final_receipt));
+        }
+        let events = owner_store.events(&generation_id, "generation-op", 0, 128).unwrap();
+        assert_eq!(events.iter().filter(|e| e.event["status"] == "completed").count(), 1);
+        assert_eq!(owner_store.get(&generation_id, "generation-op").unwrap().unwrap().receipt.unwrap()["result"]["entries"][0], "current");
+        // Reopen the persisted database independently, not the in-memory store view.
+        let reopened = rusqlite::Connection::open_with_flags(root.join("owner-operations/operations.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let (stored_status, stored_receipt): (String, String) = reopened.query_row("SELECT status, receipt FROM operations WHERE tenant=?1 AND node=?2 AND principal=?3 AND membership_id=?4 AND operation_id=?5", rusqlite::params![ta.as_str(), node, "alice", "alice-1", "generation-op"], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(stored_status, "completed");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&stored_receipt).unwrap()["result"]["entries"][0], "current");
+        replacement.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
+        assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(3), replacement.next()).await.unwrap(), None | Some(Ok(Message::Close(_)))));
     }
 
     let write = |path: &str| client.put(format!("{base}{path}")).bearer_auth(&token);

@@ -7,10 +7,11 @@ summary: Current test-server acceptance covers Node stream v2, durable owner ope
 
 ## 当前测试部署（2026-12-02）
 
-目标是固定远端测试 Server `https://pharos.constpi.com` 与真实 Mac Node 的 test-ready；不等于 product-ready、完整客户端代码生成或新 Web/移动皮肤验收。Linux 候选 k 的编译容器已逐项核对源清单，实际远端 OpenAPI 0.5.0 与导出快照一致。下面历史记录保留各自版本和边界。
+目标是固定远端测试 Server `https://pharos.constpi.com` 与真实 Mac Node 的 test-ready；不等于 product-ready、完整客户端代码生成或新 Web/移动皮肤验收。最新 Linux 候选 l 与 Mac Node 已部署，编译源清单和实际远端 OpenAPI 0.5.0 已核对；下表 k 及更早记录保留各自版本和边界。
 
 | 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
 |---|---|---|---|---|
+| Node / Server 架构与回归入口 | Node 私有 `authorized_directories`、Server owner receipt helper、既有原生 runner | [架构与维护约束](architecture.md)、[Tests 入口](../Tests/README.md)；保留单进程、Node 授权和 WSS-only | Python 64、Node 24（另 1 desktop opt-in ignored）、Server HTTP 74 + WSS 集成 1、关键 ignored 联调显式执行 2；Linux 非 root 目录测试 4；OpenAPI 无漂移 | **passed** 这些指定检查及 l/真实 Mac 的项目、shell、目录授权、重连幂等、真实 Claude 回合；worker 新鲜、旧 HTTP 四路 410、看板一致。[本轮报告](../internal/reviews/2026-12-02_architecture-regression.md)、[真实联调](../internal/evidence/architecture-1202/live-proof.json)。native 总入口仅导航 BLOCKED，不代表全功能自动执行或远端 CI 已通过 |
 | Owner 命令状态与恢复 | Server `owner_operation_store`、Node `operation_journal` | [CLI 合同](cli-daemon.md)：预存幂等键、202、GET/WS，未知不重执行；最终回执是结果依据 | 持久化/身份隔离/1030 chunks/转义输出边界；真实 Server 重启、Node 重启、离线查询和重复提交 | **passed** 真实 Mac/Linux 候选 j 的恢复切片；k 保留同一操作/结果且新命令通过。[恢复证据](../internal/evidence/gaps-1202/owner-operation-proof.json)、[k 实测](../internal/evidence/gaps-1202/final-k-smoke-proof.json) |
 | Node stream v2 / Session | Server 首 Hello 校验与 Node WSS | Node 先升级；HTTP 领任务/回执/取消通道保持 410，无 HTTP 兜底 | v1/重复 Hello 拒绝、实际 Claude 消息/事件/精确取消/回执；k 新回合和旧回执读取 | **passed** [真实 Session](../internal/evidence/gaps-1202/public-session-real.json)、[k 命令与看板](../internal/evidence/gaps-1202/final-k-ws-only-board-proof.json) |
 | Super Agent / Channel / Thread / 看板 | 当前持久 worker 与协作存储 | worker ready 不代表模型或派活完成；Node 派活另需有效、限定的 grant | 既有完整模型→派活→结果→read_thread→人审完成；本轮核对 worker 新鲜度及详情/看板一致 | **passed** 既有 172f0b99 的 [完整派活](../internal/evidence/backend-fixes/production-sa-ledger-proof.json)；**passed** k 当前状态/看板读取。原一小时测试 grant 已过期，普通 Node 连接不再加载它，未静默延长权限。[当前运行读回](../internal/evidence/gaps-1202/final-k-readback.json) |

@@ -1,7 +1,7 @@
 //! Owner-authorized synchronous operations over the authenticated Node stream.
 use super::*;
 use serde::Deserialize;
-use super::owner_operation_store::{CreateOutcome, OperationIdentity};
+use super::owner_operation_store::{CreateOutcome, OperationIdentity, OwnerOperationStore};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -55,6 +55,36 @@ pub(super) fn wire_id(binding: &NodeBinding, key: &str) -> String {
     use sha2::{Digest, Sha256};
     let encoded = serde_json::to_vec(&[&binding.tenant, &binding.node_id, &binding.principal, &binding.membership_id, &key.to_owned()]).expect("identity serialization");
     format!("owner~{:x}~{}", Sha256::digest(encoded), key)
+}
+
+/// Recognize only frames carrying this authenticated Node binding's owner key.
+pub(super) fn inbound_key<'a>(binding: &NodeBinding, frame: &'a NodeStreamClientFrame) -> Option<(&'a str, &'a str)> {
+    let wire = match frame {
+        NodeStreamClientFrame::OperationReceipt { operation_id, .. }
+        | NodeStreamClientFrame::StreamChunk { operation_id, .. } => operation_id,
+        _ => return None,
+    };
+    let (_, key) = wire.strip_prefix("owner~")?.split_once('~')?;
+    (valid_key(key) && wire_id(binding, key) == *wire).then_some((wire, key))
+}
+
+/// Called only while the current connection generation is fenced. True means
+/// the durable receipt can be acknowledged; progress and unknown IDs cannot.
+pub(super) fn persist_inbound(store: &OwnerOperationStore, binding: &NodeBinding, key: &str, frame: &NodeStreamClientFrame) -> Result<bool, ()> {
+    let id = identity(binding, key);
+    if store.get(&id, key).map_err(|_| ())?.is_none() { return Ok(false); }
+    let value = serde_json::to_value(frame).map_err(|_| ())?;
+    match frame {
+        NodeStreamClientFrame::OperationReceipt { ok, result, error_code, .. } => {
+            if (*ok && (result.is_none() || error_code.is_some())) || (!*ok && (result.is_some() || error_code.is_none())) { return Err(()); }
+            store.finish(&id, key, &value).map_err(|_| ())
+        }
+        NodeStreamClientFrame::StreamChunk { .. } => {
+            store.append_event(&id, key, &value).map_err(|_| ())?;
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
 }
 fn conflict() -> Response {
     (StatusCode::CONFLICT, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code":"idempotencyConflict"}}))).into_response()

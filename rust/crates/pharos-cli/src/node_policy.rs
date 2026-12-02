@@ -17,8 +17,11 @@
 //! * the filesystem root and non-directories are never valid roots.
 //!
 //! Limit: this is a check-then-use decision. Callers that create the returned
-//! path must still open it without following symlinks (`O_NOFOLLOW`) so a path
-//! swapped between check and use cannot escape. `shell.exec` is off by default.
+//! path must still anchor directory traversal to open descriptors and reject
+//! symlinks in every component. The fs/project operations do this in
+//! `node_connect::authorized_directories`; final-component `O_NOFOLLOW` alone
+//! does not protect ancestors. Path admission is not a Provider or process
+//! sandbox; `shell.exec` is off by default.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

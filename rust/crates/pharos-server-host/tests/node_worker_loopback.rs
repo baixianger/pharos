@@ -7,6 +7,8 @@ use pharos_server::{
     bootstrap::{BootstrapOwner, initialize_new, open_ready},
     identity::build_auth,
 };
+use pharos_server_http::connection_hub::{ConnectionHub, MemoryConnectionHub};
+use pharos_server_http::node_stream::NodeStreamHub;
 use pharos_server_http::server_identity::tenant_bridge::{
     BetterAuthSessions, IdentityTenantBridge,
 };
@@ -25,11 +27,21 @@ fn private(p: &std::path::Path, s: &str) {
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 async fn response_json(response: reqwest::Response, label: &'static str) -> Value {
-    assert_eq!(response.status(), reqwest::StatusCode::OK, "{label}: unexpected HTTP status");
-    response.json().await.unwrap_or_else(|_| panic!("{label}: invalid JSON"))
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::OK,
+        "{label}: unexpected HTTP status"
+    );
+    response
+        .json()
+        .await
+        .unwrap_or_else(|_| panic!("{label}: invalid JSON"))
 }
 fn required_text<'a>(value: &'a Value, key: &str, label: &'static str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_else(|| panic!("{label}: missing or invalid field"))
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{label}: missing or invalid field"))
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires PHAROS_NODE_WORKER_BINARY pointing at an explicitly built client binary"]
@@ -76,9 +88,16 @@ async fn worker_executes_real_hosted_command_once() {
         sessions: BetterAuthSessions(auth),
         tenants: h.tenants,
     });
-    let host_lease=Arc::new(pharos_server::maintenance::HostLease::acquire(&root).unwrap());
-    let checked_local=pharos_server::identity::IdentityStore::open(root.join("identity.sqlite")).await.unwrap();
-    let local_authority=pharos_server::identity::LocalSessionAuthority::new(pharos_server_host::auth_config(secret.into(), &config),&checked_local).await.unwrap();
+    let host_lease = Arc::new(pharos_server::maintenance::HostLease::acquire(&root).unwrap());
+    let checked_local = pharos_server::identity::IdentityStore::open(root.join("identity.sqlite"))
+        .await
+        .unwrap();
+    let local_authority = pharos_server::identity::LocalSessionAuthority::new(
+        pharos_server_host::auth_config(secret.into(), &config),
+        &checked_local,
+    )
+    .await
+    .unwrap();
     let auth_app = pharos_server_host::router(root, web, secret.into(), config)
         .await
         .unwrap();
@@ -89,14 +108,31 @@ async fn worker_executes_real_hosted_command_once() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let allowed = HashSet::from([base.clone()]);
-    let app = pharos_server_http::nodes::nodes_router(
+    let connections = Arc::new(MemoryConnectionHub::new());
+    let streams = NodeStreamHub::new();
+    let app = pharos_server_http::nodes::nodes_router_with_connections(
         bridge.clone(),
         h.nodes.clone(),
         base.clone(),
         allowed.clone(),
+        connections.clone(),
+        streams.clone(),
+    )
+    .merge(
+        pharos_server_http::node_stream::node_stream_router_with_connections(
+            bridge.clone(),
+            h.nodes.clone(),
+            streams,
+            connections.clone(),
+            allowed.clone(),
+        ),
     )
     .merge(pharos_server_http::collaboration::collaboration_router(
-        bridge, h.nodes, allowed, host_lease, local_authority,
+        bridge,
+        h.nodes,
+        allowed,
+        host_lease,
+        local_authority,
     ));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
@@ -159,7 +195,9 @@ async fn worker_executes_real_hosted_command_once() {
         principal: owner,
         challenge_id: required_text(&challenge, "challengeId", "challenge").into(),
         nonce: required_text(&challenge, "nonce", "challenge").into(),
-        expires_at: challenge["expiresAt"].as_i64().expect("challenge: invalid expiration"),
+        expires_at: challenge["expiresAt"]
+            .as_i64()
+            .expect("challenge: invalid expiration"),
         local_node_id: "fixture-node".into(),
         public_key: hex::encode(key.verifying_key().as_bytes()),
     };
@@ -173,8 +211,18 @@ async fn worker_executes_real_hosted_command_once() {
     let node = required_text(&enrolled, "nodeId", "enrollment");
     let token = required_text(&enrolled, "credential", "enrollment");
     let sends = Arc::new(AtomicUsize::new(0));
+    let barriers = Arc::new(AtomicUsize::new(0));
     let s = sends.clone();
-    let owner_app=Router::new().route("/api/v1/sessions/{id}/messages",post(move |headers:axum::http::HeaderMap,Json(body):Json<Value>|{let s=s.clone();async move{assert_eq!(headers[header::AUTHORIZATION],"Bearer synthetic-owner-token");assert_eq!(body["text"],"bounded work");s.fetch_add(1,Ordering::SeqCst);Json(json!({"sessionId":"session-1","status":"completed","assistantText":["bounded answer"]}))}}));
+    let b = barriers.clone();
+    let owner_app=Router::new().route("/api/v1/sessions/{id}/messages",post(move |headers:axum::http::HeaderMap,Json(body):Json<Value>|{let s=s.clone();let b=b.clone();async move{
+        assert_eq!(headers[header::AUTHORIZATION],"Bearer synthetic-owner-token");
+        match body["text"].as_str() {
+            Some("bounded work") => { s.fetch_add(1,Ordering::SeqCst); },
+            Some("reconnect barrier") => { b.fetch_add(1,Ordering::SeqCst); },
+            _ => panic!("unexpected owner request"),
+        }
+        Json(json!({"sessionId":"session-1","status":"completed","assistantText":["bounded answer"]}))
+    }}));
     let owner_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let owner_base = format!("http://{}/", owner_listener.local_addr().unwrap());
     let owner_server =
@@ -193,32 +241,56 @@ async fn worker_executes_real_hosted_command_once() {
     private(&owner_token, "synthetic-owner-token");
     private(&device,&json!({"base":format!("{base}/"),"origin":format!("{base}/"),"tenant":tenant,"nodeId":node,"credential":token}).to_string());
     private(&grant,&json!({"base":format!("{base}/"),"origin":format!("{base}/"),"tenant":tenant,"nodeId":node,"grantId":"g","channelId":channel,"sessionRef":"opaque","sessionId":"session-1","projectRef":null,"ownerBase":owner_base,"ownerTokenFile":owner_token,"allowedOperations":["session.send"],"expiresAt":exp,"revision":1,"enabled":true}).to_string());
-    // First worker publishes the grant and observes an empty queue.
-    let run = || {
-        let bin = bin.clone();
-        let device = device.clone();
-        let grant = grant.clone();
-        let journal = journal.clone();
-        tokio::task::spawn_blocking(move || {
-            std::process::Command::new(bin)
-                .arg("node-worker")
-                .arg("--device-file")
-                .arg(device)
-                .arg("--grant-file")
-                .arg(grant)
-                .arg("--journal-dir")
-                .arg(journal)
-                .arg("--once")
-                .output()
-                .unwrap()
-        })
-    };
-    let first = run().await.unwrap();
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
+    let policy = tmp.path().join("policy");
+    private(
+        &policy,
+        &json!({"roots":[],"enabled":["session.chat"]}).to_string(),
     );
+    let published = http.put(format!("{prefix}/nodes/me/grants/g"))
+        .header(header::ORIGIN, &base).bearer_auth(token)
+        .json(&json!({"channelId":channel,"sessionRef":"opaque","projectRef":null,"allowedOperations":["session.send"],"expiresAt":exp,"revision":1,"enabled":true}))
+        .send().await.unwrap();
+    assert_eq!(published.status(), 200, "publish grant");
+    let start_node = || {
+        OwnedChild(
+            std::process::Command::new(&bin)
+                .args([
+                    "node",
+                    "connect",
+                    "--base-url",
+                    &base,
+                    "--origin",
+                    &base,
+                    "--tenant",
+                    &tenant,
+                    "--device-file",
+                ])
+                .arg(&device)
+                .arg("--policy-file")
+                .arg(&policy)
+                .arg("--grant-file")
+                .arg(&grant)
+                .arg("--journal-dir")
+                .arg(&journal)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start Node connect"),
+        )
+    };
+    let mut node_process = start_node();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !connections.is_online(&tenant, node) {
+        assert!(
+            node_process.0.try_wait().unwrap().is_none(),
+            "Node exited before connecting"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Node connection timeout"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let dispatch = user(format!("{prefix}/tasks/{thread}/dispatch"))
         .header("idempotency-key", "dispatch")
         .json(&json!({"nodeId":node,"grantId":"g","expectedRevision":1}))
@@ -226,25 +298,123 @@ async fn worker_executes_real_hosted_command_once() {
         .await
         .unwrap();
     assert_eq!(dispatch.status(), 200, "dispatch: unexpected HTTP status");
-    let second = run().await.unwrap();
-    assert!(
-        second.status.success(),
-        "{}",
-        String::from_utf8_lossy(&second.stderr)
-    );
-    let third = run().await.unwrap();
-    assert!(third.status.success());
+    loop {
+        let response = http
+            .get(format!("{prefix}/tasks/{thread}"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        let result = response_json(response, "result").await;
+        if result["state"] == "awaiting_review" {
+            assert_eq!(result["result"], "bounded answer");
+            break;
+        }
+        assert!(
+            node_process.0.try_wait().unwrap().is_none(),
+            "Node exited before result"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "task result timeout"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(sends.load(Ordering::SeqCst), 1);
-    let response = http
-        .get(format!("{prefix}/tasks/{thread}"))
-        .header(header::COOKIE, cookie)
+    node_process.stop();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while connections.is_online(&tenant, node) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Node disconnect timeout"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let mut reconnected = start_node();
+    while !connections.is_online(&tenant, node) {
+        assert!(
+            reconnected.0.try_wait().unwrap().is_none(),
+            "Node exited before reconnecting"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Node reconnect timeout"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // A second independent task is a processing barrier: its completed result
+    // proves the reconnected worker consumed commands before checking replay.
+    let response = user(format!("{prefix}/channels/{channel}/threads"))
+        .header("idempotency-key", "barrier-thread")
+        .json(&json!({"title":"Barrier"}))
         .send()
         .await
-        .unwrap_or_else(|_| panic!("result: request failed"));
-    let result = response_json(response, "result").await;
+        .unwrap();
+    let barrier = response_json(response, "barrier thread").await;
+    let barrier = required_text(&barrier, "id", "barrier thread");
+    let created = user(format!("{prefix}/tasks/{barrier}"))
+        .header("idempotency-key", "barrier-task")
+        .json(&json!({"objective":"reconnect barrier","reviewPolicy":"required"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 200, "barrier task");
+    let dispatched = user(format!("{prefix}/tasks/{barrier}/dispatch"))
+        .header("idempotency-key", "barrier-dispatch")
+        .json(&json!({"nodeId":node,"grantId":"g","expectedRevision":1}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dispatched.status(), 200, "barrier dispatch");
+    loop {
+        let response = http
+            .get(format!("{prefix}/tasks/{barrier}"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        let result = response_json(response, "barrier result").await;
+        if result["state"] == "awaiting_review" {
+            break;
+        }
+        assert!(
+            reconnected.0.try_wait().unwrap().is_none(),
+            "Node exited before barrier"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "barrier result timeout"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(barriers.load(Ordering::SeqCst), 1);
+    assert_eq!(sends.load(Ordering::SeqCst), 1, "original command replayed");
+    let response = http
+        .get(format!("{prefix}/tasks/{thread}"))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    let result = response_json(response, "result after reconnect").await;
     assert_eq!(result["state"], "awaiting_review");
     assert_eq!(result["result"], "bounded answer");
+    reconnected.stop();
     server.abort();
     owner_server.abort();
     auth_server.abort();
+}
+
+struct OwnedChild(std::process::Child);
+impl OwnedChild {
+    fn stop(&mut self) {
+        if self.0.try_wait().unwrap().is_none() {
+            self.0.kill().unwrap();
+            self.0.wait().unwrap();
+        }
+    }
+}
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
