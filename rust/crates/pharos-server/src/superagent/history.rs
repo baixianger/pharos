@@ -1,5 +1,6 @@
 //! Projection of original direct-run increments, scoped to one private conversation.
 use super::{rig_adapter, DirectOwner, Scope};
+use sha2::{Digest, Sha256};
 use crate::{Error, Result};
 use rusqlite::{params, OptionalExtension, Transaction};
 use rig_core::completion::message::Message;
@@ -16,6 +17,8 @@ pub(super) fn project_direct(tx: &Transaction<'_>, scope: &Scope, owner: &Direct
         let message = value["message"].as_str().ok_or(Error::UnsupportedDatabase)?;
         let _: Message = serde_json::from_str(message).map_err(|_| Error::UnsupportedDatabase)?;
         insert(tx,destination,"user",message)?;
+        tx.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,?2,?3,'internal-context-summary')",
+            params![scope.channel, format!("internal-context-summary:{destination}"), hex::encode(Sha256::digest(message.as_bytes()))])?;
         after = rowid;
     }
     let available = super::configured_model::tool_definitions().map_err(|_| Error::Conflict)?;

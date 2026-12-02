@@ -223,6 +223,7 @@ impl RigModelPort {
             .tools(self.tools.clone());
         request.chat_history.extend(messages.into_iter().skip(1));
         request.max_tokens = Some(self.max_tokens);
+        let request_context = super::context::breakdown(&request, None)?;
         let future = self.model.call(request);
         let timeout = self.timeout;
         // A dedicated runtime avoids nesting a runtime when called from a server
@@ -255,6 +256,9 @@ impl RigModelPort {
                         .and_then(|(input, output)| input.checked_add(output))
                 }),
                 context_window: None,
+                model_id: None,
+                context_window_source: None,
+                request_context: Some(request_context),
             };
             let Message::Assistant(message) = response.message().ok_or("empty model response")?
             else {

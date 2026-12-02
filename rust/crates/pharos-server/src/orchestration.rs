@@ -214,7 +214,7 @@ pub fn recover_exclusive_startup<B: ChannelBusiness>(coordinator: &mut Coordinat
     coordinator.recover_scoped(&scope)
 }
 fn context_needs_compaction(usage: &serde_json::Value) -> bool {
-    let used = usage.pointer("/usage/totalTokens").and_then(|v| v.as_u64());
+    let used = usage.pointer("/usage/inputTokens").and_then(|v| v.as_u64());
     let window = usage.pointer("/usage/contextWindow").and_then(|v| v.as_u64());
     used.zip(window).is_some_and(|(used, window)| {
         window > 0 && (used as u128) * 100 >= (window as u128) * 85
@@ -708,10 +708,7 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
                 Ok(summary)
             }
         }
-        let (usage_principal, usage_membership) = direct_owner.as_ref()
-            .map(|owner| (owner.principal.as_str(), owner.member_instance.as_str()))
-            .unwrap_or((&binding.principal, &binding.member_instance));
-        let usage = coordinator.context_usage(&lease.channel, usage_principal, usage_membership)?;
+        let usage = coordinator.context_usage_for_run(run)?;
         let high_context = usage.as_ref().is_some_and(|value| {
             let Some(source_run) = value.get("runId").and_then(|v| v.as_str()) else { return false };
             let matching_history = if source_run == run {
@@ -735,7 +732,7 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
         let mut attempted_compaction = coordinator.compact_requested(&lease, &mut summarizer)?;
         if !attempted_compaction && !auto_compaction_attempted && high_context {
             auto_compaction_attempted = true;
-            let _ = coordinator.compact_run(&lease, &mut summarizer);
+            let _ = coordinator.compact_automatic(&lease, &mut summarizer);
             attempted_compaction = true;
         }
         if attempted_compaction {

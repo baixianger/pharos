@@ -1140,6 +1140,18 @@ mod tests {
             .unwrap()
             .cancel(&probe.run_id)
             .unwrap();
+        // A cancelled direct run supplies a stable owner scope for synthetic
+        // persisted statistics; no model or worker is involved in this fixture.
+        let breakdown = serde_json::json!({"method":"serializedUtf8BytesDiv4V1","serializedBytes":80,"estimatedTokens":20,"parts":[{"kind":"chatHistory","serializedBytes":80,"estimatedTokens":20,"itemCount":2}]});
+        let snapshot_id = format!("internal-compact:{}", probe.run_id);
+        let event = serde_json::json!({"runId":probe.run_id,"state":"complete","trigger":"manual","requestedAtMs":100,"finishedAtMs":200,"throughSequence":3,"before":{"messageCount":2,"serializedBytes":80,"estimatedTokens":20,"tokenEstimateMethod":"serialized_bytes_div_4"},"after":{"messageCount":1,"serializedBytes":40,"estimatedTokens":10,"tokenEstimateMethod":"serialized_bytes_div_4"},"summaryId":snapshot_id,"summaryBytes":15,"errorCode":null});
+        let usage = serde_json::json!({"runId":probe.run_id,"observedAtMs":123,"usage":{"inputTokens":25,"outputTokens":5,"totalTokens":90,"contextWindow":100,"modelId":"fixture-model","contextWindowSource":"catalog"},"requestContext":breakdown});
+        let db = runtime.open_database().unwrap();
+        db.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,'internal:model-usage',?2,'internal-model-usage')", rusqlite::params![work.channel, usage.to_string()]).unwrap();
+        let event_id = format!("internal-compact-event:{}", probe.run_id);
+        db.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,?2,?3,'internal-compact-event')", rusqlite::params![work.channel, event_id, event.to_string()]).unwrap();
+        let snapshot = serde_json::json!({"through":3,"summary":"private summary"});
+        db.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,?2,?3,'internal-compact')", rusqlite::params![work.channel, snapshot_id, snapshot.to_string()]).unwrap();
         let mut receipts = Vec::new();
         let list = client
             .get(format!("{prefix}/superagents"))
@@ -1169,15 +1181,46 @@ mod tests {
             .header("cookie", &alice)
             .send().await.unwrap();
         assert_eq!(context.status(), 200);
+        assert_eq!(context.headers()["cache-control"], "no-store");
         let context: serde_json::Value = context.json().await.unwrap();
         assert_eq!(context["channelId"], work.channel);
         assert_eq!(context["compactionSupported"], true);
+        assert_eq!(context["contextBasis"], "lastRequestInputTokens");
+        assert_eq!(context["contextWindow"], 100);
+        assert_eq!(context["contextPercent"], 25);
+        assert_eq!(context["lastUsage"]["observedAtMs"], 123);
+        assert_eq!(context["lastUsage"]["usage"], usage["usage"]);
+        assert_eq!(context["contextBreakdown"], usage["requestContext"]);
+        assert_eq!(context["lastCompaction"], event);
+        assert_eq!(context["compactionState"], "complete");
+        let compact_view = client.get(format!("{desk}/compact")).header("host", "pharos.constpi.com").header("cookie", &alice).send().await.unwrap();
+        assert_eq!(compact_view.status(), 200);
+        assert_eq!(compact_view.headers()["cache-control"], "no-store");
+        let compact_view: serde_json::Value = compact_view.json().await.unwrap();
+        assert_eq!(compact_view, serde_json::json!({"lastCompaction":event,"summary":"private summary"}));
+        let other_owner = client.get(format!("{desk}/status"))
+            .header("host", "pharos.constpi.com").header("cookie", &bob).send().await.unwrap();
+        assert_eq!(other_owner.status(), 200);
+        let other_owner: serde_json::Value = other_owner.json().await.unwrap();
+        assert!(other_owner["lastUsage"].is_null());
+        assert!(other_owner["contextBreakdown"].is_null());
+        assert!(other_owner["lastCompaction"].is_null());
+        let other_view = client.get(format!("{desk}/compact")).header("host", "pharos.constpi.com").header("cookie", &bob).send().await.unwrap();
+        assert_eq!(other_view.status(), 200);
+        assert_eq!(other_view.json::<serde_json::Value>().await.unwrap(), serde_json::json!({"lastCompaction":null,"summary":null}));
         let anonymous = client.get(format!("{desk}/status"))
             .header("host", "pharos.constpi.com").send().await.unwrap();
         assert_eq!(anonymous.status(), 401);
         let foreign = client.get(format!("{base}/api/v1/tenants/foreign/channels/{}/superagent/status", work.channel))
             .header("host", "pharos.constpi.com").header("cookie", &alice).send().await.unwrap();
         assert!(matches!(foreign.status().as_u16(), 403 | 404));
+        let anonymous_compact = client.get(format!("{desk}/compact")).header("host", "pharos.constpi.com").send().await.unwrap();
+        assert_eq!(anonymous_compact.status(), 401);
+        let foreign_compact = client.get(format!("{base}/api/v1/tenants/foreign/channels/{}/superagent/compact", work.channel)).header("host", "pharos.constpi.com").header("cookie", &alice).send().await.unwrap();
+        assert!(matches!(foreign_compact.status().as_u16(), 403 | 404));
+        db.execute("DELETE FROM sa_note WHERE channel=?1 AND id='internal:model-usage' AND source='internal-model-usage'", [&work.channel]).unwrap();
+        db.execute("DELETE FROM sa_note WHERE channel=?1 AND id=?2 AND source='internal-compact-event'", rusqlite::params![work.channel, event_id]).unwrap();
+        db.execute("DELETE FROM sa_note WHERE channel=?1 AND id=?2 AND source='internal-compact'", rusqlite::params![work.channel, snapshot_id]).unwrap();
         for actions in [
             vec!["create_thread", "create_task", "publish_message", "dispatch_task", "dispatch_task"],
             vec!["dispatch_task"],

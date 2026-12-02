@@ -5720,6 +5720,33 @@
         ],
         "type": "object"
       },
+      "ServerSuperAgentCompactionSize": {
+        "description": "Size of the compacted prefix before compaction or the new summary afterwards, not the complete request context. Estimated tokens are serialized bytes divided by four, rounded up.",
+        "properties": {
+          "estimatedTokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "messageCount": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "serializedBytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tokenEstimateMethod": {
+            "const": "serialized_bytes_div_4"
+          }
+        },
+        "required": [
+          "messageCount",
+          "serializedBytes",
+          "estimatedTokens",
+          "tokenEstimateMethod"
+        ],
+        "type": "object"
+      },
       "ServerSuperAgentConsent": {
         "additionalProperties": false,
         "allOf": [
@@ -26736,6 +26763,178 @@
       }
     },
     "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/compact": {
+      "get": {
+        "description": "Returns the latest visible compaction and its generated summary when complete. The summary is generated content, not an authorization or execution receipt.",
+        "operationId": "getServerSuperAgentCompaction",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "lastCompaction": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "properties": {
+                            "after": {
+                              "oneOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/components/schemas/ServerSuperAgentCompactionSize"
+                                }
+                              ]
+                            },
+                            "before": {
+                              "oneOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/components/schemas/ServerSuperAgentCompactionSize"
+                                }
+                              ]
+                            },
+                            "errorCode": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "finishedAtMs": {
+                              "format": "int64",
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "requestedAtMs": {
+                              "format": "int64",
+                              "type": "integer"
+                            },
+                            "runId": {
+                              "type": "string"
+                            },
+                            "state": {
+                              "enum": [
+                                "queued",
+                                "running",
+                                "complete",
+                                "failed",
+                                "interrupted"
+                              ]
+                            },
+                            "summaryBytes": {
+                              "minimum": 0,
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "summaryId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "throughSequence": {
+                              "minimum": 0,
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "trigger": {
+                              "enum": [
+                                "manual",
+                                "automatic"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "runId",
+                            "state",
+                            "trigger",
+                            "requestedAtMs",
+                            "finishedAtMs",
+                            "throughSequence",
+                            "before",
+                            "after",
+                            "summaryId",
+                            "summaryBytes",
+                            "errorCode"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "summary": {
+                      "description": "At most 65536 UTF-8 bytes.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "lastCompaction",
+                    "summary"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Latest compaction"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Channel or Super Agent unavailable"
+          },
+          "409": {
+            "description": "Compaction record conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "incomplete"
+      },
       "post": {
         "description": "Requires a current Channel owner or administrator with an eligible ready run. The worker processes the request at a safe checkpoint. The current user message stays intact. A run with no earlier history to summarize reports failed. Check compactionState on the status endpoint.",
         "operationId": "queueServerSuperAgentCompaction",
@@ -28739,7 +28938,78 @@
                     "compactionSupported": {
                       "type": "boolean"
                     },
+                    "contextBasis": {
+                      "const": "lastRequestInputTokens"
+                    },
+                    "contextBreakdown": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "description": "Estimated from serialized UTF-8 bytes divided by four; not an exact tokenizer count and excludes the provider envelope.",
+                          "properties": {
+                            "estimatedTokens": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "method": {
+                              "const": "serializedUtf8BytesDiv4V1"
+                            },
+                            "parts": {
+                              "items": {
+                                "properties": {
+                                  "estimatedTokens": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "itemCount": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "kind": {
+                                    "enum": [
+                                      "systemInstructions",
+                                      "toolDefinitions",
+                                      "conversationSummary",
+                                      "chatHistory",
+                                      "toolCalls",
+                                      "toolResults",
+                                      "currentUserMessage"
+                                    ]
+                                  },
+                                  "serializedBytes": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "serializedBytes",
+                                  "estimatedTokens",
+                                  "itemCount"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "serializedBytes": {
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "method",
+                            "serializedBytes",
+                            "estimatedTokens",
+                            "parts"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
                     "contextPercent": {
+                      "description": "Last successful request's provider-reported input tokens divided by context window; not a live measurement.",
                       "maximum": 100,
                       "minimum": 0,
                       "type": [
@@ -28752,6 +29022,106 @@
                       "type": [
                         "integer",
                         "null"
+                      ]
+                    },
+                    "lastCompaction": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "properties": {
+                            "after": {
+                              "oneOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/components/schemas/ServerSuperAgentCompactionSize"
+                                }
+                              ]
+                            },
+                            "before": {
+                              "oneOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/components/schemas/ServerSuperAgentCompactionSize"
+                                }
+                              ]
+                            },
+                            "errorCode": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "finishedAtMs": {
+                              "format": "int64",
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "requestedAtMs": {
+                              "format": "int64",
+                              "type": "integer"
+                            },
+                            "runId": {
+                              "type": "string"
+                            },
+                            "state": {
+                              "enum": [
+                                "queued",
+                                "running",
+                                "complete",
+                                "failed",
+                                "interrupted"
+                              ]
+                            },
+                            "summaryBytes": {
+                              "minimum": 0,
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "summaryId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "throughSequence": {
+                              "minimum": 0,
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            "trigger": {
+                              "enum": [
+                                "manual",
+                                "automatic"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "runId",
+                            "state",
+                            "trigger",
+                            "requestedAtMs",
+                            "finishedAtMs",
+                            "throughSequence",
+                            "before",
+                            "after",
+                            "summaryId",
+                            "summaryBytes",
+                            "errorCode"
+                          ],
+                          "type": "object"
+                        }
                       ]
                     },
                     "lastUsage": {
@@ -28774,10 +29144,22 @@
                                     "null"
                                   ]
                                 },
+                                "contextWindowSource": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
                                 "inputTokens": {
                                   "minimum": 0,
                                   "type": [
                                     "integer",
+                                    "null"
+                                  ]
+                                },
+                                "modelId": {
+                                  "type": [
+                                    "string",
                                     "null"
                                   ]
                                 },
@@ -28818,8 +29200,11 @@
                     "lastUsage",
                     "contextWindow",
                     "contextPercent",
+                    "contextBasis",
+                    "contextBreakdown",
                     "compactionSupported",
-                    "compactionState"
+                    "compactionState",
+                    "lastCompaction"
                   ],
                   "type": "object"
                 }

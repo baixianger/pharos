@@ -321,6 +321,8 @@ impl ModelPort for ConfiguredModel {
         let (turn, mut usage) = self.model(session)?.turn_with_cancel(history, Some(self.cancelled.clone()))?;
         if !self.summary_mode {
             usage.context_window = opencode_go_context_window(&self.config.model);
+            usage.model_id = Some(self.config.model.clone());
+            usage.context_window_source = usage.context_window.map(|_| "opencodeGoPublicCatalog".to_owned());
         }
         self.last_usage = Some(usage);
         Ok(turn)

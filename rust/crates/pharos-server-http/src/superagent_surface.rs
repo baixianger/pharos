@@ -187,7 +187,7 @@ pub fn superagent_surface_router<
         )
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent/compact",
-            axum::routing::post(compact::<S, A, D>),
+            get(compaction_view::<S, A, D>).post(compact::<S, A, D>),
         )
         .with_state(Arc::new(App {
             bridge,
@@ -195,6 +195,20 @@ pub fn superagent_surface_router<
             direct,
             origins,
         }))
+}
+
+async fn compaction_view<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S,A,D>>>, Path((tenant,channel)): Path<(String,String)>, headers: HeaderMap,
+) -> Response {
+    let (actor, runtime) = match user(&s, &headers, &tenant).await { Ok(v) => v, Err(e) => return e };
+    if let Err(e) = channel_authorized(&runtime, &actor, &channel) { return e; }
+    if let Err(e) = configured(&s, &tenant, &channel) { return e; }
+    match pharos_server::superagent::Coordinator::open(&runtime).and_then(|coordinator| {
+        coordinator.compaction_view(&channel, &actor.owner_principal_id, &actor.membership_instance)
+    }) {
+        Ok(view) => response(StatusCode::OK, view),
+        Err(e) => failure(e),
+    }
 }
 
 async fn compact<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
@@ -288,14 +302,20 @@ async fn context_status<
     if let Err(response) = configured(&s, &tenant, &channel) {
         return response;
     }
-    let (usage, compaction) = match pharos_server::superagent::Coordinator::open(&runtime)
-        .and_then(|coordinator| Ok((coordinator.context_usage(&channel, &actor.owner_principal_id, &actor.membership_instance)?, coordinator.compaction_status(&channel, &actor.owner_principal_id, &actor.membership_instance)?))) {
+    let (usage, compaction, last_compaction) = match pharos_server::superagent::Coordinator::open(&runtime)
+        .and_then(|coordinator| Ok((coordinator.context_usage(&channel, &actor.owner_principal_id, &actor.membership_instance)?, coordinator.compaction_status(&channel, &actor.owner_principal_id, &actor.membership_instance)?, coordinator.compaction_details(&channel, &actor.owner_principal_id, &actor.membership_instance)?))) {
         Ok(values) => values,
         Err(error) => return failure(error),
     };
     let context_window = usage.as_ref().and_then(|value| value.pointer("/usage/contextWindow")).and_then(|value| value.as_u64()).filter(|window| *window > 0);
-    let context_percent = usage.as_ref().and_then(|value| value.pointer("/usage/totalTokens")).and_then(|value| value.as_u64()).zip(context_window)
-        .map(|(used, window)| ((used as u128 * 100 + window as u128 / 2) / window as u128).min(100) as u64);
+    let context_percent = context_percent(usage.as_ref(), context_window);
+    let context_breakdown = usage.as_ref().and_then(|value| value.get("requestContext")).cloned();
+    let compaction = match last_compaction.as_ref().and_then(|value| value.get("state")).and_then(Value::as_str) {
+        Some("queued" | "running") => Some("queued".to_owned()),
+        Some("complete") => Some("complete".to_owned()),
+        Some("failed" | "interrupted") => Some("failed".to_owned()),
+        _ => compaction,
+    };
     let usage = usage.map(|value| json!({
         "observedAtMs": value["observedAtMs"],
         "usage": value["usage"]
@@ -305,9 +325,17 @@ async fn context_status<
         "lastUsage": usage,
         "contextWindow": context_window,
         "contextPercent": context_percent,
+        "contextBasis": "lastRequestInputTokens",
+        "contextBreakdown": context_breakdown,
         "compactionSupported": true,
-        "compactionState": compaction
+        "compactionState": compaction,
+        "lastCompaction": last_compaction
     }))
+}
+fn context_percent(usage: Option<&Value>, window: Option<u64>) -> Option<u64> {
+    usage.and_then(|value| value.pointer("/usage/inputTokens")).and_then(Value::as_u64)
+        .zip(window.filter(|window| *window > 0))
+        .map(|(used, window)| ((used as u128 * 100 + window as u128 / 2) / window as u128).min(100) as u64)
 }
 async fn list<
     S: SessionAuthenticator,
@@ -662,6 +690,16 @@ fn status_name(status: RunStatus) -> &'static str {
 mod tests {
     use super::*;
     use pharos_server::{orchestration::Binding, superagent_surface::LiveAvailability};
+    #[test]
+    fn context_percentage_uses_only_last_input_usage() {
+        let usage = json!({"usage":{"inputTokens":25,"totalTokens":90}});
+        assert_eq!(context_percent(Some(&usage), Some(100)), Some(25));
+        let missing_input = json!({"usage":{"inputTokens":null,"totalTokens":90}});
+        assert_eq!(context_percent(Some(&missing_input), Some(100)), None);
+        assert_eq!(context_percent(Some(&usage), None), None);
+        assert_eq!(context_percent(Some(&usage), Some(0)), None);
+        assert_eq!(context_percent(Some(&usage), Some(10)), Some(100));
+    }
     #[test]
     fn metadata_observes_worker_lifetime_without_exposing_binding_secrets() {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

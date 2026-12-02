@@ -82,7 +82,7 @@ fn provider_usage_is_persisted_per_channel_and_survives_reopen() {
             rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("done")]))
         }
         fn take_usage(&mut self) -> Option<pharos_server::superagent::ModelUsage> {
-            Some(pharos_server::superagent::ModelUsage { input_tokens: Some(23), output_tokens: Some(5), total_tokens: Some(28), context_window: None })
+            Some(pharos_server::superagent::ModelUsage { input_tokens: Some(23), output_tokens: Some(5), total_tokens: Some(28), context_window: None, ..Default::default() })
         }
     }
     let (path, cat) = fixture();

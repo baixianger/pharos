@@ -1,5 +1,5 @@
 ---
-summary: Super Agent 已有持久用量、手动压缩和85%高上下文自动压缩路径；可配置阈值仍是内存原型，与默认关闭的决定未统一；原始账本保留，成员厂商 compact 转发未闭环。
+summary: Super Agent 已有持久用量、手动压缩和85%高上下文自动压缩路径；新增请求成分估算、压缩状态和授权摘要读取；可配置阈值仍未统一，原始账本保留，成员厂商 compact 转发未闭环。
 ---
 
 # Super Agent context tracking and compaction
@@ -8,7 +8,7 @@ summary: Super Agent 已有持久用量、手动压缩和85%高上下文自动�
 
 当前手动入口返回 `202 {status: "queued"}`，空闲会话或重复排队返回409；它尚不等同于下方目标契约中的 `before/after` 响应。实现见 `rust/crates/pharos-server/src/superagent/compact.rs`、`rust/crates/pharos-server-http/src/superagent_surface.rs`；持久摘要恢复及保留原始账本的回归见 `rust/crates/pharos-server/tests/superagent.rs`。这里记录源码实现状态，不代替部署上的真实模型压缩验收。
 
-**实现差异待统一：** 下方决定要求可选自动压缩默认关闭，但当前高上下文自动路径没有该开关，且其失败没有写入手动请求使用的 `compactionState`。这是现有代码与目标契约的差异，本次仅纠正文档，不据此宣称已修复或已改变运行策略。
+**实现差异待统一：** 下方决定要求可选自动压缩默认关闭，但当前高上下文自动路径仍没有该开关。2026-12-02后续透明性实现让手动/自动压缩均记录元数据，状态接口优先展示最新记录；租约中断单列interrupted。上下文百分比与高水位改用最后请求的实际inputTokens，不用包含输出的totalTokens。实际Rig请求成分的字节数可统计，分项token仅显式估算；授权GET compact可读取最新成功摘要。接口与精确语义见[上下文接口](../api/superagent-context.md)。这些源码实现状态不代替部署验收；可配置开关未完成，不能称为已有设置控制。
 
 Vendor compact/skills 能力于 **2026-11-28** 对照官方文档与 `docs/research/vendor-integration/` 核对（见 Sources）。实现前再核源码。
 
@@ -61,7 +61,7 @@ Vendor compact/skills 能力于 **2026-11-28** 对照官方文档与 `docs/resea
 ## 后续需要核对或完成的事（Server/Node）
 
 - 已有持久 usage 观测、摘要模型调用与 transcript 水位；继续核对 PG 路径、事件写入及目标响应契约，不再按全新能力重复实现。
-- 统一85%高上下文自动路径与可配置、默认关闭的目标契约，并让自动压缩失败可观测；不把内存原型测通过等同于持久执行链通过。
+- 统一85%高上下文自动路径与可配置、默认关闭的目标契约，自动失败可观测已接入持久记录；不把内存原型测通过等同于持久执行链通过。
 - Node：各厂商 compact 适配器 + `supported` 能力位；集成测本地 CLI（Claude/Codex/OpenCode 优先）。
 
 ## Sources（2026-11-28）

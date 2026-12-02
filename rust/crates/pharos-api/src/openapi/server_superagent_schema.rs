@@ -5,6 +5,10 @@ pub(super) fn install(doc: &mut Value) {
     let schemas = doc["components"]["schemas"].as_object_mut().unwrap();
     for (name, schema) in [
         (
+            "ServerSuperAgentCompactionSize",
+            json!({"type":"object","description":"Size of the compacted prefix before compaction or the new summary afterwards, not the complete request context. Estimated tokens are serialized bytes divided by four, rounded up.","required":["messageCount","serializedBytes","estimatedTokens","tokenEstimateMethod"],"properties":{"messageCount":{"type":"integer","minimum":0},"serializedBytes":{"type":"integer","minimum":0},"estimatedTokens":{"type":"integer","minimum":0},"tokenEstimateMethod":{"const":"serialized_bytes_div_4"}}}),
+        ),
+        (
             "ServerSuperAgent",
             json!({"type":"object","required":["channelId","agentId","availability","schedulerHealth"],"properties":{"channelId":{"type":"string"},"agentId":{"type":"string"},"availability":{"enum":["unknown","ready","unavailable"]},"schedulerHealth":{"type":"object","required":["progress","lastProgressMs","lastCronSuccessMs","lastCronErrorMs","lastCronError"],"properties":{"progress":{"enum":["unknown","fresh","stale"]},"lastProgressMs":{"type":["integer","null"]},"lastCronSuccessMs":{"type":["integer","null"]},"lastCronErrorMs":{"type":["integer","null"]},"lastCronError":{"type":["string","null"]}}}}}),
         ),
@@ -72,7 +76,7 @@ pub(super) fn install(doc: &mut Value) {
             "get",
             "getServerSuperAgentContextStatus",
             "200",
-            json!({"type":"object","required":["channelId","lastUsage","contextWindow","contextPercent","compactionSupported","compactionState"],"properties":{
+            json!({"type":"object","required":["channelId","lastUsage","contextWindow","contextPercent","contextBasis","contextBreakdown","compactionSupported","compactionState","lastCompaction"],"properties":{
                 "channelId":{"type":"string"},
                 "lastUsage":{"oneOf":[{"type":"null"},{"type":"object","required":["observedAtMs","usage"],"properties":{
                     "observedAtMs":{"type":"integer","format":"int64"},
@@ -80,13 +84,32 @@ pub(super) fn install(doc: &mut Value) {
                         "inputTokens":{"type":["integer","null"],"minimum":0},
                         "outputTokens":{"type":["integer","null"],"minimum":0},
                         "totalTokens":{"type":["integer","null"],"minimum":0},
-                        "contextWindow":{"type":["integer","null"],"minimum":1}
+                        "contextWindow":{"type":["integer","null"],"minimum":1},
+                        "modelId":{"type":["string","null"]},
+                        "contextWindowSource":{"type":["string","null"]}
                     }}
                 }}]},
                 "contextWindow":{"type":["integer","null"],"minimum":1},
-                "contextPercent":{"type":["integer","null"],"minimum":0,"maximum":100},
+                "contextPercent":{"type":["integer","null"],"minimum":0,"maximum":100,"description":"Last successful request's provider-reported input tokens divided by context window; not a live measurement."},
+                "contextBasis":{"const":"lastRequestInputTokens"},
+                "contextBreakdown":{"oneOf":[{"type":"null"},{"type":"object","description":"Estimated from serialized UTF-8 bytes divided by four; not an exact tokenizer count and excludes the provider envelope.","required":["method","serializedBytes","estimatedTokens","parts"],"properties":{
+                    "method":{"const":"serializedUtf8BytesDiv4V1"},
+                    "serializedBytes":{"type":"integer","minimum":0},"estimatedTokens":{"type":"integer","minimum":0},
+                    "parts":{"type":"array","items":{"type":"object","required":["kind","serializedBytes","estimatedTokens","itemCount"],"properties":{
+                        "kind":{"enum":["systemInstructions","toolDefinitions","conversationSummary","chatHistory","toolCalls","toolResults","currentUserMessage"]},
+                        "serializedBytes":{"type":"integer","minimum":0},"estimatedTokens":{"type":"integer","minimum":0},"itemCount":{"type":"integer","minimum":0}
+                    }}}
+                }}]},
                 "compactionSupported":{"type":"boolean"},
-                "compactionState":{"enum":["queued","complete","failed",null]}
+                "compactionState":{"enum":["queued","complete","failed",null]},
+                "lastCompaction":{"oneOf":[{"type":"null"},{"type":"object","required":["runId","state","trigger","requestedAtMs","finishedAtMs","throughSequence","before","after","summaryId","summaryBytes","errorCode"],"properties":{
+                    "runId":{"type":"string"},"state":{"enum":["queued","running","complete","failed","interrupted"]},"trigger":{"enum":["manual","automatic"]},
+                    "requestedAtMs":{"type":"integer","format":"int64"},"finishedAtMs":{"type":["integer","null"],"format":"int64"},
+                    "throughSequence":{"type":["integer","null"],"minimum":0},
+                    "before":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/ServerSuperAgentCompactionSize"}]},
+                    "after":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/ServerSuperAgentCompactionSize"}]},
+                    "summaryId":{"type":["string","null"]},"summaryBytes":{"type":["integer","null"],"minimum":0},"errorCode":{"type":["string","null"]}
+                }}]}
             }}),
         ),
         (
@@ -255,6 +278,18 @@ pub(super) fn install(doc: &mut Value) {
         }
         doc["paths"][path][method] = op;
     }
+    let details_schema = doc["paths"][format!("{base}{prefix}/status")]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["lastCompaction"].clone();
+    doc["paths"][format!("{base}{prefix}/compact")]["get"] = json!({
+        "operationId":"getServerSuperAgentCompaction",
+        "x-pharos-role":"server",
+        "x-pharos-schema-status":"incomplete",
+        "description":"Returns the latest visible compaction and its generated summary when complete. The summary is generated content, not an authorization or execution receipt.",
+        "security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],
+        "responses":{
+            "200":{"description":"Latest compaction","content":{"application/json":{"schema":{"type":"object","required":["lastCompaction","summary"],"properties":{"lastCompaction":details_schema,"summary":{"type":["string","null"],"description":"At most 65536 UTF-8 bytes."}}}}}},
+            "401":{"description":"Unauthenticated"},"403":{"description":"Forbidden"},"404":{"description":"Channel or Super Agent unavailable"},"409":{"description":"Compaction record conflict"},"503":{"description":"Unavailable"}
+        }
+    });
     doc["paths"][format!("{base}{prefix}/compact")]["post"] = json!({
         "operationId":"queueServerSuperAgentCompaction",
         "x-pharos-role":"server",

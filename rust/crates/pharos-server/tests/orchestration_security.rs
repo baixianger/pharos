@@ -3027,8 +3027,10 @@ fn automatic_compaction_requires_high_reported_context_usage() {
             self.usage = Some(ModelUsage {
                 input_tokens: self.reported,
                 output_tokens: Some(0),
-                total_tokens: self.reported,
+                // Total includes output and must never drive input-window occupancy.
+                total_tokens: self.reported.map(|input| input + 20).or(Some(100)),
                 context_window: Some(100),
+                ..Default::default()
             });
             let content = if self.step == 1 {
                 AssistantContent::tool_call("read", "read_thread".try_into().unwrap(), json!({"threadId":"thread"}))

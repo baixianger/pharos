@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 pub mod human_input;
 pub mod compact;
+pub mod context;
 pub mod migration;
 pub mod rig_adapter;
 pub mod configured_model;
@@ -48,6 +49,11 @@ pub struct ModelUsage {
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
     pub context_window: Option<u64>,
+    /// Provider/catalog provenance; missing data stays unknown.
+    pub model_id: Option<String>,
+    pub context_window_source: Option<String>,
+    /// Content-free estimates of the request we actually submitted.
+    pub request_context: Option<context::ContextBreakdown>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolOutcome {
@@ -958,6 +964,7 @@ impl Coordinator {
             return Ok(());
         }
         let history = compact::model_history(&tx, l)?;
+        let trusted_summary = trusted_context_summary(&tx, l, &history)?;
         // Reserve budget before the model call; a crash cannot grant free calls.
         tx.execute(
             "UPDATE sa_run SET steps=steps+1,status='modeling' WHERE id=?1",
@@ -979,7 +986,16 @@ impl Coordinator {
             rig_adapter::validate(&turn)?;
             Ok(turn)
         });
-        let usage = model.take_usage();
+        let mut usage = model.take_usage();
+        if let (Some(usage), Some(summary)) = (usage.as_mut(), trusted_summary.as_deref()) {
+            if let Some(breakdown) = usage.request_context.as_mut() {
+                // Accounting must never change execution after a completed model turn.
+                // Invalid telemetry remains unknown instead of guessing its category.
+                if breakdown.mark_trusted_summary(summary).is_err() {
+                    usage.request_context = None;
+                }
+            }
+        }
         if self.expire_if_due(&l.run)? {
             return Err(Error::Conflict);
         }
@@ -1010,8 +1026,11 @@ impl Coordinator {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| Error::Conflict)?
                 .as_millis().try_into().map_err(|_| Error::Conflict)?;
-            let body = serde_json::json!({"runId":l.run,"observedAtMs":observed_at_ms,"usage":{"inputTokens":usage.input_tokens,"outputTokens":usage.output_tokens,"totalTokens":usage.total_tokens,"contextWindow":usage.context_window}}).to_string();
+            let body = serde_json::json!({"runId":l.run,"observedAtMs":observed_at_ms,"requestContext":usage.request_context,"usage":{"inputTokens":usage.input_tokens,"outputTokens":usage.output_tokens,"totalTokens":usage.total_tokens,"contextWindow":usage.context_window,"modelId":usage.model_id,"contextWindowSource":usage.context_window_source}}).to_string();
             let changed = tx.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,'internal:model-usage',?2,'internal-model-usage') ON CONFLICT(channel,id) DO UPDATE SET body=excluded.body WHERE source='internal-model-usage'", params![l.channel, body])?;
+            if changed != 1 { return Err(Error::Conflict); }
+            let id = format!("internal:model-usage:{}", l.run);
+            let changed = tx.execute("INSERT INTO sa_note(channel,id,body,source) VALUES(?1,?2,?3,'internal-model-usage') ON CONFLICT(channel,id) DO UPDATE SET body=excluded.body WHERE source='internal-model-usage'", params![l.channel, id, body])?;
             if changed != 1 { return Err(Error::Conflict); }
         }
         tx.execute("UPDATE sa_run SET status='running' WHERE id=?1", [&l.run])?;
@@ -1588,7 +1607,7 @@ impl Coordinator {
         Ok(())
     }
     pub fn put_note(&self, channel: &str, id: &str, body: &str, source: &str) -> Result<()> {
-        if id.starts_with("internal-human-cursor:") || source == "internal-human-cursor" || id.starts_with("internal-guest-denial:") || source == "internal-guest-denial" || id == "internal:model-usage" || source == "internal-model-usage" || id.starts_with("internal-compact:") || source == "internal-compact" || id.starts_with("internal-compact-request:") || source == "internal-compact-request" || id.starts_with("internal-compact-history:") || source == "internal-compact-history" {
+        if id.starts_with("internal-human-cursor:") || source == "internal-human-cursor" || id.starts_with("internal-guest-denial:") || source == "internal-guest-denial" || id == "internal:model-usage" || id.starts_with("internal:model-usage:") || source == "internal-model-usage" || id.starts_with("internal-compact:") || source == "internal-compact" || id.starts_with("internal-compact-request:") || source == "internal-compact-request" || id.starts_with("internal-compact-history:") || source == "internal-compact-history" || id.starts_with("internal-compact-event:") || source == "internal-compact-event" || id.starts_with("internal-context-summary:") || source == "internal-context-summary" {
             return Err(Error::Conflict);
         }
         self.db.execute(
@@ -1600,27 +1619,76 @@ impl Coordinator {
     pub fn notes(&self, channel: &str) -> Result<Vec<String>> {
         let mut s = self
             .db
-            .prepare("SELECT body FROM sa_note WHERE channel=?1 AND source NOT IN ('internal-human-cursor','internal-guest-denial','internal-model-usage','internal-compact','internal-compact-request','internal-compact-history') ORDER BY id")?;
+            .prepare("SELECT body FROM sa_note WHERE channel=?1 AND source NOT IN ('internal-human-cursor','internal-guest-denial','internal-model-usage','internal-compact','internal-compact-request','internal-compact-history','internal-compact-event','internal-context-summary') ORDER BY id")?;
         Ok(s.query_map([channel], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?)
     }
     /// The caller must authorize the tenant and channel before reading usage.
-    /// Private direct-run usage is visible only to its owning membership.
+    /// Prefer the caller's latest direct observation, then a public observation.
     pub fn context_usage(&self, channel: &str, principal: &str, membership: &str) -> Result<Option<serde_json::Value>> {
-        let body: Option<String> = self.db.query_row(
-            "SELECT body FROM sa_note WHERE channel=?1 AND id='internal:model-usage' AND source='internal-model-usage'",
-            [channel], |row| row.get(0),
+        // A per-run record is authoritative even when a legacy singleton exists.
+        // Rank by observation time, since ready runs may execute out of order.
+        let selected: Option<(String, String)> = self.db.query_row(
+            "SELECT r.id, COALESCE(n.body, legacy.body) FROM sa_run r LEFT JOIN sa_direct d ON d.run=r.id LEFT JOIN sa_note n ON n.channel=r.channel AND n.id='internal:model-usage:' || r.id AND n.source='internal-model-usage' LEFT JOIN sa_note legacy ON legacy.channel=r.channel AND legacy.id='internal:model-usage' AND legacy.source='internal-model-usage' AND json_valid(legacy.body) AND json_extract(legacy.body,'$.runId')=r.id WHERE r.channel=?1 AND (d.run IS NULL OR (d.channel=r.channel AND d.owner=?2 AND d.member_instance=?3)) AND COALESCE(n.body, legacy.body) IS NOT NULL ORDER BY CASE WHEN d.run IS NULL THEN 1 ELSE 0 END, CASE WHEN json_valid(COALESCE(n.body, legacy.body)) THEN json_extract(COALESCE(n.body, legacy.body),'$.observedAtMs') ELSE NULL END DESC, r.rowid DESC LIMIT 1",
+            params![channel, principal, membership], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
-        let Some(body) = body else { return Ok(None) };
-        let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| Error::Conflict)?;
-        let run = value.get("runId").and_then(serde_json::Value::as_str).ok_or(Error::Conflict)?;
-        let owner: Option<(String, String, String)> = self.db.query_row(
-            "SELECT channel,owner,member_instance FROM sa_direct WHERE run=?1",
-            [run], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?;
-        if owner.is_some_and(|(run_channel, owner, instance)| run_channel != channel || owner != principal || instance != membership) {
-            return Ok(None);
-        }
-        Ok(Some(value))
+        selected.map(|(selected_run, body)| {
+            let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| Error::Conflict)?;
+            let run = value.get("runId").and_then(serde_json::Value::as_str).ok_or(Error::Conflict)?;
+            // The join selected the canonical id and channel in one read snapshot.
+            // Do not re-read: a concurrent observation may legitimately replace it.
+            if run != selected_run { return Err(Error::Conflict); }
+            Ok(value)
+        }).transpose()
     }
+
+    /// Use this run's observation, or the latest earlier direct run with the
+    /// same complete authority and model scope. Public runs never share usage.
+    pub fn context_usage_for_run(&self, run: &str) -> Result<Option<serde_json::Value>> {
+        let scope = self.run_scope(run)?;
+        if let Some(value) = self.usage_for_exact_run(&scope.channel, run)? { return Ok(Some(value)); }
+        let Some(owner) = self.direct_owner(run)? else { return Ok(None) };
+        let mut query = self.db.prepare(
+            "SELECT prev.id FROM sa_run current JOIN sa_run prev ON prev.channel=current.channel AND prev.agent=current.agent AND prev.model_ref=current.model_ref AND prev.rowid<current.rowid JOIN sa_direct d ON d.run=prev.id AND d.channel=prev.channel AND d.agent=prev.agent WHERE current.id=?1 AND d.owner=?2 AND d.member_instance=?3 ORDER BY prev.rowid DESC"
+        )?;
+        let runs = query.query_map(params![run, owner.principal, owner.member_instance], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for previous in runs {
+            if let Some(value) = self.usage_for_exact_run(&scope.channel, &previous)? { return Ok(Some(value)); }
+        }
+        Ok(None)
+    }
+
+    fn usage_for_exact_run(&self, channel: &str, run: &str) -> Result<Option<serde_json::Value>> {
+        let body: Option<String> = self.db.query_row(
+            "SELECT body FROM sa_note WHERE channel=?1 AND source='internal-model-usage' AND (id=?2 OR (id='internal:model-usage' AND json_valid(body) AND json_extract(body,'$.runId')=?3)) ORDER BY CASE WHEN id=?2 THEN 0 ELSE 1 END LIMIT 1",
+            params![channel, format!("internal:model-usage:{run}"), run], |r| r.get(0),
+        ).optional()?;
+        body.map(|body| {
+            let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| Error::Conflict)?;
+            if value.get("runId").and_then(serde_json::Value::as_str) != Some(run) { return Err(Error::Conflict); }
+            Ok(value)
+        }).transpose()
+    }
+
+}
+
+/// A summary is trusted only when the exact first message comes from a durable
+/// snapshot or an authenticated projection marker. User-written prefixes never
+/// classify a message as a summary.
+fn trusted_context_summary(db: &rusqlite::Connection, lease: &Lease, history: &[String]) -> Result<Option<String>> {
+    use sha2::{Digest, Sha256};
+    let Some(first) = history.first() else { return Ok(None) };
+    let snapshot: Option<String> = db.query_row(
+        "SELECT body FROM sa_note WHERE channel=?1 AND id=?2 AND source='internal-compact'",
+        params![lease.channel, format!("internal-compact:{}", lease.run)], |r| r.get(0),
+    ).optional()?;
+    if let Some(snapshot) = snapshot {
+        let value: serde_json::Value = serde_json::from_str(&snapshot).map_err(|_| Error::UnsupportedDatabase)?;
+        return Ok((value["message"].as_str() == Some(first.as_str())).then(|| first.clone()));
+    }
+    let marker: Option<String> = db.query_row(
+        "SELECT body FROM sa_note WHERE channel=?1 AND id=?2 AND source='internal-context-summary'",
+        params![lease.channel, format!("internal-context-summary:{}", lease.run)], |r| r.get(0),
+    ).optional()?;
+    Ok(marker.filter(|hash| *hash == hex::encode(Sha256::digest(first.as_bytes()))).map(|_| first.clone()))
 }

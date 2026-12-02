@@ -1659,7 +1659,9 @@ impl ModelPort for SessionModel {
         let (turn, mut usage) = inner.turn_with_cancel(history, Some(self.cancelled.clone()))?;
         if !self.summary_mode && self.binding.model_ref == "opencode-go" && override_endpoint.is_none() {
             usage.context_window = pharos_server::superagent::configured_model::opencode_go_context_window(&self.binding.model);
+            usage.context_window_source = usage.context_window.map(|_| "opencodeGoPublicCatalog".to_owned());
         }
+        usage.model_id = Some(self.binding.model.clone());
         self.last_usage = Some(usage);
         Ok(turn)
     }
@@ -2251,7 +2253,15 @@ mod runtime_tests {
             first.set_run("run-one").unwrap();
             first.set_approved_skills(&["approved instruction".into()]).unwrap();
             first.turn(&scope, &history).unwrap();
-            assert_eq!(first.take_usage().unwrap().total_tokens, Some(2));
+            let usage = first.take_usage().unwrap();
+            assert_eq!(usage.total_tokens, Some(2));
+            assert_eq!(usage.input_tokens, Some(1));
+            assert_eq!(usage.model_id.as_deref(), Some("synthetic"));
+            let breakdown = usage.request_context.expect("actual Host request accounting");
+            assert!(breakdown.parts.iter().any(|part| part.kind == "systemInstructions" && part.serialized_bytes > 0));
+            assert!(breakdown.parts.iter().any(|part| part.kind == "toolDefinitions" && part.item_count > 0));
+            assert!(breakdown.parts.iter().any(|part| part.kind == "currentUserMessage" && part.item_count == 1));
+            assert!(!serde_json::to_string(&breakdown).unwrap().contains("approved instruction"));
             first.turn(&scope, &history).unwrap();
             assert_eq!(first.summarize(&scope, &history).unwrap(), "ok");
             let mut reopened = make();
