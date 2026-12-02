@@ -204,6 +204,12 @@ impl CollaborationStore {
             .hosted_create_task(actor, channel, thread, key, objective, policy)
             .map_err(error)
     }
+    pub(crate) fn create_task_classified(
+        &self, actor: &ChatActor, key: &str, channel: &str, thread: &str,
+        objective: &str, policy: &str,
+    ) -> std::result::Result<Task, pharos_chat::TaskCreateError> {
+        self.chat.hosted_create_task_classified(actor, channel, thread, key, objective, policy)
+    }
     pub fn task(&self, actor: &ChatActor, channel: &str, thread: &str) -> Result<Task> {
         self.chat.hosted_task(actor, channel, thread).map_err(error)
     }
@@ -232,6 +238,14 @@ impl CollaborationStore {
         rev: i64,
     ) -> Result<String> {
         let op = self.chat.hosted_dispatch(actor, channel, thread, key, node, grant, rev).map_err(error)?;
+        self.commands_changed();
+        Ok(op)
+    }
+    pub(crate) fn dispatch_classified(
+        &self, actor: &ChatActor, key: &str, channel: &str, thread: &str,
+        node: &str, grant: &str, task_revision: i64,
+    ) -> std::result::Result<String, pharos_chat::TaskDispatchError> {
+        let op = self.chat.hosted_dispatch_classified(actor, channel, thread, key, node, grant, task_revision)?;
         self.commands_changed();
         Ok(op)
     }

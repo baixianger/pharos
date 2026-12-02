@@ -26,8 +26,16 @@ check("ServerSuperAgentConsent", {"actions": ["create_task"], "threadIds": []}, 
 check("ServerSuperAgentConsent", {"actions": ["create_thread", "create_task"], "threadIds": []}, True)
 check("ServerSuperAgentAccepted", {"messageId": "m", "runId": "r", "status": "accepted"}, True)
 check("ServerSuperAgentAccepted", {"messageId": "m", "runId": "r", "status": "completed"}, False)
-check("ServerSuperAgentRun", {"runId": "r", "status": "uncertain"}, True)
-check("ServerSuperAgentRun", {"runId": "r", "status": "unknown"}, False)
+check("ServerSuperAgentRun", {"runId": "r", "status": "uncertain", "blockedReason": None, "effects": []}, True)
+check("ServerSuperAgentRun", {"runId": "r", "status": "uncertain", "blockedReason": None}, False)
+check("ServerSuperAgentRun", {"runId": "r", "status": "unknown", "blockedReason": None, "effects": []}, False)
+effect = {"operationId": "tool-op", "tool": "dispatch_task", "state": "complete", "outcome": "succeeded", "references": {"operationId": "node-op", "revision": 1}}
+check("ServerSuperAgentRun", {"runId": "r", "status": "completed", "blockedReason": None, "effects": [effect]}, True)
+check("ServerSuperAgentEffect", {**effect, "references": {"token": "not-exposed"}}, False)
+check("ServerSuperAgentEffect", {**effect, "references": {"revision": -1}}, False)
+check("ServerSuperAgentEffect", {**effect, "outcome": "node_completed"}, False)
+check("ServerSuperAgentEffect", {**effect, "state": "invented"}, False)
+check("ServerSuperAgentEffect", {**effect, "references": {"threadId": "x" * 513}}, False)
 check("ServerSuperAgentMessage", {"id": "1", "runId": "r", "role": "assistant", "body": "Hello"}, True)
 check("ServerSuperAgentMessage", {"id": "1", "runId": "r", "role": "tool", "body": "Hello"}, False)
 path = "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/messages"
@@ -37,6 +45,6 @@ for page, valid in [({"messages": [], "nextCursor": None}, True), ({"messages": 
     assert validator.is_valid(page) == valid, page
 post = doc["paths"][path]["post"]
 key = next(p["schema"] for p in post["parameters"] if p["name"] == "Idempotency-Key")
-for value, valid in [("request-1_abc.~", True), ("contains/slash", False), ("contains space", False), (".", False), ("..", False), ("x" * 129, False)]:
+for value, valid in [("request-1_abc.~", True), (".a", True), ("a.", True), ("...", True), ("contains/slash", False), ("contains space", False), (".", False), ("..", False), ("x" * 129, False)]:
     assert Draft202012Validator(key).is_valid(value) == valid, value
 print("Server SuperAgent schema examples passed")

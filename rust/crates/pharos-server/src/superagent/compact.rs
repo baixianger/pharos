@@ -65,11 +65,11 @@ impl Coordinator {
         // Only direct runs assembled by the current reconstruction logic can
         // assert that the snapshot covers the whole visible conversation.
         let complete_history: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sa_note WHERE channel=?1 AND id=?2 AND source='internal-compact-history')",
+            "SELECT EXISTS(SELECT 1 FROM sa_note WHERE channel=?1 AND id=?2 AND source='internal-compact-history' AND body='protocol-v1')",
             params![lease.channel, format!("internal-compact-history:{}", lease.run)],
             |r| r.get(0),
         )?;
-        let snapshot = serde_json::json!({"through": through, "message": message, "completeHistory": complete_history}).to_string();
+        let snapshot = serde_json::json!({"through": through, "message": message, "completeHistory": complete_history, "historyFormat": if complete_history { "direct-protocol-v1" } else { "legacy" }}).to_string();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

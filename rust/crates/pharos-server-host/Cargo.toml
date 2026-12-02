@@ -30,6 +30,8 @@ tower-http.workspace = true
 reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
 pharos-server = { path = "../pharos-server", features = ["identity", "superagent-test"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

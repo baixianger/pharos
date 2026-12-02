@@ -416,7 +416,7 @@ impl DirectStore for HostDirectStore {
         }
         coordinator.cancel(run_id)?;
         let raw_status = coordinator.status(run_id)?;
-        Ok(Run { id: run_id.into(), status: map_status(&raw_status)?, blocked_reason: blocked_reason(&raw_status) })
+        Ok(Run { id: run_id.into(), status: map_status(&raw_status)?, blocked_reason: blocked_reason(&raw_status), effects: effects(&coordinator, run_id)? })
     }
     fn run(
         &self,
@@ -438,9 +438,23 @@ impl DirectStore for HostDirectStore {
                 id: run_id.into(),
                 status,
                 blocked_reason: blocked_reason(&raw_status),
+                effects: effects(coordinator, run_id)?,
             })
         })
     }
+}
+
+fn effects(
+    coordinator: &Coordinator,
+    run: &str,
+) -> Result<Vec<pharos_server::superagent_surface::Effect>> {
+    coordinator
+        .effect_records(run)?
+        .into_iter()
+        .map(|(operation, tool, state, receipt)| {
+            pharos_server::superagent_surface::Effect::from_record(operation, tool, state, receipt)
+        })
+        .collect()
 }
 
 fn blocked_reason(value: &str) -> Option<&'static str> {
@@ -1216,8 +1230,23 @@ mod tests {
             .send()
             .await
             .unwrap();
-        let (status, _) = capture(&mut receipts, "getServerSuperAgentRun", None, run).await;
+        let (status, run) = capture(&mut receipts, "getServerSuperAgentRun", None, run).await;
         assert_eq!(status, 200);
+        assert!(run["effects"].is_array());
+        let expected = effects(
+            &Coordinator::open(&runtime).unwrap(),
+            posted["runId"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(run["effects"].as_array().unwrap().len(), expected.len());
+        let other_run = client
+            .get(format!("{desk}/runs/{}", posted["runId"].as_str().unwrap()))
+            .header("host", "pharos.constpi.com")
+            .header("cookie", &bob)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(other_run.status(), 404);
         let recent = client
             .get(format!("{desk}/messages?window=latest&limit=2"))
             .header("host", "pharos.constpi.com")

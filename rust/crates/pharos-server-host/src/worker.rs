@@ -35,6 +35,27 @@ struct DesktopAuthority {
     desktop: Option<DesktopBridge>,
 }
 
+fn desktop_node_rejection(
+    code: Option<pharos_protocol::node_stream::NodeStreamErrorCode>,
+    message: Option<String>,
+) -> pharos_server::agents::DesktopControlError {
+    use pharos_protocol::node_stream::NodeStreamErrorCode;
+    use pharos_server::agents::DesktopControlError;
+    match code {
+        Some(code @ (NodeStreamErrorCode::CapabilityDisabled
+            | NodeStreamErrorCode::OutsideAuthorizedRoots
+            | NodeStreamErrorCode::NodeOffline
+            | NodeStreamErrorCode::InvalidPath
+            | NodeStreamErrorCode::InvalidRequest
+            | NodeStreamErrorCode::OwnerDenied)) => DesktopControlError::Rejected(
+            message.unwrap_or_else(|| code.as_str().to_owned()),
+        ),
+        Some(NodeStreamErrorCode::ExecutionFailed | NodeStreamErrorCode::OutcomeUnknown) | None => {
+            DesktopControlError::Unknown
+        }
+    }
+}
+
 impl pharos_server::agents::Authority for DesktopAuthority {
     fn membership_current(&self, tenant: &str, principal: &str, membership: &str) -> bool {
         pharos_server::agents::Authority::membership_current(
@@ -110,11 +131,7 @@ impl pharos_server::agents::Authority for DesktopAuthority {
                     DesktopControlError::Rejected("Node does not enable desktop.control".into())
                 }
                 NodeOperationBridgeError::NodeRejected { code, message } => {
-                    DesktopControlError::Rejected(
-                        message
-                            .or_else(|| code.map(|code| code.as_str().to_owned()))
-                            .unwrap_or_else(|| "Node rejected desktop.control".into()),
-                    )
+                    desktop_node_rejection(code, message)
                 }
                 NodeOperationBridgeError::DuplicateOperation
                 | NodeOperationBridgeError::InvalidResult
@@ -515,7 +532,7 @@ impl WorkerBinding {
         // An unknown `model_ref` never reaches here in production (configuration
         // validation rejects it); the fallback keeps test fixtures unchanged.
         let provider = model_provider(&self.model_ref).unwrap_or(&MODEL_PROVIDERS[0]);
-        let fingerprint=serde_json::json!({"provider":provider.name,"endpoint":provider.endpoint,"model":self.model,"instructions":self.instructions,"tools":"pharos-channel-tools-v5", "humanInputAllowMembers":self.human_input_allow_members, "humanInputMaxWaitSeconds":self.human_input_max_wait_seconds}).to_string();
+        let fingerprint=serde_json::json!({"provider":provider.name,"endpoint":provider.endpoint,"model":self.model,"instructions":self.instructions,"tools":pharos_server::superagent::configured_model::CHANNEL_TOOL_POLICY_VERSION, "humanInputAllowMembers":self.human_input_allow_members, "humanInputMaxWaitSeconds":self.human_input_max_wait_seconds}).to_string();
         Binding {
             tenant: self.tenant.clone(),
             channel: self.channel.clone(),
@@ -667,7 +684,7 @@ impl WorkerBinding {
         endpoint: &str,
         credential: String,
     ) -> Result<pharos_server::superagent::rig_adapter::RigModelPort, &'static str> {
-        use rig_core::{completion::ToolDefinition, providers::openai::OpenAIConfig};
+        use rig_core::providers::openai::OpenAIConfig;
         let mut headers = rig_reqwest::reqwest::header::HeaderMap::new();
         if model_provider(&self.model_ref).is_some_and(|p| p.session_header) {
             headers.insert(
@@ -684,82 +701,8 @@ impl WorkerBinding {
         let provider = OpenAIConfig::new(credential)
             .with_base_url(endpoint)
             .connect(rig_reqwest::ReqwestClient::from(http));
-        let mut tools = Vec::new();
-        for (name, description, properties, required) in [
-            (
-                "request_human_input",
-                "Request a human response in the current authorized thread",
-                serde_json::json!({
-                    "threadId":{"type":"string","minLength":1,"maxLength":256},
-                    "kind":{"type":"string","enum":["approval","clarification","choice"]},
-                    "question":{"type":"string","minLength":1,"maxLength":8192},
-                    "options":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","minLength":1,"maxLength":1024}},"required":["id","label"],"additionalProperties":false}}
-                }),
-                vec!["threadId", "kind", "question", "options"],
-            ),
-            (
-                "read_channel_message",
-                "Read an authorized channel message",
-                serde_json::json!({"messageId":{"type":"string"}}),
-                vec!["messageId"],
-            ),
-            (
-                "reply_channel_message",
-                "Reply to the current authorized channel message",
-                serde_json::json!({"messageId":{"type":"string"},"body":{"type":"string"}}),
-                vec!["messageId", "body"],
-            ),
-            (
-                "create_thread",
-                "Create an authorized channel thread",
-                serde_json::json!({"title":{"type":"string"}}),
-                vec!["title"],
-            ),
-            (
-                "read_thread",
-                "Read an authorized thread",
-                serde_json::json!({"threadId":{"type":"string"}}),
-                vec!["threadId"],
-            ),
-            (
-                "create_task",
-                "Create a bounded task",
-                serde_json::json!({"threadId":{"type":"string"},"objective":{"type":"string"}}),
-                vec!["threadId", "objective"],
-            ),
-            (
-                "list_execution_targets",
-                "List authorized execution targets for the current channel",
-                serde_json::json!({}),
-                vec![],
-            ),
-            (
-                "dispatch_task",
-                "Dispatch an authorized task",
-                serde_json::json!({"threadId":{"type":"string"},"nodeId":{"type":"string"},"grantId":{"type":"string"},"revision":{"type":"integer"}}),
-                vec!["threadId", "nodeId", "grantId", "revision"],
-            ),
-            (
-                "operate_desktop",
-                "Operate the desktop of an authorized Node",
-                serde_json::json!({"nodeId":{"type":"string","minLength":1,"maxLength":512},"grantId":{"type":"string","minLength":1,"maxLength":256},"command":{"type":"string","minLength":1,"maxLength":128},"args":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}}}),
-                vec!["nodeId", "grantId", "command", "args"],
-            ),
-            (
-                "publish_message",
-                "Publish to an authorized thread",
-                serde_json::json!({"threadId":{"type":"string"},"body":{"type":"string"}}),
-                vec!["threadId", "body"],
-            ),
-            (
-                "request_human_review",
-                "Request a human review",
-                serde_json::json!({"threadId":{"type":"string"}}),
-                vec!["threadId"],
-            ),
-        ] {
-            tools.push(ToolDefinition::new(name.try_into().map_err(|_|"invalid tool definition")?,description,serde_json::json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})));
-        }
+        let mut tools = pharos_server::superagent::configured_model::tool_definitions()
+            .map_err(|_| "invalid tool definitions")?;
         #[cfg(test)]
         if std::env::var_os("PHAROS_REAL_MODEL_SMOKE").is_some() {
             tools.retain(|tool| tool.name.as_str() == "read_thread");
@@ -767,7 +710,7 @@ impl WorkerBinding {
         Ok(pharos_server::superagent::rig_adapter::RigModelPort {
             model: provider.chat(self.model.clone()).erase(),
             tools,
-            instructions: self.instructions.clone(),
+            instructions: pharos_server::superagent::configured_model::channel_instructions(&self.instructions, &[]),
             max_tokens: 1024,
             timeout: std::time::Duration::from_millis((self.budget_ms as u64).min(60_000)),
         })
@@ -778,6 +721,38 @@ impl WorkerBinding {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn desktop_receipt_codes_preserve_uncertain_execution_boundary() {
+        use pharos_protocol::node_stream::NodeStreamErrorCode as Code;
+        use pharos_server::agents::DesktopControlError;
+        // The Node can emit ExecutionFailed after spawning the command, and
+        // an omitted code carries no pre-execution guarantee either.
+        for code in [Some(Code::ExecutionFailed), Some(Code::OutcomeUnknown), None] {
+            assert!(matches!(desktop_node_rejection(code, Some("provider error".into())), DesktopControlError::Unknown));
+        }
+        for code in [Code::CapabilityDisabled, Code::OutsideAuthorizedRoots, Code::NodeOffline,
+            Code::InvalidPath, Code::InvalidRequest, Code::OwnerDenied] {
+            assert!(matches!(desktop_node_rejection(Some(code), None), DesktopControlError::Rejected(message) if message == code.as_str()));
+        }
+    }
+    #[test]
+    fn host_model_wire_uses_shared_channel_tools_and_harness_policy() {
+        use pharos_server::superagent::configured_model::{tool_definitions, channel_instructions};
+        let binding: WorkerBinding = serde_json::from_value(binding()).unwrap();
+        // Construct the actual production model port; no provider request is made.
+        let port = binding.model_with_credential("synthetic-session", "https://example.invalid", "synthetic-token".into()).unwrap();
+        let expected = tool_definitions().unwrap();
+        assert_eq!(port.tools.len(), expected.len());
+        for (actual, expected) in port.tools.iter().zip(&expected) {
+            assert_eq!(actual.name, expected.name);
+            assert_eq!(actual.description, expected.description);
+            assert_eq!(actual.parameters, expected.parameters);
+        }
+        assert!(port.tools.iter().any(|tool| tool.name.as_str() == "list_channel_messages"));
+        assert_eq!(port.instructions, channel_instructions(&binding.instructions, &[]));
+        assert_ne!(port.instructions, binding.instructions);
+    }
     fn binding() -> serde_json::Value {
         serde_json::json!({"tenant":"tenant-a","channel":"channel-a","principal":"user-a","memberInstance":"member-a","agent":"agent-a","modelRef":"opencode-go","model":"synthetic-model","instructions":"Handle the synthetic task.","maxSteps":3,"maxTools":2,"budgetMs":30000,"agentSecret":{"kind":"environment","name":"PHAROS_TEST_AGENT"},"modelSecret":{"kind":"environment","name":"PHAROS_TEST_MODEL"}})
     }
@@ -4279,6 +4254,13 @@ mod runtime_tests {
             .unwrap();
         assert_eq!(res_403.status(), 403);
 
+        // This is a real-clock HTTP integration check. Avoid starting the
+        // three-admission burst at a minute boundary, then verify its bucket.
+        let within_minute = now_millis().unwrap().rem_euclid(60_000);
+        if within_minute >= 55_000 {
+            tokio::time::sleep(std::time::Duration::from_millis((60_000 - within_minute) as u64)).await;
+        }
+        let rate_bucket = now_millis().unwrap().div_euclid(60_000);
         // 3) Valid delivery -> 202 with { eventId, status: "accepted" }.
         let res_202 = hook_app
             .clone()
@@ -4340,6 +4322,8 @@ mod runtime_tests {
             )
             .await
             .unwrap();
+        assert_eq!(now_millis().unwrap().div_euclid(60_000), rate_bucket,
+            "real-clock rate-window changed during admission burst; test inconclusive");
         assert_eq!(res_429.status(), 429);
         // A replay of an admitted delivery remains retrievable even when full.
         let retry_body = br#"{"text":"ok-2"}"#.to_vec();

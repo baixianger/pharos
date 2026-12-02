@@ -2,7 +2,7 @@
 //!
 //! The host supplies only validated, active worker bindings. Implementations of
 //! `DirectStore` must commit the private message, source and wake atomically.
-use crate::{collaboration::ChatActor, orchestration::Binding, Result, TenantRuntime};
+use crate::{Result, TenantRuntime, collaboration::ChatActor, orchestration::Binding};
 
 #[derive(Clone, Debug)]
 pub struct ConfiguredAgent {
@@ -58,11 +58,19 @@ impl LiveAvailability {
         );
     }
     pub fn progress(&self, now: i64) {
-        if let Ok(mut health) = self.health.lock() { health.last_progress_ms = Some(now); }
+        if let Ok(mut health) = self.health.lock() {
+            health.last_progress_ms = Some(now);
+        }
     }
     pub fn cron_result(&self, now: i64, result: std::result::Result<(), &'static str>) {
         if let Ok(mut health) = self.health.lock() {
-            match result { Ok(()) => health.last_cron_success_ms = Some(now), Err(error) => { health.last_cron_error_ms = Some(now); health.last_cron_error = Some(error); } }
+            match result {
+                Ok(()) => health.last_cron_success_ms = Some(now),
+                Err(error) => {
+                    health.last_cron_error_ms = Some(now);
+                    health.last_cron_error = Some(error);
+                }
+            }
         }
     }
     pub fn health(&self) -> SchedulerHealth {
@@ -145,6 +153,83 @@ pub struct Run {
     pub id: String,
     pub status: RunStatus,
     pub blocked_reason: Option<&'static str>,
+    /// Ledger facts for this run, independent of the model's visible answer.
+    pub effects: Vec<Effect>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Effect {
+    pub operation_id: String,
+    pub tool: String,
+    pub state: String,
+    /// Tool outcome only: dispatch success means admission, not Node completion.
+    pub outcome: &'static str,
+    /// Bounded resource references; never tool arguments or conversation content.
+    pub references: serde_json::Value,
+}
+
+impl Effect {
+    pub fn from_record(
+        operation_id: String,
+        tool: String,
+        state: String,
+        receipt: Option<String>,
+    ) -> Result<Self> {
+        let value = receipt
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+        let outcome = match state.as_str() {
+            "pending" => "pending",
+            "waiting" => "waiting",
+            "unknown" => "uncertain",
+            "complete" => match value
+                .as_ref()
+                .and_then(|v| v.get("ok"))
+                .and_then(|v| v.as_bool())
+            {
+                Some(true) => "succeeded",
+                Some(false) => "rejected",
+                None => "unclassified",
+            },
+            _ => return Err(crate::Error::Conflict),
+        };
+        let mut references = serde_json::Map::new();
+        if let Some(result) = value
+            .as_ref()
+            .and_then(|v| v.get("result"))
+            .and_then(|v| v.as_object())
+        {
+            for key in [
+                "id",
+                "messageId",
+                "channelId",
+                "threadId",
+                "operationId",
+                "requestId",
+                "decisionId",
+                "resultDigest",
+                "state",
+            ] {
+                if let Some(s) = result
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+                {
+                    references.insert(key.into(), serde_json::Value::String(s.into()));
+                }
+            }
+            if let Some(revision) = result.get("revision").and_then(|v| v.as_u64()) {
+                references.insert("revision".into(), revision.into());
+            }
+        }
+        Ok(Self {
+            operation_id,
+            tool,
+            state,
+            outcome,
+            references: references.into(),
+        })
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunStatus {
@@ -196,7 +281,13 @@ pub trait DirectStore: Send + Sync + 'static {
         request_id: &str,
     ) -> Result<RequestReceipt>;
     /// Fence this owner's active run; unknown external effects remain uncertain.
-    fn cancel(&self, runtime: &TenantRuntime, actor: &ChatActor, binding: &Binding, run_id: &str) -> Result<Run>;
+    fn cancel(
+        &self,
+        runtime: &TenantRuntime,
+        actor: &ChatActor,
+        binding: &Binding,
+        run_id: &str,
+    ) -> Result<Run>;
     fn run(
         &self,
         runtime: &TenantRuntime,

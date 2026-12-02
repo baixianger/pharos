@@ -5793,6 +5793,88 @@
         ],
         "type": "object"
       },
+      "ServerSuperAgentEffect": {
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "pending",
+              "waiting",
+              "uncertain",
+              "succeeded",
+              "rejected",
+              "unclassified"
+            ]
+          },
+          "references": {
+            "additionalProperties": false,
+            "properties": {
+              "channelId": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "decisionId": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "id": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "messageId": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "operationId": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "requestId": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "resultDigest": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "revision": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "threadId": {
+                "maxLength": 512,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "waiting",
+              "unknown",
+              "complete"
+            ]
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "tool",
+          "state",
+          "outcome",
+          "references"
+        ],
+        "type": "object"
+      },
       "ServerSuperAgentError": {
         "properties": {
           "error": {
@@ -5898,6 +5980,13 @@
               "null"
             ]
           },
+          "effects": {
+            "description": "Actual tool ledger facts, independent of assistant text. succeeded is a tool outcome; dispatch admission does not prove Node task completion. Legacy unstructured receipts remain unclassified.",
+            "items": {
+              "$ref": "#/components/schemas/ServerSuperAgentEffect"
+            },
+            "type": "array"
+          },
           "runId": {
             "type": "string"
           },
@@ -5917,7 +6006,8 @@
         "required": [
           "runId",
           "status",
-          "blockedReason"
+          "blockedReason",
+          "effects"
         ],
         "type": "object"
       },
@@ -27075,7 +27165,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "pattern": "^[A-Za-z0-9._~-]{1,128}$",
+              "pattern": "^([A-Za-z0-9_~-]|[A-Za-z0-9_~-][A-Za-z0-9._~-]|[.][A-Za-z0-9_~-]|[A-Za-z0-9._~-]{3,128})$",
               "type": "string"
             }
           },
@@ -27359,7 +27449,7 @@
             "name": "requestId",
             "required": true,
             "schema": {
-              "pattern": "^[A-Za-z0-9._~-]{1,128}$",
+              "pattern": "^([A-Za-z0-9_~-]|[A-Za-z0-9_~-][A-Za-z0-9._~-]|[.][A-Za-z0-9_~-]|[A-Za-z0-9._~-]{3,128})$",
               "type": "string"
             }
           },
@@ -28307,7 +28397,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "pattern": "^[A-Za-z0-9._~-]{1,128}$",
+              "pattern": "^([A-Za-z0-9_~-]|[A-Za-z0-9_~-][A-Za-z0-9._~-]|[.][A-Za-z0-9_~-]|[A-Za-z0-9._~-]{3,128})$",
               "type": "string"
             }
           },

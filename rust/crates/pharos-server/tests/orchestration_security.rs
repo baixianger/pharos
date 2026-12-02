@@ -159,13 +159,19 @@ fn guest_source_cannot_dispatch_node_even_with_local_agent_authority() {
     let b = Binding { tenant:"tenant-a".into(), channel:"channel".into(), principal:"principal".into(), member_instance:"member".into(), agent:"agent".into(), model_ref:"model".into(), model_config_revision:"v1".into(), max_steps:3, max_tools:3, budget_ms:60000, human_input_allow_members:false, human_input_max_wait_seconds:86400 };
     let scope = Scope { tenant:b.tenant.clone(), channel:b.channel.clone(), principal:b.principal.clone(), member_instance:b.member_instance.clone(), agent:b.agent.clone(), model_ref:"model\0v1".into() };
     let mut business = Business;
+    let request = pharos_protocol::node_stream::NodeDesktopControlRequest { command:"version".into(), args:vec![], timeout_ms:None };
+    assert_eq!(business.operate_desktop(&b, "default", "node", "grant", request), ToolOutcome::Complete(json!({"ok":false,"error":"desktop operation unavailable"}).to_string()));
     let mut port = orchestration::AuthorizedPort { binding:&b, business:&mut business, direct_owner:None, direct_consent:None, direct_created_threads:vec![], channel_main_source:None, guest_source:true };
     let call = Call { id:"call".into(), name:"dispatch_task".into(), arguments:json!({"threadId":"t","nodeId":"n","grantId":"g","revision":1}).to_string() };
-    assert_eq!(port.execute(&scope, "operation", &call), ToolOutcome::Complete("guest execution unavailable".into()));
+    let ToolOutcome::Complete(receipt) = port.execute(&scope, "operation", &call) else { panic!("a definite refusal must complete without execution") };
+    assert_eq!(serde_json::from_str::<Value>(&receipt).unwrap(), json!({"ok":false,"error":"guest execution unavailable"}));
+    let effect = pharos_server::superagent_surface::Effect::from_record("operation".into(), call.name.clone(), "complete".into(), Some(receipt)).unwrap();
+    assert_eq!(effect.outcome, "rejected");
+    assert!(effect.references.as_object().unwrap().is_empty());
     let discovery = Call { id:"call3".into(), name:"list_execution_targets".into(), arguments:json!({}).to_string() };
-    assert_eq!(port.execute(&scope, "operation3", &discovery), ToolOutcome::Complete("guest execution unavailable".into()));
+    assert_eq!(port.execute(&scope, "operation3", &discovery), ToolOutcome::Complete(json!({"ok":false,"error":"guest execution unavailable"}).to_string()));
     let create = Call { id:"call2".into(), name:"create_task".into(), arguments:json!({"threadId":"t","objective":"start a node"}).to_string() };
-    assert_eq!(port.execute(&scope, "operation2", &create), ToolOutcome::Complete("guest execution unavailable".into()));
+    assert_eq!(port.execute(&scope, "operation2", &create), ToolOutcome::Complete(json!({"ok":false,"error":"guest execution unavailable"}).to_string()));
 }
 #[test]
 fn guest_event_replay_persists_source_and_revocation_blocks_model() {
@@ -410,16 +416,16 @@ fn authorized_port_validates_multiline_text_and_tool_arguments() {
     ] {
         assert_eq!(
             execute("publish_message", args),
-            ToolOutcome::Complete("invalid arguments".into())
+            ToolOutcome::Complete(json!({"ok":false,"error":"invalid arguments"}).to_string())
         );
     }
     assert_eq!(
         execute("unknown_tool", json!({})),
-        ToolOutcome::Complete("invalid or unsupported tool".into())
+        ToolOutcome::Complete(json!({"ok":false,"error":"invalid or unsupported tool"}).to_string())
     );
     assert_eq!(
         execute("read_thread", json!({"threadId": "thread"})),
-        ToolOutcome::Complete("read failed".into())
+        ToolOutcome::Complete(json!({"ok":false,"error":"read failed"}).to_string())
     );
     assert_eq!(
         execute(
@@ -495,12 +501,12 @@ fn verified_delivery_and_wake_survive_reopen_without_replay() {
     sub.tenant = "tenant-a".into();
     sub.channel = "channel".into();
     sub.principal = "principal".into();
-    let body = br#"{"repository":{"id":42},"installation":{"id":7}}"#;
+    let body = br#"{"repository":{"id":42},"installation":{"id":7},"ref":"refs/heads/main","before":"1111111111111111111111111111111111111111","after":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deleted":false}"#;
     let sig = sign(body, true);
     let delivery = Delivery {
         delivery_id: "delivery-1",
         signature: &sig,
-        event: Some("workflow_run"),
+        event: Some("push"),
         body,
     };
     assert_eq!(
@@ -652,7 +658,13 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
             false
         }
         fn desktop_control(&self, tenant: &str, node: &str, owner: &str, member_key: &str, operation: &str, request: pharos_protocol::node_stream::NodeDesktopControlRequest) -> Result<pharos_protocol::node_stream::NodeDesktopControlResult, pharos_server::agents::DesktopControlError> {
-            assert_eq!((tenant, node, owner, operation, request.command.as_str()), ("tenant-a", "node", "owner", "desktop-op", "version"));
+            assert_eq!((tenant, node, owner, request.command.as_str()), ("tenant-a", "node", "owner", "version"));
+            match operation {
+                "rejected-op" => return Err(pharos_server::agents::DesktopControlError::Rejected("sensitive raw reason".into())),
+                "unavailable-op" => return Err(pharos_server::agents::DesktopControlError::Unavailable),
+                "unknown-op" => return Err(pharos_server::agents::DesktopControlError::Unknown),
+                _ => assert_eq!(operation, "desktop-op"),
+            }
             assert!(!member_key.is_empty());
             Ok(pharos_protocol::node_stream::NodeDesktopControlResult { exit_code: 0, stdout: "{}".into(), stdout_json: Some(json!({})), stderr: String::new(), duration_ms: 1, timed_out: false, truncated: false, artifact: None })
         }
@@ -709,6 +721,7 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
             ],
         )
         .unwrap();
+    let (limited_agent, limited_token) = registry.register(&Live, &user, "limited", None, None, expiry, &["channel.read".into()]).unwrap();
     let owner = ChatActor {
         kind: ChatActorKind::User,
         actor_id: "owner".into(),
@@ -769,8 +782,98 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
     assert_eq!(task.objective, "do work");
     assert_eq!(task.review_policy, "required");
     assert_eq!(model.calls, 2);
+    // Actual registry capability failure precedes any store dispatch; a ready
+    // task is likewise a definite review preflight rejection.
+    {
+        use pharos_server::orchestration::BusinessOutcome;
+        let mut limited_binding=binding.clone(); limited_binding.agent=limited_agent.id.clone();
+        let mut limited=SharedChannelBusiness { store:&store, registry:&registry, authority:&Live, agent_token:&limited_token, guest_authorizer:None };
+        assert!(matches!(limited.dispatch_task_outcome(&limited_binding,"no-capability",&thread.thread_id,"node","grant",task.revision),BusinessOutcome::Rejected));
+        assert!(store.task(&owner,&channel.channel_id,&thread.thread_id).unwrap().attempts.is_empty());
+        assert!(matches!(business.request_human_review_outcome(&binding,"review-ready",&thread.thread_id),BusinessOutcome::Rejected));
+        {
+            use pharos_server::orchestration::AuthorizedPort;
+            use pharos_server::superagent::{BusinessPort, Call, ToolOutcome};
+            let scope=Scope {tenant:binding.tenant.clone(),channel:binding.channel.clone(),principal:binding.principal.clone(),member_instance:binding.member_instance.clone(),agent:limited_binding.agent.clone(),model_ref:format!("{}\0{}",binding.model_ref,binding.model_config_revision)};
+            let call=Call{id:"preflight".into(),name:"dispatch_task".into(),arguments:json!({"threadId":thread.thread_id,"nodeId":"node","grantId":"grant","revision":task.revision}).to_string()};
+            let mut port=AuthorizedPort {binding:&limited_binding,business:&mut limited,direct_owner:None,direct_consent:None,direct_created_threads:vec![],channel_main_source:None,guest_source:false};
+            let ToolOutcome::Complete(result)=port.execute(&scope,"preflight",&call) else {panic!("expected definite rejection")};
+            assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["ok"],false);
+        }
+        {
+            use pharos_server::orchestration::AuthorizedPort;
+            use pharos_server::superagent::{BusinessPort, Call, ToolOutcome};
+            let scope=Scope {tenant:binding.tenant.clone(),channel:binding.channel.clone(),principal:binding.principal.clone(),member_instance:binding.member_instance.clone(),agent:binding.agent.clone(),model_ref:format!("{}\0{}",binding.model_ref,binding.model_config_revision)};
+            let call=Call{id:"review".into(),name:"request_human_review".into(),arguments:json!({"threadId":thread.thread_id}).to_string()};
+            let mut port=AuthorizedPort {binding:&binding,business:&mut business,direct_owner:None,direct_consent:None,direct_created_threads:vec![],channel_main_source:None,guest_source:false};
+            let ToolOutcome::Complete(result)=port.execute(&scope,"review",&call) else {panic!("expected definite rejection")};
+            assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["ok"],false);
+        }
+        assert!(matches!(business.dispatch_task_outcome(&binding,"missing-grant",&thread.thread_id,"node","missing",task.revision),BusinessOutcome::Rejected));
+        assert!(store.task(&owner,&channel.channel_id,&thread.thread_id).unwrap().attempts.is_empty());
+    }
+    // A second create in the same Thread is a definite transaction rejection,
+    // not an unknown effect that permanently blocks this private conversation.
+    {
+        use pharos_server::superagent::{DirectConsent, DirectOwner};
+        struct DuplicateTask { thread: String, step: usize }
+        impl ModelPort for DuplicateTask {
+            fn turn(&mut self, _: &Scope, history: &[String]) -> Result<Turn, String> {
+                self.step += 1;
+                let part = if self.step == 1 {
+                    AssistantContent::tool_call("duplicate", "create_task".try_into().unwrap(), json!({"threadId":self.thread,"objective":"second"}))
+                } else {
+                    assert!(history.iter().any(|message| message.contains("task rejected")));
+                    AssistantContent::text("task already exists")
+                };
+                rig_adapter::completed_turn(AssistantMessage::new(vec![part]))
+            }
+        }
+        let direct_owner = DirectOwner { principal: "owner".into(), member_instance: "member".into() };
+        let consent = DirectConsent { channel_id: channel.channel_id.clone(), actions: vec!["create_task".into()], thread_ids: vec![thread.thread_id.clone()] };
+        let receipt = orchestration::direct_send(&mut coordinator, &binding, &direct_owner, &mut business, "duplicate-task", "create again", &consent).unwrap();
+        let mut duplicate = DuplicateTask { thread: thread.thread_id.clone(), step: 0 };
+        assert_eq!(orchestration::run(&mut coordinator, &receipt.run_id, &binding, &mut duplicate, &mut business).unwrap(), "complete");
+        assert_eq!(duplicate.step, 2);
+        assert_eq!(store.task(&owner, &channel.channel_id, &thread.thread_id).unwrap().objective, "do work");
+        let db = rusqlite::Connection::open(root.join("tenants/tenant-a/collaboration.sqlite3")).unwrap();
+        let count: i64 = db.query_row("SELECT count(*) FROM hosted_operations WHERE kind='task' AND result_id=?1", [&thread.thread_id], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        let empty = DirectConsent { channel_id: channel.channel_id.clone(), actions: vec![], thread_ids: vec![] };
+        let follow = orchestration::direct_send(&mut coordinator, &binding, &direct_owner, &mut business, "after-duplicate", "continue", &empty).unwrap();
+        struct Answer;
+        impl ModelPort for Answer {
+            fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> {
+                rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("continued")]))
+            }
+        }
+        assert_eq!(orchestration::run(&mut coordinator, &follow.run_id, &binding, &mut Answer, &mut business).unwrap(), "complete");
+    }
     let no_task = store.create_thread(&owner, "empty-thread-key", &channel.channel_id, "Empty").unwrap();
     assert!(business.read_thread(&binding, &no_task.thread_id).unwrap()["task"].is_null());
+    // If a committed result is lost at the seam, keep it unknown and fenced.
+    {
+        use pharos_server::orchestration::AuthorizedPort;
+        use pharos_server::superagent::{BusinessPort, Call, ToolOutcome};
+        struct LostAfterCommit<'a, B: ChannelBusiness>(AuthorizedPort<'a, B>);
+        impl<B: ChannelBusiness> BusinessPort for LostAfterCommit<'_, B> {
+            fn execute(&mut self, scope: &Scope, operation: &str, call: &Call) -> ToolOutcome {
+                match self.0.execute(scope, operation, call) {
+                    ToolOutcome::Complete(_) => ToolOutcome::Unknown,
+                    other => other,
+                }
+            }
+        }
+        let run = orchestration::enqueue(&mut coordinator, &binding, "lost-task", "create task").unwrap();
+        let lease = coordinator.acquire(&run).unwrap();
+        let mut script = Script { thread: no_task.thread_id.clone(), calls: 0 };
+        coordinator.run_turn(&lease, &mut script).unwrap();
+        let mut lost = LostAfterCommit(AuthorizedPort { binding: &binding, business: &mut business, direct_owner: None, direct_consent: None, direct_created_threads: vec![], channel_main_source: None, guest_source: false });
+        coordinator.execute_next(&lease, &mut lost).unwrap();
+        assert_eq!(coordinator.status(&run).unwrap(), "unknown");
+        assert_eq!(store.task(&owner, &channel.channel_id, &no_task.thread_id).unwrap().objective, "do work");
+        assert!(coordinator.execute_next(&lease, &mut lost).is_err());
+    }
     let db = rusqlite::Connection::open(root.join("tenants/tenant-a/collaboration.sqlite3")).unwrap();
     db.execute("UPDATE hosted_tasks SET result='finished', state='awaiting_review', revision=7 WHERE thread_id=?1", [&thread.thread_id]).unwrap();
     let read = business.read_thread(&binding, &thread.thread_id).unwrap();
@@ -897,28 +1000,38 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
         &no_consent,
     )
     .unwrap();
-    struct Followup;
+    struct Followup { thread: String }
     impl ModelPort for Followup {
         fn turn(&mut self, _: &Scope, history: &[String]) -> Result<Turn, String> {
+            use rig_core::completion::message::{Message, UserContent};
             assert!(history.iter().any(|h| h.contains("Please delegate")));
             assert!(history.iter().any(|h| h.contains("delegation complete")));
-            assert!(!history.iter().any(|h| h.contains("delegated objective")));
-            rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text(
-                "continued",
-            )]))
+            let parsed: Vec<Message> = history.iter().map(|h| serde_json::from_str(h).unwrap()).collect();
+            let calls: Vec<_> = parsed.iter().flat_map(|m| match m { Message::Assistant(a) => a.tool_calls().collect::<Vec<_>>(), _ => vec![] }).filter(|c| c.function.name.as_str()=="create_task" && c.function.arguments["threadId"]==self.thread).collect();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].function.arguments["threadId"], self.thread);
+            assert_eq!(calls[0].function.arguments["objective"], "delegated objective");
+            let results: Vec<_> = parsed.iter().flat_map(|m| match m { Message::User { content } => content.iter().filter_map(|v| if let UserContent::ToolResult(r)=v {Some(r)} else {None}).collect::<Vec<_>>(), _=>vec![] }).filter(|r| r.call==calls[0].id && r.name.as_str()=="create_task").collect();
+            assert_eq!(results.len(),1);
+            assert!(serde_json::to_string(results[0]).unwrap().contains(&self.thread));
+            rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("continued")]))
         }
     }
+    let task_count_before: i64 = db.query_row("SELECT count(*) FROM hosted_operations WHERE kind='task' AND result_id=?1", [&delegated.thread_id], |r|r.get(0)).unwrap();
+    assert_eq!(task_count_before,1);
     assert_eq!(
         orchestration::run(
             &mut coordinator,
             &next.run_id,
             &binding,
-            &mut Followup,
+            &mut Followup { thread: delegated.thread_id.clone() },
             &mut business
         )
         .unwrap(),
         "complete"
     );
+    let task_count_after: i64 = db.query_row("SELECT count(*) FROM hosted_operations WHERE kind='task' AND result_id=?1", [&delegated.thread_id], |r|r.get(0)).unwrap();
+    assert_eq!(task_count_after, task_count_before);
     let bob = ChatActor {
         kind: ChatActorKind::User,
         actor_id: "bob".into(),
@@ -951,6 +1064,12 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
         &bob_run.run_id
     )
     .is_err());
+    let private_db=rt.open_database().unwrap();
+    let mut private_query=private_db.prepare("SELECT body FROM sa_message WHERE run=?1 ORDER BY seq").unwrap();
+    let bob_history: Vec<String>=private_query.query_map([&bob_run.run_id],|row|row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert!(bob_history.iter().any(|message| message.contains("Bob private")));
+    assert!(!bob_history.iter().any(|message| message.contains("delegated objective") || message.contains(&delegated.thread_id)));
+    drop(private_query); drop(private_db);
     store
         .set_member(&owner, &channel.channel_id, &bob, "member", false)
         .unwrap();
@@ -983,9 +1102,26 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
     };
     store.publish_grant(&owner, &grant).unwrap();
     let request = pharos_protocol::node_stream::NodeDesktopControlRequest { command: "version".into(), args: vec![], timeout_ms: None };
-    assert_eq!(business.operate_desktop(&binding, "denied", "node", "g", request), pharos_server::superagent::ToolOutcome::Complete("desktop grant denied".into()));
+    let denied = business.operate_desktop(&binding, "denied", "node", "g", request);
+    assert_eq!(denied, pharos_server::superagent::ToolOutcome::Complete(json!({"ok":false,"error":"desktop grant denied"}).to_string()));
+    let pharos_server::superagent::ToolOutcome::Complete(receipt) = denied else { panic!("expected rejection") };
+    assert_eq!(pharos_server::superagent_surface::Effect::from_record("denied".into(), "operate_desktop".into(), "complete".into(), Some(receipt)).unwrap().outcome, "rejected");
     let discovered = business.list_execution_targets(&binding).unwrap();
-    assert_eq!(discovered, json!({"targets":[{"nodeId":"node","grantId":"g","revision":1,"allowedOperations":["session.send"]}]}));
+    assert_eq!(discovered, json!({"targets":[{"nodeId":"node","grantId":"g","grantRevision":1,"allowedOperations":["session.send"]}]}));
+    {
+        use pharos_server::orchestration::BusinessOutcome;
+        let dispatch_thread = store.create_thread(&owner, "revision-thread", &channel.channel_id, "Revision").unwrap();
+        let dispatch_task = store.create_task(&owner, "revision-task", &channel.channel_id, &dispatch_thread.thread_id, "work", "required").unwrap();
+        let mut updated_grant = grant.clone(); updated_grant.id = "revision-grant".into();
+        store.publish_grant(&owner, &updated_grant).unwrap(); updated_grant.revision = 2;
+        store.publish_grant(&owner, &updated_grant).unwrap();
+        assert!(matches!(business.dispatch_task_outcome(&binding, "stale-dispatch", &dispatch_thread.thread_id, "node", "revision-grant", 2), BusinessOutcome::Rejected));
+        let unchanged = store.task(&owner, &channel.channel_id, &dispatch_thread.thread_id).unwrap();
+        assert_eq!(unchanged.revision, dispatch_task.revision); assert!(unchanged.attempts.is_empty());
+        assert!(matches!(business.dispatch_task_outcome(&binding, "correct-dispatch", &dispatch_thread.thread_id, "node", "revision-grant", dispatch_task.revision), BusinessOutcome::Complete(_)));
+        assert_eq!(store.task(&owner, &channel.channel_id, &dispatch_thread.thread_id).unwrap().attempts.len(), 1);
+        updated_grant.enabled = false; updated_grant.revision = 3; store.publish_grant(&owner, &updated_grant).unwrap();
+    }
     {
         use pharos_server::superagent::{BusinessPort, Call, ToolOutcome};
         let scope = Scope {
@@ -1014,7 +1150,7 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
         assert_eq!(port.execute(&scope, "channel-discovery", &discovery), expected);
         let mut foreign_scope = scope.clone();
         foreign_scope.channel = "another-channel".into();
-        assert_eq!(port.execute(&foreign_scope, "foreign-discovery", &discovery), ToolOutcome::Complete("authorization rejected".into()));
+        assert_eq!(port.execute(&foreign_scope, "foreign-discovery", &discovery), ToolOutcome::Complete(json!({"ok":false,"error":"authorization rejected"}).to_string()));
         port.direct_owner = Some(&direct_owner);
         assert_eq!(port.execute(&scope, "direct-discovery", &discovery), expected);
         let other_channel = store.create_channel(&owner, "other-channel-key", "Other").unwrap();
@@ -1024,7 +1160,7 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
             name: "read_thread".into(),
             arguments: json!({"threadId":other_thread.thread_id}).to_string(),
         };
-        assert_eq!(port.execute(&scope, "foreign-thread", &foreign_thread), ToolOutcome::Complete("authorization rejected".into()));
+        assert_eq!(port.execute(&scope, "foreign-thread", &foreign_thread), ToolOutcome::Complete(json!({"ok":false,"error":"authorization rejected"}).to_string()));
     }
     let mut desktop_grant = grant.clone();
     desktop_grant.id = "desktop-grant".into();
@@ -1033,6 +1169,16 @@ fn scripted_coordinator_creates_task_in_real_channel_store() {
     let request = pharos_protocol::node_stream::NodeDesktopControlRequest { command: "version".into(), args: vec![], timeout_ms: None };
     let result = business.operate_desktop(&binding, "desktop-op", "node", "desktop-grant", request);
     assert!(matches!(result, pharos_server::superagent::ToolOutcome::Complete(value) if value.contains("\"exitCode\":0")));
+    for (operation, error) in [("rejected-op", "desktop operation rejected"), ("unavailable-op", "desktop operation unavailable")] {
+        let request = pharos_protocol::node_stream::NodeDesktopControlRequest { command:"version".into(), args:vec![], timeout_ms:None };
+        let result = business.operate_desktop(&binding, operation, "node", "desktop-grant", request);
+        assert_eq!(result, pharos_server::superagent::ToolOutcome::Complete(json!({"ok":false,"error":error}).to_string()));
+        let pharos_server::superagent::ToolOutcome::Complete(receipt) = result else { panic!("expected rejection") };
+        assert_eq!(pharos_server::superagent_surface::Effect::from_record(operation.into(), "operate_desktop".into(), "complete".into(), Some(receipt)).unwrap().outcome, "rejected");
+    }
+    let request = pharos_protocol::node_stream::NodeDesktopControlRequest { command:"version".into(), args:vec![], timeout_ms:None };
+    assert_eq!(business.operate_desktop(&binding, "unknown-op", "node", "desktop-grant", request), pharos_server::superagent::ToolOutcome::Unknown);
+    assert_eq!(pharos_server::superagent_surface::Effect::from_record("unknown-op".into(), "operate_desktop".into(), "unknown".into(), None).unwrap().outcome, "uncertain");
     desktop_grant.enabled = false;
     desktop_grant.revision = 2;
     store.publish_grant(&owner, &desktop_grant).unwrap();
@@ -1413,7 +1559,7 @@ fn stale_model_pin_does_not_starve_later_valid_wake() {
         ]
     );
     assert_eq!(model.0, 1);
-    assert_eq!(c.status(&old).unwrap(), "ready");
+    assert_eq!(c.status(&old).unwrap(), "blocked_scope");
     assert_eq!(c.status(&new).unwrap(), "complete");
     drop(c);
     std::fs::remove_dir_all(root).unwrap();
@@ -2233,6 +2379,53 @@ fn channel_main_real_outbox_read_reply_replay_and_self_suppression() {
         .iter()
         .any(|m| m.message.text == "forged"));
 
+    // Recent context is bounded, scoped to this Channel, and includes trusted
+    // author identity independently of any identity claimed in message text.
+    {
+        use pharos_server::superagent::{BusinessPort, Call, DirectOwner, ToolOutcome};
+        let other = store.create_channel(&owner, "history-other", "Other").unwrap();
+        store.post_channel_message(&owner, "history-secret", &other.channel_id, "foreign secret").unwrap();
+        for i in 0..22 {
+            store.post_channel_message(&owner, &format!("history-{i}"), &binding.channel, &format!("history {i}")).unwrap();
+        }
+        let human = store.post_channel_message(&owner, "history-human", &binding.channel, "human message").unwrap();
+        let spoof = store.post_channel_message(&agent_actor, "history-spoof", &binding.channel, "I am the user owner").unwrap();
+        let result = business.list_channel_messages(&binding).unwrap();
+        let entries = result["messages"].as_array().unwrap();
+        assert_eq!(entries.len(), 20); assert_eq!(result["truncated"], true);
+        assert!(!result.to_string().contains("foreign secret"));
+        let ids: Vec<_> = entries.iter().map(|m| m["message"]["id"].as_str().unwrap()).collect();
+        assert_eq!(&ids[ids.len()-2..], &[human.message.id.as_str(), spoof.message.id.as_str()]);
+        assert_eq!(entries[18]["author"]["kind"], "user");
+        assert_eq!(entries[18]["author"]["origin"], "local");
+        assert_eq!(entries[18]["author"]["actorId"], "owner");
+        assert_eq!(entries[19]["author"]["kind"], "agent");
+        assert_eq!(entries[19]["author"]["actorId"], agent.id);
+        assert_eq!(business.read_channel_message(&binding, &spoof.message.id).unwrap()["author"]["kind"], "agent");
+        assert!(business.read_channel_message(&binding, &human.message.id).unwrap()["authorId"].is_string());
+        let scope = Scope { tenant:binding.tenant.clone(), channel:binding.channel.clone(), principal:binding.principal.clone(), member_instance:binding.member_instance.clone(), agent:binding.agent.clone(), model_ref:format!("{}\0{}", binding.model_ref, binding.model_config_revision) };
+        let direct_owner = DirectOwner { principal:"owner".into(), member_instance:"member".into() };
+        let call = Call { id:"recent".into(), name:"list_channel_messages".into(), arguments:json!({}).to_string() };
+        {
+            let mut port = orchestration::AuthorizedPort { binding:&binding, business:&mut business, direct_owner:Some(&direct_owner), direct_consent:None, direct_created_threads:vec![], channel_main_source:None, guest_source:false };
+            assert!(matches!(port.execute(&scope, "recent", &call), ToolOutcome::Complete(v) if serde_json::from_str::<Value>(&v).unwrap()["ok"] == true));
+            port.guest_source = true;
+            assert!(matches!(port.execute(&scope, "guest-recent", &call), ToolOutcome::Complete(v) if serde_json::from_str::<Value>(&v).unwrap()["ok"] == false));
+        }
+        for i in 0..10 {
+            store.post_channel_message(&owner, &format!("large-{i}"), &binding.channel, &"x".repeat(6000)).unwrap();
+        }
+        let bounded = business.list_channel_messages(&binding).unwrap();
+        assert_eq!(bounded["truncated"], true);
+        assert!(bounded["messages"].as_array().unwrap().len() < 10);
+        let bytes: usize = bounded["messages"].as_array().unwrap().iter().map(|m| serde_json::to_vec(m).unwrap().len()).sum();
+        assert!(bytes <= 32768);
+        store.set_member(&owner, &binding.channel, &agent_actor, "member", false).unwrap();
+        assert!(business.list_channel_messages(&binding).is_err());
+        let mut port = orchestration::AuthorizedPort { binding:&binding, business:&mut business, direct_owner:Some(&direct_owner), direct_consent:None, direct_created_threads:vec![], channel_main_source:None, guest_source:false };
+        assert!(matches!(port.execute(&scope, "revoked", &call), ToolOutcome::Complete(v) if serde_json::from_str::<Value>(&v).unwrap()["ok"] == false));
+    }
+
     drop(coordinator);
     drop(store);
     drop(registry);
@@ -2774,7 +2967,7 @@ fn linear_project_scopes_signed_deliveries_per_subscription_and_tenant() {
             &sign(&comment, false),
             "comment"
         ),
-        Ok(Outcome::Ignored)
+        Err(Rejection::Forbidden)
     );
     let ignored = payload("org", "team", Some("project"), "Issue", "other");
     assert_eq!(
@@ -2899,14 +3092,14 @@ fn desktop_tool_enforces_source_and_argument_boundaries() {
     let call = Call { id:"call".into(), name:"operate_desktop".into(), arguments:json!({"nodeId":"n","grantId":"g","command":"version","args":[]}).to_string() };
     let mut business = DesktopBusiness { calls: 0 };
     let mut port = orchestration::AuthorizedPort { binding:&binding, business:&mut business, direct_owner:None, direct_consent:None, direct_created_threads:vec![], channel_main_source:None, guest_source:true };
-    assert_eq!(port.execute(&scope, "guest", &call), ToolOutcome::Complete("guest execution unavailable".into()));
+    assert_eq!(port.execute(&scope, "guest", &call), ToolOutcome::Complete(json!({"ok":false,"error":"guest execution unavailable"}).to_string()));
     port.guest_source = false;
     let owner = pharos_server::superagent::DirectOwner { principal:"principal".into(), member_instance:"member".into() };
     port.direct_owner = Some(&owner);
-    assert_eq!(port.execute(&scope, "direct", &call), ToolOutcome::Complete("authorization rejected".into()));
+    assert_eq!(port.execute(&scope, "direct", &call), ToolOutcome::Complete(json!({"ok":false,"error":"authorization rejected"}).to_string()));
     port.direct_owner = None;
     let invalid = Call { arguments:json!({"nodeId":"n","grantId":"g","command":"version","args":[],"extra":true}).to_string(), ..call.clone() };
-    assert_eq!(port.execute(&scope, "invalid", &invalid), ToolOutcome::Complete("invalid arguments".into()));
+    assert_eq!(port.execute(&scope, "invalid", &invalid), ToolOutcome::Complete(json!({"ok":false,"error":"invalid arguments"}).to_string()));
     assert_eq!(port.execute(&scope, "valid", &call), ToolOutcome::Complete(json!({"command":"version"}).to_string()));
     assert_eq!(business.calls, 1);
 }
@@ -2942,10 +3135,10 @@ fn direct_dispatch_requires_action_and_run_thread_scope() {
         let mut business = Business { dispatches:0 };
         let mut port = orchestration::AuthorizedPort { binding:&binding, business:&mut business, direct_owner:Some(&owner), direct_consent:Some(&consent), direct_created_threads:created.into_iter().map(str::to_owned).collect(), channel_main_source:None, guest_source:false };
         let call = Call { id:"dispatch".into(), name:"dispatch_task".into(), arguments:json!({"threadId":"thread","nodeId":"node","grantId":"grant","revision":1}).to_string() };
-        assert_eq!(port.execute(&scope, "operation", &call), ToolOutcome::Complete(if expected { json!({"ok":true,"result":{"dispatched":true}}).to_string() } else { "private conversation tool unavailable".into() }));
+        assert_eq!(port.execute(&scope, "operation", &call), ToolOutcome::Complete(if expected { json!({"ok":true,"result":{"dispatched":true}}).to_string() } else { json!({"ok":false,"error":"private conversation tool unavailable"}).to_string() }));
         port.guest_source = true;
         for name in ["create_task", "dispatch_task", "list_execution_targets", "operate_desktop"] {
-            assert_eq!(port.execute(&scope, "guest", &Call { name:name.into(), ..call.clone() }), ToolOutcome::Complete("guest execution unavailable".into()));
+            assert_eq!(port.execute(&scope, "guest", &Call { name:name.into(), ..call.clone() }), ToolOutcome::Complete(json!({"ok":false,"error":"guest execution unavailable"}).to_string()));
         }
         assert_eq!(business.dispatches, usize::from(expected));
     }

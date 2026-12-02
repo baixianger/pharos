@@ -444,8 +444,10 @@ async fn fixture() {
     assert!(pharos_server::maintenance::ExclusiveMaintenanceLease::acquire(&root).is_err());
     let mut competing = HostConfig::new(origin).unwrap();
     competing.worker = Some(loaded_again.clone());
+    competing.scripted_worker = true;
     let denied = crate::router(root.clone(), web.clone(), secret.into(), competing).await;
-    assert!(matches!(denied, Err(ref e) if e.to_string() == "configured worker already running"));
+    assert!(matches!(denied, Err(ref e) if e.to_string() == "owner operation store unavailable"), "unexpected competing-host result: {}", denied.as_ref().err().map(|e| e.to_string()).unwrap_or_else(|| "started successfully".into()));
+    assert_eq!(crate::worker_lease::WorkerLease::acquire(&root).err(), Some("configured worker already running"));
     cancel.store(true, Ordering::Release);
     host_server.abort();
     let _ = host_server.await;

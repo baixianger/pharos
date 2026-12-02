@@ -88,6 +88,35 @@ pub trait DurableInbox {
 fn nonempty(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
+// Preserve whole values only: never turn a truncated or malformed ref/OID into
+// a seemingly valid execution target. Absence does not reject the delivery.
+fn push_ref(value: &Value) -> Option<&str> {
+    let s = value.as_str()?;
+    if s.len() > 1024
+        || !s.starts_with("refs/")
+        || s.ends_with('/')
+        || s.ends_with('.')
+        || s.contains("..")
+        || s.contains("@{")
+        || s.contains("//")
+        || s.chars()
+            .any(|c| c.is_control() || matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+        || s.split('/')
+            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
+    {
+        return None;
+    }
+    Some(s)
+}
+
+fn push_oid(value: &Value) -> Option<&str> {
+    let s = value.as_str()?;
+    if !matches!(s.len(), 40 | 64) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(s)
+}
+
 fn signature(secret: &[u8], header: &str, body: &[u8], github: bool) -> bool {
     let hex = if github {
         match header.strip_prefix("sha256=") {
@@ -379,6 +408,14 @@ pub fn accept_with_linear_resolver(
         "url": bounded(&body["url"]).or_else(|| bounded(&body["repository"]["html_url"])),
         "payloadOmitted": true,
     });
+    if matches!(sub.source, Source::Github { .. }) && event == "push" {
+        // GitHub uses all-zero OIDs for absent sides of a ref update. Preserve
+        // that sentinel verbatim; it is not an object to fetch or check out.
+        summary["ref"] = serde_json::json!(push_ref(&body["ref"]));
+        summary["before"] = serde_json::json!(push_oid(&body["before"]));
+        summary["after"] = serde_json::json!(push_oid(&body["after"]));
+        summary["deleted"] = serde_json::json!(body["deleted"].as_bool());
+    }
     if matches!(sub.source, Source::Generic) {
         // Preserve the complete JSON as untrusted input. Keep routing metadata
         // outside it so caller keys cannot replace the verified hook origin.
@@ -476,6 +513,81 @@ mod generic_tests {
         };
         let outcome = accept(&mut inbox, &subscription(), &incoming, NOW);
         (outcome, inbox)
+    }
+
+    fn github_summary(value: Value, event: &str) -> Value {
+        let body = value.to_string();
+        let mut mac = HmacSha256::new_from_slice(SECRET).unwrap();
+        mac.update(body.as_bytes());
+        let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+        let sub = Subscription {
+            source: Source::Github {
+                repository_id: 42,
+                installation_id: None,
+            },
+            ..subscription()
+        };
+        let delivery = Delivery {
+            delivery_id: "delivery",
+            signature: &sig,
+            event: Some(event),
+            body: body.as_bytes(),
+        };
+        let mut inbox = Capture { seen: vec![] };
+        assert_eq!(
+            accept(&mut inbox, &sub, &delivery, NOW),
+            Ok(Outcome::Accepted)
+        );
+        serde_json::from_slice(&inbox.seen[0].2).unwrap()
+    }
+
+    #[test]
+    fn github_push_summary_keeps_valid_metadata_and_deletion_sentinel() {
+        let before = "1".repeat(40);
+        let after = "a".repeat(40);
+        let body = serde_json::json!({"repository":{"id":42},"ref":"refs/heads/feature/topic", "before":before,"after":after,"deleted":false,"private":"not exposed"});
+        let summary = github_summary(body.clone(), "push");
+        assert_eq!(summary["ref"], body["ref"]);
+        assert_eq!(summary["before"], body["before"]);
+        assert_eq!(summary["after"], body["after"]);
+        assert_eq!(summary["deleted"], false);
+        assert_eq!(summary["payloadOmitted"], true);
+        assert!(summary.get("private").is_none());
+        let mut deleted = body;
+        deleted["ref"] = serde_json::json!("refs/tags/v1.0");
+        deleted["after"] = serde_json::json!("0".repeat(40));
+        deleted["deleted"] = serde_json::json!(true);
+        let summary = github_summary(deleted.clone(), "push");
+        assert_eq!(summary["after"], deleted["after"]);
+        assert_eq!(summary["deleted"], true);
+    }
+
+    #[test]
+    fn github_push_invalid_fields_are_omitted_without_rejecting_event() {
+        for invalid in [
+            "refs/heads/a..b".to_owned(),
+            "refs/heads/a\nnext".to_owned(),
+            format!("refs/heads/{}", "x".repeat(1024)),
+            "refs/heads/a.lock".to_owned(),
+        ] {
+            let summary = github_summary(
+                serde_json::json!({"repository":{"id":42},"ref":invalid,"before":"a".repeat(41),"after":"g".repeat(40),"deleted":"true"}),
+                "push",
+            );
+            for key in ["ref", "before", "after", "deleted"] {
+                assert!(summary[key].is_null(), "{key}");
+            }
+        }
+        let oversized = github_summary(serde_json::json!({"repository":{"id":42},"ref":"refs/heads/main","before":"a".repeat(4096),"after":"b".repeat(64),"deleted":false}), "push");
+        assert!(oversized["before"].is_null());
+        assert_eq!(oversized["after"], "b".repeat(64));
+        let missing = github_summary(serde_json::json!({"repository":{"id":42}}), "push");
+        assert!(missing["ref"].is_null());
+        let other = github_summary(
+            serde_json::json!({"repository":{"id":42},"ref":"refs/heads/main","after":"a".repeat(40)}),
+            "issues",
+        );
+        assert!(other.get("ref").is_none());
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub mod compact;
 pub mod migration;
 pub mod rig_adapter;
 pub mod configured_model;
+mod history;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
@@ -459,49 +460,7 @@ impl Coordinator {
             "INSERT INTO sa_inbox VALUES(?1,?2,?3,?4)",
             params![inbox, scope.channel, body, run],
         )?;
-        // A snapshot belongs to this exact private conversation. Keep the
-        // original journals intact and replay its uncovered visible turns.
-        let snapshot: Option<(i64, String, i64)> = tx.query_row(
-            "SELECT r.rowid,n.body,(SELECT MAX(seq) FROM sa_message WHERE run=r.id AND kind='user') FROM sa_direct d JOIN sa_run r ON r.id=d.run JOIN sa_note n ON n.channel=d.channel AND n.id='internal-compact:' || d.run AND n.source='internal-compact' AND json_extract(n.body,'$.completeHistory')=1 WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.model_ref=?5 AND r.status='complete' ORDER BY r.rowid DESC LIMIT 1",
-            params![scope.channel, scope.agent, owner.principal, owner.member_instance, scope.model_ref],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        ).optional()?;
-        let mut after_run = 0;
-        let mut snapshot_user_covered = false;
-        if let Some((rowid, body, user_seq)) = snapshot {
-            let value: serde_json::Value = serde_json::from_str(&body)
-                .map_err(|_| Error::UnsupportedDatabase)?;
-            let through = value["through"].as_i64().ok_or(Error::UnsupportedDatabase)?;
-            let summary = value["message"].as_str().ok_or(Error::UnsupportedDatabase)?;
-            tx.execute(
-                "INSERT INTO sa_message(run,kind,body) VALUES(?1,'user',?2)",
-                params![run, summary],
-            )?;
-            after_run = rowid;
-            snapshot_user_covered = user_seq <= through;
-        }
-        let prior: Vec<(i64, String, String)> = {
-            let mut q = tx.prepare("SELECT r.rowid,d.body,m.text FROM sa_direct d JOIN sa_run r ON r.id=d.run JOIN sa_direct_message m ON m.run=d.run AND m.role='assistant' WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.status='complete' AND r.rowid>=?5 AND r.model_ref=?6 ORDER BY r.rowid")?;
-            let rows = q.query_map(
-                params![scope.channel, scope.agent, owner.principal, owner.member_instance, after_run, scope.model_ref],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?.collect::<std::result::Result<Vec<_>, _>>()?;
-            rows
-        };
-        for (rowid, user, answer) in prior {
-            if rowid != after_run || !snapshot_user_covered {
-                let prior_user = rig_adapter::user_message(&user).map_err(|_| Error::Conflict)?;
-                tx.execute(
-                    "INSERT INTO sa_message(run,kind,body) VALUES(?1,'user',?2)",
-                    params![run, prior_user],
-                )?;
-            }
-            let prior_answer = rig_adapter::assistant_message(&answer).map_err(|_| Error::Conflict)?;
-            tx.execute(
-                "INSERT INTO sa_message(run,kind,body) VALUES(?1,'assistant',?2)",
-                params![run, prior_answer],
-            )?;
-        }
+        history::project_direct(&tx, scope, owner, &run)?;
         tx.execute(
             "INSERT INTO sa_message(run,kind,body) VALUES(?1,'user',?2)",
             params![run, message],
@@ -520,7 +479,7 @@ impl Coordinator {
             ],
         )?;
         tx.execute(
-            "INSERT INTO sa_note(channel,id,body,source) VALUES(?1,?2,'complete','internal-compact-history')",
+            "INSERT INTO sa_note(channel,id,body,source) VALUES(?1,?2,'protocol-v1','internal-compact-history')",
             params![scope.channel, format!("internal-compact-history:{run}")],
         )?;
         tx.execute(
@@ -1611,6 +1570,12 @@ impl Coordinator {
             .db
             .prepare("SELECT operation,state FROM sa_tool WHERE run=?1 ORDER BY rowid")?;
         Ok(s.query_map([run], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+    /// The caller must first authorize this exact private run via direct_status.
+    pub fn effect_records(&self, run: &str) -> Result<Vec<(String, String, String, Option<String>)>> {
+        let mut query = self.db.prepare("SELECT operation,name,state,receipt FROM sa_tool WHERE run=?1 ORDER BY rowid")?;
+        Ok(query.query_map([run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?)
     }
     /// The caller must authorize access to this specific channel before calling.

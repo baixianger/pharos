@@ -902,6 +902,18 @@ mod hosted_open_tests {
             assert_eq!(reason, "outcome_unknown");
         }
         assert!(s.hosted_claim("node", &a).unwrap().is_none());
+        // A queued operation for the same Node and Session remains fenced by
+        // op2's unknown outcome, even though its lease has expired.
+        let fenced = s.hosted_create_thread(&a, &channel.channel_id, "fenced", "fenced-thread").unwrap();
+        s.hosted_create_task(&a, &channel.channel_id, &fenced.thread_id, "fenced-task", "wait", "required").unwrap();
+        let fenced_op = s.hosted_dispatch(&a, &channel.channel_id, &fenced.thread_id, "fenced-dispatch", "node", "grant", 1).unwrap();
+        assert!(s.hosted_claim("node", &a).unwrap().is_none());
+        assert_eq!(s.hosted_task(&a, &channel.channel_id, &fenced.thread_id).unwrap().state, "queued");
+        assert_eq!(s.hosted_cancel(&a, &channel.channel_id, &fenced.thread_id, 2).unwrap().state, "cancelled");
+        assert!(s.hosted_receipt("node", &a, &fenced_op, 1, "started", None).is_err());
+        // Cancellation scenarios use an independent Node and fresh grant.
+        let cancel_grant = HostedGrant { id: "cancel-grant".into(), node_id: "cancel-node".into(), session_ref: "cancel-session".into(), ..grant.clone() };
+        s.hosted_publish_grant(&a, &cancel_grant).unwrap();
         let th3 = s
             .hosted_create_thread(&a, &channel.channel_id, "cancel", "thread3")
             .unwrap();
@@ -920,18 +932,18 @@ mod hosted_open_tests {
                 &channel.channel_id,
                 &th3.thread_id,
                 "dispatch3",
-                "node",
-                "grant",
+                "cancel-node",
+                "cancel-grant",
                 1,
             )
             .unwrap();
-        let cmd3 = s.hosted_claim("node", &a).unwrap().unwrap();
+        let cmd3 = s.hosted_claim("cancel-node", &a).unwrap().unwrap();
         let cancelled = s
             .hosted_cancel(&a, &channel.channel_id, &th3.thread_id, 2)
             .unwrap();
         assert_eq!(cancelled.state, "cancelled");
         assert!(
-            s.hosted_receipt("node", &a, &op3, cmd3.lease_epoch, "started", None)
+            s.hosted_receipt("cancel-node", &a, &op3, cmd3.lease_epoch, "started", None)
                 .is_err()
         );
         let th4 = s
@@ -952,16 +964,16 @@ mod hosted_open_tests {
                 &channel.channel_id,
                 &th4.thread_id,
                 "dispatch4",
-                "node",
-                "grant",
+                "cancel-node",
+                "cancel-grant",
                 1,
             )
             .unwrap();
-        let cmd4 = s.hosted_claim("node", &a).unwrap().unwrap();
-        s.hosted_receipt("node", &a, &op4, cmd4.lease_epoch, "started", None)
+        let cmd4 = s.hosted_claim("cancel-node", &a).unwrap().unwrap();
+        s.hosted_receipt("cancel-node", &a, &op4, cmd4.lease_epoch, "started", None)
             .unwrap();
         assert_eq!(
-            s.hosted_cancel_control("node", &a, &op4, cmd4.lease_epoch)
+            s.hosted_cancel_control("cancel-node", &a, &op4, cmd4.lease_epoch)
                 .unwrap(),
             None
         );
@@ -970,7 +982,7 @@ mod hosted_open_tests {
                 .is_err()
         );
         assert!(
-            s.hosted_cancel_control("node", &a, &op4, cmd4.lease_epoch + 1)
+            s.hosted_cancel_control("cancel-node", &a, &op4, cmd4.lease_epoch + 1)
                 .is_err()
         );
         let requested = s
@@ -978,13 +990,13 @@ mod hosted_open_tests {
             .unwrap();
         assert_eq!(requested.state, "cancel_requested");
         assert_eq!(
-            s.hosted_cancel_control("node", &a, &op4, cmd4.lease_epoch)
+            s.hosted_cancel_control("cancel-node", &a, &op4, cmd4.lease_epoch)
                 .unwrap(),
             Some(requested.revision)
         );
         assert!(
             s.hosted_receipt_with_cancel_revision(
-                "node",
+                "cancel-node",
                 &a,
                 &op4,
                 cmd4.lease_epoch,
@@ -995,7 +1007,7 @@ mod hosted_open_tests {
             .is_err()
         );
         s.hosted_receipt_with_cancel_revision(
-            "node",
+            "cancel-node",
             &a,
             &op4,
             cmd4.lease_epoch,
@@ -1005,7 +1017,7 @@ mod hosted_open_tests {
         )
         .unwrap();
         s.hosted_receipt_with_cancel_revision(
-            "node",
+            "cancel-node",
             &a,
             &op4,
             cmd4.lease_epoch,

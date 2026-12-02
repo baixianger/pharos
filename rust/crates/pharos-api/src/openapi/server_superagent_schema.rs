@@ -26,7 +26,17 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "ServerSuperAgentRun",
-            json!({"type":"object","required":["runId","status","blockedReason"],"properties":{"runId":{"type":"string"},"status":{"enum":["accepted","blocked","running","waiting","completed","failed","cancelled","uncertain"]},"blockedReason":{"type":["string","null"],"enum":["scope_mismatch","retry_pending",null]}}}),
+            json!({"type":"object","required":["runId","status","blockedReason","effects"],"properties":{"runId":{"type":"string"},"status":{"enum":["accepted","blocked","running","waiting","completed","failed","cancelled","uncertain"]},"blockedReason":{"type":["string","null"],"enum":["scope_mismatch","retry_pending",null]},"effects":{"type":"array","description":"Actual tool ledger facts, independent of assistant text. succeeded is a tool outcome; dispatch admission does not prove Node task completion. Legacy unstructured receipts remain unclassified.","items":{"$ref":"#/components/schemas/ServerSuperAgentEffect"}}}}),
+        ),
+        (
+            "ServerSuperAgentEffect",
+            json!({"type":"object","required":["operationId","tool","state","outcome","references"],"properties":{
+                "operationId":{"type":"string"},"tool":{"type":"string"},"state":{"enum":["pending","waiting","unknown","complete"]},
+                "outcome":{"enum":["pending","waiting","uncertain","succeeded","rejected","unclassified"]},
+                "references":{"type":"object","additionalProperties":false,"properties":{
+                    "id":{"type":"string","maxLength":512},"messageId":{"type":"string","maxLength":512},"channelId":{"type":"string","maxLength":512},"threadId":{"type":"string","maxLength":512},"operationId":{"type":"string","maxLength":512},"requestId":{"type":"string","maxLength":512},"decisionId":{"type":"string","maxLength":512},"resultDigest":{"type":"string","maxLength":512},"state":{"type":"string","maxLength":512},"revision":{"type":"integer","minimum":0}
+                }}
+            }}),
         ),
         (
             "ServerSuperAgentReceipt",
@@ -142,11 +152,13 @@ pub(super) fn install(doc: &mut Value) {
             r["headers"] = json!({"Cache-Control":{"required":code!="400","schema":{"const":"no-store"},"description":"Handler responses use no-store; framework extraction rejection may omit it."}});
         }
         if id == "cancelServerSuperAgentRun" {
-            op["description"] = json!("Fence the owner's active run. An in-flight external effect may remain uncertain; this does not cancel an already dispatched task.");
+            op["description"] = json!(
+                "Fence the owner's active run. An in-flight external effect may remain uncertain; this does not cancel an already dispatched task."
+            );
             op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"}},{"name":"runId","in":"path","required":true,"schema":{"type":"string"}}]);
         } else if method == "post" {
             op["requestBody"] = json!({"required":true,"description":"application/json; maximum body 17000 bytes.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ServerSuperAgentSend"}}}});
-            op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"},"description":"Exactly one trusted Origin."},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}},"description":"Exactly one value. Scoped to membership and Channel; a mismatched replay conflicts. Use the owner-scoped requests endpoint to recover an uncertain send."}]);
+            op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"},"description":"Exactly one trusted Origin."},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^([A-Za-z0-9_~-]|[A-Za-z0-9_~-][A-Za-z0-9._~-]|[.][A-Za-z0-9_~-]|[A-Za-z0-9._~-]{3,128})$"},"description":"Exactly one value. Scoped to membership and Channel; a mismatched replay conflicts. Use the owner-scoped requests endpoint to recover an uncertain send."}]);
         } else if id == "getServerSuperAgentContextStatus" {
             op["description"] = json!(
                 "Current user session, tenant membership and Channel access required. Returns the last provider-reported usage persisted for a committed model turn."
@@ -158,10 +170,11 @@ pub(super) fn install(doc: &mut Value) {
             );
         }
         if id == "getServerSuperAgentRun" {
-            op["parameters"] = json!([{"name":"runId","in":"path","required":true,"schema":{"type":"string"}}]);
+            op["parameters"] =
+                json!([{"name":"runId","in":"path","required":true,"schema":{"type":"string"}}]);
         }
         if id == "getServerSuperAgentRequest" {
-            op["parameters"] = json!([{"name":"requestId","in":"path","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}}}]);
+            op["parameters"] = json!([{"name":"requestId","in":"path","required":true,"schema":{"type":"string","pattern":"^([A-Za-z0-9_~-]|[A-Za-z0-9_~-][A-Za-z0-9._~-]|[.][A-Za-z0-9_~-]|[A-Za-z0-9._~-]{3,128})$"}}]);
         }
         doc["paths"][format!("{base}{suffix}")][method] = op;
     }
@@ -229,7 +242,7 @@ pub(super) fn install(doc: &mut Value) {
                 json!({"name":"Origin","in":"header","required":true,"schema":{"type":"string"}}),
             );
             if path == &skills {
-                parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}}}));
+                parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^([A-Za-z0-9_~-]|[A-Za-z0-9_~-][A-Za-z0-9._~-]|[.][A-Za-z0-9_~-]|[A-Za-z0-9._~-]{3,128})$"}}));
             }
         }
         if path == &approve {
@@ -274,9 +287,18 @@ mod tests {
             json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}])
         );
         assert!(op["responses"].get("202").is_some());
-        let actions = &doc["components"]["schemas"]["ServerSuperAgentConsent"]["properties"]["actions"];
+        let actions =
+            &doc["components"]["schemas"]["ServerSuperAgentConsent"]["properties"]["actions"];
         assert_eq!(actions["maxItems"], 4);
-        assert_eq!(actions["items"]["enum"], json!(["create_thread", "create_task", "publish_message", "dispatch_task"]));
+        assert_eq!(
+            actions["items"]["enum"],
+            json!([
+                "create_thread",
+                "create_task",
+                "publish_message",
+                "dispatch_task"
+            ])
+        );
 
         assert_eq!(
             doc["components"]["schemas"]["ServerSuperAgentSend"]["additionalProperties"],

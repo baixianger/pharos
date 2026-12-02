@@ -25,6 +25,18 @@ fn private(path: &std::path::Path, value: &str) {
     std::fs::write(path, value).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
+struct FixtureNode(std::process::Child);
+impl FixtureNode {
+    fn stop(&mut self) {
+        if self.0.try_wait().unwrap().is_none() {
+            self.0.kill().unwrap();
+            self.0.wait().unwrap();
+        }
+    }
+}
+impl Drop for FixtureNode {
+    fn drop(&mut self) { self.stop(); }
+}
 struct BrowserCleanup {
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     tasks: Vec<tokio::task::AbortHandle>,
@@ -782,8 +794,10 @@ async fn fixture(browser: bool, ack_fault: bool, feedback_browser: bool, lifecyc
         assert_eq!(posts.load(Ordering::SeqCst), 1);
         assert_eq!(Ledger::open(&source_rt).unwrap().get(&policy, &feedback_actor, &source_channel, &receipt.id).unwrap().state, "external_start");
         let mut competing = HostConfig::local_loopback(origin).unwrap(); competing.worker = Some(loaded_again.clone());
+        competing.test_model_factory = Some(Arc::new(|_, _| Ok(crate::worker::TestModel(Box::new(CanonicalTaskScript)))));
         let denied = crate::router(root.clone(), web.clone(), secret.into(), competing).await;
-        assert!(matches!(denied, Err(ref e) if e.to_string() == "configured worker already running"));
+        assert!(matches!(denied, Err(ref e) if e.to_string() == "owner operation store unavailable"), "unexpected competing-host result: {}", denied.as_ref().err().map(|e| e.to_string()).unwrap_or_else(|| "started successfully".into()));
+    assert_eq!(crate::worker_lease::WorkerLease::acquire(&root).err(), Some("configured worker already running"));
         stop.store(true, Ordering::Release); drop(host);
         owner.cancel_and_wait().await.unwrap();
         assert_eq!(Ledger::open(&source_rt).unwrap().get(&policy, &feedback_actor, &source_channel, &receipt.id).unwrap().state, "external_start");
@@ -953,31 +967,23 @@ async fn fixture(browser: bool, ack_fault: bool, feedback_browser: bool, lifecyc
     private(&owner_token, "synthetic-owner-token");
     private(&device,&json!({"base":format!("{host_base}/"),"origin":origin,"tenant":maintenance,"nodeId":node,"credential":enrolled["credential"]}).to_string());
     private(&grant,&json!({"base":format!("{host_base}/"),"origin":origin,"tenant":maintenance,"nodeId":node,"grantId":"fixture-grant","channelId":public,"sessionRef":"opaque","sessionId":"session-1","projectRef":null,"ownerBase":owner_base,"ownerTokenFile":owner_token,"allowedOperations":["session.send"],"expiresAt":expiry,"revision":1,"enabled":true}).to_string());
-    let run_node = || {
-        let binary = binary.clone();
-        let device = device.clone();
-        let grant = grant.clone();
-        let journal = journal.clone();
-        tokio::task::spawn_blocking(move || {
-            std::process::Command::new(binary)
-                .arg("node-worker")
-                .arg("--device-file")
-                .arg(device)
-                .arg("--grant-file")
-                .arg(grant)
-                .arg("--journal-dir")
-                .arg(journal)
-                .arg("--once")
-                .output()
-                .unwrap()
-        })
+    let node_policy = dir.path().join("node-policy");
+    let audit = dir.path().join("node-audit");
+    private(&node_policy, &json!({"roots":[],"enabled":["session.chat"]}).to_string());
+    let published_grant = c.put(format!("{prefix}/nodes/me/grants/fixture-grant"))
+        .header(header::HOST, &host_authority).header(header::ORIGIN, origin)
+        .bearer_auth(enrolled["credential"].as_str().unwrap())
+        .json(&json!({"channelId":public,"sessionRef":"opaque","projectRef":null,"allowedOperations":["session.send"],"expiresAt":expiry,"revision":1,"enabled":true}))
+        .send().await.unwrap();
+    assert_eq!(published_grant.status(), 200);
+    let start_node = || {
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.path().join("node-connect.log")).unwrap();
+        FixtureNode(std::process::Command::new(&binary)
+            .args(["node", "connect", "--base-url", &host_base, "--origin", origin, "--tenant", &maintenance, "--device-file"])
+            .arg(&device).arg("--grant-file").arg(&grant).arg("--journal-dir").arg(&journal)
+            .arg("--policy-file").arg(&node_policy).arg("--audit-log").arg(&audit)
+            .stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap())
     };
-    let published_grant = run_node().await.unwrap();
-    assert!(
-        published_grant.status.success(),
-        "{}",
-        String::from_utf8_lossy(&published_grant.stderr)
-    );
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
     let raw = br#"{"action":"opened","repository":{"id":42},"issue":{"number":4}}"#;
@@ -1074,20 +1080,41 @@ async fn fixture(browser: bool, ack_fault: bool, feedback_browser: bool, lifecyc
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let executed = run_node().await.unwrap();
-    assert!(
-        executed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&executed.stderr)
-    );
-    let replayed = run_node().await.unwrap();
-    assert!(replayed.status.success());
-    assert_eq!(owner_count.load(Ordering::SeqCst), 1);
-    let result = maint_chat
-        .task(&maint_actor, &task_channel, &task_thread)
-        .unwrap();
-    assert_eq!(result.state, "awaiting_review");
+    let mut node_process = start_node();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let result = loop {
+        let current = maint_chat.task(&maint_actor, &task_channel, &task_thread).unwrap();
+        if current.state == "awaiting_review" { break current; }
+        assert!(node_process.0.try_wait().unwrap().is_none(), "Node connect exited before task receipt");
+        assert!(tokio::time::Instant::now() < deadline, "Node stream did not complete task: {}", current.state);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert_eq!(result.result.as_deref(), Some("bounded answer"));
+    assert_eq!(owner_count.load(Ordering::SeqCst), 1);
+    node_process.stop();
+    let capabilities = format!("{prefix}/nodes/{node}/capabilities");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let response = c.get(&capabilities).header(header::HOST, &host_authority).header(header::ORIGIN, origin).header(header::COOKIE, &cookie).send().await.unwrap();
+        let state = ok(response).await;
+        if state["online"] == false { break; }
+        assert!(tokio::time::Instant::now() < deadline, "Node did not disconnect");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut reconnected = start_node();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let response = c.get(&capabilities).header(header::HOST, &host_authority).header(header::ORIGIN, origin).header(header::COOKIE, &cookie).send().await.unwrap();
+        let state = ok(response).await;
+        if state["online"] == true { break; }
+        assert!(reconnected.0.try_wait().unwrap().is_none(), "Node reconnect exited");
+        assert!(tokio::time::Instant::now() < deadline, "Node reconnect timeout");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(reconnected.0.try_wait().unwrap().is_none(), "Node exited after reconnect");
+    assert_eq!(owner_count.load(Ordering::SeqCst), 1, "reconnect replayed owner effect");
+    reconnected.stop();
     let review = c.post(format!("{prefix}/tasks/{task_thread}/review")).header(header::HOST,&host_authority).header(header::ORIGIN,origin).header(header::COOKIE,&cookie).json(&json!({"revision":result.revision,"resultDigest":result.result_digest().unwrap(),"approve":true})).send().await.unwrap();
     assert_eq!(review.status(), 200);
     assert_eq!(
@@ -1326,8 +1353,10 @@ async fn fixture(browser: bool, ack_fault: bool, feedback_browser: bool, lifecyc
     assert!(pharos_server::maintenance::ExclusiveMaintenanceLease::acquire(&root).is_err());
     let mut competing = HostConfig::local_loopback(origin).unwrap();
     competing.worker = Some(loaded_again.clone());
+    competing.test_model_factory = Some(std::sync::Arc::new(|_, _| Ok(crate::worker::TestModel(Box::new(CanonicalTaskScript)))));
     let denied = crate::router(root.clone(), web.clone(), secret.into(), competing).await;
-    assert!(matches!(denied, Err(ref e) if e.to_string() == "configured worker already running"));
+    assert!(matches!(denied, Err(ref e) if e.to_string() == "owner operation store unavailable"), "unexpected competing-host result: {}", denied.as_ref().err().map(|e| e.to_string()).unwrap_or_else(|| "started successfully".into()));
+    assert_eq!(crate::worker_lease::WorkerLease::acquire(&root).err(), Some("configured worker already running"));
     cancel.store(true, Ordering::Release);
     owner_server.abort();
     host_server.abort();

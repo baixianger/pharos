@@ -5,6 +5,31 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, ChatError>;
+/// Invalid input, a definite authorization denial, and task conflicts reject before commit.
+/// Store and commit failures remain ambiguous to an external coordinator.
+#[derive(Debug)]
+pub enum TaskCreateError {
+    Rejected(ChatError),
+    Unknown(ChatError),
+}
+impl From<ChatError> for TaskCreateError {
+    fn from(error: ChatError) -> Self { Self::Unknown(error) }
+}
+impl From<rusqlite::Error> for TaskCreateError {
+    fn from(error: rusqlite::Error) -> Self { Self::Unknown(error.into()) }
+}
+/// A rejection proves this call did not dispatch; storage and replay errors are ambiguous.
+#[derive(Debug)]
+pub enum TaskDispatchError {
+    Rejected(ChatError),
+    Unknown(ChatError),
+}
+impl From<ChatError> for TaskDispatchError {
+    fn from(error: ChatError) -> Self { Self::Unknown(error) }
+}
+impl From<rusqlite::Error> for TaskDispatchError {
+    fn from(error: rusqlite::Error) -> Self { Self::Unknown(error.into()) }
+}
 fn conflict() -> ChatError {
     ChatError::Conflict("stale or conflicting operation".into())
 }
@@ -240,18 +265,28 @@ impl SqliteChatStore {
         objective: &str,
         policy: &str,
     ) -> Result<HostedTask> {
+        self.hosted_create_task_classified(actor, channel, thread, key, objective, policy)
+            .map_err(|error| match error { TaskCreateError::Rejected(e) | TaskCreateError::Unknown(e) => e })
+    }
+    pub fn hosted_create_task_classified(
+        &self, actor: &ChatActor, channel: &str, thread: &str, key: &str,
+        objective: &str, policy: &str,
+    ) -> std::result::Result<HostedTask, TaskCreateError> {
         if !valid(objective, 16384)
             || !matches!(policy, "required" | "none")
             || (actor.kind == crate::ChatActorKind::Agent && policy != "required")
         {
-            return Err(ChatError::InvalidRequest("task".into()));
+            return Err(TaskCreateError::Rejected(ChatError::InvalidRequest("task".into())));
         }
         let mut c = self.lock()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        auth(&tx, actor, channel, false)?;
+        auth(&tx, actor, channel, false).map_err(|error| match error {
+            ChatError::NotFound(_) => TaskCreateError::Rejected(error),
+            _ => TaskCreateError::Unknown(error),
+        })?;
         let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM chat_threads WHERE id=?1 AND channel_id=?2 AND status='open')",params![thread,channel],|r|r.get(0))?;
         if !exists {
-            return Err(not_found());
+            return Err(TaskCreateError::Rejected(not_found()));
         }
         let key_actor = actor.member_key();
         let payload = serde_json::json!([channel, thread, objective, policy]).to_string();
@@ -261,14 +296,14 @@ impl SqliteChatStore {
                 params![thread, channel, objective, policy],
             )? != 1
             {
-                return Err(conflict());
+                return Err(TaskCreateError::Rejected(conflict()));
             }
             record(&tx, &key_actor, key, "task", &payload, thread)?;
             event(&tx, channel, "task_created", thread, 1, Some(&key_actor))?;
         }
         tx.commit()?;
         drop(c);
-        self.hosted_task(actor, channel, thread)
+        self.hosted_task(actor, channel, thread).map_err(TaskCreateError::Unknown)
     }
     pub fn hosted_task(
         &self,
@@ -394,21 +429,35 @@ impl SqliteChatStore {
         grant: &str,
         expected: i64,
     ) -> Result<String> {
+        self.hosted_dispatch_classified(actor, channel, thread, key, node, grant, expected)
+            .map_err(|error| match error { TaskDispatchError::Rejected(e) | TaskDispatchError::Unknown(e) => e })
+    }
+    /// `expected` is the task revision, independent of the grant revision.
+    pub fn hosted_dispatch_classified(
+        &self, actor: &ChatActor, channel: &str, thread: &str, key: &str,
+        node: &str, grant: &str, expected: i64,
+    ) -> std::result::Result<String, TaskDispatchError> {
+        if expected <= 0 {
+            return Err(TaskDispatchError::Rejected(ChatError::InvalidRequest("revision".into())));
+        }
         let mut c = self.lock()?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        auth(&tx, actor, channel, false)?;
+        auth(&tx, actor, channel, false).map_err(|error| match error {
+            ChatError::NotFound(_) => TaskDispatchError::Rejected(error),
+            _ => TaskDispatchError::Unknown(error),
+        })?;
         let ak = actor.member_key();
         let payload = serde_json::json!([channel, thread, node, grant, expected]).to_string();
         if let Some(id) = replay(&tx, &ak, key, "dispatch", &payload)? {
             return Ok(id);
         }
         let g:Option<(String,String,Option<String>,i64,i64,bool)>=tx.query_row("SELECT member_key,session_ref,project_ref,expires,revision,enabled FROM hosted_grants WHERE node_id=?1 AND id=?2 AND channel_id=?3",params![node,grant,channel],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
-        let (member, session, project, expires, revision, enabled) = g.ok_or_else(not_found)?;
+        let (member, session, project, expires, revision, enabled) = g.ok_or_else(|| TaskDispatchError::Rejected(not_found()))?;
         let member_active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM channel_memberships WHERE channel_id=?1 AND member_id=?2 AND deleted=0)",params![channel,member],|r|r.get(0))?;
         if !enabled || !member_active || expires <= now()? {
-            return Err(conflict());
+            return Err(TaskDispatchError::Rejected(conflict()));
         }
-        if tx.execute("UPDATE hosted_tasks SET state='queued',revision=revision+1 WHERE thread_id=?1 AND channel_id=?2 AND revision=?3 AND state='ready'",params![thread,channel,expected])?!=1{return Err(conflict())}
+        if tx.execute("UPDATE hosted_tasks SET state='queued',revision=revision+1 WHERE thread_id=?1 AND channel_id=?2 AND revision=?3 AND state='ready'",params![thread,channel,expected])?!=1{return Err(TaskDispatchError::Rejected(conflict()))}
         let op = Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO hosted_attempts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'queued',0,0,NULL)",

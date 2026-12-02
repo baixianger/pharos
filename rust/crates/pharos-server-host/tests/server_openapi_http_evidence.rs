@@ -1,14 +1,17 @@
 //! Synthetic loopback HTTP evidence for the Server OpenAPI contract.
 //! PHAROS_SCHEMA_EVIDENCE may name a project-local JSON output file; no credentials
 //! or invitation tokens are written. A later validator checks these real responses.
+#[path = "support/node_commands_ws.rs"]
+mod node_commands_ws;
 use axum::http::header;
 use ed25519_dalek::{Signer, SigningKey};
 use pharos_protocol::node_enrollment::EnrollmentProof;
+use pharos_protocol::node_stream::CommandAction;
 use pharos_server::{
-    bootstrap::{initialize_new, open_ready, BootstrapOwner},
     TenantId,
+    bootstrap::{BootstrapOwner, initialize_new, open_ready},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 async fn capture(
     out: &mut Vec<Value>,
@@ -214,8 +217,10 @@ async fn capture_server_contract_http() {
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status(), 401);
-    capture(&mut out, "claimHostedCommand", Some(json!({})), r).await;
+    assert_eq!(r.status(), 410);
+    assert_eq!(r.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let body = capture(&mut out, "claimHostedCommand", None, r).await;
+    assert_eq!(body["error"]["code"], "nodeCommandsWebSocketOnly");
     let challenge: Value = post(format!("{prefix}/nodes/challenges"))
         .json(&json!({}))
         .send()
@@ -279,28 +284,40 @@ async fn capture_server_contract_http() {
     assert_eq!(r.status(), 200);
     let operation = capture(&mut out, "dispatchHostedTask", Some(dispatch), r).await;
     let operation = operation["operationId"].as_str().unwrap();
-    let r = c
-        .post(format!("{prefix}/nodes/me/commands/claim"))
-        .header(header::HOST, "pharos.constpi.com")
-        .bearer_auth(token)
-        .json(&json!({}))
-        .send()
+    for (suffix, name) in [
+        ("receipt", "receiptHostedCommand"),
+        ("cancel-control", "getHostedCancelControl"),
+        ("cancel-report", "reportHostedCancellation"),
+    ] {
+        let response = c
+            .post(format!("{prefix}/nodes/me/commands/{operation}/{suffix}"))
+            .header(header::HOST, "pharos.constpi.com")
+            .bearer_auth(token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 410);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let body = capture(&mut out, name, None, response).await;
+        assert_eq!(body["error"]["code"], "nodeCommandsWebSocketOnly");
+    }
+    let mut ws = node_commands_ws::NodeCommands::connect(&base, &tenant, node, token).await;
+    let claimed = ws.command().await;
+    assert_eq!(claimed["operationId"], operation);
+    assert_eq!(claimed["channelId"], channel);
+    let epoch = claimed["leaseEpoch"].as_i64().unwrap();
+    let started = ws
+        .request(
+            operation,
+            CommandAction::Receipt,
+            json!({"attemptId":operation,"leaseEpoch":epoch,"kind":"started","result":null}),
+        )
         .await
         .unwrap();
-    assert_eq!(r.status(), 200);
-    let claimed = capture(&mut out, "claimHostedCommand", Some(json!({})), r).await;
-    let epoch = claimed["command"]["leaseEpoch"].as_i64().unwrap();
-    let receipt = json!({"attemptId":operation,"leaseEpoch":epoch,"kind":"started","result":null});
-    let r = c
-        .post(format!("{prefix}/nodes/me/commands/{operation}/receipt"))
-        .header(header::HOST, "pharos.constpi.com")
-        .bearer_auth(token)
-        .json(&receipt)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
-    capture(&mut out, "receiptHostedCommand", Some(receipt), r).await;
     let running: Value = get(format!("{prefix}/tasks/{thread}"))
         .send()
         .await
@@ -318,33 +335,16 @@ async fn capture_server_contract_http() {
     assert_eq!(r.status(), 200);
     let cancelled = capture(&mut out, "cancelHostedTask", Some(cancel), r).await;
     assert_eq!(cancelled["state"], "cancel_requested");
-    let control = json!({"attemptId":operation,"leaseEpoch":epoch});
-    let r = c
-        .post(format!(
-            "{prefix}/nodes/me/commands/{operation}/cancel-control"
-        ))
-        .header(header::HOST, "pharos.constpi.com")
-        .bearer_auth(token)
-        .json(&control)
-        .send()
+    let decision = ws
+        .request(
+            operation,
+            CommandAction::CancelControl,
+            json!({"attemptId":operation,"leaseEpoch":epoch}),
+        )
         .await
         .unwrap();
-    assert_eq!(r.status(), 200);
-    let decision = capture(&mut out, "getHostedCancelControl", Some(control), r).await;
     let revision = decision["cancelRevision"].as_i64().unwrap();
-    let report = json!({"attemptId":operation,"leaseEpoch":epoch,"cancelRevision":revision,"status":"unsupported"});
-    let r = c
-        .post(format!(
-            "{prefix}/nodes/me/commands/{operation}/cancel-report"
-        ))
-        .header(header::HOST, "pharos.constpi.com")
-        .bearer_auth(token)
-        .json(&report)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
-    capture(&mut out, "reportHostedCancellation", Some(report), r).await;
+    let reported = ws.request(operation, CommandAction::CancelReport, json!({"attemptId":operation,"leaseEpoch":epoch,"cancelRevision":revision,"status":"unsupported"})).await.unwrap();
     let observed: Value = get(format!("{prefix}/tasks/{thread}"))
         .send()
         .await
@@ -354,17 +354,18 @@ async fn capture_server_contract_http() {
         .unwrap();
     assert_eq!(observed["state"], "cancel_requested");
     assert_eq!(observed["cancelStatus"], "unsupported");
-    let receipt = json!({"attemptId":operation,"leaseEpoch":epoch,"kind":"cancelled","cancelRevision":revision});
-    let r = c
-        .post(format!("{prefix}/nodes/me/commands/{operation}/receipt"))
-        .header(header::HOST, "pharos.constpi.com")
-        .bearer_auth(token)
-        .json(&receipt)
+    let receipt = ws.request(operation, CommandAction::Receipt, json!({"attemptId":operation,"leaseEpoch":epoch,"kind":"cancelled","cancelRevision":revision})).await.unwrap();
+    let terminal: Value = get(format!("{prefix}/tasks/{thread}"))
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(r.status(), 200);
-    capture(&mut out, "receiptHostedCommand", Some(receipt), r).await;
+    assert_eq!(terminal["state"], "cancelled");
+    if let Ok(path) = std::env::var("PHAROS_WS_COMMAND_EVIDENCE") {
+        std::fs::write(path, serde_json::to_vec_pretty(&json!({"transport":"node-websocket","command":claimed,"started":started,"cancelControl":decision,"cancelReport":reported,"cancelReceipt":receipt,"terminalState":terminal["state"]})).unwrap()).unwrap();
+    }
     server.abort();
     if let Ok(path) = std::env::var("PHAROS_SCHEMA_EVIDENCE") {
         std::fs::write(path, serde_json::to_vec_pretty(&out).unwrap()).unwrap();

@@ -1194,3 +1194,136 @@ fn direct_compaction_summary_survives_restart_and_later_turns() {
     drop(coordinator);
     if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
 }
+
+#[test]
+fn direct_history_projects_each_original_turn_and_confirmed_effects() {
+    use pharos_server::superagent::{DirectConsent, DirectOwner};
+    struct Fail;
+    impl ModelPort for Fail {
+        fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> { Err("fixture model failure".into()) }
+    }
+    let (path,cat)=fixture(); let rt=cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let scope=Scope{tenant:"tenant-a".into(),channel:"channel".into(),agent:"agent".into(),principal:"agent-principal".into(),member_instance:"agent-member".into(),model_ref:"model\0v1".into()};
+    let owner=DirectOwner{principal:"alice".into(),member_instance:"member".into()};
+    let consent=DirectConsent{channel_id:"channel".into(),actions:vec![],thread_ids:vec![]};
+    let mut c=Coordinator::initialize(&rt).unwrap();
+    let one=c.enqueue_direct(&scope,&owner,"one","first unique",4,4,60_000,&consent).unwrap();
+    let l=c.acquire(&one.run_id).unwrap(); c.run_turn(&l,&mut Model{call:true}).unwrap();
+    c.execute_next(&l,&mut Port{outcome:ToolOutcome::Complete("confirmed receipt".into()),count:0}).unwrap();
+    c.run_turn(&l,&mut Fail).unwrap(); assert_eq!(c.status(&one.run_id).unwrap(),"model_error");
+    let two=c.enqueue_direct(&scope,&owner,"two","second unique",4,0,60_000,&consent).unwrap();
+    let db=rt.open_database().unwrap();
+    let history=|run: &str| -> Vec<String> { let mut q=db.prepare("SELECT body FROM sa_message WHERE run=?1 ORDER BY seq").unwrap(); let rows=q.query_map([run],|r|r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap(); rows };
+    let second_rows=history(&two.run_id);
+    let second=second_rows.join(" "); assert_eq!(second.matches("first unique").count(),1); assert!(second.contains("confirmed receipt")); assert!(second.contains("model_error"));
+    // The test's `dispatch` tool is not in the current production tool set.
+    // Keep its confirmed receipt with provenance, not an unavailable tool call.
+    assert!(second.contains("confirmed_tool_receipt") && second.contains("operationId"));
+    assert!(!second_rows.iter().any(|m| matches!(serde_json::from_str::<Message>(m), Ok(Message::Assistant(ref a)) if a.tool_calls().any(|c| c.function.name.as_str()=="dispatch"))));
+    let l=c.acquire(&two.run_id).unwrap(); c.run_turn(&l,&mut Model{call:false}).unwrap();
+    let three=c.enqueue_direct(&scope,&owner,"three","third unique",4,0,60_000,&consent).unwrap();
+    let third=history(&three.run_id).join(" "); assert_eq!(third.matches("first unique").count(),1); assert_eq!(third.matches("second unique").count(),1); assert_eq!(third.matches("confirmed receipt").count(),1);
+    let l=c.acquire(&three.run_id).unwrap(); c.run_turn(&l,&mut Model{call:false}).unwrap();
+    let mut other=scope.clone(); other.model_ref="model\0v2".into();
+    let isolated=c.enqueue_direct(&other,&owner,"isolated","isolated",4,0,60_000,&consent).unwrap();
+    assert!(!history(&isolated.run_id).join(" ").contains("confirmed receipt"));
+    drop(db); drop(c); if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none(){fs::remove_dir_all(path).unwrap();}
+}
+
+#[test]
+fn direct_history_does_not_replay_incomplete_tool_batch() {
+    use pharos_server::superagent::{DirectConsent, DirectOwner};
+    struct Multi;
+    impl ModelPort for Multi {
+        fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> {
+            rig_adapter::completed_turn(AssistantMessage::new(vec![
+                AssistantContent::tool_call("call-a", "create_task".try_into().unwrap(), serde_json::json!({"task":"a"})),
+                AssistantContent::tool_call("call-b", "create_task".try_into().unwrap(), serde_json::json!({"task":"b"})),
+            ]))
+        }
+    }
+    let (path,cat)=fixture(); let rt=cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let scope=Scope{tenant:"tenant-a".into(),channel:"channel".into(),agent:"agent".into(),principal:"agent-principal".into(),member_instance:"agent-member".into(),model_ref:"model".into()};
+    let owner=DirectOwner{principal:"alice".into(),member_instance:"member".into()}; let consent=DirectConsent{channel_id:"channel".into(),actions:vec![],thread_ids:vec![]};
+    let mut c=Coordinator::initialize(&rt).unwrap();
+    let first=c.enqueue_direct(&scope,&owner,"one","batch objective",4,4,60_000,&consent).unwrap();
+    let l=c.acquire(&first.run_id).unwrap(); c.run_turn(&l,&mut Multi).unwrap();
+    c.execute_next(&l,&mut Port{outcome:ToolOutcome::Complete("effect A".into()),count:0}).unwrap();
+    c.cancel(&first.run_id).unwrap(); assert_eq!(c.status(&first.run_id).unwrap(),"cancelled");
+    let next=c.enqueue_direct(&scope,&owner,"two","next",4,4,60_000,&consent).unwrap();
+    let db=rt.open_database().unwrap(); let mut q=db.prepare("SELECT kind,body FROM sa_message WHERE run=?1 ORDER BY seq").unwrap();
+    let rows: Vec<(String,String)>=q.query_map([&next.run_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let joined=rows.iter().map(|(_,b)|b.as_str()).collect::<Vec<_>>().join(" ");
+    assert!(joined.contains("effect A")); assert!(joined.contains("cancelled")); assert!(!joined.contains("call-b"));
+    assert!(!rows.iter().any(|(kind,_)|kind=="tool"));
+    drop(q); drop(db);
+    let l=c.acquire(&next.run_id).unwrap(); c.run_turn(&l,&mut Multi).unwrap();
+    c.execute_next(&l,&mut Port{outcome:ToolOutcome::Complete("receipt A".into()),count:0}).unwrap();
+    c.execute_next(&l,&mut Port{outcome:ToolOutcome::Complete("receipt B".into()),count:0}).unwrap();
+    c.run_turn(&l,&mut Model{call:false}).unwrap();
+    let third=c.enqueue_direct(&scope,&owner,"three","third",4,0,60_000,&consent).unwrap();
+    let db=rt.open_database().unwrap(); let mut q=db.prepare("SELECT kind,body FROM sa_message WHERE run=?1 ORDER BY seq").unwrap();
+    let rows: Vec<(String,String)>=q.query_map([&third.run_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(rows.iter().filter(|(kind,_)|kind=="tool").count(),2);
+    let joined=rows.iter().map(|(_,b)|b.as_str()).collect::<Vec<_>>().join(" ");
+    assert!(joined.contains("call-a") && joined.contains("call-b") && joined.contains("receipt A") && joined.contains("receipt B"));
+    drop(q); drop(db); drop(c); if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none(){fs::remove_dir_all(path).unwrap();}
+}
+
+#[test]
+fn direct_history_rejects_missing_completed_tool_receipts_and_rolls_back() {
+    use pharos_server::superagent::{DirectConsent, DirectOwner};
+    struct CurrentTool;
+    impl ModelPort for CurrentTool {
+        fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> {
+            rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::tool_call(
+                "call-a", "create_task".try_into().unwrap(), serde_json::json!({"task":"a"}),
+            )]))
+        }
+    }
+    for missing_row in [true, false] {
+        let (path, cat) = fixture();
+        let rt = cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+        let scope = Scope { tenant:"tenant-a".into(), channel:"channel".into(), agent:"agent".into(), principal:"agent-principal".into(), member_instance:"agent-member".into(), model_ref:"model\0v1".into() };
+        let owner = DirectOwner { principal:"alice".into(), member_instance:"member".into() };
+        let consent = DirectConsent { channel_id:"channel".into(), actions:vec![], thread_ids:vec![] };
+        let mut c = Coordinator::initialize(&rt).unwrap();
+        let first = c.enqueue_direct(&scope, &owner, "one", "objective", 4, 4, 60_000, &consent).unwrap();
+        let lease = c.acquire(&first.run_id).unwrap();
+        c.run_turn(&lease, &mut CurrentTool).unwrap();
+        let mut port = Port { outcome:ToolOutcome::Complete("receipt".into()), count:0 };
+        c.execute_next(&lease, &mut port).unwrap();
+        c.run_turn(&lease, &mut Model { call:false }).unwrap();
+        assert_eq!(c.status(&first.run_id).unwrap(), "complete");
+        assert_eq!(port.count, 1);
+        let db = rt.open_database().unwrap();
+        let sql = if missing_row { "DELETE FROM sa_tool WHERE run=?1" } else { "UPDATE sa_tool SET receipt=NULL WHERE run=?1" };
+        assert_eq!(db.execute(sql, [&first.run_id]).unwrap(), 1);
+        let counts = || -> Vec<i64> {
+            ["sa_run", "sa_inbox", "sa_direct", "sa_direct_message", "sa_message", "sa_tool"]
+                .iter().map(|table| db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()).collect()
+        };
+        let before = counts();
+        assert!(matches!(c.enqueue_direct(&scope, &owner, "two", "next", 4, 0, 60_000, &consent), Err(pharos_server::Error::UnsupportedDatabase)));
+        assert_eq!(counts(), before);
+        assert_eq!(c.status(&first.run_id).unwrap(), "complete");
+        assert_eq!(port.count, 1);
+        drop(db); drop(c);
+        if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
+    }
+}
+
+#[test]
+fn direct_history_does_not_bypass_unknown_busy_fence() {
+    use pharos_server::superagent::{DirectConsent, DirectOwner};
+    let (path,cat)=fixture(); let rt=cat.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let scope=Scope{tenant:"tenant-a".into(),channel:"channel".into(),agent:"agent".into(),principal:"agent-principal".into(),member_instance:"agent-member".into(),model_ref:"model".into()};
+    let owner=DirectOwner{principal:"alice".into(),member_instance:"member".into()}; let consent=DirectConsent{channel_id:"channel".into(),actions:vec![],thread_ids:vec![]};
+    let mut c=Coordinator::initialize(&rt).unwrap();
+    let first=c.enqueue_direct(&scope,&owner,"one","unknown",4,4,60_000,&consent).unwrap();
+    let l=c.acquire(&first.run_id).unwrap(); c.run_turn(&l,&mut Model{call:true}).unwrap();
+    c.execute_next(&l,&mut Port{outcome:ToolOutcome::Unknown,count:0}).unwrap();
+    assert_eq!(c.status(&first.run_id).unwrap(),"unknown");
+    assert!(c.enqueue_direct(&scope,&owner,"two","must wait",4,0,60_000,&consent).is_err());
+    drop(c); if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none(){fs::remove_dir_all(path).unwrap();}
+}

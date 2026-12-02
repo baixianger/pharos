@@ -574,7 +574,7 @@ async fn run<
     match result {
         Ok(v) => response(
             StatusCode::OK,
-            json!({"runId":v.id,"status":status_name(v.status),"blockedReason":v.blocked_reason}),
+            json!({"runId":v.id,"status":status_name(v.status),"blockedReason":v.blocked_reason,"effects":effects_json(v.effects)}),
         ),
         Err(e) => failure(e),
     }
@@ -588,10 +588,22 @@ async fn cancel_run<S: SessionAuthenticator, A: MembershipAuthority + Send + Syn
     if let Err(e) = channel_authorized(&rt, &actor, &c) { return e; }
     let binding = match configured(&s, &t, &c) { Ok(b) => b.binding.clone(), Err(e) => return e };
     match tokio::task::spawn_blocking(move || s.direct.cancel(&rt, &actor, &binding, &id)).await {
-        Ok(Ok(v)) => response(StatusCode::OK, json!({"runId":v.id,"status":status_name(v.status),"blockedReason":v.blocked_reason})),
+        Ok(Ok(v)) => response(StatusCode::OK, json!({"runId":v.id,"status":status_name(v.status),"blockedReason":v.blocked_reason,"effects":effects_json(v.effects)})),
         Ok(Err(e)) => failure(e),
         Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
+}
+
+fn effects_json(effects: Vec<pharos_server::superagent_surface::Effect>) -> Vec<Value> {
+    effects
+        .into_iter()
+        .map(|effect| {
+            json!({
+                "operationId":effect.operation_id,"tool":effect.tool,"state":effect.state,
+                "outcome":effect.outcome,"references":effect.references
+            })
+        })
+        .collect()
 }
 
 async fn request<

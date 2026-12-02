@@ -22,7 +22,11 @@ pub struct SchedulerHealth {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum SchedulerProgress { Unknown, Fresh, Stale }
+pub enum SchedulerProgress {
+    Unknown,
+    Fresh,
+    Stale,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -83,11 +87,37 @@ pub struct DirectRun {
     pub run_id: String,
     pub status: RunStatus,
     pub blocked_reason: Option<BlockedReason>,
+    pub effects: Vec<DirectEffect>,
+}
+
+/// Confirmed tool ledger facts. A successful dispatch is admission, not task completion.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectEffect {
+    pub operation_id: String,
+    pub tool: String,
+    pub state: String,
+    pub outcome: EffectOutcome,
+    pub references: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum BlockedReason { ScopeMismatch, RetryPending }
+pub enum EffectOutcome {
+    Pending,
+    Waiting,
+    Uncertain,
+    Succeeded,
+    Rejected,
+    Unclassified,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedReason {
+    ScopeMismatch,
+    RetryPending,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

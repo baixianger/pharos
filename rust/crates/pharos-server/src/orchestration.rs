@@ -41,6 +41,8 @@ pub struct GuestEventOrigin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestAuthorization { Allowed, Denied, Unavailable }
 pub enum GuestOriginLookup { Found(GuestEventOrigin), InvalidSource, Unavailable }
+/// Only a proven pre-commit rejection can be returned as a completed failure.
+pub enum BusinessOutcome { Complete(Value), Rejected, Unknown }
 /// The concrete implementation must resolve every thread to this channel and
 /// recheck live membership and grant state at each method's commit boundary.
 /// Side effects receive the durable coordinator operation as idempotency key.
@@ -124,6 +126,10 @@ pub trait ChannelBusiness {
     ) -> std::result::Result<Value, ()> {
         Err(())
     }
+    /// Bounded recent main-Channel context, under current Channel read authority.
+    fn list_channel_messages(&mut self, _binding: &Binding) -> std::result::Result<Value, ()> {
+        Err(())
+    }
     fn reply_channel_message(
         &mut self,
         _binding: &Binding,
@@ -143,6 +149,12 @@ pub trait ChannelBusiness {
         thread: &str,
         objective: &str,
     ) -> std::result::Result<Value, ()>;
+    fn create_task_outcome(&mut self, binding: &Binding, operation: &str, thread: &str, objective: &str) -> BusinessOutcome {
+        match self.create_task(binding, operation, thread, objective) {
+            Ok(value) => BusinessOutcome::Complete(value),
+            Err(()) => BusinessOutcome::Unknown,
+        }
+    }
     fn dispatch_task(
         &mut self,
         binding: &Binding,
@@ -152,6 +164,11 @@ pub trait ChannelBusiness {
         grant: &str,
         revision: i64,
     ) -> std::result::Result<Value, ()>;
+    fn dispatch_task_outcome(&mut self, binding: &Binding, operation: &str, thread: &str, node: &str, grant: &str, revision: i64) -> BusinessOutcome {
+        match self.dispatch_task(binding, operation, thread, node, grant, revision) {
+            Ok(value) => BusinessOutcome::Complete(value), Err(()) => BusinessOutcome::Unknown,
+        }
+    }
     fn dispatch_receipt(&mut self, _binding: &Binding, _operation: &str, _thread: &str, _node: &str, _grant: &str, _revision: i64) -> std::result::Result<Option<String>, ()> { Err(()) }
     fn operate_desktop(
         &mut self,
@@ -161,7 +178,7 @@ pub trait ChannelBusiness {
         _grant: &str,
         _request: pharos_protocol::node_stream::NodeDesktopControlRequest,
     ) -> ToolOutcome {
-        ToolOutcome::Complete("desktop operation unavailable".into())
+        tool_rejection("desktop operation unavailable")
     }
     fn publish_message(
         &mut self,
@@ -176,6 +193,11 @@ pub trait ChannelBusiness {
         operation: &str,
         thread: &str,
     ) -> std::result::Result<Value, ()>;
+    fn request_human_review_outcome(&mut self, binding: &Binding, operation: &str, thread: &str) -> BusinessOutcome {
+        match self.request_human_review(binding, operation, thread) {
+            Ok(value) => BusinessOutcome::Complete(value), Err(()) => BusinessOutcome::Unknown,
+        }
+    }
 }
 fn human_source(intent: &Value) -> Option<crate::human_requests::Source> {
     Some(crate::human_requests::Source {
@@ -238,6 +260,10 @@ fn exact_keys(v: &Value, keys: &[&str]) -> bool {
     v.as_object()
         .is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
 }
+/// A definite refusal before a business effect, distinct from legacy prose receipts.
+fn tool_rejection(error: &'static str) -> ToolOutcome {
+    ToolOutcome::Complete(json!({"ok":false,"error":error}).to_string())
+}
 impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
     fn prepare(
         &mut self,
@@ -290,10 +316,10 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
             return self.execute(scope, operation, call);
         }
         if self.direct_owner.is_some() || !self.business.authorize_history(self.binding) {
-            return ToolOutcome::Complete("authorization rejected".into());
+            return tool_rejection("authorization rejected");
         }
         let Some(intent) = intent.and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
-            return ToolOutcome::Complete("invalid human input".into());
+            return tool_rejection("invalid human input");
         };
         match self
             .business
@@ -307,8 +333,13 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
     }
     fn execute(&mut self, scope: &Scope, operation: &str, call: &Call) -> ToolOutcome {
         let b = self.binding;
+        // A guest-triggered run must not gain a new enumeration path into
+        // local Channel context beyond its existing source-specific reads.
+        if self.guest_source && call.name == "list_channel_messages" {
+            return tool_rejection("guest channel context unavailable");
+        }
         if self.guest_source && matches!(call.name.as_str(), "create_task" | "dispatch_task" | "list_execution_targets" | "operate_desktop") {
-            return ToolOutcome::Complete("guest execution unavailable".into());
+            return tool_rejection("guest execution unavailable");
         }
         if scope.tenant != b.tenant
             || scope.channel != b.channel
@@ -317,25 +348,25 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
             || model_pin(b).as_deref() != Some(scope.model_ref.as_str())
             || scope.agent != b.agent
         {
-            return ToolOutcome::Complete("authorization rejected".into());
+            return tool_rejection("authorization rejected");
         }
         if let Some(owner) = self.direct_owner {
             if !self.business.authorize_history(b) || !self.business.authorize_direct(b, owner) {
-                return ToolOutcome::Complete("authorization rejected".into());
+                return tool_rejection("authorization rejected");
             }
             let parsed: Value = match serde_json::from_str(&call.arguments) {
                 Ok(v) => v,
-                Err(_) => return ToolOutcome::Complete("invalid arguments".into()),
+                Err(_) => return tool_rejection("invalid arguments"),
             };
             let thread = parsed.get("threadId").and_then(Value::as_str);
             let channel_scoped = matches!(call.name.as_str(),
-                "create_thread" | "read_channel_message" | "reply_channel_message" | "list_execution_targets");
+                "create_thread" | "read_channel_message" | "list_channel_messages" | "reply_channel_message" | "list_execution_targets");
             if !channel_scoped
                 && !thread.is_some_and(|id| self.business.authorize_direct_thread(b, owner, id))
             {
-                return ToolOutcome::Complete("authorization rejected".into());
+                return tool_rejection("authorization rejected");
             }
-            let read = matches!(call.name.as_str(), "read_thread" | "read_channel_message" | "list_execution_targets");
+            let read = matches!(call.name.as_str(), "read_thread" | "read_channel_message" | "list_channel_messages" | "list_execution_targets");
             let consented = self.direct_consent.is_some_and(|c| {
                 c.channel_id == b.channel
                     && c.actions.contains(&call.name)
@@ -346,11 +377,11 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
                         }))
             });
             if !read && !consented {
-                return ToolOutcome::Complete("private conversation tool unavailable".into());
+                return tool_rejection("private conversation tool unavailable");
             }
         }
         let Ok(v): std::result::Result<Value, _> = serde_json::from_str(&call.arguments) else {
-            return ToolOutcome::Complete("invalid arguments".into());
+            return tool_rejection("invalid arguments");
         };
         let args = |keys: &[&str]| exact_keys(&v, keys).then_some(&v);
         let outcome = match call.name.as_str() {
@@ -367,18 +398,28 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
                 .and_then(|v| arg(v, "messageId", 256).zip(message_body(&v["body"], 16384)))
                 .filter(|(id, _)| self.channel_main_source == Some(*id))
                 .map(|(id, body)| self.business.reply_channel_message(b, operation, id, body)),
+            "list_channel_messages" => args(&[]).map(|_| self.business.list_channel_messages(b)),
             "list_execution_targets" => args(&[]).map(|_| self.business.list_execution_targets(b)),
-            "create_task" => args(&["threadId", "objective"])
-                .and_then(|v| arg(v, "threadId", 256).zip(message_body(&v["objective"], 16384)))
-                .map(|(t, o)| self.business.create_task(b, operation, t, o)),
-            "dispatch_task" => args(&["threadId", "nodeId", "grantId", "revision"])
-                .and_then(|v| {
-                    arg(v, "threadId", 256)
-                        .zip(arg(v, "nodeId", 512))
-                        .zip(arg(v, "grantId", 256))
-                        .zip(v["revision"].as_i64().filter(|n| *n > 0))
-                })
-                .map(|(((t, n), g), r)| self.business.dispatch_task(b, operation, t, n, g, r)),
+            "create_task" => {
+                let Some((thread, objective)) = args(&["threadId", "objective"])
+                    .and_then(|v| arg(v, "threadId", 256).zip(message_body(&v["objective"], 16384))) else {
+                    return tool_rejection("invalid arguments");
+                };
+                return match self.business.create_task_outcome(b, operation, thread, objective) {
+                    BusinessOutcome::Complete(result) => ToolOutcome::Complete(json!({"ok":true,"result":result}).to_string()),
+                    BusinessOutcome::Rejected => ToolOutcome::Complete(json!({"ok":false,"error":"task rejected"}).to_string()),
+                    BusinessOutcome::Unknown => ToolOutcome::Unknown,
+                };
+            },
+            "dispatch_task" => {
+                let Some((((thread,node),grant),revision)) = args(&["threadId", "nodeId", "grantId", "revision"])
+                    .and_then(|v| arg(v,"threadId",256).zip(arg(v,"nodeId",512)).zip(arg(v,"grantId",256)).zip(v["revision"].as_i64().filter(|n| *n>0))) else { return tool_rejection("invalid arguments"); };
+                return match self.business.dispatch_task_outcome(b,operation,thread,node,grant,revision) {
+                    BusinessOutcome::Complete(result) => ToolOutcome::Complete(json!({"ok":true,"result":result}).to_string()),
+                    BusinessOutcome::Rejected => tool_rejection("dispatch rejected"),
+                    BusinessOutcome::Unknown => ToolOutcome::Unknown,
+                };
+            }
             "operate_desktop" => {
                 let request = args(&["nodeId", "grantId", "command", "args"])
                     .and_then(|v| {
@@ -396,30 +437,32 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
                     });
                 return match request {
                     Some((node, grant, request)) => self.business.operate_desktop(b, operation, node, grant, request),
-                    None => ToolOutcome::Complete("invalid arguments".into()),
+                    None => tool_rejection("invalid arguments"),
                 };
             }
             "publish_message" => args(&["threadId", "body"])
                 .and_then(|v| arg(v, "threadId", 256).zip(message_body(&v["body"], 16384)))
                 .map(|(t, s)| self.business.publish_message(b, operation, t, s)),
-            "request_human_review" => args(&["threadId"])
-                .and_then(|v| arg(v, "threadId", 256))
-                .map(|t| self.business.request_human_review(b, operation, t)),
-            _ => return ToolOutcome::Complete("invalid or unsupported tool".into()),
+            "request_human_review" => {
+                let Some(thread) = args(&["threadId"]).and_then(|v| arg(v,"threadId",256)) else { return tool_rejection("invalid arguments"); };
+                return match self.business.request_human_review_outcome(b,operation,thread) {
+                    BusinessOutcome::Complete(result) => ToolOutcome::Waiting(json!({"ok":true,"result":result}).to_string()),
+                    BusinessOutcome::Rejected => tool_rejection("review rejected"),
+                    BusinessOutcome::Unknown => ToolOutcome::Unknown,
+                };
+            }
+            _ => return tool_rejection("invalid or unsupported tool"),
         };
         match outcome {
-            Some(Ok(result)) if call.name == "request_human_review" => {
-                ToolOutcome::Waiting(json!({"ok":true,"result":result}).to_string())
-            }
             Some(Ok(result)) => {
                 ToolOutcome::Complete(json!({"ok":true,"result":result}).to_string())
             }
             // A failing side effect can be indeterminate; never replay it automatically.
-            Some(Err(())) if call.name != "read_thread" && call.name != "read_channel_message" && call.name != "list_execution_targets" => {
+            Some(Err(())) if call.name != "read_thread" && call.name != "read_channel_message" && call.name != "list_channel_messages" && call.name != "list_execution_targets" => {
                 ToolOutcome::Unknown
             }
-            Some(Err(())) => ToolOutcome::Complete("read failed".into()),
-            None => ToolOutcome::Complete("invalid arguments".into()),
+            Some(Err(())) => tool_rejection("read failed"),
+            None => tool_rejection("invalid arguments"),
         }
     }
 }
@@ -1058,9 +1101,23 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
             .store
             .channel_message(&actor, &b.channel, id)
             .map_err(|_| ())?;
-        Ok(
-            json!({"message":message.message,"authorId":message.author.actor_id,"ownerPrincipalId":message.author.owner_principal_id,"sessionRef":message.author.session_ref}),
-        )
+        Ok(channel_message_context(message))
+    }
+    fn list_channel_messages(&mut self, b: &Binding) -> std::result::Result<Value, ()> {
+        let actor = self.actor(b, "channel.read")?;
+        let rows = self.store.channel_page(&actor, &b.channel, None, None, 21).map_err(|_| ())?;
+        let mut truncated = rows.len() > 20;
+        let mut messages = Vec::new();
+        let mut bytes = 0;
+        for row in rows.into_iter().rev().take(20) {
+            let value = channel_message_context(row);
+            let size = serde_json::to_vec(&value).map_err(|_| ())?.len();
+            if bytes + size > 32768 { truncated = true; break; }
+            bytes += size;
+            messages.push(value);
+        }
+        messages.reverse();
+        Ok(json!({"messages":messages,"truncated":truncated}))
     }
     fn reply_channel_message(
         &mut self,
@@ -1079,7 +1136,7 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
     fn list_execution_targets(&mut self, b: &Binding) -> std::result::Result<Value, ()> {
         let actor = self.actor(b, "task.dispatch")?;
         let targets = self.store.execution_targets(&actor, &b.channel).map_err(|_| ())?;
-        Ok(json!({"targets":targets.into_iter().map(|g| json!({"nodeId":g.node_id,"grantId":g.id,"revision":g.revision,"allowedOperations":g.allowed_operations})).collect::<Vec<_>>()}))
+        Ok(json!({"targets":targets.into_iter().map(|g| json!({"nodeId":g.node_id,"grantId":g.id,"grantRevision":g.revision,"allowedOperations":g.allowed_operations})).collect::<Vec<_>>()}))
     }
     fn create_task(
         &mut self,
@@ -1094,6 +1151,14 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
             .create_task(&actor, operation, &b.channel, thread, objective, "required")
             .map_err(|_| ())?;
         Ok(json!({"threadId":task.thread_id,"revision":task.revision,"state":task.state}))
+    }
+    fn create_task_outcome(&mut self, b: &Binding, operation: &str, thread: &str, objective: &str) -> BusinessOutcome {
+        let Ok(actor) = self.actor(b, "task.create") else { return BusinessOutcome::Rejected };
+        match self.store.create_task_classified(&actor, operation, &b.channel, thread, objective, "required") {
+            Ok(task) => BusinessOutcome::Complete(json!({"threadId":task.thread_id,"revision":task.revision,"state":task.state})),
+            Err(pharos_chat::TaskCreateError::Rejected(_)) => BusinessOutcome::Rejected,
+            Err(pharos_chat::TaskCreateError::Unknown(_)) => BusinessOutcome::Unknown,
+        }
     }
     fn dispatch_task(
         &mut self,
@@ -1110,6 +1175,14 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
             .dispatch(&actor, operation, &b.channel, thread, node, grant, revision)
             .map_err(|_| ())?;
         Ok(json!({"operationId":id}))
+    }
+    fn dispatch_task_outcome(&mut self, b: &Binding, operation: &str, thread: &str, node: &str, grant: &str, revision: i64) -> BusinessOutcome {
+        let Ok(actor) = self.actor(b, "task.dispatch") else { return BusinessOutcome::Rejected };
+        match self.store.dispatch_classified(&actor, operation, &b.channel, thread, node, grant, revision) {
+            Ok(id) => BusinessOutcome::Complete(json!({"operationId":id})),
+            Err(pharos_chat::TaskDispatchError::Rejected(_)) => BusinessOutcome::Rejected,
+            Err(pharos_chat::TaskDispatchError::Unknown(_)) => BusinessOutcome::Unknown,
+        }
     }
     fn dispatch_receipt(&mut self, b: &Binding, operation: &str, thread: &str, node: &str, grant: &str, revision: i64) -> std::result::Result<Option<String>, ()> {
         let actor = self.actor(b, "task.dispatch")?;
@@ -1129,12 +1202,12 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
                 && g.allowed_operations.iter().any(|op| op == "desktop.control")).ok_or(())
         });
         let Ok(grant) = authorized else {
-            return ToolOutcome::Complete("desktop grant denied".into());
+            return tool_rejection("desktop grant denied");
         };
         match self.authority.desktop_control(&b.tenant, node, &grant.owner_principal, &grant.member_key, operation, request) {
             Ok(result) => ToolOutcome::Complete(json!({"ok": true, "result": result}).to_string()),
-            Err(crate::agents::DesktopControlError::Rejected(reason)) => ToolOutcome::Complete(reason),
-            Err(crate::agents::DesktopControlError::Unavailable) => ToolOutcome::Complete("desktop operation unavailable".into()),
+            Err(crate::agents::DesktopControlError::Rejected(_)) => tool_rejection("desktop operation rejected"),
+            Err(crate::agents::DesktopControlError::Unavailable) => tool_rejection("desktop operation unavailable"),
             Err(crate::agents::DesktopControlError::Unknown) => ToolOutcome::Unknown,
         }
     }
@@ -1170,6 +1243,13 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
         Ok(
             json!({"threadId":thread,"revision":task.revision,"resultDigest":digest,"state":"awaiting_review"}),
         )
+    }
+    fn request_human_review_outcome(&mut self, b: &Binding, _: &str, thread: &str) -> BusinessOutcome {
+        let Ok(actor) = self.actor(b, "review.request") else { return BusinessOutcome::Rejected };
+        let Ok(task) = self.store.task(&actor, &b.channel, thread) else { return BusinessOutcome::Unknown };
+        if task.state != "awaiting_review" { return BusinessOutcome::Rejected; }
+        let Some(digest) = task.result_digest() else { return BusinessOutcome::Rejected };
+        BusinessOutcome::Complete(json!({"threadId":thread,"revision":task.revision,"resultDigest":digest,"state":"awaiting_review"}))
     }
 }
 
@@ -1701,4 +1781,15 @@ mod webhook_size_tests {
             .record(&subscription, "oversize", &[2; 32], "message", too_large.as_bytes()), Err(Rejection::Invalid));
         assert_eq!(coordinator.ready_runs("channel", 10).unwrap().len(), 1);
     }
+}
+
+fn channel_message_context(message: pharos_chat::HostedMessage) -> Value {
+    let author = message.author;
+    let kind = match author.kind { pharos_chat::ChatActorKind::User => "user", pharos_chat::ChatActorKind::Agent => "agent" };
+    let (origin, home) = match author.origin {
+        pharos_chat::HostedAuthorOrigin::Local => ("local", None),
+        pharos_chat::HostedAuthorOrigin::Guest { home_tenant_id } => ("guest", Some(home_tenant_id)),
+    };
+    json!({"message":message.message,"authorId":author.actor_id,"ownerPrincipalId":author.owner_principal_id,"sessionRef":author.session_ref,
+        "author":{"kind":kind,"origin":origin,"homeTenantId":home,"actorId":author.actor_id,"ownerPrincipalId":author.owner_principal_id,"sessionRef":author.session_ref}})
 }

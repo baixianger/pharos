@@ -26,7 +26,7 @@ mod hosted_tasks;
 pub mod human_requests;
 pub mod human_decision_events;
 pub use hooks::ChatHookContext;
-pub use hosted_tasks::{HostedCommand, HostedGrant, HostedReview, HostedTask};
+pub use hosted_tasks::{HostedCommand, HostedGrant, HostedReview, HostedTask, TaskCreateError, TaskDispatchError};
 pub mod model;
 mod reply;
 mod service;
