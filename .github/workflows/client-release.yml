@@ -1,0 +1,38 @@
+name: Client native platform preflight
+
+on:
+  push:
+    branches: [work/client-release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Native Windows CLI and Node
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Check full daemon-enabled client
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'client-target'
+          git rev-parse HEAD | Set-Content "$env:RUNNER_TEMP/source-commit.txt"
+          cargo +1.95.0 check --locked --manifest-path rust/Cargo.toml -p pharos-cli 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-check.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve native compiler evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-client-preflight
+          path: |
+            ${{ runner.temp }}/windows-check.log
+            ${{ runner.temp }}/source-commit.txt
+          retention-days: 7
