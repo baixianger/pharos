@@ -7,12 +7,19 @@ import tempfile
 import unittest
 
 
-@unittest.skipUnless(sys.platform == 'darwin', 'macOS Node service helper')
 class NodeServiceEnvironmentTests(unittest.TestCase):
+    def simulate_macos(self, root):
+        # These tests exercise shell paths and environment propagation, not launchd.
+        # Keep them runnable in Linux CI; real service acceptance runs on macOS.
+        uname = root / 'uname'
+        uname.write_text('#!/bin/sh\nprintf "Darwin\\n"\n')
+        uname.chmod(0o700)
+
     def test_default_node_home_is_separate_from_combined_home(self):
         helper = Path(__file__).resolve().parents[2] / 'Scripts/pharos-node'
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
+            self.simulate_macos(root)
             fake_brew = root / 'brew'
             fake_brew.write_text('#!/bin/sh\nprintf "%s" "$PHAROS_NODE_HOME" > "$PHAROS_TEST_CONFIG_REPORT"\n')
             fake_brew.chmod(0o700)
@@ -34,6 +41,7 @@ class NodeServiceEnvironmentTests(unittest.TestCase):
         helper = Path(__file__).resolve().parents[2] / 'Scripts/pharos-node'
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
+            self.simulate_macos(root)
             fake_brew = root / 'brew'
             fake_brew.write_text('#!/bin/sh\nprintf "%s" "${XDG_CONFIG_HOME-unset}" > "$PHAROS_TEST_CONFIG_REPORT"\n')
             fake_brew.chmod(0o700)
