@@ -44,7 +44,7 @@ jobs:
           grep -Fx 'interleaved_usage_remains_scoped_and_survives_restart: test' "$RUNNER_TEMP/superagent-context-tests.txt"
           cargo test --locked -p pharos-server --features superagent-test --test superagent_compaction_transparency -- --list > "$RUNNER_TEMP/superagent-compaction-tests.txt"
           grep -Fx 'compaction_metadata_survives_restart_and_failures_are_private: test' "$RUNNER_TEMP/superagent-compaction-tests.txt"
-          cargo test --locked -p pharos-server --features superagent-test --test superagent --test orchestration_security --test agent_registry --test superagent_settings --test superagent_context_scopes --test superagent_compaction_transparency
+          cargo test --locked -p pharos-server --features superagent-test
       - name: Dependency closure negative controls
         run: python3 -m unittest discover -s Tests/Deployment -v
       - name: Default tenant and client-only normal dependency closures
