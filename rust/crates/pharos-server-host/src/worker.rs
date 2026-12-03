@@ -3247,7 +3247,7 @@ mod runtime_tests {
                     expected: u16,
                 ) {
                     let actual = response.status().as_u16();
-                    assert_eq!(actual, expected);
+                    assert_eq!(actual, expected, "{provider} {case}: {path}");
                     let mut headers = Vec::new();
                     for (name, value) in response.headers() {
                         assert!(!matches!(
@@ -3485,7 +3485,9 @@ mod runtime_tests {
                         409,
                     )
                     .await;
-                    let too_large = request(vec![b'x'; 256 * 1024 + 1], &sig, "wire-large")
+                    // Provider hooks have different caps from generic hooks.
+                    let body_limit = if provider == "github" { 25 * 1024 * 1024 } else { 1024 * 1024 };
+                    let too_large = request(vec![b'x'; body_limit + 1], &sig, "wire-large")
                         .send()
                         .await
                         .unwrap();
