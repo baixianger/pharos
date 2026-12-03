@@ -56,6 +56,10 @@ A person's or team's independent Pharos collaboration space, owning its members,
 **Pharos Server**:
 The authority for Tenants, collaboration conversations, tasks and coordination. Home Host names the machine where that Server runs, not another business entity.
 
+**Local Client Package（本地端包）**:
+The software installed on a person's machine, containing the Pharos CLI and the local Execution Node together. In installation conversations, “本地这一套” refers to this package; Node alone still names the runtime below.
+_Avoid_: Treating CLI and Node as separate products to install or using Node to name every client, including Web and iOS.
+
 **Execution Node（执行节点）** / **Node (formerly Owner)**:
 A registered machine runtime that accepts authorized work and owns the resulting Sessions and working locations. The local loopback daemon that serves Sessions on a machine is this Node (historically called Owner); it is not a separate product role. Its sole identity is `nodeId`. UI may call it a Machine.
 _Avoid_: Owner as a current product name for the machine daemon; parallel machine identities.
