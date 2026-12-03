@@ -56,6 +56,10 @@ A person's or team's independent Pharos collaboration space, owning its members,
 **Pharos Server**:
 The authority for Tenants, collaboration conversations, tasks and coordination. Home Host names the machine where that Server runs, not another business entity.
 
+**Local Client Package（本地端包）**:
+The software installed on a person's machine, containing the Pharos CLI and the local Execution Node together. In installation conversations, “本地这一套” refers to this package; Node alone still names the runtime below.
+_Avoid_: Treating CLI and Node as separate products to install or using Node to name every client, including Web and iOS.
+
 **Execution Node（执行节点）** / **Node (formerly Owner)**:
 A registered machine runtime that accepts authorized work and owns the resulting Sessions and working locations. The local loopback daemon that serves Sessions on a machine is this Node (historically called Owner); it is not a separate product role. Its sole identity is `nodeId`. UI may call it a Machine.
 _Avoid_: Owner as a current product name for the machine daemon; parallel machine identities.
@@ -82,5 +86,21 @@ An explicitly submitted product problem or suggestion, routed through a scoped p
 
 **Mention (`@`)**:
 An explicit choice of message recipients, independent of whether the destination is a Channel or a Thread. It does not create a Thread or grant membership/Session authority by itself.
+
+## Local client delivery / 本地端交付
+
+**Client Release（本地端发布版本）**:
+A versioned delivery of the Local Client Package, shared by its CLI and Node across the supported platforms. It is distinct from the version currently deployed to the Pharos Server.
+
+**Release Artifact（发布产物）**:
+A downloadable package for one platform and architecture within a Client Release. A successful build alone does not mean the artifact has been published or accepted on its target platform.
+
+**Installation Channel（安装渠道）**:
+The recorded owner of a local installation, such as the standalone installer or Homebrew. It determines the upgrade path and is unrelated to a collaboration Channel.
+
+**Update Notice（升级提醒）**:
+A non-blocking notice that a newer Client Release is available. It is not consent to install or a request to pause an Agent's current task.
+
+General distribution terms, including release tags, CI/CD, tap, Formula and signing, are listed in the [release terminology](docs/HEADLESS-RELEASE.md#release-terminology--发布术语).
 
 Current implementation and acceptance: [component register](docs/components.md), [provider support](docs/providers/SUPPORT-AUDIT.md), and [cross-device evidence](docs/CROSS-DEVICE-COMPATIBILITY.md). Web/Swift UI acceptance remains separate. Historical work records do not establish current capability.
