@@ -22,8 +22,8 @@ def main():
   else:assert raw[:4]==b'\x7fELF' and raw[4:6]==b'\x02\x01' and int.from_bytes(raw[18:20],'little')==(183 if a.platform=='linux-arm64' else 62),'wrong ELF target'
  reader=json.loads((a.reader_dir/'pharos-magpie-reader.json').read_text());assert reader['binarySha256']==sha(bin/'pharos-magpie-reader');reader.pop('sourceSnapshot',None)
  signing='local ad-hoc; not notarized' if a.platform.startswith('darwin') else None
+ shutil.copyfile(ROOT/'Scripts/pharos-node',bin/'pharos-node');(bin/'pharos-node').chmod(0o755)
  if a.platform.startswith('darwin'):
-  shutil.copyfile(ROOT/'Scripts/pharos-node',bin/'pharos-node');(bin/'pharos-node').chmod(0o755)
   shutil.copyfile(ROOT/'Scripts/install.sh',bin/'pharos-install');(bin/'pharos-install').chmod(0o755)
  if a.notarization_receipt:
   assert a.platform.startswith('darwin'),'notarization applies to macOS only'

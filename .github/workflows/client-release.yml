@@ -38,6 +38,8 @@ jobs:
           cargo +1.95.0 test --locked -p pharos-cli --bin pharos owner_api::tests 2>&1 | tee "$RUNNER_TEMP/owner-api.log"
           cargo +1.95.0 test --locked -p pharos-cli --test update_notice 2>&1 | tee "$RUNNER_TEMP/update-cli.log"
           cargo +1.95.0 test --locked -p pharos-cli --test node_client 2>&1 | tee "$RUNNER_TEMP/node-client.log"
+      - name: Verify native service helper wiring
+        run: python3 -m unittest discover -s Tests/Deployment -p 'test_node_*service*.py' -v
       - name: Preserve native update behavior evidence
         if: always()
         uses: actions/upload-artifact@v4
