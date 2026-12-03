@@ -62,10 +62,17 @@ impl HostDaemonLease {
         }
         #[cfg(windows)]
         {
-            use std::{hash::{Hash, Hasher}, os::windows::io::FromRawHandle};
+            use std::{
+                hash::{Hash, Hasher},
+                os::windows::io::FromRawHandle,
+            };
             #[link(name = "kernel32")]
             unsafe extern "system" {
-                fn CreateMutexW(attributes: *const std::ffi::c_void, initial_owner: i32, name: *const u16) -> *mut std::ffi::c_void;
+                fn CreateMutexW(
+                    attributes: *const std::ffi::c_void,
+                    initial_owner: i32,
+                    name: *const u16,
+                ) -> *mut std::ffi::c_void;
                 fn GetLastError() -> u32;
                 fn SetLastError(code: u32);
             }
@@ -94,9 +101,12 @@ impl HostDaemonLease {
             }
             // SAFETY: this successful CreateMutexW returned a new owned handle.
             let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
-            if error == 183 { // ERROR_ALREADY_EXISTS
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists,
-                    "Pharos daemon is already running on this machine; connect to the existing daemon"));
+            if error == 183 {
+                // ERROR_ALREADY_EXISTS
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Pharos daemon is already running on this machine; connect to the existing daemon",
+                ));
             }
             Ok(Self { _handle: handle })
         }

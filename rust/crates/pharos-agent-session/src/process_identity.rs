@@ -2,7 +2,9 @@
 use std::io;
 
 pub fn observe_start_time(pid: u32) -> io::Result<Option<String>> {
-    if pid == 0 { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid PID")); }
+    if pid == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid PID"));
+    }
     platform_start_time(pid)
 }
 
@@ -33,14 +35,26 @@ fn platform_start_time(pid: u32) -> io::Result<Option<String>> {
 
 #[cfg(windows)]
 fn platform_start_time(pid: u32) -> io::Result<Option<String>> {
-    use std::{ffi::c_void, os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle}};
+    use std::{
+        ffi::c_void,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
     #[repr(C)]
     #[derive(Default)]
-    struct FileTime { low: u32, high: u32 }
-    #[link(name="kernel32")]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
     unsafe extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-        fn GetProcessTimes(process: *mut c_void, created: *mut FileTime, exited: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            created: *mut FileTime,
+            exited: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
         fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
     }
     // Query only: no terminate rights and no privilege escalation. Retain the
@@ -48,19 +62,37 @@ fn platform_start_time(pid: u32) -> io::Result<Option<String>> {
     let raw = unsafe { OpenProcess(0x1000 | 0x00100000, 0, pid) }; // QUERY_LIMITED_INFORMATION | SYNCHRONIZE
     if raw.is_null() {
         let error = io::Error::last_os_error();
-        return if error.raw_os_error() == Some(87) { Ok(None) } else { Err(error) };
+        return if error.raw_os_error() == Some(87) {
+            Ok(None)
+        } else {
+            Err(error)
+        };
     }
     // SAFETY: OpenProcess returned this fresh, non-inheritable owned handle.
     let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
     match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
         0 => return Ok(None), // exited, including processes with exit code 259
-        258 => {}, // WAIT_TIMEOUT: still running
+        258 => {}             // WAIT_TIMEOUT: still running
         _ => return Err(io::Error::last_os_error()),
     }
-    let (mut created, mut exited, mut kernel, mut user) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+    );
     // SAFETY: the retained process handle has query access and each output points
     // to a distinct initialized FILETIME with the Windows ABI layout.
-    if unsafe { GetProcessTimes(handle.as_raw_handle(), &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+    if unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     let ticks = (u64::from(created.high) << 32) | u64::from(created.low);
@@ -69,7 +101,10 @@ fn platform_start_time(pid: u32) -> io::Result<Option<String>> {
 
 #[cfg(not(any(unix, windows)))]
 fn platform_start_time(_pid: u32) -> io::Result<Option<String>> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "process identity unavailable"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "process identity unavailable",
+    ))
 }
 
 #[cfg(test)]
@@ -80,18 +115,38 @@ mod tests {
         let pid = std::process::id();
         let own = observe_start_time(pid).unwrap().unwrap();
         assert_eq!(observe_start_time(pid).unwrap().as_ref(), Some(&own));
-        assert_eq!(observe_start_time(0).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            observe_start_time(0).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert!(observe_start_time(u32::MAX).unwrap().is_none());
         #[cfg(unix)]
-        let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
         #[cfg(windows)]
-        let child = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"]).spawn().unwrap();
+        let child = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .spawn()
+            .unwrap();
         struct Cleanup(std::process::Child);
-        impl Drop for Cleanup { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         let mut child = Cleanup(child);
         let child_pid = child.0.id();
         assert!(observe_start_time(child_pid).unwrap().is_some());
-        child.0.kill().unwrap(); child.0.wait().unwrap();
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
         assert!(observe_start_time(child_pid).unwrap().is_none());
     }
 }
