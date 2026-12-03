@@ -12,6 +12,7 @@ Run one Pharos daemon per machine with `pharos serve`. The first-version Swift B
 
 | Need | Current source |
 |---|---|
+| Install the macOS Node and background service | [Node installation](docs/node-installation.md) |
 | Build, package and inspect headless Mac/Linux releases | [Headless releases](docs/HEADLESS-RELEASE.md) |
 | Run the daemon, pair machines and inspect routes | [CLI and daemon](docs/cli-daemon.md) |
 | API and scoped context/reply contracts | [Client API](docs/CLIENT-API.md) |

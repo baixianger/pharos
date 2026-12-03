@@ -29,6 +29,7 @@ mod authorized_directories;
 mod operation_journal;
 mod session_relay;
 mod session_events;
+mod connection_status;
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -40,7 +41,7 @@ const MAX_SHELL_TIMEOUT_MS: u64 = 120_000;
 const DEFAULT_SHELL_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_SHELL_OUTPUT_BYTES: usize = 1024 * 1024;
 
-pub const HELP: &str = "pharos node connect [--tenant ID] [--node-dir ABS] (first run opens browser and enrolls; reconnect reuses saved Node credential); explicit: --base-url URL --origin ORIGIN --tenant ID --device-file ABS [--policy-file ABS] [--audit-log ABS] [--owner-base|--node-base URL --owner-token-file|--node-token-file ABS] [--grant-file ABS --journal-dir ABS] [--once] [--max-reconnects N]";
+pub const HELP: &str = "pharos node connect [--tenant ID] [--node-dir ABS] [--enroll-only] (first run opens browser and enrolls; --enroll-only returns before streaming; reconnect reuses saved Node credential); explicit: --base-url URL --origin ORIGIN --tenant ID --device-file ABS [--policy-file ABS] [--audit-log ABS] [--owner-base|--node-base URL --owner-token-file|--node-token-file ABS] [--grant-file ABS --journal-dir ABS] [--status-file ABS] [--once] [--max-reconnects N]";
 
 #[derive(Debug, Clone)]
 pub struct ConnectConfig {
@@ -56,6 +57,7 @@ pub struct ConnectConfig {
     pub journal_dir: Option<PathBuf>,
     pub once: bool,
     pub max_reconnects: Option<usize>,
+    pub status_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +147,7 @@ fn parse_args(args: Vec<String>) -> Result<ConnectConfig, String> {
         "--max-reconnects",
         "--grant-file",
         "--journal-dir",
+        "--status-file",
     ];
     if opts.keys().any(|k| !allowed.contains(&k.as_str())) {
         return Err("unknown option".into());
@@ -242,6 +245,8 @@ fn parse_args(args: Vec<String>) -> Result<ConnectConfig, String> {
     };
 
     let grant_file = opts.get("--grant-file").map(PathBuf::from);
+    let status_file = opts.get("--status-file").map(PathBuf::from);
+    if status_file.as_ref().is_some_and(|p| !p.is_absolute()) { return Err("status file must be absolute".into()); }
     let journal_dir = opts.get("--journal-dir").map(PathBuf::from);
     if grant_file.is_some() != journal_dir.is_some() { return Err("--grant-file and --journal-dir must be provided together".into()); }
     Ok(ConnectConfig {
@@ -257,6 +262,7 @@ fn parse_args(args: Vec<String>) -> Result<ConnectConfig, String> {
         owner_token_file,
         once,
         max_reconnects,
+        status_file,
     })
 }
 
@@ -479,6 +485,7 @@ fn run_single_session(
     in_flight: &std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
     hosted_worker: Option<&crate::node_worker::stream::StreamWorker>,
 ) -> Result<usize, String> {
+    let status = connection_status::Status::new(config.status_file.as_deref())?;
     let mut ws = WsClient::connect(
         &config.base_url,
         &config.origin,
@@ -648,6 +655,7 @@ fn run_single_session(
                     NodeStreamServerFrame::Welcome { .. } => {}
                     NodeStreamServerFrame::Ping { ts } => {
                         ws.send_json(&NodeStreamClientFrame::Pong { ts })?;
+                        status.heartbeat(heartbeat_ms)?;
                     }
                     NodeStreamServerFrame::WatchMachineUsage { interval_ms } => {
                         let interval = Duration::from_millis(interval_ms.clamp(2_000, 5_000));

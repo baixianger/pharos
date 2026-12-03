@@ -1,10 +1,10 @@
 ---
-summary: Desktop 客户端用 Tauri（非 Electron）包装 apps/web；UI 经 data source router 在本地 Node OpenAPI 与 Server OpenAPI 之间分流；本机会话/状态/终端走 Node，Channel/Thread/Super Agent 走 Server；安装器默认捆绑 CLI/Node 并注册系统后台服务，保证单 Node；移动端仍仅 Server。为提议，尚无实现。
+summary: Desktop 用 Tauri 包装 apps/web 并按 Node/Server 分流，仍为提议；独立 Node 优先提供 curl 与 Homebrew 安装，默认启动常驻服务并登录自启，需验证 Server 在线；安装决定已接受，macOS 脚本与服务已实现。
 ---
 
 # Desktop client and local-first data routing
 
-状态：**提议（Proposed）** — 设计见 [docs/desktop/design.md](../desktop/design.md)。未实现；不据此声称桌面客户端可用。
+状态：桌面与数据路由仍为**提议（Proposed）**；2026-12-03 补充的独立 Node 安装与常驻服务决定（§7）**已接受，macOS 脚本与服务已实现**。设计见 [docs/desktop/design.md](../desktop/design.md)；桌面壳仍未实现，Node 安装入口见下文。
 
 ## 背景
 
@@ -46,16 +46,28 @@ Web UI 只能打 Server。本机 Node（localhost）已有完整 Session / 终�
 - 默认安装器捆绑 `pharos` CLI 与 Node（同一 Rust 二进制族）。
 - Node 注册为登录自启后台服务：macOS LaunchAgent、Windows Service/计划任务、Linux `systemd --user`；崩溃自启；关桌面窗口不杀 Node。
 - 桌面与终端 `pharos` **共用同一个 Node**；若已有独立 Node 在跑，则附着而非再起一个。
-- 支持仅 CLI 安装（`pharos node install-service`）。
+- 支持不装桌面的 CLI/Node 安装；macOS 入口为 `pharos-node setup`；Linux 服务安装仍待实现。
 - 托盘：状态 / 启停 / 打开桌面 / 日志。
 - 更新：桌面更新器同步更新捆绑 CLI/Node；主协议版本不兼容则提示双端升级。
 
 ### 6. 首次运行与权限（永不静默安装）
 
-- `pharos` CLI 首次运行：探测 Node 系统服务是否已注册；未注册则**询问**用户是否注册，**禁止静默安装**。
+- 普通 `pharos` CLI 指令不静默注册服务；需要 Node 时提示安装。用户主动执行 Node 安装/初始化流程，则按 §7 默认启动并设登录自启，不再额外询问是否启动。
 - **Node 服务**（非 CLI）持有对 Server 的长连接，并独占云→本机操作：启停本地 agent session（ACP/headless/hooks）、中继 Channel/跨机 session 消息、发现本机会话并上报 status + context %、采集机器指标（CPU/内存/磁盘/电池/网络）供机器状态与 Super Agent 调度。
 - **权限分级：** 每项能力须用户在本机显式勾选（如允许云端启 session、允许资源指标）；本地敏感操作审计日志；一键 kill switch 关闭全部远程操作。
-- 安装渠道与 onboarding：见 [design.md § Install and first-run flow](../desktop/design.md#install-and-first-run-flow)。**三渠道一等**：curl 一键脚本、自有 tap `homebrew-pharos`（`brew install <org>/pharos/pharos`，CI 自动 bump；暂不进 homebrew-core）、原生安装包。**发布要求**（无签名不发）：macOS Developer ID Application + Installer 证书签名，`notarytool`+App Store Connect API key 公证（二进制/pkg/dmg/tap bottle）；Windows Authenticode；Linux GPG；`install.sh` 校验 checksum+签名。证书与 `.p8` 仅存 CI 加密密钥或本机钥匙串，永不入库/打印。服务启动后登录与能力清单；OS 权限深链；无头机非交互 flag；卸载拆除服务。macOS 屏幕录制/辅助功能的现行测试方式（借 Terminal）与部署后应由签名 Node App 自己申请、用户再打开开关，技术细节见 [design.md § After the service starts](../desktop/design.md#after-the-service-starts) 与 [cli-daemon Desktop control](../cli-daemon.md#desktop-control)，不另开 ADR。
+- 安装渠道与 onboarding：见 [design.md § Install and first-run flow](../desktop/design.md#install-and-first-run-flow)。**三渠道一等**：curl 一键脚本、自有 tap `homebrew-pharos`（`brew install baixianger/pharos/pharos`，随版本更新 Formula；暂不进 homebrew-core）、原生安装包。**发布要求**（无签名不发）：macOS Developer ID Application 签署可执行文件，Developer ID Installer 仅用于未来的 `.pkg`，`notarytool`+App Store Connect API key 公证（二进制/pkg/dmg/tap bottle）；Windows Authenticode；Linux GPG；`install.sh` 校验 checksum+签名。签名私钥与 `.p8` 由统一凭据库管理，按需注入本地或 CI，不进入 Git 或日志。服务启动后登录与能力清单；OS 权限深链；无头机非交互 flag；卸载拆除服务。macOS 屏幕录制/辅助功能的现行测试方式（借 Terminal）与部署后应由签名 Node App 自己申请、用户再打开开关，技术细节见 [design.md § After the service starts](../desktop/design.md#after-the-service-starts) 与 [cli-daemon Desktop control](../cli-daemon.md#desktop-control)，不另开 ADR。
+
+### 7. 独立 Node 安装默认交付常驻服务（2026-12-03 已接受）
+
+只下载二进制，退出终端后 Node 就离线，不满足用户安装执行节点的目的。先交付简单的 curl 脚本和自有 Homebrew tap，复用同一版本的发布包；不等待桌面壳或全部原生安装器，不新增更新守护进程或自建包管理器。上节的签名与校验要求继续有效。
+
+- **curl**：一个安装脚本地址，识别支持的系统/架构，校验发布包，安装 CLI/Node，进入一次性的登录与机器登记流程。管道安装须从交互终端读取确认，不能把脚本 stdin 当用户输入；无交互终端时明确给出继续初始化的入口。
+- **Homebrew**：`brew install baixianger/pharos/pharos` 安装同一版本，再运行 `pharos-node setup`，完成授权和服务启动。Formula 不在 `post_install` 中偷偷登录或启动服务，服务交给 `brew services` 管理。[Homebrew 服务约定](https://docs.brew.sh/Formula-Cookbook#service-files)
+- **默认启动**：安装流程创建或复用本机 Node 身份，完成用户登录、租户选择与机器登记后，启动 Node runtime 和出站 Server 连接，并设登录自启、异常重启及断线重连。授权前可运行本地初始化所需的 daemon，但不能在后台反复弹登录或未经确认登记机器。关闭终端或桌面窗口后仍持续运行；登录自启不承诺用户退出登录后仍运行。
+- **单实例与权限**：复用已存在的 Node/服务和数据目录，不能另起第二份身份或覆盖未知服务；不能自动放开远程执行能力、授权目录或 OS 权限。安装服务与授权执行是两件事。
+- **完成标准**：既检查本机服务存活，也检查 Server 收到该 Node 的认证连接和新鲜心跳；任一失败就显示待完成或错误，不能仅凭下载成功或进程存在报安装成功。提供查看状态、停止和卸载服务的入口；卸载服务不自动删除身份、执行账本或用户数据。
+
+macOS Apple Silicon 的实现为 `Scripts/install.sh`、`Scripts/pharos-node` 与 Homebrew Formula，具体地址和操作见 [Node 安装](../node-installation.md)。`pharos node connect --enroll-only` 完成登记后返回；服务持有 runtime 与 Server 连接，`--status-file` 仅在认证连接收到 Server 心跳后更新。桌面壳、Linux 服务和原生安装包仍未实现。
 
 ## 后果
 
@@ -66,5 +78,6 @@ Web UI 只能打 Server。本机 Node（localhost）已有完整 Session / 终�
 ## Sources
 
 - Owner request 2026-11-28（Desktop；install channels first-class；macOS signing via paid Apple Developer Program — Developer ID Application/Installer + notarytool ASC API key；secrets never committed）.
+- Owner decision 2026-12-03：先做简单的 shell 地址与 Homebrew 方案；Node 安装必须启动常驻服务，并记录到本 ADR。
 - OpenAPI snapshots: `contracts/openapi/`；workflow: `docs/api/openapi-workflow.md`.
 - Connection layer: [ADR-0024](0024-server-connection-layer-and-scaling-roadmap.md).

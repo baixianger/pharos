@@ -57,7 +57,7 @@ summary: Pharos 当前架构决策（ADR-0001 至 0024）的目录，按主题�
 
 | 编号 | 决定 | 状态 |
 | --- | --- | --- |
-| [0023](0023-desktop-client-and-local-first-data-routing.md) | Desktop = Tauri；data source router；CLI/Node 打包为后台服务；首启询问与权限分级 | 提议 |
+| [0023](0023-desktop-client-and-local-first-data-routing.md) | Desktop = Tauri；Node 优先提供 curl/Homebrew 安装，默认启动常驻服务并登录自启，验证 Server 在线 | 桌面提议；独立 Node 安装决定已接受（2026-12-03），macOS 脚本与服务已实现 |
 
 ## 已知的未决事项
 

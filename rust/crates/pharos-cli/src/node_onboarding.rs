@@ -78,9 +78,15 @@ fn common(base: &str, origin: &str, session: &Path) -> Vec<String> {
     vec!["--base-url".into(),base.into(),"--origin".into(),origin.into(),"--cookie-file".into(),session.to_string_lossy().into_owned()]
 }
 pub(crate) fn connect(mut args: Vec<String>) -> Result<Value, String> {
+    let enroll_only = args.iter().filter(|a| a.as_str() == "--enroll-only").count();
+    if enroll_only > 1 { return Err("duplicate --enroll-only".into()); }
+    args.retain(|a| a != "--enroll-only");
+    if enroll_only == 1 && (has(&args, "--device-file") || has(&args, "--once")) {
+        return Err("--enroll-only cannot be combined with --device-file or --once".into());
+    }
     // Explicit device files retain the existing low-level contract.
     if has(&args,"--device-file") { return crate::node_connect::execute(args); }
-    let allowed = ["--base-url", "--origin", "--tenant", "--node-dir", "--policy-file", "--audit-log", "--owner-base", "--owner-token-file", "--node-base", "--node-token-file", "--max-reconnects", "--grant-file", "--journal-dir"];
+    let allowed = ["--base-url", "--origin", "--tenant", "--node-dir", "--policy-file", "--audit-log", "--owner-base", "--owner-token-file", "--node-base", "--node-token-file", "--max-reconnects", "--grant-file", "--journal-dir", "--status-file"];
     let mut seen = std::collections::HashSet::new();
     let mut index = 0;
     while index < args.len() {
@@ -103,6 +109,11 @@ pub(crate) fn connect(mut args: Vec<String>) -> Result<Value, String> {
         let base=explicit_base.clone().unwrap_or(saved["base"].as_str().ok_or("invalid saved Node credential")?.into());
         let origin=explicit_origin.clone().unwrap_or(saved["origin"].as_str().ok_or("invalid saved Node credential")?.into());
         let tenant=explicit_tenant.clone().unwrap_or(saved["tenant"].as_str().ok_or("invalid saved Node credential")?.into());
+        if enroll_only == 1 {
+            // Reuse only after the Server verifies the saved credential and binding.
+            crate::tenant_commands::execute_node(vec!["status".into(),"--base-url".into(),base,"--origin".into(),origin,"--tenant".into(),tenant.clone(),"--device-file".into(),device.to_string_lossy().into_owned()])?;
+            return Ok(serde_json::json!({"enrolled":true,"tenant":tenant,"deviceFile":device}));
+        }
         if !has(&args,"--base-url") {pair(&mut args,"--base-url",&base)}
         if !has(&args,"--origin") {pair(&mut args,"--origin",&origin)}
         if !has(&args,"--tenant") {pair(&mut args,"--tenant",&tenant)}
@@ -135,6 +146,9 @@ pub(crate) fn connect(mut args: Vec<String>) -> Result<Value, String> {
     let mut logout=vec!["logout".into()];logout.extend(common(&base,&origin,&session));
     if crate::tenant_commands::execute(true,logout).is_err() { eprintln!("User session could not be revoked; private session retained at {}",session.display()); }
     let tenant=result?;
+    if enroll_only == 1 {
+        return Ok(serde_json::json!({"enrolled":true,"tenant":tenant,"deviceFile":device}));
+    }
     if !has(&args,"--base-url") {pair(&mut args,"--base-url",&base)}
     if !has(&args,"--origin") {pair(&mut args,"--origin",&origin)}
     if !has(&args,"--tenant") {pair(&mut args,"--tenant",&tenant)}
@@ -147,6 +161,11 @@ pub(crate) fn connect(mut args: Vec<String>) -> Result<Value, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test] fn enrollment_only_rejects_conflicting_modes_before_side_effects() {
+        for args in [vec!["--enroll-only","--once"],vec!["--enroll-only","--device-file","/unused"],vec!["--enroll-only","--enroll-only"]] {
+            assert!(connect(args.into_iter().map(str::to_string).collect()).is_err());
+        }
+    }
     #[test] fn tenant_selection_fails_closed() {
         assert_eq!(select_tenant(&json!({"tenants":[{"tenantId":"one"}]}),None).unwrap(),"one");
         assert!(select_tenant(&json!({"tenants":[{"tenantId":"one"},{"tenantId":"two"}]}),None).is_err());

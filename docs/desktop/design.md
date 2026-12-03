@@ -1,6 +1,10 @@
+---
+summary: Tauri desktop and local-first routing remain proposed; standalone Node installation via curl and Homebrew must include onboarding, persistent services and a verified Server connection, per ADR-0023.
+---
+
 # Desktop client design
 
-Status: **proposal** (see [ADR-0023](../adr/0023-desktop-client-and-local-first-data-routing.md)). Not implemented.
+Status: desktop **proposal**; standalone Node installation/service decision **accepted; macOS shell/service implemented** (see [ADR-0023 §7](../adr/0023-desktop-client-and-local-first-data-routing.md#7-独立-node-安装默认交付常驻服务2026-12-03-已接受)).
 
 ## Product shape
 
@@ -54,13 +58,13 @@ Default desktop installer **bundles** the `pharos` CLI and Node (one Rust binary
   - Linux: `systemd --user` unit
 - Auto-start at login, auto-restart on crash, **survives closing the desktop window**.
 - Desktop window and terminal `pharos` both talk to the **same single Node**. Never run two Nodes. If a standalone Node is already installed and running, desktop **attaches** to it instead of starting its own.
-- **CLI-only** install remains supported for servers / headless Linux / CI (`pharos node install-service` with the same unit templates).
+- Standalone macOS Node installation uses `pharos-node setup`; see [Node installation](../node-installation.md). Linux service installation remains planned.
 - **Tray / menu bar**: Node status, start/stop/restart, open desktop, open logs.
 - **Updates**: desktop updater also updates bundled CLI/Node; refuse mismatched major protocol versions between desktop and Node until both are updated.
 
 ### First-run CLI (never silent)
 
-On the first run of the `pharos` CLI: detect whether the Node system service is registered. If not, **ask** the user whether to register it. Never install or register the service silently.
+Ordinary CLI commands never silently register services. An explicitly invoked Node installation/setup flow includes service startup and login auto-start by default; it does not ask a redundant second question about starting the Node. Authentication, machine enrollment and capability grants still require the user's participation.
 
 ### Node service owns cloud-to-local work
 
@@ -82,13 +86,15 @@ Each remote capability is **explicitly enabled locally** by the user (examples: 
 
 ### Distribution channels
 
-All three are **first-class** (no ranking). Do **not** target `homebrew-core` now (notability); revisit later. Winget / Scoop may come later as extras.
+Deliver the simple curl and Homebrew Node paths first, without waiting for the desktop shell or native installers. All three remain supported target channels. Do **not** target `homebrew-core` now; Winget / Scoop may come later. Current macOS commands are in [Node installation](../node-installation.md); native desktop installers remain planned.
 
 | Channel | Notes |
 | --- | --- |
-| curl one-liner | `curl -fsSL <host>/install.sh \| sh` — download binary, **verify checksum + signature**, then `pharos node install-service` (still prompts unless non-interactive flags are set). |
-| Own Homebrew tap | Repo `homebrew-pharos`; `brew install <org>/pharos/pharos`. Formula (and bottles) auto-bumped by release CI. Service via `brew services start pharos` (= launchd); first `pharos` run offers to start/register if not running. |
+| curl one-liner | `Scripts/install.sh` — **verify checksum + signature**, install, then onboard and start/register the persistent Node service by default. Interactive prompts use the terminal, not piped script stdin. |
+| Own Homebrew tap | Repo `homebrew-pharos`; `brew install baixianger/pharos/pharos`, then one explicit setup entry point for onboarding and service startup through `brew services`. No login or service-start side effects in Formula `post_install`. |
 | Native desktop installers | `.pkg`/`.dmg`, `.msi`, `.deb`/`.rpm` register the service on install. |
+
+The setup flow reuses one existing Node identity/service, starts the local runtime and outbound connection, and enables login auto-start, crash recovery and reconnect. It succeeds only when the local service is alive **and** the Server sees an authenticated connection with fresh heartbeats. Closing the terminal must not stop it. Incomplete authentication is reported as pending; capabilities remain opt-in. User services do not promise operation after logout. Status, stop and uninstall must be available; uninstalling the service preserves identity, journals and user data. See ADR-0023 §7 for the accepted boundary.
 
 ### Release requirements (signing — all shipped artifacts)
 
@@ -99,15 +105,15 @@ Nothing is published unsigned. Release CI must produce and verify:
 | macOS | Apple Developer ID signing **and** notarization for binaries, `.pkg`/`.dmg`, and Homebrew tap bottles |
 | Windows | Authenticode code signing (`.msi` / binaries) |
 | Linux | Packages (`.deb`/`.rpm` and tarball artifacts) **GPG-signed** |
-| install.sh | Verifies **checksum + signature** before install / `pharos node install-service` |
+| install.sh | Verifies **checksum + signature** before install / `pharos-node setup` |
 
 #### macOS signing and notarization (design)
 
-Owner already holds a paid **Apple Developer Program** membership. Pipeline design (doc only; not implemented yet):
+Owner already holds a paid **Apple Developer Program** membership. The macOS Core signing/notarization path is implemented by `Scripts/sign_core_release.py`; desktop/native installer packaging remains planned:
 
 - **Certificates:** **Developer ID Application** (sign Mach-O binaries / app bundles / bottles that Gatekeeper checks as code) and **Developer ID Installer** (sign `.pkg`). Never use App Store distribution certs for these channels.
 - **Notarization:** `notarytool` submit with an **App Store Connect API key** (Issuer ID + Key ID + `.p8`), then staple tickets on `.dmg`/`.pkg`/app where applicable.
-- **Secrets:** certs, private keys, and the ASC API `.p8` live only in **CI encrypted secrets** or the **local login keychain**. Never commit them, never print them in logs or CI output, never embed them in install scripts.
+- **Secrets:** certs, private keys, and the ASC API `.p8` live only in the **central credential registry**, with scoped private working copies or **CI encrypted secrets**; Keychain import is optional. Never commit them, never print them in logs or CI output, never embed them in install scripts.
 - **Local builds:** ad-hoc or unsigned is fine for dev; release artifacts must go through the signed+notarized path above before any of the three channels publishes them.
 
 ### After the service starts
@@ -131,6 +137,6 @@ Owner already holds a paid **Apple Developer Program** membership. Pipeline desi
 
 ## Non-goals (this design)
 
-- Replacing the macOS Swift app overnight (phased).
+- Requiring the desktop UI before standalone Node installation can ship.
 - Embedding a second copy of Node inside the WebView process.
 - Letting the web UI talk to arbitrary remote Nodes without Server mediation.

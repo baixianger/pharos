@@ -6,7 +6,7 @@ summary: Build and inspect headless Mac/Linux CLI/API/Core archives with native 
 
 These archives contain the Rust `pharos` CLI/daemon, the pinned `pharos-magpie-reader`, its metadata/license, and `pharos-magpie-quota-js` sources/licenses beside the executables. They contain no Web/Swift UI, credentials, machine identity, paired peers or user Session data. Provider CLIs must already be installed and authenticated on their owning machines. Node.js is required for the JavaScript quota readers; normal CLI/Core operation does not install it.
 
-Supported build targets here are macOS Apple Silicon (`darwin-arm64`) and Linux glibc (`linux-arm64`, `linux-amd64`). Linux builds use Debian bookworm and require a compatible runtime, including CA certificates and the target architecture’s `libgcc_s.so.1` runtime (Debian package `libgcc-s1`). Native Linux verification and emulated amd64 verification are reported separately. macOS CLI archives use local ad-hoc signatures; they are not Apple-notarized installers or a universal Intel/ARM application.
+Supported build targets here are macOS Apple Silicon (`darwin-arm64`) and Linux glibc (`linux-arm64`, `linux-amd64`). Linux builds use Debian bookworm and require a compatible runtime, including CA certificates and the target architecture’s `libgcc_s.so.1` runtime (Debian package `libgcc-s1`). Native Linux verification and emulated amd64 verification are reported separately. Public macOS Node releases require Developer ID signatures and an Apple Accepted notarization receipt; use [Node installation](node-installation.md) for shell/Homebrew setup. Local packages built without `--notarization-receipt` remain ad-hoc development artifacts. macOS packages target Apple Silicon and macOS 13+, not Intel.
 
 ## Build
 

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -96,6 +97,12 @@ def main():
         hashes[name + ".storage-seam"] = hashlib.sha256(path.read_bytes()).hexdigest()
     env = os.environ.copy()
     env.update(GOTOOLCHAIN="local", GOCACHE=str(ROOT / "internal/cache/go/build"), GOMODCACHE=str(ROOT / "internal/cache/go/mod"), MAGPIE_NO_ACCOUNTS="1")
+    if env.get("GOOS", sys.platform) == "darwin":
+        # cgo otherwise inherits the build Mac's SDK deployment target (27.2
+        # on the release host), preventing older supported Macs from loading it.
+        env["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
+        for flag in ("CGO_CFLAGS", "CGO_LDFLAGS"):
+            env[flag] = env.get(flag, "") + " -mmacosx-version-min=13.0"
     go = str(Path(args.go).resolve()) if "/" in args.go else args.go
     run([go, "test", "-mod=readonly", "-tags", "nogui", "-count=1", "-v", "-run", "TestPharos|TestRequest|TestReadOnlyHistory|TestNativeResume|TestPrivatePortable|TestRejectShared", "./internal/sessions", "./internal/provider", "./cmd/pharos-magpie-reader"], cwd=snapshot, env=env)
     destination = args.output.resolve()

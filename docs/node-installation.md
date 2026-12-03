@@ -1,0 +1,60 @@
+---
+summary: Install the signed and notarized Apple Silicon Node on macOS 13+, enroll once, and keep it running through a per-user background service; uninstall preserves identity and data.
+---
+
+# Install Node
+
+Apple Silicon, macOS 13 or later. Pick one installation method. This installs Pharos Node; provider CLIs and their accounts remain separate.
+
+## Shell
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/baixianger/pharos/main/Scripts/install.sh | sh
+```
+
+The script verifies the archive checksum, internal file checksums and Apple Developer ID signatures, installs under `~/.local/share/pharos`, and links `pharos` and `pharos-node` into `~/.local/bin`. It then runs setup using the terminal for interactive input. Add `~/.local/bin` to your shell's `PATH` if needed. If login is interrupted, continue with:
+
+```sh
+~/.local/bin/pharos-node setup
+```
+
+For download/install only, set `PHAROS_INSTALL_ONLY=1` on `sh`; setup remains required.
+
+## Homebrew
+
+```sh
+brew install baixianger/pharos/pharos
+pharos-node setup
+```
+
+The Formula installs the same signed release, with Node.js for the JavaScript quota readers. It does not authenticate or start a service during `brew install`. Setup starts the service through `brew services`.
+
+## First setup
+
+Setup opens the Server's device sign-in page and prints a short verification code. Sign in, approve that code, then confirm enrolling this machine in the terminal. The default Server is `https://pharos.constpi.com`. With several workspaces, specify `pharos-node setup --tenant ID`.
+
+The service starts at login, restarts after a crash and reconnects after network loss. Closing the terminal leaves it running. Setup reports online only after local health, an authenticated Server heartbeat and a Server credential check pass. The first heartbeat can take about 45 seconds. A failed or pending setup is not an online Node.
+
+This Server-connected installer uses outbound WSS and does not start the separate paired-machine control transport. Remote capabilities and authorized directories keep their existing local policy; setup enables none. The service policy is `~/Library/Application Support/Pharos/node-service/node-policy.json`. Provider and macOS permissions remain explicit. Shell installations need an existing `node` executable on their service `PATH` for JavaScript quota readers; other Node functions do not require Node.js.
+
+## Manage
+
+```sh
+pharos-node status
+pharos-node restart
+pharos-node stop
+pharos-node start
+pharos-node uninstall
+```
+
+`uninstall` removes/stops the service and preserves Node identity, operation journals and data. For Homebrew, stop the service with `pharos-node uninstall`, then `brew uninstall pharos` to remove executables. Shell installation files remain under `~/.local/share/pharos` and links under `~/.local/bin`.
+
+Identity, private owner token, configuration, runtime data and private `node.log` live under `~/Library/Application Support/Pharos/node-service/`. Logs do not rotate automatically. Keep them private and remove old logs only while the service is stopped. Back up this directory before resetting the identity.
+
+Rerunning setup reuses and checks its saved Node credential. It refuses to overwrite an unrelated executable or start over an unknown Node on port 18790. A legacy manual deployment needs an explicit state/service migration first. Stop the previous manager before switching between shell and Homebrew; both use the same new service data directory.
+
+## Release
+
+The release includes CLI/daemon, native Magpie reader, JavaScript quota bundle, licenses and immutable checksums. Developer ID Application signs the executables with hardened runtime and an Apple secure timestamp. `Scripts/sign_core_release.py` uses `rcodesign` and `notarytool`; its Apple Accepted receipt binds the exact executable hashes. `Scripts/package_core_release.py --notarization-receipt FILE` rejects mismatched binaries, incorrect signing identities and an accidentally raised minimum macOS version.
+
+Signing keys and the notarization API key are injected from the credential registry, never committed or embedded in packages. Keychain import is not required. The signed standalone executables use Apple's online notarization lookup; standalone Mach-O files cannot carry stapled tickets. Native `.pkg`/`.dmg` and desktop installers remain separate future delivery work. See [headless packaging](HEADLESS-RELEASE.md) for builds and Linux targets.
