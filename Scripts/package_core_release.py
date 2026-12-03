@@ -27,9 +27,9 @@ def main():
  if a.notarization_receipt:
   assert a.platform.startswith('darwin'),'notarization applies to macOS only'
   receipt=json.loads(a.notarization_receipt.read_text());assert receipt['status']=='Accepted'
-  for name in ('pharos','pharos-magpie-reader'):
-   assert receipt['binaries'][name]==sha(bin/name),'notarization receipt does not match executable'
-   subprocess.run(['codesign','--verify','--strict','-R','=anchor apple generic and certificate leaf[subject.OU] = "TN7ZDD72P2" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists',str(bin/name)],check=True)
+  for executable in ('pharos','pharos-magpie-reader'):
+   assert receipt['binaries'][executable]==sha(bin/executable),'notarization receipt does not match executable'
+   subprocess.run(['codesign','--verify','--strict','-R','=anchor apple generic and certificate leaf[subject.OU] = "TN7ZDD72P2" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists',str(bin/executable)],check=True)
   signing='Developer ID Application; Apple notarization Accepted'
   (stage/'NOTARIZATION.json').write_text(json.dumps({'id':receipt['id'],'status':receipt['status'],'binaries':receipt['binaries']},indent=2)+'\n')
  (bin/'pharos-magpie-reader.json').write_text(json.dumps(reader,indent=2)+'\n');shutil.copyfile(a.reader_dir/'pharos-magpie-reader.LICENSE',licenses/'magpie.LICENSE')
