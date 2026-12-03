@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 die() { echo "pharos-node: $*" >&2; exit 1; }
 [[ $(uname -s) == Darwin ]] || die "This release supports macOS only"
-root=${PHAROS_NODE_HOME:-"$HOME/Library/Application Support/Pharos/node-service"}
+root=${PHAROS_NODE_HOME:-"$HOME/Library/Application Support/PharosNode"}
 [[ $root == /* && ! -L $root ]] || die "Node home must be an absolute, non-symlink directory"
 binary=${PHAROS_BINARY:-"$(cd "$(dirname "$0")" && pwd)/pharos"}
 [[ -x $binary ]] || die "pharos binary not found"

@@ -26,8 +26,8 @@ class Pharos < Formula
     run [opt_bin/"pharos-node", "run"]
     keep_alive true
     environment_variables PATH: "#{Dir.home}/.local/bin:#{Dir.home}/.cargo/bin:#{std_service_path_env}"
-    log_path "#{Dir.home}/Library/Application Support/Pharos/node-service/node.log"
-    error_log_path "#{Dir.home}/Library/Application Support/Pharos/node-service/node.log"
+    log_path "#{Dir.home}/Library/Application Support/PharosNode/node.log"
+    error_log_path "#{Dir.home}/Library/Application Support/PharosNode/node.log"
   end
 
   test do

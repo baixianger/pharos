@@ -38,7 +38,7 @@ Setup opens the Server's device sign-in page and prints a short verification cod
 
 The service starts at login, restarts after a crash and reconnects after network loss. Closing the terminal leaves it running. Setup reports online only after local health, an authenticated Server heartbeat and a Server credential check pass. The first heartbeat can take about 45 seconds. A failed or pending setup is not an online Node.
 
-This Server-connected installer uses outbound WSS and does not start the separate paired-machine control transport. Remote capabilities and authorized directories keep their existing local policy; setup enables none. The service policy is `~/Library/Application Support/Pharos/node-service/node-policy.json`. Provider and macOS permissions remain explicit. Shell installations need an existing `node` executable on their service `PATH` for JavaScript quota readers; other Node functions do not require Node.js.
+This Server-connected installer uses outbound WSS and does not start the separate paired-machine control transport. Remote capabilities and authorized directories keep their existing local policy; setup enables none. The service policy is `~/Library/Application Support/PharosNode/node-policy.json`. Provider and macOS permissions remain explicit. Shell installations need an existing `node` executable on their service `PATH` for JavaScript quota readers; other Node functions do not require Node.js.
 
 ## Manage
 
@@ -52,7 +52,7 @@ pharos-node uninstall
 
 `uninstall` removes/stops the service and preserves Node identity, operation journals and data. For Homebrew, stop the service with `pharos-node uninstall`, then `brew uninstall pharos` to remove executables. Shell installation files remain under `~/.local/share/pharos` and links under `~/.local/bin`.
 
-Identity, private owner token, configuration, runtime data and private `node.log` live under `~/Library/Application Support/Pharos/node-service/`. Logs do not rotate automatically. Keep them private and remove old logs only while the service is stopped. Back up this directory before resetting the identity.
+Identity, private owner token, configuration, runtime data and private `node.log` live under `~/Library/Application Support/PharosNode/`. This default is separate from the legacy combined `Pharos` data root; nesting a Node runtime under that root is rejected. Logs do not rotate automatically. Keep them private and remove old logs only while the service is stopped. Back up this directory before resetting the identity.
 
 Rerunning setup reuses and checks its saved Node credential. It refuses to overwrite an unrelated executable or start over an unknown Node on port 18790. A legacy manual deployment needs an explicit state/service migration first. Stop the previous manager before switching between shell and Homebrew; both use the same new service data directory.
 
