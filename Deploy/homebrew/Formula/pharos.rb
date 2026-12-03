@@ -1,9 +1,9 @@
 class Pharos < Formula
   desc "Personal coding-agent Node with a persistent Server connection"
   homepage "https://github.com/baixianger/pharos"
-  url "https://github.com/baixianger/pharos/releases/download/v2.0.0/pharos-darwin-arm64.tar.gz"
-  version "2.0.0"
-  sha256 "e88d66d6f54e68765b9dcf4011d077aff3467afb998d09da7843f065959dd2c9"
+  url "https://github.com/baixianger/pharos/releases/download/v2.0.1/pharos-darwin-arm64.tar.gz"
+  version "2.0.1"
+  sha256 "1d01dc62f6b0b7491b4938dbcfbf536eb1cf4f72f21a4798e260f65b0ada496d"
   license "MIT"
 
   depends_on arch: :arm64
