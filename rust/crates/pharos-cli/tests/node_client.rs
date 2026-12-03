@@ -81,7 +81,12 @@ async fn cli_reads_node_machine_and_discovered_session() {
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("404"));
     let discovery = run(&["machine", "discover"]);
     assert!(!discovery.status.success());
-    assert!(String::from_utf8_lossy(&discovery.stderr).contains("unsupportedOperation"));
+    assert!(
+        String::from_utf8_lossy(&discovery.stderr).contains("unsupportedOperation"),
+        "unexpected discovery rejection (status {}): {}",
+        discovery.status,
+        String::from_utf8_lossy(&discovery.stderr)
+    );
     server.abort();
     let _ = server.await;
 }
