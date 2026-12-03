@@ -812,14 +812,22 @@ impl HttpServerBackend for ManagedBackend {
     }
 }
 
+#[cfg(windows)]
+#[path = "http_worker/windows_process.rs"]
+mod windows_process;
+#[cfg(windows)]
+use windows_process::{CheckedOwnedGroup, GroupCheckError};
+
 // The owner slot retains the exact child even if startup fails or the worker panics.
 // The caller must retain this object after every failure and retry cleanup.
+#[cfg(unix)]
 struct CheckedOwnedGroup {
     child: Child,
     pgid: libc::pid_t,
     phase: CheckedGroupPhase,
     leader_status: Option<std::process::ExitStatus>,
 }
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CheckedGroupPhase {
     Active,
@@ -827,12 +835,14 @@ enum CheckedGroupPhase {
     LeaderReaped,
     Gone,
 }
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GroupCheckError {
     Timeout,
     Permission,
     System,
 }
+#[cfg(unix)]
 fn group_errno(error: &io::Error) -> Result<bool, GroupCheckError> {
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(false),
@@ -840,6 +850,7 @@ fn group_errno(error: &io::Error) -> Result<bool, GroupCheckError> {
         _ => Err(GroupCheckError::System),
     }
 }
+#[cfg(unix)]
 impl CheckedOwnedGroup {
     fn new(child: Child) -> Result<Self, (Child, io::Error)> {
         let pgid = match libc::pid_t::try_from(child.id()) {

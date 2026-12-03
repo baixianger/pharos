@@ -82,7 +82,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-process-identity.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native owned process tree cleanup
+        shell: pwsh
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'owned-process.exe'
+          rustc +1.95.0 --edition 2024 Tests/Platform/owned_process_windows.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-owned-process.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check full daemon-enabled client
+        # This remains a mandatory full-client check; primitive probes above do
+        # not substitute for a compiling and accepted Windows Node.
         shell: pwsh
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'client-target'
@@ -99,4 +109,5 @@ jobs:
             ${{ runner.temp }}/source-commit.txt
             ${{ runner.temp }}/windows-lease.log
             ${{ runner.temp }}/windows-process-identity.log
+            ${{ runner.temp }}/windows-owned-process.log
           retention-days: 7
