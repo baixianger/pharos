@@ -62,7 +62,10 @@ Tests/Contracts/__pycache__/
 /rust/third_party/better-auth/tests/
 /rust/third_party/better-auth/compat-tests/
 /rust/third_party/better-auth/docs/
-/rust/third_party/better-auth/examples/
+/rust/third_party/better-auth/examples/*
+!/rust/third_party/better-auth/examples/admin_permissions.rs
+!/rust/third_party/better-auth/examples/axum_server.rs
+!/rust/third_party/better-auth/examples/postgres_usage.rs
 Scripts/__pycache__/
 
 # Bruno local session / secrets (keep *.example)
