@@ -430,7 +430,12 @@ async fn membership_rejoin_case(observe_absent: bool) {
         .send()
         .await
         .unwrap();
-    assert_eq!(mixed.status(), 400);
+    // The shared human-client boundary rejects mixed credentials before
+    // consulting either session. Neither credential may win by precedence.
+    assert_eq!(mixed.status(), 401);
+    assert_eq!(mixed.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let mixed: Value = mixed.json().await.unwrap();
+    assert_eq!(mixed["error"]["code"], "unauthorized");
     let user_tenants = c
         .get(format!("{base}/api/v1/tenants"))
         .header(header::HOST, "pharos.constpi.com")
