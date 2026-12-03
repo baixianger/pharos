@@ -4,21 +4,20 @@ use pharos_server::identity::IdentityStore;
 use rusqlite::Connection;
 use std::{
     fs,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::PathBuf,
+    os::unix::fs::PermissionsExt,
 };
 
-fn test_dir() -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../internal/evidence/2026-11-22-identity-runtime")
-        .join(format!("store-{}", uuid::Uuid::new_v4()));
-    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-    path
+fn test_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("pharos-identity-store-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
 }
 #[tokio::test]
 async fn fresh_store_reopens_and_rejects_unknown_or_insecure() {
     let root = test_dir();
-    let path = root.join("identity.sqlite");
+    let path = root.path().join("identity.sqlite");
     let store = IdentityStore::initialize(&path).await.unwrap();
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -80,7 +79,7 @@ async fn fresh_store_reopens_and_rejects_unknown_or_insecure() {
         IdentityStore::open(&path).await.is_err(),
         "unknown version must fail"
     );
-    let empty = root.join("empty.sqlite");
+    let empty = root.path().join("empty.sqlite");
     fs::write(&empty, []).unwrap();
     fs::set_permissions(&empty, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(
@@ -102,7 +101,8 @@ async fn fresh_store_reopens_and_rejects_unknown_or_insecure() {
 }
 #[tokio::test]
 async fn schema_and_manifest_tampered_together_are_rejected() {
-    let path = test_dir().join("identity.sqlite");
+    let root = test_dir();
+    let path = root.path().join("identity.sqlite");
     let store = IdentityStore::initialize(&path).await.unwrap();
     drop(store);
     let conn = Connection::open(&path).unwrap();

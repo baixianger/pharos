@@ -1,5 +1,6 @@
 #![cfg(feature = "identity")]
 use better_auth::AuthConfig;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use better_auth::integrations::axum::AxumIntegration;
 use pharos_server::bootstrap::{self, BootstrapError, BootstrapOwner};
 use pharos_server::identity::build_auth;
@@ -20,15 +21,11 @@ fn owner() -> BootstrapOwner<'static> {
 }
 #[tokio::test]
 async fn fresh_bootstrap_reopens_and_public_signup_is_closed() {
-    let parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../internal/evidence/2026-11-22-identity-runtime");
-    use std::os::unix::fs::DirBuilderExt;
-    let parent = parent.join(format!("bootstrap-fixture-{}", uuid::Uuid::new_v4()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
+    let parent = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
         .unwrap();
-    let root = parent.join("instance");
+    let root = parent.path().join("instance");
     let result = bootstrap::initialize_new(&root, config(), owner())
         .await
         .unwrap();
@@ -73,15 +70,11 @@ async fn fresh_bootstrap_reopens_and_public_signup_is_closed() {
 }
 #[tokio::test]
 async fn incomplete_root_is_never_adopted() {
-    let parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../internal/evidence/2026-11-22-identity-runtime");
-    use std::os::unix::fs::DirBuilderExt;
-    let parent = parent.join(format!("bootstrap-fixture-{}", uuid::Uuid::new_v4()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
+    let parent = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
         .unwrap();
-    let root = parent.join("instance");
+    let root = parent.path().join("instance");
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&root)

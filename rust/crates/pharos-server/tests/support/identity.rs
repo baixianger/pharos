@@ -5,6 +5,7 @@ use pharos_server::identity::{
     CheckedIdentity, IdentityAuth, IdentityStore, SignupPolicy, build_auth_with_policy,
 };
 use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
 use tokio::net::TcpListener;
 
 pub struct Fixture {
@@ -15,12 +16,17 @@ pub struct Fixture {
     pub listener: TcpListener,
     pub base: String,
     pub client: reqwest::Client,
+    _directory: Option<tempfile::TempDir>,
 }
 
 pub async fn setup() -> Fixture {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../internal/evidence/2026-11-22-identity-runtime");
-    setup_in(&root).await
+    let root = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let mut fixture = setup_in(root.path()).await;
+    fixture._directory = Some(root);
+    fixture
 }
 
 pub async fn setup_in(root: &std::path::Path) -> Fixture {
@@ -65,6 +71,7 @@ pub async fn setup_in_with_port_and_origin(
         .await
         .unwrap();
     Fixture {
+        _directory: None,
         database,
         store,
         path,

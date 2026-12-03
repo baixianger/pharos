@@ -206,13 +206,16 @@ jobs:
       - name: CLI client-only unit tests
         working-directory: rust
         run: cargo test --locked -p pharos-cli --no-default-features --bin pharos
-      - name: CLI client-only hook failure behavior
+      - name: CLI client-only hooks and worker transport
         working-directory: rust
         run: |
           cargo test --locked -p pharos-cli --no-default-features --test hook_fail_open -- --list > "$RUNNER_TEMP/hook-tests.txt"
           grep -Fx 'failure_silence_legacy_and_private_diagnostics: test' "$RUNNER_TEMP/hook-tests.txt"
           grep -Fx 'offline_and_stalled_http_are_bounded_even_with_open_stdin: test' "$RUNNER_TEMP/hook-tests.txt"
           cargo test --locked -p pharos-cli --no-default-features --test hook_fail_open --test node_worker
+          cargo test --locked -p pharos-cli --no-default-features --bin pharos node_worker::cancellation_tests -- --list > "$RUNNER_TEMP/worker-tests.txt"
+          grep -Fx 'node_worker::cancellation_tests::completed_receipt_is_retried_after_lost_response_and_restart: test' "$RUNNER_TEMP/worker-tests.txt"
+          cargo test --locked -p pharos-cli --no-default-features --bin pharos node_worker::cancellation_tests
       - name: CLI human request response integrity
         working-directory: rust
         run: |

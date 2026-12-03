@@ -1,22 +1,22 @@
+use std::os::unix::fs::PermissionsExt;
 use pharos_server::{
     TenantCatalog, TenantId, TenantRuntime,
     projects::{ProjectError, ProjectLocation},
 };
 use std::{
-    path::PathBuf,
     sync::{Arc, Barrier},
 };
 
-fn fixture() -> (TenantCatalog, TenantRuntime) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../internal/evidence/2026-11-22-project-store");
-    std::fs::create_dir_all(&root).unwrap();
-    let catalog =
-        TenantCatalog::initialize(root.join(format!("catalog-{}", uuid::Uuid::new_v4()))).unwrap();
+fn fixture() -> (tempfile::TempDir, TenantCatalog, TenantRuntime) {
+    let directory = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let catalog = TenantCatalog::initialize(directory.path().join("catalog")).unwrap();
     let tenant = catalog
         .bootstrap(&TenantId::parse("tenant-a").unwrap())
         .unwrap();
-    (catalog, tenant)
+    (directory, catalog, tenant)
 }
 fn loc(host: &str, path: &str) -> ProjectLocation {
     ProjectLocation {
@@ -26,7 +26,7 @@ fn loc(host: &str, path: &str) -> ProjectLocation {
 }
 #[test]
 fn registration_retries_conflicts_multi_location_and_tenant_isolation() {
-    let (catalog, tenant) = fixture();
+    let (_directory, catalog, tenant) = fixture();
     let store = tenant.projects().unwrap();
     let initial = store
         .create("alice", "key-1", "Shared name", loc("host-a", "/repo/a"))
@@ -95,7 +95,7 @@ fn registration_retries_conflicts_multi_location_and_tenant_isolation() {
 }
 #[test]
 fn rejects_bad_inputs_and_enforces_limits() {
-    let (_, tenant) = fixture();
+    let (_directory, _, tenant) = fixture();
     let store = tenant.projects().unwrap();
     for path in [
         "relative", "", "/a/../b", "/a/./b", "/a//b", "/a/", "/a\n", "/a\0b",
@@ -148,7 +148,7 @@ fn rejects_bad_inputs_and_enforces_limits() {
 }
 #[test]
 fn v1_upgrade_preserves_data_and_conflict_rolls_back() {
-    let (_, tenant) = fixture();
+    let (_directory, _, tenant) = fixture();
     let db = tenant.open_database().unwrap();
     db.execute_batch("DROP TABLE project_create_receipts; DROP TABLE project_locations; DROP TABLE projects; PRAGMA user_version=1; CREATE TABLE pharos_provision_marker(token TEXT NOT NULL); INSERT INTO pharos_provision_marker VALUES ('kept'); CREATE TABLE existing_data(value TEXT); INSERT INTO existing_data VALUES ('kept');").unwrap();
     drop(db);
@@ -170,7 +170,7 @@ fn v1_upgrade_preserves_data_and_conflict_rolls_back() {
         "kept"
     );
     drop(db);
-    let (_, other) = fixture();
+    let (_other_directory, _, other) = fixture();
     let db = other.open_database().unwrap();
     db.execute_batch("DROP TABLE project_create_receipts; DROP TABLE project_locations; DROP TABLE projects; PRAGMA user_version=1; CREATE TABLE project_locations(x TEXT); CREATE TABLE pharos_provision_marker(token TEXT NOT NULL); INSERT INTO pharos_provision_marker VALUES ('kept'); CREATE TABLE existing_data(value TEXT); INSERT INTO existing_data VALUES ('kept');").unwrap();
     drop(db);
@@ -206,7 +206,7 @@ fn v1_upgrade_preserves_data_and_conflict_rolls_back() {
 
 #[test]
 fn physical_unique_and_foreign_keys_enforced() {
-    let (_, tenant) = fixture();
+    let (_directory, _, tenant) = fixture();
     let project = tenant
         .projects()
         .unwrap()
@@ -238,7 +238,7 @@ fn physical_unique_and_foreign_keys_enforced() {
 }
 #[test]
 fn concurrent_same_key_and_competing_locations_are_atomic() {
-    let (_, tenant) = fixture();
+    let (_directory, _, tenant) = fixture();
     let store = Arc::new(tenant.projects().unwrap());
     let barrier = Arc::new(Barrier::new(2));
     let handles: Vec<_> = (0..2)
@@ -281,13 +281,13 @@ fn concurrent_same_key_and_competing_locations_are_atomic() {
 }
 #[test]
 fn rejects_forged_v2_or_future_version() {
-    let (_, tenant) = fixture();
+    let (_directory, _, tenant) = fixture();
     let db = tenant.open_database().unwrap();
     db.execute_batch("DROP INDEX project_locations_project_id_idx")
         .unwrap();
     drop(db);
     assert!(matches!(tenant.projects(), Err(ProjectError::Unavailable)));
-    let (_, other) = fixture();
+    let (_other_directory, _, other) = fixture();
     let db = other.open_database().unwrap();
     db.pragma_update(None, "user_version", 3).unwrap();
     drop(db);

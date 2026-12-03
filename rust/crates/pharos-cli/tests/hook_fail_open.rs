@@ -26,6 +26,7 @@ fn failure_silence_legacy_and_private_diagnostics() {
     let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = temp.path().join("Library/Application Support/Pharos");
     fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     quiet(&run(
         temp.path(),
         &["hook", "--", "channel", "unknown-secret-value"],
@@ -91,6 +92,7 @@ fn session_status_through_hook_forwards_stdin_and_stays_quiet() {
     let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = temp.path().join("Library/Application Support/Pharos");
     fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     let token = temp.path().join("token");
     fs::write(&token, "test-token").unwrap();
     fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
@@ -151,6 +153,7 @@ fn offline_and_stalled_http_are_bounded_even_with_open_stdin() {
     let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = temp.path().join("Library/Application Support/Pharos");
     fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     let token = temp.path().join("token");
     fs::write(&token, "test-token").unwrap();
     fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
