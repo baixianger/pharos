@@ -1,5 +1,5 @@
 ---
-summary: Pharos 按客户端、Node、Server 和共享契约组织；SuperAgent 作为 Server 内的 Rust/Rig module，隔离每租户/Channel 运行与记忆，目录迁移随职责拆分逐批完成。
+summary: Pharos 按客户端、Node、Server 和共享契约组织；CLI 可用 SQLite 保存本地偏好、授权缓存和执行账本，中央业务状态与授权仍由 Server 管理。
 ---
 
 # 运行职责与目录归属
@@ -18,6 +18,23 @@ summary: Pharos 按客户端、Node、Server 和共享契约组织；SuperAgent 
 Node 运行在用户选择的执行主机。CLI 不需自行常驻，但长时 Session 需要 Node runtime 托管。Server 与 Node 可在自托管单机配置中组合部署（可同进程组合），仍保留各自数据和 interface。一个 Channel 一个逻辑 SuperAgent，不是每个 Channel 一个系统进程。
 
 Node 的 HTTP 服务只绑定 loopback。需要浏览器连接时，操作员可设置 `PHAROS_NODE_BROWSER_ORIGIN` 为一个精确的可信 HTTP(S) Origin（例如 `https://app.example`）；未设置时保持仅接受 owner bearer header。浏览器以 owner bearer 为指定 Session 和流申请 30 秒单次票据，再于 WebSocket 首帧提交票据；成功后才发送该 Session 的内容。票据只存在于当前进程，重启后失效。`/api/v1/events` 仍要求 owner bearer；浏览器使用按 Session 限定的 events 流，并在连接及收到重同步提示时重新读取权威状态。Node 当前使用单一启动时读取的 owner 凭据，这不提供多用户身份或运行时撤销；远程传输及 TLS 终止需另行配置和验证。
+
+## CLI 本地 SQLite 的用途边界
+
+允许 CLI 使用 SQLite；数据库引擎本身不决定运行角色。以下是允许的用途，不表示这些功能都已实现，也不要求将现有文件配置迁入数据库。此限制针对 CLI 本地存储，不限制 Server 使用数据库管理中央业务。
+
+| 允许用途 | 例子 | 边界 |
+| --- | --- | --- |
+| 本机偏好 | 界面偏好、最近选择的连接 | 仅影响本机；用户级压缩率默认值等 Server 设置仍通过 Server 修改，本地只缓存。凭据沿用现有凭据管理流程。 |
+| 已授权内容的只读缓存 | 最近读取的任务状态、Channel 消息 | 标明离线或过期；缓存不赋予权限，不接受中央业务写入。 |
+| 可重建的派生索引 | 在已授权、已缓存内容中搜索 | 与源内容使用相同授权和失效规则，不扩大可见范围。 |
+| 执行恢复与去重账本 | operation 身份、执行回执、确认状态、断线恢复进度 | 只记录本 Node 的执行事实；同一操作不能因重连或重启再次执行，结果 unknown 时先核对。 |
+
+缓存和索引按 Server、tenant、principal 分区，涉及 Node 时另含 Node 身份；执行账本按连接端点、tenant、Node 隔离。切换账号或 Server 不能混用数据、回执或待执行命令。本地存储不代替请求执行时的授权检查；过期或需要在线核验的授权不能靠数据库记录放行。
+
+缓存和索引可清理重建；执行账本不是可丢弃缓存。清理、迁移或损坏恢复不能遗失防重记录后继续执行；不认识的版本、损坏或不匹配的作用域应拒绝使用，不能静默新建空账本后重放。沿用现有本机私有目录、文件权限和 schema 校验，不为此增加通用存储框架。
+
+CLI 不维护中央租户、成员角色、项目、Channel/Thread 或任务状态的第二份权威，也不因有本地数据库而启动后台业务派发。`Scripts/check_dependency_closure.py` 允许 SQLite 依赖，继续拒绝 Server、业务运行时和模型/provider 依赖；用途边界由代码审查及授权、作用域隔离、重启恢复回归检查，不能仅凭依赖名称证明。
 
 ## 部署模式：同一代码，不分叉单机版
 

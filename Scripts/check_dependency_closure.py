@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Reject server/provider dependencies from explicitly constrained Cargo trees."""
+"""Reject server/provider dependencies from explicitly constrained Cargo trees.
+
+Client-local SQLite is allowed; its data-purpose boundary is defined in
+docs/architecture/runtime-layout.md, not inferred from database crate names.
+"""
 import argparse
 import re
 import sys
 
 FORBIDDEN = {
     "tenant": ("rig-", "pharos-session", "pharos-codex-adapter", "pharos-adapter-", "pharos-agent-", "async-openai", "anthropic", "openai"),
-    "client": ("rig-", "pharos-chat", "pharos-server", "pharos-session", "pharos-http", "pharos-daemon", "pharos-mesh", "pharos-codex-adapter", "pharos-adapter-", "pharos-agent-", "async-openai", "anthropic", "openai", "rusqlite", "libsqlite3-sys", "sqlite-wasm-rs", "sqlx-sqlite"),
+    "client": ("rig-", "pharos-chat", "pharos-server", "pharos-session", "pharos-http", "pharos-daemon", "pharos-mesh", "pharos-codex-adapter", "pharos-adapter-", "pharos-agent-", "async-openai", "anthropic", "openai"),
 }
 
 
