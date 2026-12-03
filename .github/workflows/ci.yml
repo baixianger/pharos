@@ -38,7 +38,13 @@ jobs:
           grep -Fx 'signed_webhook_wakes_model_to_create_thread_and_reviewable_task: test' "$RUNNER_TEMP/orchestration-tests.txt"
           cargo test --locked -p pharos-server --features superagent-test --test agent_registry -- --list > "$RUNNER_TEMP/agent-tests.txt"
           grep -Fx 'tokens_are_scoped_revocable_and_pinned_to_membership: test' "$RUNNER_TEMP/agent-tests.txt"
-          cargo test --locked -p pharos-server --features superagent-test --test superagent --test orchestration_security --test agent_registry
+          cargo test --locked -p pharos-server --features superagent-test --test superagent_settings -- --list > "$RUNNER_TEMP/superagent-settings-tests.txt"
+          grep -Fx 'user_thresholds_persist_reset_and_remain_tenant_scoped: test' "$RUNNER_TEMP/superagent-settings-tests.txt"
+          cargo test --locked -p pharos-server --features superagent-test --test superagent_context_scopes -- --list > "$RUNNER_TEMP/superagent-context-tests.txt"
+          grep -Fx 'interleaved_usage_remains_scoped_and_survives_restart: test' "$RUNNER_TEMP/superagent-context-tests.txt"
+          cargo test --locked -p pharos-server --features superagent-test --test superagent_compaction_transparency -- --list > "$RUNNER_TEMP/superagent-compaction-tests.txt"
+          grep -Fx 'compaction_metadata_survives_restart_and_failures_are_private: test' "$RUNNER_TEMP/superagent-compaction-tests.txt"
+          cargo test --locked -p pharos-server --features superagent-test --test superagent --test orchestration_security --test agent_registry --test superagent_settings --test superagent_context_scopes --test superagent_compaction_transparency
       - name: Dependency closure negative controls
         run: python3 -m unittest discover -s Tests/Deployment -v
       - name: Default tenant and client-only normal dependency closures
