@@ -296,7 +296,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure identity target directory
-        run: printf 'CARGO_TARGET_DIR=%s/pharos-identity-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        run: |
+          # checkout's temporary Git HOME is not the container shell's HOME.
+          # Trust this checkout only; retain ownership checks for other paths.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse --show-toplevel)" = "$GITHUB_WORKSPACE"
+          printf 'CARGO_TARGET_DIR=%s/pharos-identity-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Install and verify native dependencies
         run: |
           apt-get update
