@@ -46,10 +46,13 @@ fn broad_file_access_is_rejected_without_changing_content_or_permissions() {
     }
     #[cfg(windows)]
     {
-        // Independent OS tooling grants Everyone read access to a task-owned file.
-        let output=std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",
-            "$ErrorActionPreference='Stop'; $p=$env:PHAROS_ACL_TEST_PATH; $a=Get-Acl -LiteralPath $p; $s=[System.Security.Principal.SecurityIdentifier]::new('S-1-1-0'); $r=[System.Security.AccessControl.FileSystemAccessRule]::new($s,'Read','Allow'); $a.AddAccessRule($r); Set-Acl -LiteralPath $p -AclObject $a"])
-            .env("PHAROS_ACL_TEST_PATH",&path).output().unwrap();
+        // Native OS tooling grants Everyone read access to a task-owned file.
+        // Numeric SID works independently of the runner's display language.
+        let output = std::process::Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
