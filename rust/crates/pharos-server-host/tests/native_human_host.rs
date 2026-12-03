@@ -441,8 +441,14 @@ async fn native_host_requires_offline_v2_upgrade() {
     let mut on = pharos_server_host::HostConfig::new(ORIGIN).unwrap();
     on.native_human_enabled = true;
     assert!(pharos_server_host::router(root.clone(), web.clone(), SECRET.into(), on).await.is_err());
+    let lifecycle = pharos_server_host::host_lifecycle::HostLifecycle::from_config(&off);
     let app = pharos_server_host::router(root.clone(), web, SECRET.into(), off).await.unwrap();
+    assert!(matches!(
+        pharos_server::maintenance::ExclusiveMaintenanceLease::acquire(&root),
+        Err(pharos_server::Error::Conflict)
+    ));
     drop(app);
+    lifecycle.cancel_and_wait().await.unwrap();
     let db = rusqlite::Connection::open(path).unwrap();
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
     assert_eq!(version, 1);
