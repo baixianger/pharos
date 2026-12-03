@@ -8,8 +8,9 @@ root=${PHAROS_NODE_HOME:-"$HOME/Library/Application Support/Pharos/node-service"
 [[ $root == /* && ! -L $root ]] || die "Node home must be an absolute, non-symlink directory"
 binary=${PHAROS_BINARY:-"$(cd "$(dirname "$0")" && pwd)/pharos"}
 [[ -x $binary ]] || die "pharos binary not found"
-export XDG_CONFIG_HOME="$root/config" PHAROS_NODE_HOME="$root"
-device="$XDG_CONFIG_HOME/pharos/node/device.json"
+config_home="$root/config"
+export PHAROS_NODE_HOME="$root"
+device="$config_home/pharos/node/device.json"
 token="$root/owner-token"
 receipt="$root/connection.json"
 label=me.pai.pharos.node
@@ -30,11 +31,11 @@ private_dir() {
 }
 loaded() { launchctl print "$domain/$label" >/dev/null 2>&1; }
 stop_service() {
-  if [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services stop pharos
+  if [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services stop baixianger/pharos/pharos
   elif loaded; then launchctl bootout "$domain" "$plist"; fi
 }
 start_service() {
-  if [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services start pharos
+  if [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services start baixianger/pharos/pharos
   else
     [[ -f $plist && ! -L $plist && -O $plist ]] || die "Run pharos-node setup first"
     loaded || launchctl bootstrap "$domain" "$plist"
@@ -48,7 +49,7 @@ node_health() {
 }
 start_daemon() {
   if /usr/bin/nc -z 127.0.0.1 18790 >/dev/null 2>&1; then echo "Port 18790 is already in use" >&2; return 1; fi
-  "$binary" serve --role node --disable-control --node-data-dir "$root/runtime" --owner-token-file "$token" --session-adapter auto &
+  XDG_CONFIG_HOME="$config_home" "$binary" serve --role node --disable-control --node-data-dir "$root/runtime" --owner-token-file "$token" --session-adapter auto &
   daemon_pid=$!
   local n
   for n in {1..60}; do
@@ -58,7 +59,7 @@ start_daemon() {
   done
   echo "Node runtime did not become ready" >&2; return 1
 }
-connect() { "$binary" node connect --node-dir "$root/runtime" --policy-file "$root/node-policy.json" --owner-base "$endpoint" --owner-token-file "$token" "$@"; }
+connect() { XDG_CONFIG_HOME="$config_home" "$binary" node connect --node-dir "$root/runtime" --policy-file "$root/node-policy.json" --owner-base "$endpoint" --owner-token-file "$token" "$@"; }
 connected() {
   [[ -f $receipt && ! -L $receipt && -O $receipt ]] || return 1
   local pid expires now
@@ -76,7 +77,7 @@ status() {
   base=$(plutil -extract base raw -o - "$device")
   origin=$(plutil -extract origin raw -o - "$device")
   tenant=$(plutil -extract tenant raw -o - "$device")
-  "$binary" node status --base-url "$base" --origin "$origin" --tenant "$tenant" --device-file "$device" >/dev/null
+  XDG_CONFIG_HOME="$config_home" "$binary" node status --base-url "$base" --origin "$origin" --tenant "$tenant" --device-file "$device" >/dev/null
   echo "Node online · Server authenticated · heartbeat current"
 }
 xml() { printf '%s' "$1" | sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
@@ -84,7 +85,7 @@ case ${1:-help} in
   setup)
     shift
     [[ -t 0 ]] || die "Run pharos-node setup in an interactive terminal"
-    private_dir "$root"; private_dir "$XDG_CONFIG_HOME"
+    private_dir "$root"; private_dir "$config_home"
     if [[ -e $plist || -L $plist ]]; then
       [[ -f $plist && ! -L $plist && -O $plist ]] || die "Unknown service configuration; inspect $plist"
       saved_root=$(plutil -extract EnvironmentVariables.PHAROS_NODE_HOME raw -o - "$plist" 2>/dev/null) || die "Unknown service configuration; inspect $plist"

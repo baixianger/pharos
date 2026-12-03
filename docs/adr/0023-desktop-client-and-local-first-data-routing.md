@@ -4,7 +4,7 @@ summary: Desktop 用 Tauri 包装 apps/web 并按 Node/Server 分流，仍为提
 
 # Desktop client and local-first data routing
 
-状态：桌面与数据路由仍为**提议（Proposed）**；2026-12-03 补充的独立 Node 安装与常驻服务决定（§7）**已接受，macOS 脚本与服务已实现**。设计见 [docs/desktop/design.md](../desktop/design.md)；桌面壳仍未实现，Node 安装入口见下文。
+状态：桌面与数据路由仍为**提议（Proposed）**；2026-12-03 补充的独立 Node 安装、常驻服务及个人发布身份决定（§7–8）**已接受，macOS 脚本与服务已实现**。设计见 [docs/desktop/design.md](../desktop/design.md)；桌面壳仍未实现，Node 安装入口见下文。
 
 ## 背景
 
@@ -68,6 +68,14 @@ Web UI 只能打 Server。本机 Node（localhost）已有完整 Session / 终�
 - **完成标准**：既检查本机服务存活，也检查 Server 收到该 Node 的认证连接和新鲜心跳；任一失败就显示待完成或错误，不能仅凭下载成功或进程存在报安装成功。提供查看状态、停止和卸载服务的入口；卸载服务不自动删除身份、执行账本或用户数据。
 
 macOS Apple Silicon 的实现为 `Scripts/install.sh`、`Scripts/pharos-node` 与 Homebrew Formula，具体地址和操作见 [Node 安装](../node-installation.md)。`pharos node connect --enroll-only` 完成登记后返回；服务持有 runtime 与 Server 连接，`--status-file` 仅在认证连接收到 Server 心跳后更新。桌面壳、Linux 服务和原生安装包仍未实现。
+
+### 8. 个人发布身份与安装授权分层（2026-12-03 已接受）
+
+Pharos 是个人项目，macOS 对外发布使用所有者现有的个人 Apple Developer 团队 **Xiang Bai（TN7ZDD72P2）**，不借用公司身份。CLI/Node 和原生 reader 用 Developer ID Application 签名，并向 Apple 提交公证；未来的 `.pkg` 才需要 Developer ID Installer。选择复用个人付费开发者身份，避免另建组织或把公司证书变成个人软件的发布依赖。签名不等于授予本机执行能力。
+
+Apple 签名/公证、Homebrew 配方信任、Pharos 账号登录与 Node 机器登记是独立的授权边界：前者证明发布身份，Homebrew 信任允许加载安装配方，后两者决定谁能登录与哪台机器加入工作区。需要 Homebrew trust 的版本只显式信任 `baixianger/pharos/pharos` 这一 Formula，不自动信任整个 tap、不关闭信任检查；Pharos 专属配置目录不能改变 Homebrew 的配置或信任库位置。
+
+签名私钥、证书与团队公证 API key 的唯一权威记录在统一凭据库；项目只保留按需注入的私有工作副本。公证使用已授权的团队 Developer API key，其权限范围是整个团队，不能描述为仅限 Pharos。发布步骤和凭据记录名称见 [发布手册](../HEADLESS-RELEASE.md#personal-apple-release-identity)，安装者需要执行的信任、登录和登记步骤见 [Node 安装](../node-installation.md)。具体证书签发、测试和公证回执属于 `internal/` 证据，不塞进 ADR。
 
 ## 后果
 

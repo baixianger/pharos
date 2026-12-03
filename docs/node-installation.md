@@ -24,10 +24,13 @@ For download/install only, set `PHAROS_INSTALL_ONLY=1` on `sh`; setup remains re
 
 ```sh
 brew install baixianger/pharos/pharos
+brew trust --formula baixianger/pharos/pharos
 pharos-node setup
 ```
 
 The Formula installs the same signed release, with Node.js for the JavaScript quota readers. It does not authenticate or start a service during `brew install`. Setup starts the service through `brew services`.
+
+On Homebrew versions that require tap trust, trust only this Formula before setup. Explicit installation can succeed while later service commands reject an untrusted Formula. This is permission to load the Homebrew recipe, separate from Apple's executable signature and Pharos account sign-in. Do not disable Homebrew trust checks or trust the whole tap as an installation workaround. Older Homebrew versions without `brew trust` can omit that command. Node configuration stays separate from Homebrew's configuration and trust store.
 
 ## First setup
 

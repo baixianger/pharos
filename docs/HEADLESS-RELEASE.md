@@ -22,6 +22,31 @@ The Linux builder uses a narrow context containing committed `rust/` files and t
 
 Build the immutable Magpie reader and JavaScript bundle with `Scripts/build_magpie_reader.py` and `Scripts/build_magpie_quota_js.py`. Go reader target builds must match their platform; the native adapter tests are not cross-platform execution proof. Package with `Scripts/package_core_release.py --help`. Each package has a `MANIFEST.json`, per-file `SHA256SUMS` and an archive checksum. Check the manifest's source, recipe and target before deploying. Component package version remains the workspace version; archive release labels also identify the source commit.
 
+## Personal Apple release identity
+
+Pharos publishes under the owner's personal Apple Developer team **Xiang Bai (`TN7ZDD72P2`)**, with bundle identifiers under `me.pai.pharos`. Use this personal identity, never an employer's certificate or account. The decision is recorded in [ADR-0023 §8](adr/0023-desktop-client-and-local-first-data-routing.md#8-个人发布身份与安装授权分层2026-12-03-已接受).
+
+The credential registry holds the authoritative records:
+
+| Record | Purpose |
+| --- | --- |
+| `pharos-personal-mac-pro-developer-id-key` | Developer ID Application private signing key |
+| `pharos-personal-mac-pro-developer-id-cert` | Matching public certificate for the personal team |
+| `pharos-personal-notary-api` | App Store Connect team Developer API key and its public key/issuer metadata |
+
+The notary key has team-wide Developer scope, not Pharos-only scope. Resolve these records through the central `credential-registry` skill, materialize private working copies under ignored `.credentials.local/`, and inject file paths with its `local run` command. Do not copy secret values into commands, docs, Git, release assets or logs. Keychain import is not required by the current signing implementation.
+
+For a new native executable build:
+
+1. Build the target CLI, reader and quota bundle. Preserve the reader metadata and license.
+2. Run `Scripts/sign_core_release.py --help`, then invoke it through the registry with the three records above. It signs both native executables with `rcodesign`, requires hardened runtime and an Apple secure timestamp, and submits them with `notarytool`. Obtain key ID and issuer from registry metadata.
+3. Require an Apple `Accepted` receipt. Keep the signing output and complete receipt privately under `internal/releases/`; the receipt binds the hashes of the exact signed executables.
+4. Package with `Scripts/package_core_release.py --notarization-receipt FILE` and a new release version/source commit. It verifies the personal team signature, exact notarized hashes and macOS minimum version; include licenses, manifest and checksums. Inspect those files before publishing.
+
+The two Mach-O executables carry Developer ID signatures. Shell helpers and JavaScript sidecars are covered by package checksums; they are not separately Apple-signed executables. Standalone Mach-O files cannot carry stapled tickets, so Gatekeeper uses Apple's online notarization lookup. A helper-only patch may reuse the unchanged signed executables and their matching Accepted receipt; publish a new archive version with fresh checksums instead of replacing an existing release's assets. Future `.pkg` delivery additionally needs Developer ID Installer signing.
+
+These release credentials do not authenticate an installed Node to Pharos. Homebrew Formula trust and the user's CLI device sign-in/Node enrollment are separate installation steps in [Node installation](node-installation.md).
+
 ## Inspect and start manually
 
 1. Verify the archive checksum, extract it to a fresh versioned directory, then verify `SHA256SUMS` inside it. Keep `bin/pharos-magpie-reader*` and `bin/pharos-magpie-quota-js/` beside `bin/pharos`.
