@@ -39,9 +39,9 @@ component('HostedMember', [dict(actor, role='owner'), dict(actor, role='member')
 component('HostedMemberRequest', [{'role':'member'}, {'role':'reviewer','extra':True}], [{}, {'role':'owner'}, {'role':None}])
 local_author = dict(actor, origin='local', homeTenantId=None)
 guest_author = dict(actor, origin='guest', homeTenantId='home-tenant', sessionRef=None)
-message = {'id':'m','threadId':'t','author':local_author,'body':'hi'}
+message = {'id':'m','threadId':'t','author':local_author,'body':'hi','replyToMessageId':None,'createdAtMs':None}
 component('HostedMessageList',
-          [{'messages':[message]}, {'messages':[dict(message, author=guest_author)]}],
+          [{'messages':[message]}, {'messages':[dict(message, author=guest_author, replyToMessageId='previous-message', createdAtMs=123)]}],
           [{'messages':[dict(message, author={k:v for k,v in local_author.items() if k != 'origin'})]},
            {'messages':[dict(message, author={k:v for k,v in local_author.items() if k != 'homeTenantId'})]},
            {'messages':[dict(message, author=dict(local_author, origin=1))]},
@@ -49,17 +49,21 @@ component('HostedMessageList',
            {'messages':[dict(message, author=dict(local_author, homeTenantId='home-tenant'))]},
            {'messages':[dict(message, author=dict(guest_author, sessionRef='local-session'))]},
            {'messages':[dict(message, author=dict(local_author, sessionRef=3))]},
+           {'messages':[{k:v for k,v in message.items() if k != 'replyToMessageId'}]},
+           {'messages':[{k:v for k,v in message.items() if k != 'createdAtMs'}]},
+           {'messages':[dict(message, replyToMessageId=1)]},
+           {'messages':[dict(message, createdAtMs='123')]},
            {'messages':[{'body':'hi'}]}])
-component('HostedMessageRequest', [{'body':'hi'}, {'body':'hi','extra':1}], [{}, {'body':None}])
+component('HostedMessageRequest', [{'body':'hi'}, {'body':'hi','replyToMessageId':None}, {'body':'hi','replyToMessageId':'previous-message'}], [{}, {'body':None}, {'body':'hi','extra':1}, {'body':'hi','replyToMessageId':1}])
 base = '/api/v1/tenants/{tenantId}'
 for suffix in ['/channels/{channelId}/members/{principalId}', '/channels/{channelId}/agents/{agentId}']:
     op = doc['paths'][base + suffix]['put']
     assert all('ServerAgentBearer' not in item for item in op['security'])
-    assert op['x-pharos-schema-status'] == 'incomplete'
+    assert op['x-pharos-schema-status'] == 'complete'
 for method in ['get', 'post']:
     op = doc['paths'][base + '/threads/{threadId}/messages'][method]
     assert {'ServerAgentBearer': []} in op['security']
-    assert op['x-pharos-schema-status'] == 'incomplete'
+    assert op['x-pharos-schema-status'] == 'complete'
 assert doc['x-pharos-coverage'] == 'partial'
 print('Membership rejects Agent authentication; message operations advertise Agent capability boundaries; coverage remains partial')
 agent = {'id':'a','name':'n','ownerPrincipalId':'p','providerType':None,'sessionRef':None,'expiresAt':2000000000,'revoked':False,'capabilities':['channel.read']}

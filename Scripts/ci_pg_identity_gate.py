@@ -134,6 +134,10 @@ def artifact():
 def exact(binary, name, extra, label):
     env = env_clean()
     env.update(extra)
+    # This large debug-only integration fixture overflows libtest's default
+    # stack on Linux arm64. Scope the larger stack to this one test process.
+    if name == CONTROL:
+        env['RUST_MIN_STACK'] = '8388608'
     listing = run([str(binary),'--ignored','--list'], env=env, timeout=30)
     count = listing.stdout.splitlines().count(name + ': test')
     observation = {'case': label, 'discovery_exit': listing.returncode, 'discovery_count': count}
@@ -264,7 +268,7 @@ def main():
                      "REVOKE ALL ON DATABASE pharos_identity_test FROM PUBLIC;\n"
                      "GRANT CONNECT ON DATABASE pharos_identity_test TO pharos_identity_app;\n"
                      "\\connect pharos_identity_test\nREVOKE ALL ON SCHEMA public FROM PUBLIC;\n"
-                     "SELECT NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname IN ('pharos_identity','pharos_control'))::int;\n")
+                     "SELECT (NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname IN ('pharos_identity','pharos_control')))::int;\n")
             check(sql_ok(reset, passfile=admin_pass).splitlines()[-1:] == ['1'], 'fresh database verification failed')
         stage('control_fresh_database')
         fresh_database()
