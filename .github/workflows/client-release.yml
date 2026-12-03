@@ -36,6 +36,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          cargo +1.95.0 test --locked -p pharos-agent-session --lib http_worker 2>&1 | tee "$RUNNER_TEMP/provider-supervision.log"
           cargo +1.95.0 build --locked -p pharos-cli
           cargo +1.95.0 test --locked -p pharos-daemon --lib node_daemon::tests 2>&1 | tee "$RUNNER_TEMP/node-daemon.log"
           cargo +1.95.0 test --locked -p pharos-cli --bin pharos update_commands::tests 2>&1 | tee "$RUNNER_TEMP/update-unit.log"
@@ -59,6 +60,7 @@ jobs:
             ${{ runner.temp }}/owner-api.log
             ${{ runner.temp }}/node-client.log
             ${{ runner.temp }}/node-daemon.log
+            ${{ runner.temp }}/provider-supervision.log
           retention-days: 7
   windows:
     name: Native Windows CLI and Node
@@ -75,6 +77,11 @@ jobs:
         shell: pwsh
         run: |
           cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-platform --lib 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-private-files.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify private in-process provider control
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-agent-session --lib http_worker::control 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-provider-control.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native host lease ownership and crash recovery
         shell: pwsh
@@ -121,4 +128,5 @@ jobs:
             ${{ runner.temp }}/windows-process-identity.log
             ${{ runner.temp }}/windows-owned-process.log
             ${{ runner.temp }}/windows-private-files.log
+            ${{ runner.temp }}/windows-provider-control.log
           retention-days: 7

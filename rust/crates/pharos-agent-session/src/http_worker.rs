@@ -2,16 +2,18 @@
 //!
 //! The launch description contains no credentials. A generated password or
 //! provider-announced launch token lives in the worker and is sent only over
-//! its mode-0600 local socket. This module never prints HTTP payloads or URLs.
+//! private in-process control channel. This module never prints HTTP payloads or URLs.
 use crate::http_host::{HttpServerBackend, ServerIdentity, observe_start_time, write_ledger};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
+
+mod control;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const START_TIMEOUT: Duration = Duration::from_secs(25);
@@ -43,7 +47,9 @@ pub fn run_guarded_child_if_requested() -> io::Result<bool> {
     let mut command = Command::new(executable);
     command.args(args).stdin(Stdio::null());
     #[cfg(unix)]
-    { Err(command.exec()) }
+    {
+        Err(command.exec())
+    }
     #[cfg(windows)]
     {
         // The parent attached this gated wrapper to its private job before G.
@@ -52,11 +58,17 @@ pub fn run_guarded_child_if_requested() -> io::Result<bool> {
         std::process::exit(status.code().unwrap_or(1));
     }
     #[cfg(not(any(unix, windows)))]
-    { Err(io::Error::new(io::ErrorKind::Unsupported, "provider process unavailable")) }
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "provider process unavailable",
+        ))
+    }
 }
 
-/// Short, deterministic Unix-socket directory for this private state root.
+/// Deterministic private supervision directory for this state root.
 /// The persisted application home remains the source of session data.
+#[cfg(unix)]
 pub fn runtime_state_dir(owner_root: &Path, provider: &str, instance: &str) -> io::Result<PathBuf> {
     use sha2::{Digest, Sha256};
     fs::create_dir_all(owner_root)?;
@@ -87,6 +99,39 @@ pub fn runtime_state_dir(owner_root: &Path, provider: &str, instance: &str) -> i
         }
         Err(error) => return Err(error),
     }
+    Ok(path)
+}
+
+#[cfg(windows)]
+pub fn runtime_state_dir(owner_root: &Path, provider: &str, instance: &str) -> io::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::os::windows::ffi::OsStrExt;
+    fs::create_dir_all(owner_root)?;
+    let owner_root = owner_root.canonicalize()?;
+    let mut digest = Sha256::new();
+    for unit in owner_root.as_os_str().encode_wide() {
+        digest.update(unit.to_le_bytes());
+    }
+    digest.update([0, 0]);
+    digest.update(provider.as_bytes());
+    digest.update([0]);
+    digest.update(instance.as_bytes());
+    let suffix = digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| {
+            io::Error::other("absolute LOCALAPPDATA is required for private runtime state")
+        })?;
+    let path = base
+        .join("PharosNode")
+        .join("provider-runtime")
+        .join(suffix);
+    pharos_platform::create_private_dir(&path)?;
     Ok(path)
 }
 
@@ -195,7 +240,8 @@ pub enum OwnedShutdownError {
     WorkerPanic,
 }
 
-// All descriptors here refer only to this instance's already owned control socket.
+// Readiness polling for the owned Unix test child.
+#[cfg(all(test, unix))]
 fn wait_socket(
     fd: std::os::fd::RawFd,
     events: libc::c_short,
@@ -237,173 +283,8 @@ fn wait_socket(
         }
     }
 }
-fn connect_owned_socket(path: &Path, deadline: Instant) -> Result<UnixStream, OwnedShutdownError> {
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "linux",
-        target_os = "android"
-    )))]
-    {
-        let _ = (path, deadline);
-        return Err(OwnedShutdownError::Control);
-    }
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let bytes = path.as_os_str().as_bytes();
-    // SAFETY: socket has no pointer inputs; a successful descriptor is immediately owned.
-    let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
-    if raw < 0 {
-        return Err(OwnedShutdownError::Control);
-    }
-    // SAFETY: raw is a fresh successful socket descriptor with no other owner.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    // SAFETY: fcntl reads and updates flags on the owned descriptor only.
-    // SAFETY: this fresh descriptor is exclusively owned and the flags are valid.
-    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(OwnedShutdownError::Control);
-    }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        let enabled: libc::c_int = 1;
-        // SAFETY: enabled points to a valid integer for the duration of setsockopt.
-        if unsafe {
-            libc::setsockopt(
-                fd.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_NOSIGPIPE,
-                &enabled as *const _ as *const _,
-                std::mem::size_of_val(&enabled) as libc::socklen_t,
-            )
-        } < 0
-        {
-            return Err(OwnedShutdownError::Control);
-        }
-    }
-    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0
-        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-    {
-        return Err(OwnedShutdownError::Control);
-    }
-    // SAFETY: zero is a valid initial representation of sockaddr_un.
-    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    if bytes.is_empty() || bytes.len() >= address.sun_path.len() || bytes.contains(&0) {
-        return Err(OwnedShutdownError::Control);
-    }
-    address.sun_family = libc::AF_UNIX as _;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        address.sun_len = std::mem::size_of::<libc::sockaddr_un>() as u8;
-    }
-    for (slot, byte) in address.sun_path.iter_mut().zip(bytes.iter()) {
-        *slot = *byte as _;
-    }
-    // SAFETY: address is initialized, NUL-terminated, and its full size is provided.
-    let rc = unsafe {
-        libc::connect(
-            fd.as_raw_fd(),
-            &address as *const _ as *const libc::sockaddr,
-            std::mem::size_of_val(&address) as libc::socklen_t,
-        )
-    };
-    if rc < 0 {
-        let error = io::Error::last_os_error();
-        if !matches!(
-            error.raw_os_error(),
-            Some(libc::EINPROGRESS) | Some(libc::EAGAIN)
-        ) {
-            return Err(OwnedShutdownError::Control);
-        }
-        wait_socket(fd.as_raw_fd(), libc::POLLOUT, deadline)?;
-        let mut socket_error: libc::c_int = 0;
-        let mut len = std::mem::size_of_val(&socket_error) as libc::socklen_t;
-        // SAFETY: socket_error and len are valid writable buffers of the advertised size.
-        if unsafe {
-            libc::getsockopt(
-                fd.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_ERROR,
-                &mut socket_error as *mut _ as *mut _,
-                &mut len,
-            )
-        } < 0
-            || socket_error != 0
-        {
-            return Err(OwnedShutdownError::Control);
-        }
-    }
-    if Instant::now() >= deadline {
-        return Err(OwnedShutdownError::Timeout);
-    }
-    Ok(UnixStream::from(fd))
-}
 fn shutdown_control(path: &Path, deadline: Instant) -> Result<(), OwnedShutdownError> {
-    use std::os::fd::AsRawFd;
-    let mut socket = connect_owned_socket(path, deadline)?;
-    let mut sent = 0;
-    while sent < b"shutdown\n".len() {
-        wait_socket(socket.as_raw_fd(), libc::POLLOUT, deadline)?;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let send_flags = libc::MSG_NOSIGNAL;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let send_flags = 0;
-        let bytes = &b"shutdown\n"[sent..];
-        // SAFETY: the socket is owned, and bytes points to a valid buffer of the supplied length.
-        let n = unsafe {
-            libc::send(
-                socket.as_raw_fd(),
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                send_flags,
-            )
-        };
-        if n > 0 {
-            sent += n as usize;
-            continue;
-        }
-        if n == 0 {
-            return Err(OwnedShutdownError::Control);
-        }
-        let e = io::Error::last_os_error();
-        if !matches!(
-            e.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        ) {
-            return Err(OwnedShutdownError::Control);
-        }
-    }
-    let mut reply = [0u8; 3];
-    let mut read = 0;
-    while read < reply.len() {
-        wait_socket(socket.as_raw_fd(), libc::POLLIN, deadline)?;
-        match socket.read(&mut reply[read..]) {
-            Ok(0) => return Err(OwnedShutdownError::BadAck),
-            Ok(n) => read += n,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => return Err(OwnedShutdownError::Control),
-        }
-    }
-    if reply != *b"ok\n" {
-        return Err(OwnedShutdownError::BadAck);
-    }
-    loop {
-        wait_socket(socket.as_raw_fd(), libc::POLLIN, deadline)?;
-        let mut extra = [0u8; 1];
-        match socket.read(&mut extra) {
-            Ok(0) => return Ok(()),
-            Ok(_) => return Err(OwnedShutdownError::BadAck),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => return Err(OwnedShutdownError::Control),
-        }
-    }
+    control::shutdown(path, deadline)
 }
 
 struct OwnerEntry {
@@ -507,16 +388,7 @@ impl ManagedBackend {
         self.spec.state_dir.join("control.sock")
     }
     pub fn connect(&self) -> io::Result<PrivateEndpoint> {
-        let mut socket = UnixStream::connect(self.control_path())?;
-        socket.set_read_timeout(Some(CHECK_TIMEOUT + Duration::from_secs(1)))?;
-        socket.set_write_timeout(Some(CHECK_TIMEOUT))?;
-        socket.write_all(b"status\n")?;
-        let mut line = String::new();
-        BufReader::new(socket)
-            .take(64 * 1024)
-            .read_line(&mut line)?;
-        serde_json::from_str(&line)
-            .map_err(|_| io::Error::other("invalid managed server control response"))
+        control::status(&self.control_path(), Instant::now() + CHECK_TIMEOUT)
     }
 }
 impl OwnerLease {
@@ -583,15 +455,11 @@ impl OwnerLease {
     }
 
     fn shutdown(&self) {
-        if self.owned.load(Ordering::Acquire)
-            && let Ok(mut socket) = UnixStream::connect(&self.control)
-        {
-            let _ = socket.set_write_timeout(Some(CHECK_TIMEOUT));
-            let _ = socket.set_read_timeout(Some(START_TIMEOUT + CHECK_TIMEOUT));
-            if socket.write_all(b"shutdown\n").is_ok() {
-                let mut response = [0u8; 16];
-                let _ = socket.read(&mut response);
-            }
+        if self.owned.load(Ordering::Acquire) {
+            let _ = shutdown_control(
+                &self.control,
+                Instant::now() + START_TIMEOUT + CHECK_TIMEOUT,
+            );
         }
     }
 }
@@ -674,6 +542,7 @@ impl HttpServerBackend for ManagedBackend {
             Err(error) => Err(error),
         }
     }
+    #[cfg(unix)]
     fn reap_owned_orphan(&self, identity: &ServerIdentity) -> io::Result<bool> {
         use crate::http_host::identity_matches;
         if !identity_matches(identity.server_pid, &identity.server_started)? {
@@ -745,9 +614,17 @@ impl HttpServerBackend for ManagedBackend {
         }
         Ok(false)
     }
+    #[cfg(windows)]
+    fn reap_owned_orphan(&self, identity: &ServerIdentity) -> io::Result<bool> {
+        // KILL_ON_JOB_CLOSE reaps the actual owned tree on owner death. A still
+        // live PID without our retained Job handle is never authority to kill.
+        Ok(!crate::http_host::identity_matches(
+            identity.server_pid,
+            &identity.server_started,
+        )?)
+    }
     fn start_owned(&self) -> Result<(ServerIdentity, Self::Connection), Self::Error> {
-        fs::create_dir_all(&self.spec.state_dir)?;
-        fs::set_permissions(&self.spec.state_dir, fs::Permissions::from_mode(0o700))?;
+        pharos_platform::create_private_dir(&self.spec.state_dir)?;
         let mut supervisor = self
             .lease
             .supervisor
@@ -766,14 +643,21 @@ impl HttpServerBackend for ManagedBackend {
         self.lease.owned.store(false, Ordering::Release);
         self.lease.running.store(false, Ordering::Release);
         let spec_path = self.spec.state_dir.join("launch.json");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&spec_path)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        serde_json::to_writer(&mut file, &self.spec).map_err(io::Error::other)?;
-        file.sync_all()?;
+        let temp_path = self
+            .spec
+            .state_dir
+            .join(format!(".launch-{}.tmp", uuid::Uuid::new_v4()));
+        let written = (|| -> io::Result<()> {
+            let mut file = pharos_platform::create_private_file(&temp_path)?;
+            serde_json::to_writer(&mut file, &self.spec).map_err(io::Error::other)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temp_path, &spec_path)
+        })();
+        if written.is_err() {
+            let _ = fs::remove_file(temp_path);
+        }
+        written?;
         let running = self.lease.running.clone();
         let group = self.lease.group.clone();
         supervisor.result = None;
@@ -1356,8 +1240,8 @@ fn worker_with_cleanup(
     })
 }
 fn run_worker_body(spec_path: &Path, slot: &SharedGroup) -> io::Result<()> {
-    let spec: WorkerSpec =
-        serde_json::from_slice(&fs::read(spec_path)?).map_err(io::Error::other)?;
+    let spec: WorkerSpec = serde_json::from_reader(pharos_platform::open_private_file(spec_path)?)
+        .map_err(io::Error::other)?;
     run_worker_loop(&spec, slot, launch, health)
 }
 fn run_worker_loop(
@@ -1367,23 +1251,14 @@ fn run_worker_loop(
     mut check_health: impl FnMut(&WorkerSpec, &RunningServer) -> bool,
 ) -> io::Result<()> {
     let control = spec.state_dir.join("control.sock");
-    // Only remove a socket created in our own private state directory.
+    // Refuse a stale legacy socket until the manager has checked the old owner.
     if control.exists() {
         return Err(io::Error::new(
             io::ErrorKind::AddrInUse,
-            "managed control socket already exists",
+            "legacy managed control socket still exists",
         ));
     }
-    let listener = UnixListener::bind(&control)?;
-    struct SocketCleanup(PathBuf);
-    impl Drop for SocketCleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-    let _cleanup = SocketCleanup(control.clone());
-    fs::set_permissions(&control, fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
+    let listener = control::Listener::bind(&control)?;
     let mut running = match launch_server(spec, slot) {
         Ok(running) => running,
         Err(error) if error.kind() == io::ErrorKind::Interrupted && cancelled(slot) => {
@@ -1401,33 +1276,20 @@ fn run_worker_loop(
         }
         let mut health_failed = false;
         match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_read_timeout(Some(CHECK_TIMEOUT));
-                let mut request = String::new();
-                if BufReader::new(&mut stream)
-                    .take(128)
-                    .read_line(&mut request)
-                    .is_ok()
-                {
-                    match request.trim() {
-                        "status" if check_health(spec, &running) => {
-                            let reply = PrivateEndpoint {
-                                identity: running.identity.clone(),
-                                credential: running.credential.clone(),
-                            };
-                            let _ = serde_json::to_writer(&mut stream, &reply);
-                            let _ = stream.write_all(b"\n");
-                        }
-                        "status" => health_failed = true,
-                        "shutdown" => {
-                            close_owned(slot)?;
-                            let _ = stream.write_all(b"ok\n");
-                            drop(listener);
-                            return Ok(());
-                        }
-                        _ => {}
-                    }
-                }
+            Ok(control::Request::Status(reply)) if check_health(spec, &running) => {
+                let _ = reply.try_send(Ok(PrivateEndpoint {
+                    identity: running.identity.clone(),
+                    credential: running.credential.clone(),
+                }));
+            }
+            Ok(control::Request::Status(reply)) => {
+                let _ = reply.try_send(Err(io::Error::other("managed server is unhealthy")));
+                health_failed = true;
+            }
+            Ok(control::Request::Shutdown(reply)) => {
+                close_owned(slot)?;
+                let _ = reply.try_send(());
+                return Ok(());
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(error),
@@ -1436,7 +1298,7 @@ fn run_worker_loop(
             if health_failed || !check_health(spec, &running) {
                 close_owned(slot)?;
                 // Keep the owner alive if the provider needs several attempts
-                // to restart. The control socket remains reserved, so another
+                // to restart. The control channel remains reserved, so another
                 // Pharos process cannot start a competing server.
                 running = loop {
                     if cancelled(slot) {
@@ -1469,7 +1331,7 @@ fn run_worker_loop(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -1966,16 +1828,17 @@ mod tests {
             backend.lease.supervisor.lock().unwrap().handle = Some(handle);
             if recovery {
                 let deadline = Instant::now() + Duration::from_secs(2);
-                let mut stream = loop {
-                    match UnixStream::connect(backend.control_path()) {
-                        Ok(stream) => break stream,
-                        Err(_) if Instant::now() < deadline => {
-                            std::thread::sleep(Duration::from_millis(5))
-                        }
-                        Err(e) => panic!("control socket unavailable: {e}"),
-                    }
-                };
-                stream.write_all(b"status\n").unwrap();
+                while !control::is_bound(&backend.control_path()) {
+                    assert!(Instant::now() < deadline, "control unavailable");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let (reply, _ignored) = mpsc::sync_channel(1);
+                control::send(
+                    &backend.control_path(),
+                    control::Request::Status(reply),
+                    deadline,
+                )
+                .unwrap();
             }
             let id = child_rx
                 .recv_timeout(Duration::from_secs(2))
@@ -2136,8 +1999,7 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         for lose_ack in [false, true] {
             let (backend, root) = owned_test_backend();
-            let socket = UnixListener::bind(backend.control_path()).unwrap();
-            socket.set_nonblocking(true).unwrap();
+            let socket = control::Listener::bind(&backend.control_path()).unwrap();
             let child = Command::new("/bin/sh")
                 .args(["-c", "while :; do :; done"])
                 .process_group(0)
@@ -2153,9 +2015,10 @@ mod tests {
             let handle = std::thread::spawn(move || {
                 worker_with_cleanup(worker_slot, |_slot| {
                     let deadline = Instant::now() + Duration::from_secs(2);
-                    let mut stream = loop {
+                    let reply = loop {
                         match socket.accept() {
-                            Ok((stream, _)) => break stream,
+                            Ok(control::Request::Shutdown(reply)) => break reply,
+                            Ok(_) => return Err(io::Error::other("wrong request")),
                             Err(e)
                                 if e.kind() == io::ErrorKind::WouldBlock
                                     && Instant::now() < deadline =>
@@ -2165,16 +2028,10 @@ mod tests {
                             Err(e) => return Err(e),
                         }
                     };
-                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                    let mut request = String::new();
-                    BufReader::new(&mut stream).read_line(&mut request)?;
-                    if request != "shutdown\n" {
-                        return Err(io::Error::other("wrong request"));
-                    }
                     if !lose_ack {
-                        stream.write_all(b"ok\n")?;
+                        let _ = reply.try_send(());
                     }
-                    drop(stream);
+                    drop(reply);
                     if lose_ack {
                         release_rx
                             .recv_timeout(Duration::from_secs(2))
@@ -2221,24 +2078,29 @@ mod tests {
             assert!(slot.owner.lock().unwrap().is_none());
             backend.lease.owned.store(false, Ordering::Release);
             drop(backend);
-            fs::remove_file(root.join("control.sock")).unwrap();
             fs::remove_dir(root).unwrap();
+        }
+    }
+    fn receive_shutdown(listener: &control::Listener) -> mpsc::SyncSender<()> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match listener.accept() {
+                Ok(control::Request::Shutdown(reply)) => return reply,
+                Ok(_) => panic!("wrong control request"),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(e) => panic!("{e}"),
+            }
         }
     }
     #[test]
     fn owned_shutdown_ack_timeout_preserves_join_and_caches_success() {
         let (backend, root) = owned_test_backend();
-        let socket = UnixListener::bind(backend.control_path()).unwrap();
+        let listener = control::Listener::bind(&backend.control_path()).unwrap();
         backend.lease.owned.store(true, Ordering::Release);
         let worker = std::thread::spawn(move || -> io::Result<WorkerExit> {
-            let (mut stream, _) = socket.accept()?;
-            let mut request = String::new();
-            BufReader::new(&mut stream).read_line(&mut request)?;
-            if request != "shutdown\n" {
-                return Err(io::Error::other("wrong request"));
-            }
-            stream.write_all(b"ok\n")?;
-            drop(stream);
+            receive_shutdown(&listener).send(()).unwrap();
             std::thread::sleep(Duration::from_millis(150));
             Ok(WorkerExit::default())
         });
@@ -2253,22 +2115,18 @@ mod tests {
         assert_eq!(backend.shutdown_owned(Duration::from_millis(1)), Ok(report));
         backend.lease.owned.store(false, Ordering::Release);
         drop(backend);
-        fs::remove_file(root.join("control.sock")).unwrap();
         fs::remove_dir(root).unwrap();
     }
     #[test]
-    fn owned_shutdown_uses_one_deadline_for_partial_reply() {
+    fn owned_shutdown_uses_one_deadline_for_reply_and_join() {
         let (backend, root) = owned_test_backend();
-        let socket = UnixListener::bind(backend.control_path()).unwrap();
+        let listener = control::Listener::bind(&backend.control_path()).unwrap();
         backend.lease.owned.store(true, Ordering::Release);
         let worker = std::thread::spawn(move || -> io::Result<WorkerExit> {
-            let (mut stream, _) = socket.accept()?;
-            let mut line = String::new();
-            BufReader::new(&mut stream).read_line(&mut line)?;
+            let reply = receive_shutdown(&listener);
             std::thread::sleep(Duration::from_millis(200));
-            stream.write_all(b"o")?;
+            let _ = reply.try_send(());
             std::thread::sleep(Duration::from_millis(200));
-            let _ = stream.write_all(b"k\n");
             Ok(WorkerExit::default())
         });
         backend.lease.supervisor.lock().unwrap().handle = Some(worker);
@@ -2278,105 +2136,53 @@ mod tests {
             Err(OwnedShutdownError::Timeout)
         );
         assert!(start.elapsed() < Duration::from_secs(1));
-        let handle = backend
+        backend
             .lease
             .supervisor
             .lock()
             .unwrap()
             .handle
             .take()
-            .expect("timeout must retain supervisor handle");
-        handle.join().unwrap().unwrap();
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
         backend.lease.owned.store(false, Ordering::Release);
         drop(backend);
-        fs::remove_file(root.join("control.sock")).unwrap();
         fs::remove_dir(root).unwrap();
     }
     #[test]
-    fn owned_shutdown_handles_peer_closed_before_write() {
-        use std::os::fd::AsRawFd;
+    fn owned_shutdown_rejects_lost_ack() {
         let (backend, root) = owned_test_backend();
-        let listener = UnixListener::bind(backend.control_path()).unwrap();
-        let (closed_tx, closed_rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || -> io::Result<()> {
-            let (stream, _) = listener.accept()?;
-            drop(stream);
-            closed_tx
-                .send(())
-                .map_err(|_| io::Error::other("barrier failed"))?;
-            Ok(())
+        let listener = control::Listener::bind(&backend.control_path()).unwrap();
+        backend.lease.owned.store(true, Ordering::Release);
+        let (release, wait) = mpsc::channel();
+        let worker = std::thread::spawn(move || -> io::Result<WorkerExit> {
+            drop(receive_shutdown(&listener));
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+            Ok(WorkerExit::default())
         });
-        let socket = connect_owned_socket(
-            &backend.control_path(),
-            Instant::now() + Duration::from_secs(1),
-        )
-        .unwrap();
-        let fd = socket.as_raw_fd();
-        // SAFETY: fd belongs to socket for the duration of this test.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            let mut value: libc::c_int = 0;
-            let mut length = std::mem::size_of_val(&value) as libc::socklen_t;
-            // SAFETY: value and length are valid writable buffers.
-            assert_eq!(
-                unsafe {
-                    libc::getsockopt(
-                        fd,
-                        libc::SOL_SOCKET,
-                        libc::SO_NOSIGPIPE,
-                        &mut value as *mut _ as *mut _,
-                        &mut length,
-                    )
-                },
-                0
-            );
-            assert_eq!(value, 1);
-        }
-        closed_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let send_flags = libc::MSG_NOSIGNAL;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let send_flags = 0;
-        let data = b"shutdown\n";
-        // SAFETY: socket remains owned, data is live, peer has closed, and the
-        // platform's no-SIGPIPE option/flag is set by the production path.
-        let n = unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), send_flags) };
-        assert!(n < 0, "write after close unexpectedly succeeded");
-        worker.join().unwrap().unwrap();
-        drop(socket);
+        backend.lease.supervisor.lock().unwrap().handle = Some(worker);
+        assert_eq!(
+            backend.shutdown_owned(Duration::from_secs(1)),
+            Err(OwnedShutdownError::BadAck)
+        );
+        assert!(backend.lease.supervisor.lock().unwrap().handle.is_some());
+        release.send(()).unwrap();
+        backend
+            .lease
+            .supervisor
+            .lock()
+            .unwrap()
+            .handle
+            .take()
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        backend.lease.owned.store(false, Ordering::Release);
         drop(backend);
-        fs::remove_file(root.join("control.sock")).unwrap();
         fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    fn owned_shutdown_rejects_bad_ack_and_eof() {
-        for ack in [b"no\n".as_slice(), b"".as_slice()] {
-            let (backend, root) = owned_test_backend();
-            let socket = UnixListener::bind(backend.control_path()).unwrap();
-            backend.lease.owned.store(true, Ordering::Release);
-            let ack = ack.to_vec();
-            let worker = std::thread::spawn(move || -> io::Result<WorkerExit> {
-                let (mut stream, _) = socket.accept()?;
-                let mut line = String::new();
-                BufReader::new(&mut stream).read_line(&mut line)?;
-                stream.write_all(&ack)?;
-                Ok(WorkerExit::default())
-            });
-            backend.lease.supervisor.lock().unwrap().handle = Some(worker);
-            assert_eq!(
-                backend.shutdown_owned(Duration::from_secs(2)),
-                Err(OwnedShutdownError::BadAck)
-            );
-            if let Some(worker) = backend.lease.supervisor.lock().unwrap().handle.take() {
-                let _ = worker.join();
-            }
-            backend.lease.owned.store(false, Ordering::Release);
-            drop(backend);
-            fs::remove_file(root.join("control.sock")).unwrap();
-            fs::remove_dir(root).unwrap();
-        }
     }
     #[test]
     fn owned_shutdown_caches_worker_failure_and_panic() {

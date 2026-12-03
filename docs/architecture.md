@@ -39,6 +39,8 @@ Node与Server应分别运行Cargo构建命令。一次选择两种角色会统�
 
 目录遍历仅需search权限；真正枚举时才申请最终目录的read权限。Linux使用O_PATH，macOS使用O_SEARCH，后续操作以dirfd为锚。打开描述符不会因原路径名称变动自动转向另一个对象；有关语义见 [Linux open/openat手册](https://man7.org/linux/man-pages/man2/open.2.html)。目录列表跳过symlink条目；客户端可另外提交路径，仍须通过原有策略检查和逐段无跟随访问。这是文件操作准入，不是Provider或shell进程沙箱，也不防止同UID进程对它有权访问的数据进行任意改动。
 
+Provider HTTP supervision stays in-process. Its private control uses a bounded Rust channel shared by all three platforms, keyed by instance and removed with its owning listener; credentials never cross an OS control socket or pipe. A shutdown acknowledgment and the retained worker's actual join/child-tree receipt remain separate checks. Unix process groups and Windows Job Objects are the OS adapters for child cleanup.
+
 ## 可检查约束
 
 1. Server领域默认依赖闭包不加载Node/provider运行时；纯客户端配置不隐式启动daemon或数据库。`Scripts/check_dependency_closure.py`与CI实际Cargo tree负控保护相应配置，不外推到任意feature组合。
