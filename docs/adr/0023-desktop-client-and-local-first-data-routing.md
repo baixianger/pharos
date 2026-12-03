@@ -67,6 +67,8 @@ Web UI 只能打 Server。本机 Node（localhost）已有完整 Session / 终�
 - **单实例与权限**：复用已存在的 Node/服务和数据目录，不能另起第二份身份或覆盖未知服务；不能自动放开远程执行能力、授权目录或 OS 权限。安装服务与授权执行是两件事。
 - **完成标准**：既检查本机服务存活，也检查 Server 收到该 Node 的认证连接和新鲜心跳；任一失败就显示待完成或错误，不能仅凭下载成功或进程存在报安装成功。提供查看状态、停止和卸载服务的入口；卸载服务不自动删除身份、执行账本或用户数据。
 
+macOS 独立 Node 默认使用 `~/Library/Application Support/PharosNode`，与旧 combined runtime 的 `~/Library/Application Support/Pharos` 分开；保留禁止数据根目录重叠的保护，不通过放宽保护来适配安装路径。
+
 macOS Apple Silicon 的实现为 `Scripts/install.sh`、`Scripts/pharos-node` 与 Homebrew Formula，具体地址和操作见 [Node 安装](../node-installation.md)。`pharos node connect --enroll-only` 完成登记后返回；服务持有 runtime 与 Server 连接，`--status-file` 仅在认证连接收到 Server 心跳后更新。桌面壳、Linux 服务和原生安装包仍未实现。
 
 ### 8. 个人发布身份与安装授权分层（2026-12-03 已接受）
