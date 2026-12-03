@@ -126,6 +126,7 @@ jobs:
           echo "candidate_image_id=${image_id}" >> "$GITHUB_OUTPUT"
 
       - name: Export verified deployment artifact
+        id: artifact
         env:
           CANDIDATE_ID: ${{ steps.verify.outputs.candidate_image_id }}
         run: |
@@ -135,6 +136,19 @@ jobs:
           cp "$RUNNER_TEMP/source-bundle/"* "$RUNNER_TEMP/deployment-artifact/"
           cd "$RUNNER_TEMP/deployment-artifact"
           sha256sum image.tar.gz pharos-source.tar.gz > SHA256SUMS
+          python3 - "$GITHUB_OUTPUT" <<'PYCODE'
+          import hashlib, json, os, sys, tarfile
+          with tarfile.open('image.tar.gz') as archive:
+              manifests = json.load(archive.extractfile('manifest.json'))
+              assert len(manifests) == 1, 'Expected one verified platform image'
+              config = archive.extractfile(manifests[0]['Config']).read()
+              digest = 'sha256:' + hashlib.sha256(config).hexdigest()
+              image_config = json.loads(config)
+              assert image_config['os'] == 'linux' and image_config['architecture'] == 'amd64'
+              assert image_config['config']['User'] == '10001:10001'
+          with open(sys.argv[1], 'a') as output:
+              output.write(f'config_digest={digest}\n')
+          PYCODE
 
       - name: Preserve verified deployment artifact
         uses: actions/upload-artifact@v4
@@ -158,6 +172,7 @@ jobs:
         if: steps.meta.outputs.should_push == 'true'
         env:
           CANDIDATE_ID: ${{ steps.verify.outputs.candidate_image_id }}
+          CANDIDATE_CONFIG_DIGEST: ${{ steps.artifact.outputs.config_digest }}
           IMAGE: ${{ steps.meta.outputs.image }}
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
@@ -169,7 +184,7 @@ jobs:
           digest=$(docker image inspect --format '{{json .RepoDigests}}' "$CANDIDATE_ID" | jq -r --arg image "$IMAGE" '.[] | select(startswith($image + "@")) | split("@")[1]' | head -n 1)
           test -n "$digest"
           config_id=$(docker buildx imagetools inspect --raw "${IMAGE}@${digest}" | jq -er '.config.digest')
-          test "$config_id" = "$CANDIDATE_ID"
+          test "$config_id" = "$CANDIDATE_CONFIG_DIGEST"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
       - name: Write workflow summary
