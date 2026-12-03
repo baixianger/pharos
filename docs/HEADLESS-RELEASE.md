@@ -8,6 +8,35 @@ These archives contain the Rust `pharos` CLI/daemon, the pinned `pharos-magpie-r
 
 Supported build targets here are macOS Apple Silicon (`darwin-arm64`) and Linux glibc (`linux-arm64`, `linux-amd64`). Linux builds use Debian bookworm and require a compatible runtime, including CA certificates and the target architecture’s `libgcc_s.so.1` runtime (Debian package `libgcc-s1`). Native Linux verification and emulated amd64 verification are reported separately. Public macOS Node releases require Developer ID signatures and an Apple Accepted notarization receipt; use [Node installation](node-installation.md) for shell/Homebrew setup. Local packages built without `--notarization-receipt` remain ad-hoc development artifacts. macOS packages target Apple Silicon and macOS 13+, not Intel.
 
+## Cross-platform distribution plan
+
+Accepted direction, not a claim of released support: one package contains both the CLI and the local Node. macOS shell/Homebrew installation is verified. Linux binaries have native CI build checks, but the public one-command service installer remains to be implemented. Native Windows compilation, private file access, process ownership, service startup and packaging remain to be implemented and verified on Windows. The existing macOS installer must not advertise these platforms as supported yet.
+
+| Platform | Installation direction | Default background manager |
+| --- | --- | --- |
+| macOS | Existing shell installer and personal Homebrew tap | Per-user LaunchAgent; Homebrew uses `brew services` |
+| Linux | Shell installer first; Linux Homebrew may be added to the same Formula after validation | `systemd --user` |
+| Windows | Native PowerShell/installer entry; WinGet manifest after a verified signed release; Scoop remains optional | Current-user login task through Task Scheduler |
+
+Homebrew supports Linux and WSL2, but that does not make Pharos's current macOS-only Formula or service helper portable. Do not require Linux users to install Homebrew just to install Pharos. Windows WinGet is Microsoft's package manager; publishing a package to its public index requires manifest submission and validation, separate from publishing a GitHub Release. A self-owned Scoop bucket is a lighter alternative for direct distribution, not an additional first-release requirement.
+
+Package installation must work without interactive account login. The explicit `setup` flow handles sign-in and enrollment, then starts the user's background service. The standalone script may hand off directly to this interactive flow; package-manager installation prints the setup command instead. Neither route defaults to a machine-wide privileged service. Per-user startup does not promise operation before login or after logout; Linux lingering and machine-wide unattended service accounts are separate operator choices.
+
+Ordinary branch pushes run checks. A version-tag push (`vX.Y.Z`) invokes a separate release workflow, builds the tagged source on the supported native runner matrix, verifies the exact packaged binaries, signs them, and publishes only after all required targets pass. Release signing credentials belong in the central registry and approved CI secret injection, never in artifacts. A GitHub artifact is a build result; GitHub Release publication and Homebrew/WinGet index updates are separate outcomes and must be reported separately. Do not overwrite released version assets.
+
+Updates follow installation ownership: Homebrew/WinGet/Scoop installations use that manager's update command; standalone installations use the planned `pharos update` entry. That command dispatches to the recorded installation owner: Homebrew to `brew upgrade`, WinGet/Scoop to their respective managers, and standalone scripts to the verified standalone updater. Record provenance at installation rather than guessing from whichever executable happens to be on PATH; refuse unknown or conflicting ownership instead of overwriting another manager’s files. Version detection and installation are separate operations. The planned CLI update notice is non-blocking, uses fixed product-owned text, leaves stdout/JSON and exit status intact, and directs Agents to continue their current task before asking the user about upgrading. No reply is not approval. Confirmed upgrades wait for an idle Node; an update must not interrupt active Agent work. No update checker, notice or self-updater has shipped yet. Policy: [ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md).
+
+Official references checked 2026-12-03:
+
+- [Tailscale Linux installation](https://tailscale.com/docs/install/linux): shell entry and distribution packages; static binaries remain an alternative.
+- [Ollama Windows](https://docs.ollama.com/windows): per-user installation delivers both a command and a background process without requiring Administrator.
+- [Syncthing automatic startup](https://docs.syncthing.net/users/autostart.html): distinguishes user login from machine startup and documents Task Scheduler, launchd and systemd choices.
+- [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux) and [Formula service files](https://docs.brew.sh/Formula-Cookbook#service-files): Linux support and native service integration.
+- [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/) and [manifest submission](https://learn.microsoft.com/en-us/windows/package-manager/package/winget-validation): installer distribution and index validation.
+- [Scoop manifests](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifests): versioned archive URLs, checksums and command shims.
+- [uv installation and upgrades](https://docs.astral.sh/uv/getting-started/installation/): shell/PowerShell entry points; self-update belongs only to standalone installations.
+- [GitHub workflow triggers](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push): branch and tag pushes can select different workflows.
+
 ## Build
 
 Build the CLI with the pinned project Rust toolchain and locked dependencies:
