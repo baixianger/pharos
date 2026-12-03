@@ -125,6 +125,26 @@ jobs:
             --port 18799
           echo "candidate_image_id=${image_id}" >> "$GITHUB_OUTPUT"
 
+      - name: Export verified deployment artifact
+        env:
+          CANDIDATE_ID: ${{ steps.verify.outputs.candidate_image_id }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/deployment-artifact"
+          docker save "$CANDIDATE_ID" | gzip > "$RUNNER_TEMP/deployment-artifact/image.tar.gz"
+          printf '%s\n' "$CANDIDATE_ID" > "$RUNNER_TEMP/deployment-artifact/image-id.txt"
+          cp "$RUNNER_TEMP/source-bundle/"* "$RUNNER_TEMP/deployment-artifact/"
+          cd "$RUNNER_TEMP/deployment-artifact"
+          sha256sum image.tar.gz pharos-source.tar.gz > SHA256SUMS
+
+      - name: Preserve verified deployment artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pharos-server-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/deployment-artifact/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Log in to GHCR
         if: steps.meta.outputs.should_push == 'true'
         uses: docker/login-action@v3

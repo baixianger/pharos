@@ -290,9 +290,10 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       RUST_ICU_MAJOR_VERSION_NUMBER: 72
-      CARGO_TARGET_DIR: ${{ runner.temp }}/pharos-identity-target
     steps:
       - uses: actions/checkout@v4
+      - name: Configure identity target directory
+        run: printf 'CARGO_TARGET_DIR=%s/pharos-identity-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Install and verify native dependencies
         run: |
           apt-get update
