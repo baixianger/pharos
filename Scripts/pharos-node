@@ -30,6 +30,10 @@ private_dir() {
   mkdir -p "$1"; chmod 700 "$1"
 }
 loaded() { launchctl print "$domain/$label" >/dev/null 2>&1; }
+homebrew_loaded() {
+  launchctl print "$domain/sh.brew.pharos" >/dev/null 2>&1 ||
+    launchctl print "$domain/homebrew.mxcl.pharos" >/dev/null 2>&1
+}
 stop_service() {
   if [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services stop baixianger/pharos/pharos
   elif loaded; then launchctl bootout "$domain" "$plist"; fi
@@ -95,7 +99,7 @@ case ${1:-help} in
     fi
     if [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then
       loaded && die "Stop the shell-installed service before switching to Homebrew"
-    elif launchctl print "$domain/homebrew.mxcl.pharos" >/dev/null 2>&1; then
+    elif homebrew_loaded; then
       die "Stop the Homebrew service before switching to the shell installer"
     fi
     stop_service
