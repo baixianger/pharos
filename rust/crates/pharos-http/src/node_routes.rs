@@ -101,7 +101,9 @@ async fn get_machine_projects(
     ))
 }
 
-async fn discovery_unsupported() -> ApiResult<Json<Value>> {
+async fn discovery_unsupported(_body: axum::body::Bytes) -> ApiResult<Json<Value>> {
+    // Drain the bounded request body before rejecting it. Closing with unread
+    // bytes can reset the connection before the CLI receives the API error.
     Err(ApiError::from_capability_error(
         crate::services::unsupported_operation(
             "machineDiscovery",

@@ -1,6 +1,9 @@
 //! Real CLI against an authenticated in-process Node fixture, without a daemon lease.
 use serde_json::{Value, json};
-use std::{os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    io::{Read, Write}, net::TcpStream, os::unix::fs::PermissionsExt,
+    process::Command, time::Duration,
+};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_reads_node_machine_and_discovered_session() {
@@ -79,6 +82,23 @@ async fn cli_reads_node_machine_and_discovered_session() {
     let unknown = run(&["session", "list", "--machine", "not-this-node"]);
     assert!(!unknown.status.success());
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("404"));
+
+    // A client may send headers and body in separate packets. The unsupported
+    // route must consume the bounded body before returning its structured error.
+    let mut delayed = TcpStream::connect(addr).unwrap();
+    delayed.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let body = r#"{"waitMs":2000}"#;
+    write!(delayed, "POST /api/v1/machines/discovery HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer node-fixture-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+    let mut first = [0; 1];
+    let pending = delayed.read(&mut first).unwrap_err();
+    assert!(matches!(pending.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut));
+    delayed.write_all(body.as_bytes()).unwrap();
+    delayed.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut rejection = String::new();
+    delayed.read_to_string(&mut rejection).unwrap();
+    assert!(rejection.starts_with("HTTP/1.1 502"), "{rejection}");
+    assert!(rejection.contains("unsupportedOperation"), "{rejection}");
+
     let discovery = run(&["machine", "discover"]);
     assert!(!discovery.status.success());
     assert!(
