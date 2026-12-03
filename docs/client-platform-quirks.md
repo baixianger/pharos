@@ -45,7 +45,7 @@ Last checked: 2026-12-03. Public local-client release: 2.0.2, Apple Silicon macO
 
 | Quirk | Required handling / current boundary |
 | --- | --- |
-| POSIX uid/mode bits do not express Windows private access | Implement and test ownership/DACL checks; reject reparse-point escapes. Do not substitute read-only attributes or no-op checks. |
+| POSIX uid/mode bits do not express Windows private access | `pharos-platform` owner/DACL, broad-grant rejection and junction/device-path tests passed on native Windows at a35e433d. Node private-root/token integration passed on Mac/Linux; the complete Windows Node remains unfinished. Do not substitute read-only attributes or no-op checks. |
 | Unix sockets and process groups are not a native Windows lifecycle | Adapt private IPC and owned child cleanup with Windows primitives, including process Job Objects. Current full-client compilation fails on Unix-only APIs. |
 | LocalSystem sees a different home and credentials | Default to a current-user login task, with explicit executable, working directory and environment. Actual login/restart acceptance is pending. |
 | Drive letters, backslashes, Unicode and spaces affect paths | Use path APIs and argument arrays; test non-ASCII and spaced user directories. Reject state paths using device names (`NUL.txt`, `COM¹`) or alternate data streams before opening. Do not build commands by shell concatenation. |
