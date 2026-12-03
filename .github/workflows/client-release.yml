@@ -31,6 +31,9 @@ jobs:
       - name: Verify native private state files
         working-directory: rust
         run: cargo +1.95.0 test --locked -p pharos-platform --lib
+      - name: Verify portable snapshot paths
+        working-directory: rust
+        run: cargo +1.95.0 test --locked -p pharos-replica --lib node_store::tests
       - name: Build full CLI and Node and exercise update behavior
         working-directory: rust
         shell: bash
@@ -45,6 +48,9 @@ jobs:
           cargo +1.95.0 test --locked -p pharos-cli --test node_client 2>&1 | tee "$RUNNER_TEMP/node-client.log"
       - name: Verify native service helper wiring
         run: python3 -m unittest discover -s Tests/Deployment -p 'test_node_*service*.py' -v
+      - name: Verify Linux signed installer activation
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s Tests/Deployment -p test_install_linux.py -v
       - name: Verify native process creation identity
         run: |
           rustc +1.95.0 --edition 2024 --test rust/crates/pharos-agent-session/src/process_identity.rs -o "$RUNNER_TEMP/process-identity"
@@ -82,6 +88,11 @@ jobs:
         shell: pwsh
         run: |
           cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-agent-session --lib http_worker::control 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-provider-control.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify portable snapshot paths
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-replica --lib node_store::tests 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-snapshot-paths.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native host lease ownership and crash recovery
         shell: pwsh
@@ -129,4 +140,5 @@ jobs:
             ${{ runner.temp }}/windows-owned-process.log
             ${{ runner.temp }}/windows-private-files.log
             ${{ runner.temp }}/windows-provider-control.log
+            ${{ runner.temp }}/windows-snapshot-paths.log
           retention-days: 7

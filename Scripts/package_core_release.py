@@ -23,8 +23,7 @@ def main():
  reader=json.loads((a.reader_dir/'pharos-magpie-reader.json').read_text());assert reader['binarySha256']==sha(bin/'pharos-magpie-reader');reader.pop('sourceSnapshot',None)
  signing='local ad-hoc; not notarized' if a.platform.startswith('darwin') else None
  shutil.copyfile(ROOT/'Scripts/pharos-node',bin/'pharos-node');(bin/'pharos-node').chmod(0o755)
- if a.platform.startswith('darwin'):
-  shutil.copyfile(ROOT/'Scripts/install.sh',bin/'pharos-install');(bin/'pharos-install').chmod(0o755)
+ shutil.copyfile(ROOT/'Scripts/install.sh',bin/'pharos-install');(bin/'pharos-install').chmod(0o755)
  if a.notarization_receipt:
   assert a.platform.startswith('darwin'),'notarization applies to macOS only'
   receipt=json.loads(a.notarization_receipt.read_text());assert receipt['status']=='Accepted'
