@@ -87,4 +87,20 @@ An explicitly submitted product problem or suggestion, routed through a scoped p
 **Mention (`@`)**:
 An explicit choice of message recipients, independent of whether the destination is a Channel or a Thread. It does not create a Thread or grant membership/Session authority by itself.
 
+## Local client delivery / 本地端交付
+
+**Client Release（本地端发布版本）**:
+A versioned delivery of the Local Client Package, shared by its CLI and Node across the supported platforms. It is distinct from the version currently deployed to the Pharos Server.
+
+**Release Artifact（发布产物）**:
+A downloadable package for one platform and architecture within a Client Release. A successful build alone does not mean the artifact has been published or accepted on its target platform.
+
+**Installation Channel（安装渠道）**:
+The recorded owner of a local installation, such as the standalone installer or Homebrew. It determines the upgrade path and is unrelated to a collaboration Channel.
+
+**Update Notice（升级提醒）**:
+A non-blocking notice that a newer Client Release is available. It is not consent to install or a request to pause an Agent's current task.
+
+General distribution terms, including release tags, CI/CD, tap, Formula and signing, are listed in the [release terminology](docs/HEADLESS-RELEASE.md#release-terminology--发布术语).
+
 Current implementation and acceptance: [component register](docs/components.md), [provider support](docs/providers/SUPPORT-AUDIT.md), and [cross-device evidence](docs/CROSS-DEVICE-COMPATIBILITY.md). Web/Swift UI acceptance remains separate. Historical work records do not establish current capability.

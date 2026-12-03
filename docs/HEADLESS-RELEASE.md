@@ -37,6 +37,28 @@ Official references checked 2026-12-03:
 - [uv installation and upgrades](https://docs.astral.sh/uv/getting-started/installation/): shell/PowerShell entry points; self-update belongs only to standalone installations.
 - [GitHub workflow triggers](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push): branch and tag pushes can select different workflows.
 
+## Release terminology / 发布术语
+
+These names describe delivery steps, not proof that every platform or channel is already released. Product-specific definitions live in [GLOSSARY.md](../GLOSSARY.md#local-client-delivery--本地端交付).
+
+| English | 中文 | Meaning for Pharos |
+| --- | --- | --- |
+| Platform / architecture | 平台／架构 | Operating system and CPU target, such as macOS / arm64 or Linux / amd64. |
+| Build | 构建 | Compile the tagged source into binaries for a target. |
+| Artifact | 产物 | The resulting binary, archive or evidence file; a CI artifact is not automatically a public release. |
+| Release / version tag | 发布版本／版本标签 | A release groups verified public packages; a Git tag such as `v2.1.0` selects its source. |
+| CI (Continuous Integration) | 持续集成 | Checks run on ordinary pushes and pull requests. |
+| CD (Continuous Delivery / Deployment) | 持续交付／持续部署 | Preparing releasable packages / actually installing a version into an environment. Building a Server image does not deploy it. |
+| Installer / standalone installer | 安装器／独立安装器 | The shell or PowerShell entry that installs the local package without a package manager. |
+| Package manager | 包管理器 | Homebrew, WinGet or Scoop owns installation and upgrades made through that channel. |
+| Homebrew tap / Formula | Homebrew 配方仓库／配方 | Our `baixianger/pharos` tap contains the `pharos` Formula; this spelling is **tap**, not tab. |
+| WinGet manifest / Scoop bucket | WinGet 软件清单／Scoop 清单仓库 | Package-index metadata pointing to a verified release; index acceptance is separate from uploading the package. |
+| Background service / login startup | 后台服务／登录自启 | Keep Node running under the user's account and start it on login. This does not promise operation before login or after logout. |
+| LaunchAgent / systemd user service / scheduled task | macOS 用户服务／Linux 用户服务／Windows 计划任务 | The respective per-user background managers selected for Pharos. |
+| Code signing / notarization | 代码签名／公证 | A signature identifies the publisher; Apple's notarization is an additional macOS check. These do not sign a Node into Pharos. |
+| Checksum / provenance | 校验和／来源记录 | Verify package contents / record which source and installation channel produced the installed copy. |
+| Update / rollback | 升级／回滚 | Install a newer / retained earlier package while preserving identity and user data, subject to data compatibility. |
+
 ## Build
 
 Build the CLI with the pinned project Rust toolchain and locked dependencies:
