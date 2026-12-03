@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -39,10 +40,19 @@ pub fn run_guarded_child_if_requested() -> io::Result<bool> {
     if std::io::stdin().read_exact(&mut gate).is_err() || gate != *b"G" {
         return Ok(true);
     }
-    Err(Command::new(executable)
-        .args(args)
-        .stdin(Stdio::null())
-        .exec())
+    let mut command = Command::new(executable);
+    command.args(args).stdin(Stdio::null());
+    #[cfg(unix)]
+    { Err(command.exec()) }
+    #[cfg(windows)]
+    {
+        // The parent attached this gated wrapper to its private job before G.
+        // Windows cannot exec; descendants inherit that job without breakaway.
+        let status = command.status()?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    #[cfg(not(any(unix, windows)))]
+    { Err(io::Error::new(io::ErrorKind::Unsupported, "provider process unavailable")) }
 }
 
 /// Short, deterministic Unix-socket directory for this private state root.
@@ -1198,7 +1208,13 @@ fn launch(spec: &WorkerSpec, slot: &SharedGroup) -> io::Result<RunningServer> {
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .stdout(Stdio::piped());
+    #[cfg(unix)]
     command.process_group(0);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
     if let Some(home) = &spec.isolated_home {
         fs::create_dir_all(home)?;
         // Do not inherit connection details or credentials for a user's
