@@ -26,5 +26,6 @@ const mounts = configured.volumes.filter((mount) => mount.target === '/run/pharo
 assert.equal(mounts.length, 1)
 assert.equal(mounts[0].source, '/synthetic/worker.json')
 assert.equal(mounts[0].read_only, true)
-assert.equal(mounts[0].bind.create_host_path, false)
+// Compose may omit the false default when rendering normalized JSON.
+assert.equal(mounts[0].bind?.create_host_path ?? false, false)
 console.log('PASS: default worker remains unconfigured; opt-in requires a read-only explicit config')
