@@ -89,7 +89,30 @@ shutil.copyfile(Path(os.environ['FIXTURE_ASSETS'])/sys.argv[-3].rsplit('/',1)[1]
 
     def test_tampered_archive_is_rejected_before_activation(self):
         archive = self.package()
-        archive.write_bytes(archive.read_bytes() + b"tampered")
+        stage = self.root / "bundle/pharos-core-2.0.3-linux-amd64"
+        helper = stage / "bin/pharos-node"
+        helper.write_text("#!/bin/sh\necho tampered-helper\n")
+        manifest = stage / "MANIFEST.json"
+        value = json.loads(manifest.read_text())
+        value["files"]["bin/pharos-node"] = hashlib.sha256(helper.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(value))
+        hashes = {str(p.relative_to(stage)): hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS"}
+        (stage / "SHA256SUMS").write_text("".join(f"{h}  {p}\n" for p, h in sorted(hashes.items())))
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(stage, arcname=stage.name)
+        # A self-consistent checksum cannot replace the publisher's signature.
+        (self.assets / (archive.name + ".sha256")).write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
+        p = self.install()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("signature verification failed", p.stderr)
+        self.assertFalse((self.home / ".local/share/pharos/current").exists())
+
+    def test_signature_from_an_untrusted_key_is_rejected(self):
+        self.package()
+        self.gpg("--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",
+                 "Untrusted Fixture", "ed25519", "sign", "1d")
+        (self.assets / "release-signing-public-key.asc").write_bytes(self.gpg("--armor", "--export", "Untrusted Fixture"))
         p = self.install()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("signature verification failed", p.stderr)
