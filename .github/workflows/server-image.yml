@@ -134,6 +134,7 @@ jobs:
           docker save "$CANDIDATE_ID" | gzip > "$RUNNER_TEMP/deployment-artifact/image.tar.gz"
           printf '%s\n' "$CANDIDATE_ID" > "$RUNNER_TEMP/deployment-artifact/image-id.txt"
           cp "$RUNNER_TEMP/source-bundle/"* "$RUNNER_TEMP/deployment-artifact/"
+          cp contracts/openapi/server.json "$RUNNER_TEMP/deployment-artifact/server-openapi.json"
           cd "$RUNNER_TEMP/deployment-artifact"
           sha256sum image.tar.gz pharos-source.tar.gz > SHA256SUMS
           python3 - "$GITHUB_OUTPUT" <<'PYCODE'
