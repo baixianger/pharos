@@ -5,6 +5,7 @@ members = [
     "crates/adapter-codex",
     "crates/agent-runtime",
     "crates/pharos-protocol",
+    "crates/pharos-platform",
     "crates/pharos-store-schema",
     "crates/pharos-server",
     "crates/pharos-server-http",
@@ -43,6 +44,7 @@ agent-client-protocol-schema = { version = "1.18.0", default-features = false }
 pharos-agent-core = { path = "crates/agent-core" }
 pharos-agent-session = { path = "crates/pharos-agent-session" }
 pharos-protocol = { path = "crates/pharos-protocol" }
+pharos-platform = { path = "crates/pharos-platform" }
 pharos-store-schema = { path = "crates/pharos-store-schema" }
 pharos-server-http = { path = "crates/pharos-server-http" }
 pharos-api = { path = "crates/pharos-api" }

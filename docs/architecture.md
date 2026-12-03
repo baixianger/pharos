@@ -30,6 +30,7 @@ Node与Server应分别运行Cargo构建命令。一次选择两种角色会统�
 
 | module | interface隐藏的implementation | 测试seam与维护理由 |
 |---|---|---|
+| `pharos-platform`（客户端候选） | Node状态文件的UID/mode或SID/DACL、final no-follow、硬链接检查及私有创建 | 当前Node root/token调用共用；只处理私有状态，不代替授权项目目录的描述符遍历。Windows候选状态见[组件表](components.md#本地端交付2026-12-03) |
 | `node_connect/authorized_directories` | 已授权canonical root/target的描述符遍历、创建、枚举和资源关闭 | `browse`/`create`两个实际调用共用；保持打开描述符而非重新按路径解析，增加depth和locality |
 | `node_stream::node_owner_operations` | operation身份、入站frame识别和持久化/确认决策 | HTTP/WSS adapter共用身份规则；WSS保留当前凭据与generation fence，持久化成功才ACK |
 | Server `owner_operation_store` / Node `operation_journal` | 身份范围、幂等、unknown、最终回执及恢复 | 两边各自拥有账本，不能合并为一个内存状态；删除会使复杂度散回调用者 |

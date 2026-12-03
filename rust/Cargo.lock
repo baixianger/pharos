@@ -4502,6 +4502,7 @@ dependencies = [
  "pharos-goals",
  "pharos-http",
  "pharos-mesh",
+ "pharos-platform",
  "pharos-store-schema",
  "reqwest 0.12.28",
  "rusqlite",
@@ -4651,6 +4652,15 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "pharos-platform"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -28,12 +28,16 @@ jobs:
         with:
           workspaces: rust
           prefix-key: client-native-1.95
+      - name: Verify native private state files
+        working-directory: rust
+        run: cargo +1.95.0 test --locked -p pharos-platform --lib
       - name: Build full CLI and Node and exercise update behavior
         working-directory: rust
         shell: bash
         run: |
           set -o pipefail
           cargo +1.95.0 build --locked -p pharos-cli
+          cargo +1.95.0 test --locked -p pharos-daemon --lib node_daemon::tests 2>&1 | tee "$RUNNER_TEMP/node-daemon.log"
           cargo +1.95.0 test --locked -p pharos-cli --bin pharos update_commands::tests 2>&1 | tee "$RUNNER_TEMP/update-unit.log"
           cargo +1.95.0 test --locked -p pharos-cli --bin pharos owner_api::tests 2>&1 | tee "$RUNNER_TEMP/owner-api.log"
           cargo +1.95.0 test --locked -p pharos-cli --test update_notice 2>&1 | tee "$RUNNER_TEMP/update-cli.log"
@@ -54,6 +58,7 @@ jobs:
             ${{ runner.temp }}/update-cli.log
             ${{ runner.temp }}/owner-api.log
             ${{ runner.temp }}/node-client.log
+            ${{ runner.temp }}/node-daemon.log
           retention-days: 7
   windows:
     name: Native Windows CLI and Node
@@ -66,6 +71,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Verify native private state files
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-platform --lib 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-private-files.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native host lease ownership and crash recovery
         shell: pwsh
         run: |
@@ -110,4 +120,5 @@ jobs:
             ${{ runner.temp }}/windows-lease.log
             ${{ runner.temp }}/windows-process-identity.log
             ${{ runner.temp }}/windows-owned-process.log
+            ${{ runner.temp }}/windows-private-files.log
           retention-days: 7

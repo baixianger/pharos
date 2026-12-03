@@ -12,6 +12,7 @@ autoexamples = false
 pharos-mesh = { path = "../pharos-mesh" }
 pharos-http = { workspace = true }
 pharos-api = { workspace = true }
+pharos-platform = { workspace = true }
 pharos-agent-session = { workspace = true }
 pharos-store-schema = { workspace = true }
 pharos-chat = { workspace = true }
