@@ -3163,7 +3163,19 @@ mod tests {
                             }
                         }
 
-                        let _ = socket.send(Message::Close(None)).await;
+                        // Keep the transport alive until the client observes
+                        // Close and acknowledges it. Dropping immediately can
+                        // reset an in-flight policy update before the client
+                        // has read our final ack/Close frames.
+                        socket.send(Message::Close(None)).await.unwrap();
+                        tokio::time::timeout(Duration::from_secs(5), async {
+                            while let Some(message) = socket.recv().await {
+                                if matches!(message.unwrap(), Message::Close(_)) {
+                                    return;
+                                }
+                            }
+                            panic!("client disconnected before close acknowledgement");
+                        }).await.expect("client close acknowledgement timed out");
                     })
                     .into_response()
                 }
