@@ -184,6 +184,47 @@ pub fn load_or_init_node_control(
 pub struct NodeConfigurationFence {
     _file: std::fs::File,
 }
+impl Drop for NodeConfigurationFence {
+    fn drop(&mut self) {
+        // A concurrent Unix fork can temporarily duplicate this descriptor
+        // before exec closes it. Release when the owning guard ends, rather
+        // than letting that unrelated child extend Node's configuration fence.
+        let _ = self._file.unlock();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod configuration_fence_tests {
+    use super::NodeConfigurationFence;
+
+    #[test]
+    fn owner_drop_releases_fence_even_with_a_duplicated_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fence");
+        let open = || {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap()
+        };
+        let file = open();
+        file.try_lock().unwrap();
+        let copy = file.try_clone().unwrap();
+        let fence = NodeConfigurationFence { _file: file };
+        let other = open();
+        assert!(other.try_lock_shared().is_err());
+        drop(fence);
+        other
+            .try_lock_shared()
+            .expect("only the owning guard controls the fence lifetime");
+        // Keep the duplicate alive until after the assertion, like a child
+        // between fork and exec. Closing only the owner used to leave it busy.
+        drop(copy);
+    }
+}
 
 pub fn load_or_init_node_control_fenced(
     data_dir: &Path,
