@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The persisted, non-secret identity of a server started by Pharos.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -250,33 +249,7 @@ impl Drop for InstanceLock {
     }
 }
 
-/// Return a stable creation-time identity only for the exact PID queried. A
-/// missing process and an inability to inspect it remain distinct conditions.
-pub fn observe_start_time(pid: u32) -> io::Result<Option<String>> {
-    if pid == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid PID"));
-    }
-    let output = Command::new("ps")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .args(["-p", &pid.to_string(), "-o", "lstart="])
-        .output()?;
-    if !output.status.success() {
-        // `ps` exits 1 for a nonexistent PID; other failures must fail closed.
-        return if output.status.code() == Some(1) && output.stdout.is_empty() {
-            Ok(None)
-        } else {
-            Err(io::Error::other("could not inspect process identity"))
-        };
-    }
-    let start = String::from_utf8(output.stdout)
-        .map_err(|_| io::Error::other("invalid process identity"))?;
-    let start = start.trim();
-    if start.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(start.to_owned()))
-}
+pub use crate::process_identity::observe_start_time;
 
 /// A PID reuse or missing process must never be interpreted as owned.
 pub fn identity_matches(pid: u32, expected_start: &str) -> io::Result<bool> {

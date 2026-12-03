@@ -40,6 +40,10 @@ jobs:
           cargo +1.95.0 test --locked -p pharos-cli --test node_client 2>&1 | tee "$RUNNER_TEMP/node-client.log"
       - name: Verify native service helper wiring
         run: python3 -m unittest discover -s Tests/Deployment -p 'test_node_*service*.py' -v
+      - name: Verify native process creation identity
+        run: |
+          rustc +1.95.0 --edition 2024 --test rust/crates/pharos-agent-session/src/process_identity.rs -o "$RUNNER_TEMP/process-identity"
+          "$RUNNER_TEMP/process-identity"
       - name: Preserve native update behavior evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -70,6 +74,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-lease.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native process creation identity
+        shell: pwsh
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'process-identity.exe'
+          rustc +1.95.0 --edition 2024 --test rust/crates/pharos-agent-session/src/process_identity.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-process-identity.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check full daemon-enabled client
         shell: pwsh
         run: |
@@ -86,4 +98,5 @@ jobs:
             ${{ runner.temp }}/windows-check.log
             ${{ runner.temp }}/source-commit.txt
             ${{ runner.temp }}/windows-lease.log
+            ${{ runner.temp }}/windows-process-identity.log
           retention-days: 7
