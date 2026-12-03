@@ -242,6 +242,12 @@ pub fn api_router_with_token(mut state: AppState, token: Option<AuthToken>) -> R
     api.merge(pharos_http::github_webhook_router(state))
 }
 
+/// Fence offline package replacement against every production Node owner.
+/// Acquiring this never stops a daemon or cancels an active provider task.
+pub fn acquire_client_update_lease() -> Result<impl Send + Sync, std::io::Error> {
+    pharos_mesh::HostDaemonLease::acquire()
+}
+
 /// Refuse non-loopback binds unless a token is configured.
 ///
 /// `0.0.0.0` / `::` (and any routable address) would expose the API beyond the

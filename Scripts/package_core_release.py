@@ -24,6 +24,7 @@ def main():
  signing='local ad-hoc; not notarized' if a.platform.startswith('darwin') else None
  if a.platform.startswith('darwin'):
   shutil.copyfile(ROOT/'Scripts/pharos-node',bin/'pharos-node');(bin/'pharos-node').chmod(0o755)
+  shutil.copyfile(ROOT/'Scripts/install.sh',bin/'pharos-install');(bin/'pharos-install').chmod(0o755)
  if a.notarization_receipt:
   assert a.platform.startswith('darwin'),'notarization applies to macOS only'
   receipt=json.loads(a.notarization_receipt.read_text());assert receipt['status']=='Accepted'

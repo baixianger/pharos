@@ -9,6 +9,42 @@ permissions:
   contents: read
 
 jobs:
+  unix:
+    name: CLI update behavior (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          prefix-key: client-native-1.95
+      - name: Build full CLI and Node and exercise update behavior
+        working-directory: rust
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +1.95.0 build --locked -p pharos-cli
+          cargo +1.95.0 test --locked -p pharos-cli --bin pharos update_commands::tests 2>&1 | tee "$RUNNER_TEMP/update-unit.log"
+          cargo +1.95.0 test --locked -p pharos-cli --test update_notice 2>&1 | tee "$RUNNER_TEMP/update-cli.log"
+      - name: Preserve native update behavior evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-update-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/update-unit.log
+            ${{ runner.temp }}/update-cli.log
+          retention-days: 7
   windows:
     name: Native Windows CLI and Node
     runs-on: windows-2025

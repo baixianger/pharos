@@ -16,6 +16,7 @@ mod owner_api;
 mod pairing_commands;
 mod session_commands;
 mod tenant_commands;
+mod update_commands;
 
 fn main() -> ExitCode {
     #[cfg(feature = "daemon")]
@@ -28,12 +29,16 @@ fn main() -> ExitCode {
         }
     }
     let raw_args: Vec<String> = env::args().skip(1).collect();
+    if raw_args.as_slice() == ["--internal-update-refresh"] {
+        return update_commands::internal_refresh();
+    }
     if raw_args.first().map(String::as_str) == Some("hook") {
         return hook::run(&raw_args[1..]);
     }
     if hook::is_retired_hook(&raw_args) {
         return hook::retired();
     }
+    update_commands::maybe_notice(&raw_args);
     let mut args = raw_args;
     if args.is_empty() {
         return usage(
@@ -43,7 +48,7 @@ fn main() -> ExitCode {
     let cmd = args.remove(0);
     match cmd.as_str() {
         "--version" | "-V" if args.is_empty() => {
-            println!("pharos {}", env!("CARGO_PKG_VERSION"));
+            println!("pharos {}", update_commands::display_version());
             ExitCode::SUCCESS
         }
         "serve" => run_serve(args),
@@ -54,6 +59,7 @@ fn main() -> ExitCode {
         "pairing" => pairing_commands::run(args),
         "identity" => tenant_commands::run(true, args),
         "node" => tenant_commands::run_node(args),
+        "update" => update_commands::run(&args),
         "node-worker" => node_worker::run(args),
         "node-hitl-worker" => node_worker::hitl::run(args),
         "node-directory" => node_worker::directory::run(args),
@@ -105,8 +111,9 @@ fn print_usage() {
     );
     eprintln!("pharos hook -- <pharos CLI arguments>: silent, bounded best-effort invocation");
     eprintln!(
-        "pharos --version (-V): CLI component version; archive release/source identity is in MANIFEST.json"
+        "pharos --version (-V): installed release version; development builds use the component version"
     );
+    eprintln!("pharos update [--check | --apply [--yes]]: installation-owned update; approval and offline Node required");
     #[cfg(feature = "daemon")]
     eprintln!(
         "pharos serve [--role combined|node] [--addr 127.0.0.1:18790] [--data-dir PATH | --node-data-dir PATH] [--session-adapter PROVIDER] [--owner-token-file PATH] [--disable-control]"

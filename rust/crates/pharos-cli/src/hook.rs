@@ -52,6 +52,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     // Keep stdout/stderr discarded for fail-open silence.
     cmd.arg(command)
         .args(rest)
+        .env("PHAROS_NO_UPDATE_CHECK", "1")
         .stdin(Stdio::inherit())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
