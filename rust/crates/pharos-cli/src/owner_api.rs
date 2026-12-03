@@ -45,6 +45,35 @@ pub(crate) fn request(
             let code_name = value["error"]["code"].as_str().filter(|code| code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("requestRejected");
             Err((1, format!("HTTP {code}: {code_name}")))
         }
-        Err(_) => Err((1,"HTTP transport failed; action outcome is unknown. Inspect owner state before any retry.".into())),
+        Err(ureq::Error::Transport(error)) => Err((1,format!("HTTP transport failed ({}); action outcome is unknown. Inspect owner state before any retry.", transport_kind(&error)))),
+    }
+}
+
+// Transport Display includes URLs and may include payload-derived error text.
+// Only report fixed enum names, never the source's message or request URL.
+fn transport_kind(error: &ureq::Transport) -> String {
+    let mut result = format!("{:?}", error.kind());
+    let mut source = std::error::Error::source(error);
+    for _ in 0..8 {
+        let Some(cause) = source else { break };
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            result.push_str(&format!("/{:?}", io.kind()));
+            break;
+        }
+        source = cause.source();
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn transport_diagnostics_keep_kind_and_discard_messages() {
+        let error = ureq::Error::from(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "private payload and https://private.example/token",
+        ));
+        let ureq::Error::Transport(error) = error else { panic!("expected transport") };
+        assert_eq!(super::transport_kind(&error), "Io/ConnectionReset");
     }
 }
