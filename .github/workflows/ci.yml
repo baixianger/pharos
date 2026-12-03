@@ -324,8 +324,8 @@ jobs:
           PHAROS_NODE_WORKER_BINARY="$CARGO_TARGET_DIR/debug/pharos" cargo test --locked -p pharos-server-host -j 1
           cargo test --locked -p pharos-server-host --features worker --lib -j 1 -- --list > "$RUNNER_TEMP/host-worker-tests.txt"
           grep -Fx 'worker::runtime_tests::scripted_worker_uses_real_identity_and_ready_run: test' "$RUNNER_TEMP/host-worker-tests.txt"
-          grep -Fx 'host_lifecycle::test_control_waits_for_worker_drain_and_closes_listener: test' "$RUNNER_TEMP/host-worker-tests.txt"
-          grep -Fx 'host_lifecycle::cancelled_first_waiter_cannot_drop_workers_or_hide_failure: test' "$RUNNER_TEMP/host-worker-tests.txt"
+          grep -Fx 'host_lifecycle::tests::test_control_waits_for_worker_drain_and_closes_listener: test' "$RUNNER_TEMP/host-worker-tests.txt"
+          grep -Fx 'host_lifecycle::tests::cancelled_first_waiter_cannot_drop_workers_or_hide_failure: test' "$RUNNER_TEMP/host-worker-tests.txt"
           grep -Fx 'feedback::product_feedback_fullchain_test::real_configured_host_feedback_runs_node_and_returns_fix_ready: test' "$RUNNER_TEMP/host-worker-tests.txt"
           grep -Fx 'feedback::product_feedback_fullchain_test::release_ack_write_failure_retries_in_same_runtime: test' "$RUNNER_TEMP/host-worker-tests.txt"
           mkdir -m 700 "$RUNNER_TEMP/host-webhook-private"
