@@ -65,10 +65,10 @@ pub(super) fn install(doc: &mut Value) {
                     "type": "object",
                     "required": ["runs", "turns", "inputTokens", "outputTokens"],
                     "properties": {
-                        "runs": {"type": "integer"},
-                        "turns": {"type": "integer"},
-                        "inputTokens": {"type": "integer"},
-                        "outputTokens": {"type": "integer"}
+                        "runs": {"type": ["integer", "null"], "description": "Unknown until complete consumption accounting is available"},
+                        "turns": {"type": "integer", "description": "Reserved quota turns for metered calls; unmetered operator-key calls are excluded"},
+                        "inputTokens": {"type": ["integer", "null"], "description": "Unknown until complete consumption accounting is available"},
+                        "outputTokens": {"type": ["integer", "null"], "description": "Unknown until complete consumption accounting is available"}
                     }
                 },
                 "platformTurnLimit": {"type": ["integer", "null"], "description": "Monthly model-turn limit when using the platform key on a paid plan; null on a free plan. Own keys are never limited. The value is an operator system parameter."}
@@ -156,7 +156,7 @@ pub(super) fn install(doc: &mut Value) {
     let mut usage = json!({
         "operationId": "getServerModelUsage",
         "x-pharos-role": "server",
-        "x-pharos-schema-status": "incomplete",
+        "x-pharos-schema-status": "complete",
         "security": human_security,
         "description": "Any human tenant member. Current UTC month usage and the read-only plan.",
         "parameters": [path_param("tenantId")],

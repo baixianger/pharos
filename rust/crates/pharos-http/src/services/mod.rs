@@ -59,7 +59,7 @@ pub use question::{
     QuestionView, ResolveQuestionRequest, ResolveQuestionResponse, SessionInteractionsResponse,
 };
 pub use real::{RealOptions, RealServiceError, build_real_app_state};
-pub use real_session::RealSessionService;
+pub use real_session::{RealSessionService, NO_ADAPTER_MESSAGE};
 pub use remote_session::RemoteSessionMergedService;
 pub use session::{
     ChannelKanbanBoardResponse, ChannelKanbanCardView, ConfigModeOption,

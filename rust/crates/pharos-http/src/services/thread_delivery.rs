@@ -2,6 +2,7 @@
 //! approval-to-Kanban correlation, event-driven post-decision replay, and join prompt generation.
 
 use pharos_api::{PharosApiError, SendSessionMessageRequest, SessionActivityStatus};
+use sha2::{Digest, Sha256};
 use pharos_chat::{ChatService, ConversationRef, WakeDeliveryRecord, WakeDeliveryState};
 
 use crate::services::{CreateChannelKanbanCardRequest, UpdateChannelKanbanCardRequest};
@@ -948,10 +949,9 @@ async fn deliver_single_wake_inner(
             &delivery.session_id,
             SendSessionMessageRequest {
                 text: wake_text,
-                request_id: Some(format!(
-                    "wake:{}:{}",
-                    delivery.message_id, delivery.member_id
-                )),
+                request_id: Some(format!("wake:{:x}", Sha256::digest(serde_json::json!([
+                    scope, delivery.session_id, delivery.message_id, delivery.member_id, retry_token
+                ]).to_string().as_bytes()))),
             },
         )
         .await

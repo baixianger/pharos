@@ -98,7 +98,7 @@ function statusKind(status: number): AgentStatusError['kind'] {
   return 'http'
 }
 
-/** Owner/Node GET /api/v1/sessions/status?session_id=… */
+/** Owner/Node GET /api/v1/sessions/status?sessionId=… */
 export async function getOwnerAgentStatus(
   connection: { endpoint: string; bearerToken: string },
   sessionId: string,
@@ -109,7 +109,7 @@ export async function getOwnerAgentStatus(
   let url: URL
   try { url = new URL(connection.endpoint) } catch { throw new AgentStatusError('invalid-response', 'Invalid owner endpoint') }
   const base = url.href.replace(/\/$/, '')
-  const path = `${base}/api/v1/sessions/status?session_id=${encodeURIComponent(sessionId)}`
+  const path = `${base}/api/v1/sessions/status?sessionId=${encodeURIComponent(sessionId)}`
   let response: Response
   try {
     response = await fetcher(path, {

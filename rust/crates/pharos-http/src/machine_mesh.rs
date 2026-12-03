@@ -232,7 +232,7 @@ impl MachineMeshController {
         } else {
             // Empty authority while the initial application graph is staged.
             // No second endpoint will be opened, including after failed activation.
-            let handle = ReplicaHandle::open(pharos_mesh::ReplicaHandleConfig {
+            let handle = ReplicaHandle::open_scoped(pharos_mesh::ReplicaHandleConfig {
                 data_dir: self.mesh_dir.clone(),
                 device_id: identity.device_id.clone(),
                 trust_group_id: identity.trust_group_id.clone(),

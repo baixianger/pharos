@@ -275,6 +275,11 @@ pub struct SessionQueueRecord {
     pub updated_at_ms: i64,
     pub state: String,
 }
+impl SessionQueueRecord {
+    /// A claim advances this persisted revision strictly, even within one millisecond.
+    /// An uncertain item cannot be claimed again until a human authorizes retry.
+    pub fn request_id(&self) -> String { format!("queue:{}:{}", self.item_id, self.updated_at_ms) }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LifecycleRecord {
@@ -586,7 +591,7 @@ impl LifecycleStore {
         // Any queue item left in_flight across a crash becomes uncertain, never blindly replayed.
         conn.execute(
             &format!(
-                "UPDATE {} SET state = 'uncertain', updated_at_ms = ?1 WHERE state = 'in_flight'",
+                "UPDATE {} SET state = 'uncertain', updated_at_ms = MAX(updated_at_ms, ?1) WHERE state = 'in_flight'",
                 tables::SESSION_QUEUE
             ),
             params![now_ms()],
@@ -1336,7 +1341,7 @@ impl LifecycleStore {
             item.position = pos as i64;
             tx.execute(
                 &format!(
-                    "UPDATE {} SET text = ?3, position = ?4, updated_at_ms = ?5 WHERE session_id = ?1 AND item_id = ?2",
+                    "UPDATE {} SET text = ?3, position = ?4, updated_at_ms = MAX(updated_at_ms, ?5) WHERE session_id = ?1 AND item_id = ?2",
                     tables::SESSION_QUEUE
                 ),
                 params![session_id, item.item_id, item.text, item.position, ts,],
@@ -1468,7 +1473,7 @@ impl LifecycleStore {
         let updated = tx
             .execute(
                 &format!(
-                    "UPDATE {} SET state = 'in_flight', updated_at_ms = ?1
+                    "UPDATE {} SET state = 'in_flight', updated_at_ms = MAX(updated_at_ms + 1, ?1)
                      WHERE session_id = ?2 AND item_id = ?3 AND state = 'pending'",
                     tables::SESSION_QUEUE
                 ),
@@ -1540,7 +1545,7 @@ impl LifecycleStore {
         let changed = conn
             .execute(
                 &format!(
-                    "UPDATE {} SET state = ?1, updated_at_ms = ?2
+                    "UPDATE {} SET state = ?1, updated_at_ms = MAX(updated_at_ms, ?2)
                      WHERE session_id = ?3 AND item_id = ?4 AND state = 'in_flight'",
                     tables::SESSION_QUEUE
                 ),
@@ -1562,7 +1567,7 @@ impl LifecycleStore {
             .lock()
             .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
         let changed = if retry {
-            conn.execute(&format!("UPDATE {} SET state = 'pending', updated_at_ms = ?3 WHERE session_id = ?1 AND item_id = ?2 AND state = 'uncertain'", tables::SESSION_QUEUE), params![session_id, item_id, now_ms()])
+            conn.execute(&format!("UPDATE {} SET state = 'pending', updated_at_ms = MAX(updated_at_ms, ?3) WHERE session_id = ?1 AND item_id = ?2 AND state = 'uncertain'", tables::SESSION_QUEUE), params![session_id, item_id, now_ms()])
         } else {
             conn.execute(&format!("DELETE FROM {} WHERE session_id = ?1 AND item_id = ?2 AND state = 'uncertain'", tables::SESSION_QUEUE), params![session_id, item_id])
         }
@@ -2812,7 +2817,12 @@ mod tests {
                 .reconcile_session_queue_item("s", &item.item_id, true)
                 .unwrap()
         );
-        store.claim_next_session_queue_item("s").unwrap().unwrap();
+        // Persisted revision also remains unique if the wall clock moves backwards.
+        let future = now_ms() + 60_000;
+        store.conn.lock().unwrap().execute("UPDATE session_queue SET updated_at_ms=?1 WHERE item_id=?2", params![future,item.item_id]).unwrap();
+        let first = store.claim_next_session_queue_item("s").unwrap().unwrap();
+        let original = first.request_id();
+        assert!(store.admit_session_request("s", &original, "fingerprint").unwrap());
         assert!(
             !store
                 .reconcile_session_queue_item("s", &item.item_id, false)
@@ -2827,7 +2837,14 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(store.list_session_queue("s").unwrap()[0].state, "pending");
-        store.claim_next_session_queue_item("s").unwrap().unwrap();
+        let second = store.claim_next_session_queue_item("s").unwrap().unwrap();
+        let retried = second.request_id();
+        assert_ne!(original, retried);
+        assert!(second.updated_at_ms > first.updated_at_ms && first.updated_at_ms > future);
+        assert!(store.admit_session_request("s", &retried, "fingerprint").unwrap());
+        assert!(!store.admit_session_request("s", &retried, "fingerprint").unwrap());
+        assert!(!store.admit_session_request("s", &original, "fingerprint").unwrap());
+        assert_eq!(retried, second.request_id());
         store
             .release_session_queue_item("s", &item.item_id, true)
             .unwrap();

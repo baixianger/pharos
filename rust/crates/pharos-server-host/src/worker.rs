@@ -1913,26 +1913,26 @@ pub(crate) fn tick_due_cron_routines_for_binding(
     else {
         return Ok(0);
     };
-    let claimed = store
-        .claim_due_routines(now_ms)
-        .map_err(|_| "routine claim unavailable")?;
+    let due = store
+        .due_routines(&binding.channel, now_ms)
+        .map_err(|_| "due routines unavailable")?;
     let mut woken = 0usize;
-    for entry in claimed {
-        let routine = entry.routine;
+    for entry in due {
+        let routine = &entry.routine;
         if routine.tenant_id != binding.tenant || routine.channel_id != binding.channel {
-            continue;
+            return Err("routine admission unavailable");
         }
         let Ok(mut coordinator) = Coordinator::open(&runtime) else {
-            continue;
+            return Err("routine admission unavailable");
         };
         let Ok(collab) = runtime.collaboration() else {
-            continue;
+            return Err("routine admission unavailable");
         };
         let Ok(registry) = pharos_server::agents::Registry::open(&runtime) else {
-            continue;
+            return Err("routine admission unavailable");
         };
         let Ok(agent_token) = binding.agent_secret.resolve() else {
-            continue;
+            return Err("routine admission unavailable");
         };
         let verifier = crate::superagent_surface::GuestSourceVerifier {
             bridge: bridge.clone(),
@@ -1949,7 +1949,7 @@ pub(crate) fn tick_due_cron_routines_for_binding(
         };
         let pinned = binding.binding();
         if !business.authorize_history(&pinned) {
-            continue;
+            return Err("routine admission unavailable");
         }
         let model_pin = format!("{}\0{}", pinned.model_ref, pinned.model_config_revision);
         let subscription = format!("routine:{}", routine.routine_id);
@@ -1965,7 +1965,7 @@ pub(crate) fn tick_due_cron_routines_for_binding(
         })
         .to_string();
         let digest = hex::encode(Sha256::digest(payload.as_bytes()));
-        if let Ok((_, duplicate)) = coordinator.enqueue_delivery(
+        let (_, duplicate) = coordinator.enqueue_delivery(
             &pinned.channel,
             &pinned.agent,
             &pinned.principal,
@@ -1979,11 +1979,9 @@ pub(crate) fn tick_due_cron_routines_for_binding(
             pinned.max_tools,
             pinned.budget_ms,
             &model_pin,
-        ) {
-            if !duplicate {
-                woken += 1;
-            }
-        }
+        ).map_err(|_| "routine admission unavailable")?;
+        store.acknowledge_routine(&entry, now_ms).map_err(|_| "routine acknowledgement unavailable")?;
+        if !duplicate { woken += 1; }
     }
     Ok(woken)
 }
@@ -4505,6 +4503,8 @@ mod runtime_tests {
         store
             .set_member(&user, &channel.channel_id, &actor, "member", true)
             .unwrap();
+        let other_channel = store.create_channel(&user, "cron-other", "Other").unwrap();
+        store.set_member(&user, &other_channel.channel_id, &actor, "member", true).unwrap();
         drop(registry);
         drop(store);
 
@@ -4570,6 +4570,12 @@ mod runtime_tests {
             })
             .unwrap()
         };
+        let mut other_binding = worker_config.bindings[0].clone();
+        other_binding.channel = other_channel.channel_id.clone();
+        {
+            let mut wh = WebhooksStore::open_or_init(&runtime, webhook_key.clone()).unwrap();
+            wh.create_routine(CreateRoutineRequest { channel_id:&other_channel.channel_id,name:"Other",trigger_kind:"cron",trigger_ref:None,cron_expr:Some("0 * * * *"),timezone:Some("UTC"),instruction:"Other instruction",enabled:true,created_by:&owner,now_ms:t0 }).unwrap();
+        }
         let slot1 = t0 + 3_600_000;
         assert_eq!(routine.next_run_at_ms, Some(slot1));
 
@@ -4578,6 +4584,11 @@ mod runtime_tests {
             tick_due_cron_routines(&worker_config, &bridge, &webhook_key, slot1 - 1).unwrap(),
             0
         );
+        // A failure after reading due slots must leave them available for a later tick.
+        let mut invalid = worker_config.bindings[0].clone();
+        invalid.max_steps = 0;
+        assert!(tick_due_cron_routines_for_binding(&invalid, &bridge, &webhook_key, slot1).is_err());
+        assert_eq!(WebhooksStore::open_or_init(&runtime, webhook_key.clone()).unwrap().due_routines(&channel.channel_id, slot1).unwrap().len(), 1);
         // At slot1: 1 wake enqueued, and re-running at slot1 fires 0 times.
         assert_eq!(
             tick_due_cron_routines(&worker_config, &bridge, &webhook_key, slot1).unwrap(),
@@ -4588,6 +4599,17 @@ mod runtime_tests {
             0
         );
 
+        // Recreate a crash after durable enqueue but before schedule acknowledgement.
+        let db = rusqlite::Connection::open(runtime.webhooks_db_path()).unwrap();
+        db.execute("UPDATE channel_routines SET next_run_at_ms=?1,last_run_at_ms=NULL WHERE routine_id=?2", rusqlite::params![slot1,routine.routine_id]).unwrap();
+        drop(db);
+        assert_eq!(tick_due_cron_routines_for_binding(&worker_config.bindings[0], &bridge, &webhook_key, slot1).unwrap(), 0);
+        assert_eq!(WebhooksStore::open_or_init(&runtime, webhook_key.clone()).unwrap().list_routines(&channel.channel_id).unwrap()[0].next_run_at_ms, Some(slot1 + 3_600_000));
+
+        // The first binding did not consume the second channel's due slot.
+        assert_eq!(WebhooksStore::open_or_init(&runtime, webhook_key.clone()).unwrap().due_routines(&other_channel.channel_id, slot1).unwrap().len(), 1);
+        assert_eq!(tick_due_cron_routines_for_binding(&other_binding, &bridge, &webhook_key, slot1).unwrap(), 1);
+        assert_eq!(tick_due_cron_routines_for_binding(&other_binding, &bridge, &webhook_key, slot1).unwrap(), 0);
         let db = runtime.open_database().unwrap();
         let expected_sub = format!("routine:{}", routine.routine_id);
         let (run_count, inbox_body): (i64, String) = db

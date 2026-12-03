@@ -291,10 +291,10 @@ fn usage_json(month: i64, plan: Plan, usage: Usage, limits: &PlanLimits) -> Valu
         "month": format!("{:04}-{:02}", month.div_euclid(12), month.rem_euclid(12) + 1),
         "plan": match plan { Plan::Free => "free", Plan::Paid => "paid" },
         "usage": {
-            "runs": usage.runs,
+            "runs": Value::Null,
             "turns": usage.turns,
-            "inputTokens": usage.input_tokens,
-            "outputTokens": usage.output_tokens,
+            "inputTokens": Value::Null,
+            "outputTokens": Value::Null,
         },
         // Only a paid plan using the platform key is limited; own keys are not.
         "platformTurnLimit": match plan {
@@ -357,6 +357,10 @@ mod tests {
         assert_eq!(v["month"], "2026-11");
         assert_eq!(v["plan"], "paid");
         assert_eq!(v["platformTurnLimit"], 10);
+        assert!(v["usage"]["runs"].is_null());
+        assert!(v["usage"]["inputTokens"].is_null());
+        assert!(v["usage"]["outputTokens"].is_null());
+        assert_eq!(v["usage"]["turns"], 0);
         let free = usage_json(1970 * 12, Plan::Free, Usage::default(), &limits);
         assert_eq!(free["month"], "1970-01");
         assert!(free["platformTurnLimit"].is_null());

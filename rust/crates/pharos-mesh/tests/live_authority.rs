@@ -16,7 +16,7 @@ async fn node_with_sessions(
 ) -> Arc<ReplicaHandle> {
     let directory = root.join(name);
     let (identity, _) = init_node(&directory, name).unwrap();
-    ReplicaHandle::open(ReplicaHandleConfig {
+    ReplicaHandle::open_scoped(ReplicaHandleConfig {
         data_dir: directory,
         device_id: identity.device_id,
         trust_group_id: "fixture-group".into(),
@@ -283,4 +283,32 @@ async fn accepted_query_finishes_once_while_new_requests_observe_revocation() {
     for node in [&host, &peer] {
         node.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn paired_product_peer_cannot_pull_or_push_chat_replica() {
+    use pharos_mesh::{ReplicaSyncPullRequest, ReplicaSyncPushRequest};
+    let root = tempfile::tempdir().unwrap();
+    let host = node(root.path(), "host").await;
+    let peer = node(root.path(), "peer").await;
+    publish(&host, "fixture-group", 1, &[&peer]).await;
+    publish(&peer, "fixture-group", 1, &[&host]).await;
+    host.upsert_local_channel(pharos_replica::SyncedChannel {channel_id:"private".into(),title:"private original".into(),created_at:1.0,deleted:false}).await.unwrap();
+    let pull = || ReplicaSyncPullRequest { conversation: None, cursor: None, limit: 256 };
+    let before = serde_json::to_value(host.store().await.sync_pull(&pull()).unwrap()).unwrap();
+    for tcp in [true, false] {
+        let dial = dial(&host, tcp);
+        assert!(peer.peer_host_runtime_hello(dial.clone(), Duration::from_secs(10)).await.is_ok());
+        let error = peer.peer_sync_pull(dial.clone(), pull(), Duration::from_secs(10)).await.unwrap_err();
+        assert!(error.to_string().contains("unsupported-operation"), "{error}");
+        let error = peer.peer_sync_push(dial, ReplicaSyncPushRequest {
+            channels: vec![pharos_replica::SyncedChannel {channel_id:"injected".into(),title:"forged".into(),created_at:1.0,deleted:false}],
+            threads: vec![],root_messages:vec![],messages:vec![]
+        }, Duration::from_secs(10)).await.unwrap_err();
+        assert!(error.to_string().contains("unsupported-operation"), "{error}");
+    }
+    let after = serde_json::to_value(host.store().await.sync_pull(&pull()).unwrap()).unwrap();
+    assert_eq!(before, after);
+    peer.shutdown().await.unwrap();
+    host.shutdown().await.unwrap();
 }

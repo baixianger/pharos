@@ -18,7 +18,11 @@ export function createSuperAgentClient(fetcher: typeof fetch = globalThis.fetch)
   async function request(path: string, signal: AbortSignal, payload?: { body: string; consent?: Consent }, key?: string) {
     let res: Response
     try { res = await fetcher(path, { method: payload ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error', signal, ...(payload ? { headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key! }, body: JSON.stringify(payload) } : {}) }) } catch (e) { if (signal.aborted) throw e; throw new DeskError(undefined, !!payload) }
-    if (!res.ok) throw new DeskError(res.status, !!payload && res.status >= 500)
+    if (!res.ok) {
+      let notAccepted = false
+      try { notAccepted = object(object(await res.json()).error).code === 'notAccepted' } catch { /* An unknown error stays fenced. */ }
+      throw new DeskError(res.status, !!payload && res.status >= 500 && !notAccepted)
+    }
     try { return object(await res.json()) } catch { throw new DeskError(undefined, !!payload) }
   }
   const root = (tenant: string, channel: string) => `/api/v1/tenants/${segment(tenant)}/channels/${segment(channel)}/superagent`

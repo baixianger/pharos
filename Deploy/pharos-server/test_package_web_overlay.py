@@ -28,6 +28,10 @@ class OverlayTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         for name in ('rust/Cargo.toml', 'rust/Cargo.lock', 'rust/crates/unit/Cargo.toml', 'rust/crates/unit/src/lib.rs', 'apps/web/package.json', 'apps/web/package-lock.json', 'apps/web/index.html', 'apps/web/vite.config.ts', 'apps/web/tsconfig.json', 'apps/web/tsconfig.app.json', 'apps/web/tsconfig.node.json', 'apps/web/src/main.tsx', 'apps/web/public/icon.svg', 'Deploy/pharos-server/Dockerfile', 'Deploy/pharos-server/compose.yaml', 'Deploy/pharos-server/Caddyfile', 'Deploy/pharos-server/Dockerfile.dockerignore', *overlay.OVERLAY):
             put(self.root, name)
+        put(self.root, 'rust/Cargo.toml', '[workspace]\nmembers = ["crates/unit"]\n')
+        for name in ('apps/web/dsh-session-build/package.json', 'apps/web/dsh-session-build/package-lock.json', 'apps/web/dsh-session-build/vite.config.ts', 'apps/web/dsh-session-build/vite.isolated.config.ts', 'apps/web/dsh-session-build/isolated-session.html', 'apps/web/dsh-session-build/scripts/templates/boot-facade.js', 'apps/web/vendor/dsh/boot-facade.js', 'apps/web/vendor/dsh/boot-graph.js', 'Scripts/verify_dsh_vendor.mjs', 'THIRD_PARTY_NOTICES.md', 'Deploy/pharos-server/compose.worker.yaml', 'Deploy/pharos-server/README.md'):
+            put(self.root, name)
+        put(self.root, 'apps/web/vendor/dsh/MANIFEST.json', json.dumps({'packages': []}))
         self.patches = [mock.patch.object(overlay, 'ROOT', self.root), mock.patch.object(overlay.base, 'ROOT', self.root), mock.patch.object(overlay.base, 'EXPLICIT_OUTSIDE_SRC', set())]
         for patch in self.patches: patch.start(); self.addCleanup(patch.stop)
 

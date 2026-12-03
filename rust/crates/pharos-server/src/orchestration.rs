@@ -650,137 +650,144 @@ pub fn run<M: ModelPort, B: ChannelBusiness>(
         coordinator.recover(&lease.channel)?;
         return Err(Error::Conflict);
     }
-    let mut port = AuthorizedPort {
-        binding,
-        business,
-        direct_owner: direct_owner.as_ref(),
-        direct_consent: direct_consent.as_ref(),
-        direct_created_threads: Vec::new(),
-        channel_main_source: channel_main_source.as_deref(),
-        guest_source: guest_origin.is_some(),
-    };
-    let mut auto_compaction_attempted = false;
-    loop {
-        if !port.business.authorize_history(binding)
-            || direct_owner
-                .as_ref()
-                .is_some_and(|owner| !port.business.authorize_direct(binding, owner))
-        {
-            coordinator.cancel(run)?;
-            return Err(Error::NotFound);
-        }
-        if let Some(origin) = &guest_origin {
-            match port.business.authorize_guest_source(binding, origin) {
-                GuestAuthorization::Allowed => {}, GuestAuthorization::Denied => { coordinator.cancel(run)?; return Err(Error::NotFound); },
-                GuestAuthorization::Unavailable => { coordinator.recover(&lease.channel)?; return Err(Error::Conflict); },
-            }
-        }
-        // A transient authority outage can release the fence with model-created
-        // tools still pending. Resume those tools before asking for another turn.
-        while guest_origin.is_some() {
-            let origin = guest_origin.as_ref().expect("checked above");
-            match port.business.authorize_guest_source(binding, origin) {
-                GuestAuthorization::Allowed => {},
-                GuestAuthorization::Denied => { coordinator.cancel(run)?; return Err(Error::NotFound); },
-                GuestAuthorization::Unavailable => { coordinator.recover(&lease.channel)?; return Err(Error::Conflict); },
-            }
-            if !coordinator.execute_next(&lease, &mut port)? { break; }
-            if coordinator.status(run)? != "running" { return coordinator.status(run); }
-        }
-        struct AuthorizedSummary<'a, M, B> {
-            model: &'a mut M,
-            business: &'a mut B,
-            binding: &'a Binding,
-            scope: &'a Scope,
-            run: &'a str,
-            owner: Option<&'a DirectOwner>,
-            guest: Option<&'a GuestEventOrigin>,
-        }
-        impl<M: ModelPort, B: ChannelBusiness> crate::superagent::compact::Summarizer for AuthorizedSummary<'_, M, B> {
-            fn summarize(&mut self, history: &[String]) -> std::result::Result<String, String> {
-                self.model.set_run(self.run)?;
-                let summary = self.model.summarize(self.scope, history)?;
-                if !self.business.authorize_history(self.binding)
-                    || self.owner.is_some_and(|owner| !self.business.authorize_direct(self.binding, owner))
-                    || self.guest.is_some_and(|guest| self.business.authorize_guest_source(self.binding, guest) != GuestAuthorization::Allowed) {
-                    return Err("authorization changed".into());
-                }
-                Ok(summary)
-            }
-        }
-        let usage = coordinator.context_usage_for_run(run)?;
-        // Direct conversations belong to the human caller, which can differ
-        // from the configured worker owner. Shared/background work uses owner.
-        let preference_owner = direct_owner.as_ref().map(|owner| owner.principal.as_str())
-            .unwrap_or(&binding.principal);
-        let threshold = coordinator.context_compression_percent(preference_owner)?;
-        let high_context = usage.as_ref().is_some_and(|value| {
-            let Some(source_run) = value.get("runId").and_then(|v| v.as_str()) else { return false };
-            let matching_history = if source_run == run {
-                true
-            } else if direct_owner.is_some() {
-                coordinator.run_scope(source_run).ok().is_some_and(|source| {
-                    source.channel == scope.channel && source.agent == scope.agent && source.model_ref == scope.model_ref
-                }) && coordinator.direct_owner(source_run).ok().flatten().as_ref() == direct_owner.as_ref()
-            } else { false };
-            matching_history && context_needs_compaction(value, threshold)
-        });
-        let mut summarizer = AuthorizedSummary {
-            model: &mut *model,
-            business: &mut *port.business,
+    let result = (|| {
+        let mut port = AuthorizedPort {
             binding,
-            scope: &scope,
-            run,
-            owner: direct_owner.as_ref(),
-            guest: guest_origin.as_ref(),
+            business,
+            direct_owner: direct_owner.as_ref(),
+            direct_consent: direct_consent.as_ref(),
+            direct_created_threads: Vec::new(),
+            channel_main_source: channel_main_source.as_deref(),
+            guest_source: guest_origin.is_some(),
         };
-        let mut attempted_compaction = coordinator.compact_requested(&lease, &mut summarizer)?;
-        if !attempted_compaction && !auto_compaction_attempted && high_context {
-            auto_compaction_attempted = true;
-            let _ = coordinator.compact_automatic(&lease, &mut summarizer);
-            attempted_compaction = true;
-        }
-        if attempted_compaction {
-            // The summarizer's usage describes its own prompt, not the active
-            // conversation. The following model turn publishes fresh usage.
-            model.take_usage();
+        let mut auto_compaction_attempted = false;
+        loop {
             if !port.business.authorize_history(binding)
-                || direct_owner.as_ref().is_some_and(|owner| !port.business.authorize_direct(binding, owner)) {
+                || direct_owner
+                    .as_ref()
+                    .is_some_and(|owner| !port.business.authorize_direct(binding, owner))
+            {
                 coordinator.cancel(run)?;
                 return Err(Error::NotFound);
             }
-            if let Some(origin) = &guest_origin {
-                match port.business.authorize_guest_source(binding, origin) {
-                    GuestAuthorization::Allowed => {},
-                    GuestAuthorization::Denied => { coordinator.cancel(run)?; return Err(Error::NotFound); },
-                    GuestAuthorization::Unavailable => { coordinator.recover(&lease.channel)?; return Err(Error::Conflict); },
-                }
-            }
-        }
-        coordinator.run_turn(&lease, model)?;
-        if coordinator.status(run)? != "running" {
-            break;
-        }
-        loop {
             if let Some(origin) = &guest_origin {
                 match port.business.authorize_guest_source(binding, origin) {
                     GuestAuthorization::Allowed => {}, GuestAuthorization::Denied => { coordinator.cancel(run)?; return Err(Error::NotFound); },
                     GuestAuthorization::Unavailable => { coordinator.recover(&lease.channel)?; return Err(Error::Conflict); },
                 }
             }
-            if direct_owner.is_some() {
-                port.direct_created_threads =
-                    coordinator.direct_created_threads(run, &binding.channel)?;
+            // A transient authority outage can release the fence with model-created
+            // tools still pending. Resume those tools before asking for another turn.
+            loop {
+                if let Some(origin) = &guest_origin {
+                    match port.business.authorize_guest_source(binding, origin) {
+                        GuestAuthorization::Allowed => {},
+                        GuestAuthorization::Denied => { coordinator.cancel(run)?; return Err(Error::NotFound); },
+                        GuestAuthorization::Unavailable => { coordinator.recover(&lease.channel)?; return Err(Error::Conflict); },
+                    }
+                }
+                if direct_owner.is_some() {
+                    port.direct_created_threads = coordinator.direct_created_threads(run, &binding.channel)?;
+                }
+                if !coordinator.execute_next(&lease, &mut port)? { break; }
+                if coordinator.status(run)? != "running" { return coordinator.status(run); }
             }
-            if !coordinator.execute_next(&lease, &mut port)? {
+            struct AuthorizedSummary<'a, M, B> {
+                model: &'a mut M,
+                business: &'a mut B,
+                binding: &'a Binding,
+                scope: &'a Scope,
+                run: &'a str,
+                owner: Option<&'a DirectOwner>,
+                guest: Option<&'a GuestEventOrigin>,
+            }
+            impl<M: ModelPort, B: ChannelBusiness> crate::superagent::compact::Summarizer for AuthorizedSummary<'_, M, B> {
+                fn summarize(&mut self, history: &[String]) -> std::result::Result<String, String> {
+                    self.model.set_run(self.run)?;
+                    let summary = self.model.summarize(self.scope, history)?;
+                    if !self.business.authorize_history(self.binding)
+                        || self.owner.is_some_and(|owner| !self.business.authorize_direct(self.binding, owner))
+                        || self.guest.is_some_and(|guest| self.business.authorize_guest_source(self.binding, guest) != GuestAuthorization::Allowed) {
+                        return Err("authorization changed".into());
+                    }
+                    Ok(summary)
+                }
+            }
+            let usage = coordinator.context_usage_for_run(run)?;
+            // Direct conversations belong to the human caller, which can differ
+            // from the configured worker owner. Shared/background work uses owner.
+            let preference_owner = direct_owner.as_ref().map(|owner| owner.principal.as_str())
+                .unwrap_or(&binding.principal);
+            let threshold = coordinator.context_compression_percent(preference_owner)?;
+            let high_context = usage.as_ref().is_some_and(|value| {
+                let Some(source_run) = value.get("runId").and_then(|v| v.as_str()) else { return false };
+                let matching_history = if source_run == run {
+                    true
+                } else if direct_owner.is_some() {
+                    coordinator.run_scope(source_run).ok().is_some_and(|source| {
+                        source.channel == scope.channel && source.agent == scope.agent && source.model_ref == scope.model_ref
+                    }) && coordinator.direct_owner(source_run).ok().flatten().as_ref() == direct_owner.as_ref()
+                } else { false };
+                matching_history && context_needs_compaction(value, threshold)
+            });
+            let mut summarizer = AuthorizedSummary {
+                model: &mut *model,
+                business: &mut *port.business,
+                binding,
+                scope: &scope,
+                run,
+                owner: direct_owner.as_ref(),
+                guest: guest_origin.as_ref(),
+            };
+            let mut attempted_compaction = coordinator.compact_requested(&lease, &mut summarizer)?;
+            if !attempted_compaction && !auto_compaction_attempted && high_context {
+                auto_compaction_attempted = true;
+                attempted_compaction = coordinator.compact_automatic(&lease, &mut summarizer).unwrap_or(true);
+            }
+            if attempted_compaction {
+                // The summarizer's usage describes its own prompt, not the active
+                // conversation. The following model turn publishes fresh usage.
+                model.take_usage();
+                if !port.business.authorize_history(binding)
+                    || direct_owner.as_ref().is_some_and(|owner| !port.business.authorize_direct(binding, owner)) {
+                    coordinator.cancel(run)?;
+                    return Err(Error::NotFound);
+                }
+                if let Some(origin) = &guest_origin {
+                    match port.business.authorize_guest_source(binding, origin) {
+                        GuestAuthorization::Allowed => {},
+                        GuestAuthorization::Denied => { coordinator.cancel(run)?; return Err(Error::NotFound); },
+                        GuestAuthorization::Unavailable => { coordinator.recover(&lease.channel)?; return Err(Error::Conflict); },
+                    }
+                }
+            }
+            coordinator.run_turn(&lease, model)?;
+            if coordinator.status(run)? != "running" {
                 break;
             }
-            if coordinator.status(run)? != "running" {
-                return coordinator.status(run);
+            loop {
+                if let Some(origin) = &guest_origin {
+                    match port.business.authorize_guest_source(binding, origin) {
+                        GuestAuthorization::Allowed => {}, GuestAuthorization::Denied => { coordinator.cancel(run)?; return Err(Error::NotFound); },
+                        GuestAuthorization::Unavailable => { coordinator.recover(&lease.channel)?; return Err(Error::Conflict); },
+                    }
+                }
+                if direct_owner.is_some() {
+                    port.direct_created_threads =
+                        coordinator.direct_created_threads(run, &binding.channel)?;
+                }
+                if !coordinator.execute_next(&lease, &mut port)? {
+                    break;
+                }
+                if coordinator.status(run)? != "running" {
+                    return coordinator.status(run);
+                }
             }
         }
-    }
-    coordinator.status(run)
+        coordinator.status(run)
+    })();
+    if result.is_err() { coordinator.fail_lease(&lease)?; }
+    result
 }
 
 /// Bridges a verified delivery into the coordinator's transactional wake ledger.

@@ -47,7 +47,7 @@ it('requires an initial resync and closes on an event sequence gap', () => {
   expect(onFrame).toHaveBeenCalledTimes(1); expect(onError).toHaveBeenCalledTimes(1); expect(onClose).toHaveBeenCalledTimes(1); expect(socket.close).toHaveBeenCalledTimes(1)
 })
 it('encodes canonical node and colon-containing session IDs in HTTP and event URLs', async () => {
-  const fetcher = vi.fn(async (_input: RequestInfo | URL) => Response.json([]))
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => { void input; return Response.json([]) })
   class Socket { static address = ''; onmessage = null; onerror = null; onclose = null; close() {} constructor(url: URL) { Socket.address = String(url) } }
   vi.stubGlobal('WebSocket', Socket)
   const client = createServerSession({ ...scope, session: { sessionId: 'codex:abc' } }, { nodeId: 'machine:one', sessionId: 'codex:abc' }, fetcher)
@@ -56,4 +56,18 @@ it('encodes canonical node and colon-containing session IDs in HTTP and event UR
   client.openStream('session-events', null, null, { onFrame: vi.fn(), onError: vi.fn(), onClose: vi.fn() })
   expect(Socket.address).toContain('/nodes/machine%3Aone/sessions/codex%3Aabc/events')
   client.close()
+})
+
+it('releases a proven pre-dispatch refusal but keeps an ambiguous 503 fenced', async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({error:{code:'notDispatched'}}, {status:503}))
+    .mockResolvedValueOnce(Response.json({sessionId:'session',turnId:'t',status:'completed'}))
+  const client = createServerSession(scope, selection, fetcher)
+  await expect(client.invoke('sendMessage', ['session','draft',{requestId:'first'}])).rejects.toThrow('503')
+  expect(await client.invoke('recoverSubmission', ['session'])).toEqual({state:'none'})
+  await expect(client.invoke('sendMessage', ['session','draft',{requestId:'second'}])).resolves.toMatchObject({turnId:'t'})
+  fetcher.mockResolvedValueOnce(Response.json({error:{code:'unavailable'}}, {status:503}))
+  await expect(client.invoke('sendMessage', ['session','draft',{requestId:'unknown'}])).rejects.toThrow('uncertain')
+  fetcher.mockResolvedValueOnce(Response.json({sessionId:'session',requestId:'unknown',state:'not_found',turn:null}))
+  expect(await client.invoke('recoverSubmission', ['session'])).toEqual({state:'pending'})
+  await expect(client.invoke('sendMessage', ['session','draft',{}])).rejects.toThrow('uncertain')
 })

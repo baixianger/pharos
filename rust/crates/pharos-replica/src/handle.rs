@@ -86,6 +86,7 @@ impl std::fmt::Debug for ReplicaHandleConfig {
 
 /// Process-local replica and shared authorized RPCs over Iroh or paired TLS/TCP.
 pub struct ReplicaHandle {
+    legacy_replication: bool,
     store: Option<Arc<Mutex<ReplicaStore>>>,
     node_store: Option<Arc<Mutex<crate::NodeStore>>>,
     endpoint: MeshIrohEndpoint,
@@ -116,19 +117,25 @@ pub struct ReplicaTransportStatus {
 
 impl ReplicaHandle {
     pub async fn open(config: ReplicaHandleConfig) -> Result<Arc<Self>, ReplicaRpcError> {
-        Self::open_with_mode(config, false).await
+        Self::open_with_mode(config, false, true).await
+    }
+
+    /// Product Chat uses scoped capabilities; pairing never grants replica access.
+    pub async fn open_scoped(config: ReplicaHandleConfig) -> Result<Arc<Self>, ReplicaRpcError> {
+        Self::open_with_mode(config, false, false).await
     }
 
     /// Control-only transport over the dedicated, already initialized Node authority.
     pub async fn open_node_control(
         config: ReplicaHandleConfig,
     ) -> Result<Arc<Self>, ReplicaRpcError> {
-        Self::open_with_mode(config, true).await
+        Self::open_with_mode(config, true, false).await
     }
 
     async fn open_with_mode(
         config: ReplicaHandleConfig,
         node_only: bool,
+        legacy_replication: bool,
     ) -> Result<Arc<Self>, ReplicaRpcError> {
         if node_only
             && (config.allowed_peer_endpoint_ids.is_none()
@@ -265,6 +272,7 @@ impl ReplicaHandle {
             .map(|p| RuntimeClient::new(p.clone()));
         let host_sessions = config.host_session_handler.clone();
         let handle = Arc::new(Self {
+            legacy_replication,
             store,
             node_store,
             endpoint,
@@ -937,37 +945,8 @@ impl ReplicaHandle {
                 info!(%remote, "host.runtime.call forwarded");
                 ok_exchange(&header, Some(response))
             }
-            ReplicaRpcOperation::ReplicaSyncPull => {
-                let pull: ReplicaSyncPullRequest = match request.body.as_deref() {
-                    Some(bytes) => serde_json::from_slice(bytes)?,
-                    None => ReplicaSyncPullRequest {
-                        conversation: None,
-                        cursor: None,
-                        limit: 256,
-                    },
-                };
-                let Some(store) = self.store.as_ref() else {
-                    return Ok(error_exchange(&header, "unsupported-operation"));
-                };
-                let store = store.lock().await;
-                let batch = store
-                    .sync_pull(&pull)
-                    .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
-                ok_exchange(&header, Some(batch))
-            }
-            ReplicaRpcOperation::ReplicaSyncPush => {
-                let push: ReplicaSyncPushRequest = decode_required_body(request.body.as_deref())?;
-                let Some(store) = self.store.as_ref() else {
-                    return Ok(error_exchange(&header, "unsupported-operation"));
-                };
-                let store = store.lock().await;
-                let applied = push.messages.len() as u64;
-                let messages: Vec<_> = push.messages.iter().map(message_row).collect();
-                let roots: Vec<_> = push.root_messages.iter().map(message_row).collect();
-                store
-                    .apply_sync(&push.channels, &push.threads, &roots, &messages)
-                    .map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
-                ok_exchange(&header, Some(ReplicaSyncPushResponse { applied }))
+            ReplicaRpcOperation::ReplicaSyncPull | ReplicaRpcOperation::ReplicaSyncPush => {
+                dispatch_replica_sync(self.legacy_replication, self.store.as_deref(), &header, request.body.as_deref()).await
             }
             ReplicaRpcOperation::HostSessionQuery => {
                 let request: HostSessionQueryRequest =
@@ -1272,6 +1251,36 @@ fn map_exchange_error(error: MeshIrohError, operation: ReplicaRpcOperation) -> R
     }
 }
 
+/// Keep the store boundary independently testable without starting a network monitor.
+async fn dispatch_replica_sync(
+    enabled: bool,
+    store: Option<&Mutex<ReplicaStore>>,
+    header: &ReplicaRpcHeader,
+    body: Option<&[u8]>,
+) -> Result<MeshTransportExchange, ReplicaRpcError> {
+    if !enabled { return Ok(error_exchange(header, "unsupported-operation")); }
+    let Some(store) = store else { return Ok(error_exchange(header, "unsupported-operation")); };
+    let store = store.lock().await;
+    match header.operation {
+        ReplicaRpcOperation::ReplicaSyncPull => {
+            let pull = match body {
+                Some(bytes) => serde_json::from_slice(bytes)?,
+                None => ReplicaSyncPullRequest { conversation: None, cursor: None, limit: 256 },
+            };
+            let batch = store.sync_pull(&pull).map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+            ok_exchange(header, Some(batch))
+        }
+        ReplicaRpcOperation::ReplicaSyncPush => {
+            let push: ReplicaSyncPushRequest = decode_required_body(body)?;
+            let messages: Vec<_> = push.messages.iter().map(message_row).collect();
+            let roots: Vec<_> = push.root_messages.iter().map(message_row).collect();
+            store.apply_sync(&push.channels, &push.threads, &roots, &messages).map_err(|e| ReplicaRpcError::Store(e.to_string()))?;
+            ok_exchange(header, Some(ReplicaSyncPushResponse { applied: push.messages.len() as u64 }))
+        }
+        _ => Err(ReplicaRpcError::Invalid("not a replica sync operation".into())),
+    }
+}
+
 fn decode_body<T: serde::de::DeserializeOwned>(
     body: Option<Vec<u8>>,
 ) -> Result<T, ReplicaRpcError> {
@@ -1318,6 +1327,31 @@ pub(crate) fn message_row(message: &SyncedMessage) -> MessageRow {
 mod transport_failure_tests {
     use super::*;
     use pharos_iroh::{MeshStreamFrame, MeshStreamFrameKind, encode_frame, read_frame};
+
+    #[tokio::test]
+    async fn scoped_replica_handler_rejects_all_store_reads_and_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Mutex::new(ReplicaStore::open_mesh_dir(root.path()).unwrap());
+        store.lock().await.upsert_channel(&crate::SyncedChannel {channel_id:"private".into(),title:"original".into(),created_at:1.0,deleted:false}).unwrap();
+        let pull = ReplicaRpcHeader::request(ReplicaRpcOperation::ReplicaSyncPull, "group", 1);
+        let push = ReplicaRpcHeader::request(ReplicaRpcOperation::ReplicaSyncPush, "group", 1);
+        let baseline = dispatch_replica_sync(true, Some(&store), &pull, None).await.unwrap();
+        let mutation = serde_json::to_vec(&ReplicaSyncPushRequest {
+            channels:vec![crate::SyncedChannel {channel_id:"private".into(),title:"forged".into(),created_at:1.0,deleted:true}],threads:vec![],root_messages:vec![],messages:vec![]
+        }).unwrap();
+        for (header, body) in [(&pull,None),(&push,Some(mutation.as_slice())),(&push,Some(b"invalid".as_slice()))] {
+            let response = dispatch_replica_sync(false, Some(&store), header, body).await.unwrap();
+            let response_header = ReplicaRpcHeader::decode(&response.header).unwrap();
+            response_header.validate_response_for(header).unwrap();
+            assert_eq!(response_header.error_code.as_deref(),Some("unsupported-operation"));
+            assert!(response.body.is_none());
+        }
+        let after = dispatch_replica_sync(true, Some(&store), &pull, None).await.unwrap();
+        assert_eq!(baseline.body, after.body, "refused sync cannot alter private Chat rows");
+        // Negative control: the same body really mutates an explicitly legacy store.
+        dispatch_replica_sync(true, Some(&store), &push, Some(&mutation)).await.unwrap();
+        assert_ne!(baseline.body, dispatch_replica_sync(true, Some(&store), &pull, None).await.unwrap().body);
+    }
 
     #[test]
     fn generic_action_support_does_not_promise_durable_execution() {

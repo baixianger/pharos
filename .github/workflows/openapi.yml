@@ -71,8 +71,10 @@ jobs:
       - name: Breaking gate
         env:
           OPENAPI_BREAKING_OK: ${{ steps.allow.outputs.ok }}
-          OPENAPI_BASE_REF: origin/${{ github.base_ref || 'main' }}
+          OPENAPI_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           chmod +x Scripts/check_openapi_breaking.sh
-          git fetch --depth=1 origin "${{ github.base_ref || 'main' }}" || true
+          if [[ "$OPENAPI_BASE_REF" != "0000000000000000000000000000000000000000" ]]; then
+            git fetch --depth=1 origin "$OPENAPI_BASE_REF"
+          fi
           Scripts/check_openapi_breaking.sh

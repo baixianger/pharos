@@ -1,10 +1,18 @@
 ---
-summary: RPC/API0.2.4 adds authenticated remote wake staging; provider execution retains existing durable Session action v2 and receipt v1.
+summary: Contract0.6.0 exposes unmeasured model usage as null and denies legacy Chat replica sync in the product daemon; scoped Chat and durable Session receipts retain their formats.
 ---
 
 # RFC-007 Contracts
 
-## Current patch — 0.2.4
+## Current contract — 0.6.0
+
+The shared `CONTRACTS_VERSION` and exported `info.version` are `0.6.0`. Server monthly model usage returns `null` for unmeasured runs and token totals instead of fabricating zero; consumers must allow nullable counters. Quota `turns` remain numeric reservations for metered calls.
+
+The combined product daemon uses a scoped ReplicaHandle: legacy replica pull/push is refused even for paired peers. Pairing alone grants no Chat data access. Existing owner-qualified, capability-scoped Chat operations and Session receipt formats are unchanged. The standalone legacy replica library remains available to explicit legacy tools and tests; it is not the product Chat transport.
+
+Session relay `notDispatched` and private SuperAgent `notAccepted` failures explicitly prove pre-submission refusal. Clients preserve drafts and allow a new attempt; missing receipts after timeouts remain uncertain.
+
+## Historical patch — 0.2.4
 
 RPC/API crate versions and `CONTRACTS_VERSION` are `0.2.4`. `host.chat.member.v1` adds `PrepareWake`, gated by the additional `host-chat-wake-stage-v1` capability. The receiver maps the authenticated transport endpoint to exactly one registered source device; caller-provided source IDs cannot override that map. Ambiguous paired device/endpoint aliases fail ordinary startup before listening.
 

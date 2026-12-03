@@ -16,6 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Contract and storage tests (no live providers)
         working-directory: rust
         run: cargo test --locked -p pharos-protocol -p pharos-store-schema -p pharos-replica -p pharos-chat --lib
@@ -45,8 +48,10 @@ jobs:
           cargo test --locked -p pharos-server --features superagent-test --test superagent_compaction_transparency -- --list > "$RUNNER_TEMP/superagent-compaction-tests.txt"
           grep -Fx 'compaction_metadata_survives_restart_and_failures_are_private: test' "$RUNNER_TEMP/superagent-compaction-tests.txt"
           cargo test --locked -p pharos-server --features superagent-test
-      - name: Dependency closure negative controls
-        run: python3 -m unittest discover -s Tests/Deployment -v
+      - name: Dependency closure and deployment tests
+        run: |
+          python3 -m unittest discover -s Tests/Deployment -v
+          python3 -m unittest discover -s Deploy/pharos-server -p 'test_*.py' -v
       - name: Default tenant and client-only normal dependency closures
         working-directory: rust
         run: |
@@ -73,6 +78,10 @@ jobs:
           cargo test --locked -p pharos-mesh --test node_control signed_pairing_persists_without_transport_start
           cargo test --locked -p pharos-mesh --test node_control control_rejects_legacy_runtime_socket_before_opening_files
           cargo test --locked -p pharos-mesh --test node_control dangling_node_marker_cannot_be_reopened_as_legacy
+      - name: Paired product mesh authority regression
+        if: runner.os == 'Linux'
+        working-directory: rust
+        run: cargo test --locked -p pharos-mesh --test live_authority
       - name: Node role configuration and authenticated local fixture
         working-directory: rust
         run: |
@@ -238,7 +247,7 @@ jobs:
         run: node ../../Tests/Deployment/verify-worker-compose.mjs
       - name: Build isolated Session from pinned vendor source
         run: |
-          node --test ../../Tests/dsh-session/dsh-vendor.test.mjs
+          node --test ../../Tests/dsh-session/dsh-vendor.test.mjs dsh-session-build/tests/isolated-gateway.test.mjs
           node ../../Scripts/verify_dsh_vendor.mjs vendor/dsh
           cmp vendor/dsh/boot-facade.js dsh-session-build/scripts/templates/boot-facade.js
           npm ci --prefix dsh-session-build
@@ -402,14 +411,14 @@ jobs:
         run: Scripts/ci_server_gates.sh
 
   macos:
-    name: macOS build, test, and package
+    name: macOS native runtime and CLI
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Toolchain
-        run: swift --version
+        run: rustc --version
 
       - name: Install ICU for isolated identity fixture
         run: |
@@ -426,12 +435,11 @@ jobs:
       - name: Provider regression runner contracts
         run: python3 -m unittest discover -s Tests/ProviderRegression -v
 
-      - name: Build and test the same isolated release app
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/pharos-release-target
+      - name: Build maintained CLI
         run: |
-          mkdir -p "$CARGO_TARGET_DIR"
-          python3 Scripts/ci_release_artifact.py --output "$RUNNER_TEMP/release-installed-identity"
+          cargo build --locked --manifest-path rust/Cargo.toml -p pharos-cli
+          rust/target/debug/pharos --version
+          rust/target/debug/pharos serve --help
 
   linux:
     name: Linux release CLI (${{ matrix.arch }})

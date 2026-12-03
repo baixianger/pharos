@@ -279,7 +279,10 @@ impl Coordinator {
         Ok(())
     }
 
-    pub fn compact_automatic(&mut self, lease: &Lease, model: &mut impl Summarizer) -> Result<()> {
+    pub fn compact_automatic(&mut self, lease: &Lease, model: &mut impl Summarizer) -> Result<bool> {
+        Self::check(&self.db, lease)?;
+        let eligible: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sa_message WHERE run=?1 AND seq < (SELECT MAX(seq) FROM sa_message WHERE run=?1 AND kind='user'))", [&lease.run], |r| r.get(0))?;
+        if !eligible { return Ok(false); }
         let id = format!("internal-compact-event:{}", lease.run);
         let previous: Option<String> = self.db.query_row("SELECT body FROM sa_note WHERE channel=?1 AND id=?2 AND source='internal-compact-event'", params![lease.channel,id], |r| r.get(0)).optional()?;
         if let Some(body) = previous {
@@ -297,7 +300,7 @@ impl Coordinator {
         self.start_compaction_event(lease, "automatic")?;
         let result = self.compact_run(lease, model);
         if result.is_err() { self.fail_compaction_event(lease)?; }
-        result
+        result.map(|()| true)
     }
 
     /// Caller must authorize the tenant and channel before reading. Direct runs

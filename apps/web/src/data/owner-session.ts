@@ -232,7 +232,7 @@ export function createOwnerSession(connection: OwnerConnection, selection: Sessi
         }
         catch (error) {
           const status = (error as { status?: number }).status
-          if (status !== undefined && status < 500) { localStorage.removeItem(key); uncertain.delete(key); throw error }
+          if (((status !== undefined && status < 500) || (error as {code?: string}).code === 'notDispatched')) { localStorage.removeItem(key); uncertain.delete(key); throw error }
           throw new Error('Submission outcome is uncertain; check the session before sending again', { cause: error })
         } finally { if (active === generation) active = null }
       }

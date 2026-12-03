@@ -1962,7 +1962,17 @@ mod tests {
         assert_eq!(replay["alreadyResolved"], true);
         drop(app);
         drop(approvals);
-        let reopened = crate::services::NativeApprovalService::open(&path).unwrap();
+        // The post-response projection task still owns the service until it drains.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let reopened = loop {
+            match crate::services::NativeApprovalService::open(&path) {
+                Ok(service) => break service,
+                Err(_) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("approval service did not drain: {error}"),
+            }
+        };
         let card = crate::services::ApprovalService::get(&reopened, "orphan-1")
             .await
             .unwrap()

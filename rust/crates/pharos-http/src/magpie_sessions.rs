@@ -811,7 +811,9 @@ mod tests {
             response.sessions.len(),
             pharos_protocol::host_session::MAX_LISTED_SESSIONS
         );
-        assert!(response.inventory_stale);
+        assert!(!response.inventory_stale, "pagination does not imply a stale provider");
+        assert_eq!(response.total_sessions, Some(pharos_protocol::host_session::MAX_LISTED_SESSIONS + 1));
+        assert_eq!(response.observation.as_ref().unwrap().status, "partial");
         assert_eq!(
             response.observation.unwrap().reason.as_deref(),
             Some("machine_session_limit_reached")

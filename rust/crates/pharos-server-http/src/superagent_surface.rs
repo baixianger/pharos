@@ -439,17 +439,17 @@ async fn send<
     }
     let (actor, rt) = match user(&s, &h, &t).await {
         Ok(x) => x,
-        Err(e) => return e,
+        Err(e) => return if e.status().is_server_error() { error(StatusCode::SERVICE_UNAVAILABLE, "notAccepted") } else { e },
     };
     if let Err(e) = channel_authorized(&rt, &actor, &c) {
-        return e;
+        return if e.status().is_server_error() { error(StatusCode::SERVICE_UNAVAILABLE, "notAccepted") } else { e };
     };
     let b = match configured(&s, &t, &c) {
         Ok(x) => x,
-        Err(e) => return e,
+        Err(e) => return if e.status().is_server_error() { error(StatusCode::SERVICE_UNAVAILABLE, "notAccepted") } else { e },
     };
     if b.availability.get() != Availability::Ready {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+        return error(StatusCode::SERVICE_UNAVAILABLE, "notAccepted");
     }
     let key = match request_key(&h) {
         Some(x) => x,

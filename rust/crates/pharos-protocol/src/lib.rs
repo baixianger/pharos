@@ -39,7 +39,7 @@ pub mod session_surface;
 pub mod session_surface_capabilities;
 
 /// Contract semver for the coordinated Server, Node and client release.
-pub const CONTRACTS_VERSION: &str = "0.5.0";
+pub const CONTRACTS_VERSION: &str = "0.6.0";
 
 /// Agent Runtime JSON-RPC service name (Swift `AgentRuntimeProtocol.service`).
 pub const AGENT_RUNTIME_SERVICE: &str = "me.pai.pharos.agent-runtime";
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn contracts_version_is_phase0() {
-        assert_eq!(CONTRACTS_VERSION, "0.5.0");
+        assert_eq!(CONTRACTS_VERSION, "0.6.0");
     }
 
     #[test]

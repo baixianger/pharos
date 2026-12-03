@@ -1359,9 +1359,7 @@ export function createHostGateway(options) {
           state.unhandled.add(method)
           log('unhandled unary', method, argsSummary(args))
         }
-        // Capability honesty: unknown unary methods answer the wire's undefined
-        // (ok without `value`), not a fabricated unsupported error.
-        return NO_VALUE
+        throw hostError('gateway/unsupported', `Unsupported operation: ${method}`)
     }
   }
 

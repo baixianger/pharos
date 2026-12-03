@@ -3240,3 +3240,84 @@ fn unknown_dispatch_reconciles_only_from_exact_receipt() {
     assert_eq!(c.operations("run").unwrap()[0].1,"complete");
     drop(c); std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn recovered_shared_tools_drain_before_the_next_model_turn() {
+    use pharos_server::superagent::{rig_adapter, BusinessPort, Call, ToolOutcome};
+    use rig_core::completion::message::{AssistantContent, AssistantMessage};
+    struct Seed;
+    impl ModelPort for Seed {
+        fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> {
+            rig_adapter::completed_turn(AssistantMessage::new(vec![
+                AssistantContent::tool_call("first", "read_thread".try_into().unwrap(), json!({"threadId":"thread"})),
+                AssistantContent::tool_call("second", "read_thread".try_into().unwrap(), json!({"threadId":"thread"})),
+            ]))
+        }
+    }
+    struct First;
+    impl BusinessPort for First {
+        fn execute(&mut self, _: &Scope, _: &str, call: &Call) -> ToolOutcome {
+            assert_eq!(serde_json::from_str::<Value>(&call.id).unwrap(), json!({"provider":"first"}));
+            ToolOutcome::Complete("{}".into())
+        }
+    }
+    struct Final;
+    impl ModelPort for Final {
+        fn turn(&mut self, _: &Scope, history: &[String]) -> Result<Turn, String> {
+            assert_eq!(history.len(), 4, "user, assistant, two tool results");
+            rig_adapter::completed_turn(AssistantMessage::new(vec![AssistantContent::text("done")]))
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let catalog = TenantCatalog::initialize(root.path().join("catalog")).unwrap();
+    let rt = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut c = Coordinator::initialize(&rt).unwrap();
+    let b = Binding { tenant:"tenant-a".into(),channel:"channel".into(),principal:"principal".into(),member_instance:"member".into(),agent:"agent".into(),model_ref:"model".into(),model_config_revision:"v1".into(),max_steps:3,max_tools:3,budget_ms:60000,human_input_allow_members:false,human_input_max_wait_seconds:86400 };
+    let run = orchestration::enqueue(&mut c, &b, "event", "read twice").unwrap();
+    let lease = c.acquire(&run).unwrap();
+    c.run_turn(&lease, &mut Seed).unwrap();
+    c.execute_next(&lease, &mut First).unwrap();
+    drop(c);
+    let mut c = Coordinator::open(&rt).unwrap();
+    c.recover_scoped(&c.run_scope(&run).unwrap()).unwrap();
+    assert_eq!(orchestration::run(&mut c, &run, &b, &mut Final, &mut Business).unwrap(), "complete");
+    let db = rt.open_database().unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM sa_tool WHERE run=?1 AND state='complete'", [&run], |r| r.get::<_,i64>(0)).unwrap(), 2);
+    let next = orchestration::enqueue(&mut c, &b, "next", "next").unwrap();
+    c.acquire(&next).unwrap();
+}
+
+#[test]
+fn private_empty_output_and_post_acquire_errors_release_only_their_lease() {
+    use pharos_server::superagent::{DirectConsent, DirectOwner, Turn};
+    struct Empty;
+    impl ModelPort for Empty {
+        fn turn(&mut self, _: &Scope, _: &[String]) -> Result<Turn, String> {
+            // Valid assistant envelope, but no visible final answer.
+            let turn = Turn { message: pharos_server::superagent::rig_adapter::assistant_message("")?, calls:vec![] };
+            pharos_server::superagent::rig_adapter::validate(&turn)?;
+            Ok(turn)
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let catalog = TenantCatalog::initialize(root.path().join("catalog")).unwrap();
+    let rt = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut c = Coordinator::initialize(&rt).unwrap();
+    let scope = Scope {tenant:"tenant-a".into(),channel:"channel".into(),principal:"principal".into(),member_instance:"member".into(),agent:"agent".into(),model_ref:"model\0v1".into()};
+    let owner = DirectOwner {principal:"human".into(),member_instance:"human-member".into()};
+    let consent = DirectConsent {channel_id:"channel".into(),actions:vec![],thread_ids:vec![]};
+    let run = c.enqueue_direct(&scope,&owner,"request","question",3,3,60000,&consent).unwrap().run_id;
+    let lease = c.acquire(&run).unwrap();
+    c.run_turn(&lease, &mut Empty).unwrap();
+    assert_eq!(c.status(&run).unwrap(), "model_error");
+    let b = Binding {tenant:scope.tenant,channel:scope.channel,principal:scope.principal,member_instance:scope.member_instance,agent:scope.agent,model_ref:"model".into(),model_config_revision:"v1".into(),max_steps:3,max_tools:3,budget_ms:60000,human_input_allow_members:false,human_input_max_wait_seconds:86400};
+    let failed = orchestration::enqueue(&mut c,&b,"bad-telemetry","question").unwrap();
+    rt.open_database().unwrap().execute("INSERT INTO sa_note(channel,id,body,source) VALUES('channel',?1,'invalid json','internal-model-usage')", [format!("internal:model-usage:{failed}")]).unwrap();
+    assert!(orchestration::run(&mut c,&failed,&b,&mut Model(AtomicUsize::new(0)),&mut Business).is_err());
+    assert_eq!(c.status(&failed).unwrap(), "model_error");
+    let next = orchestration::enqueue(&mut c,&b,"after-error","question").unwrap();
+    let current = c.acquire(&next).unwrap();
+    c.fail_lease(&lease).unwrap(); // stale error cleanup cannot release a newer run.
+    assert_eq!(c.status(&next).unwrap(), "running");
+    c.fail_lease(&current).unwrap();
+}

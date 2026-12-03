@@ -29,7 +29,9 @@ pub(super) async fn binding<S: SessionAuthenticator, A: MembershipAuthority + Se
 }
 
 async fn execute<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(state: Arc<StreamState<S, A>>, headers: HeaderMap, tenant: String, node: String, session: String, request: NodeSessionRequest, identity: Option<(&'static str, String)>) -> Response {
-    let binding = match binding(&state, &headers, &tenant, &node, &session).await { Ok(v) => v, Err(e) => return e };
+    let binding = match binding(&state, &headers, &tenant, &node, &session).await { Ok(v) => v, Err(e) => return if e.status().is_server_error() {
+        (StatusCode::SERVICE_UNAVAILABLE, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code":"notDispatched"}}))).into_response()
+    } else { e } };
     let serial = NEXT_OPERATION.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let op = format!("interactive-{nanos:x}-{serial:x}");
@@ -41,7 +43,8 @@ async fn execute<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
             if let Some((field, id)) = identity { value[field] = json!(id); }
             (StatusCode::GATEWAY_TIMEOUT, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
         },
-        Err(NodeOperationBridgeError::NodeOffline | NodeOperationBridgeError::BindingMismatch) => error(E::Unavailable),
+        Err(NodeOperationBridgeError::NodeOffline | NodeOperationBridgeError::BindingMismatch) =>
+            (StatusCode::SERVICE_UNAVAILABLE, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code":"notDispatched"}}))).into_response(),
         Err(NodeOperationBridgeError::CapabilityDisabled) => error(E::Forbidden),
         Err(NodeOperationBridgeError::NodeRejected { code: Some(NodeStreamErrorCode::CapabilityDisabled | NodeStreamErrorCode::OutsideAuthorizedRoots | NodeStreamErrorCode::OwnerDenied), .. }) => error(E::Forbidden),
         Err(NodeOperationBridgeError::NodeRejected { code: Some(NodeStreamErrorCode::InvalidRequest | NodeStreamErrorCode::InvalidPath), .. }) => error(E::Invalid),

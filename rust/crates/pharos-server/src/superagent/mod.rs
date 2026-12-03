@@ -893,6 +893,19 @@ impl Coordinator {
         self.db.execute("UPDATE sa_run SET status=?2 WHERE id=?1 AND status IN ('ready','blocked_scope','blocked_retry')", params![run, status])?;
         Ok(())
     }
+    /// Fence only this failed acquisition. Unknown tool effects never become retryable.
+    pub fn fail_lease(&mut self, lease: &Lease) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sa_channel c JOIN sa_run r ON r.id=c.active_run WHERE c.channel=?1 AND c.active_run=?2 AND c.epoch=?3 AND r.status IN ('running','modeling'))", params![lease.channel,lease.run,lease.epoch], |r| r.get(0))?;
+        if current {
+            let status: String = tx.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM sa_tool WHERE run=?1 AND state='unknown') THEN 'unknown' WHEN EXISTS(SELECT 1 FROM sa_tool WHERE run=?1 AND state='waiting') THEN 'waiting' WHEN EXISTS(SELECT 1 FROM sa_tool WHERE run=?1 AND state='pending') THEN 'blocked_retry' ELSE 'model_error' END", [&lease.run], |r| r.get(0))?;
+            tx.execute("UPDATE sa_run SET status=?2 WHERE id=?1", params![lease.run,status])?;
+            tx.execute("UPDATE sa_channel SET active_run=NULL,epoch=epoch+1 WHERE channel=?1 AND active_run=?2 AND epoch=?3", params![lease.channel,lease.run,lease.epoch])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn acquire(&mut self, run: &str) -> Result<Lease> {
         if self.expire_if_due(run)? {
             return Err(Error::Conflict);
@@ -980,11 +993,13 @@ impl Coordinator {
             model_ref,
             agent,
         };
+        let private: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sa_direct WHERE run=?1)", [&l.run], |r| r.get(0))?;
         let skills = crate::superagent_skills::approved_instructions(&self.db, &l.channel);
         let turn = model.set_run(&l.run)
             .and_then(|()| model.set_approved_skills(&skills.map_err(|_| "skills unavailable")?))
             .and_then(|()| model.turn(&scope, &history)).and_then(|turn| {
             rig_adapter::validate(&turn)?;
+            if private && turn.calls.is_empty() { rig_adapter::visible_text(&turn.message)?; }
             Ok(turn)
         });
         let mut usage = model.take_usage();

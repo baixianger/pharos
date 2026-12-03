@@ -321,6 +321,9 @@ impl ApiError {
                 Self::Contract(error)
             }
             PharosApiError::OperationFailed { message } => {
+                if message == crate::services::NO_ADAPTER_MESSAGE {
+                    return Self::Web { status: StatusCode::SERVICE_UNAVAILABLE, code: "notDispatched", message: "Session adapter unavailable".into(), field: None };
+                }
                 if let Some(rest) = message.strip_prefix(crate::services::UNSUPPORTED_FIELD_PREFIX)
                     && let Some((field, reason)) = rest.split_once("`: ")
                 {
@@ -436,6 +439,9 @@ mod tests {
 
     #[test]
     fn extension_errors_have_explicit_status_and_code() {
+        let error = ApiError::from_capability_error(PharosApiError::OperationFailed { message: crate::services::NO_ADAPTER_MESSAGE.into() });
+        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(matches!(error, ApiError::Web { code: "notDispatched", .. }));
         let error = ApiError::unsupported_field("model", "adapter cannot change model");
         assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
         let error = ApiError::thread_binding_not_found("t1", "grokbot");

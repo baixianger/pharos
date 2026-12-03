@@ -66,7 +66,7 @@ describe('agent status labels', () => {
       fetcher,
     )
     expect(snap.displayState).toBe('idle')
-    expect(fetcher.mock.calls[0][0]).toBe('http://127.0.0.1:18790/api/v1/sessions/status?session_id=sess')
+    expect(fetcher.mock.calls[0][0]).toBe('http://127.0.0.1:18790/api/v1/sessions/status?sessionId=sess')
     expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer tok')
     expect(fetcher.mock.calls[0][1].credentials).toBe('omit')
   })

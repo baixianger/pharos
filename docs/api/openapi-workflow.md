@@ -1,3 +1,7 @@
+---
+summary: Rust exporters own the OpenAPI snapshots; validate drift and breaking changes against the exact event baseline before release.
+---
+
 # OpenAPI workflow
 
 Rust exporters in `rust/crates/pharos-api` are the source of truth. Committed snapshots live in `contracts/openapi/`. Generated clients (Swift / TypeScript) must consume those snapshots — do not hand-write wire DTOs.
@@ -10,7 +14,7 @@ Rust exporters in `rust/crates/pharos-api` are the source of truth. Committed sn
 | `Scripts/export_openapi.sh --check` | Exit non-zero if committed files differ. Message: run export and commit. |
 | `Scripts/ci_openapi_gate.sh` | Drift check + incomplete ratchet + `Tests.Contracts.test_openapi`. |
 | `Scripts/lint_openapi.sh` | Spectral lint (`contracts/openapi/.spectral.yaml`). Errors fail; warnings OK until coverage=complete. |
-| `Scripts/check_openapi_breaking.sh` | `oasdiff breaking` vs `origin/main` (or `OPENAPI_BASE_REF`). |
+| `Scripts/check_openapi_breaking.sh` | `oasdiff breaking` vs `OPENAPI_BASE_REF`; CI uses the PR base SHA or the push event's previous SHA. A baseline equal to HEAD is rejected. |
 | `Scripts/install_openapi_git_hooks.sh` | Opt-in pre-commit (and `--with-pre-push`) hook. |
 
 ## Add or change an endpoint

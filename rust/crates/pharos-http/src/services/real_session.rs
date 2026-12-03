@@ -1839,7 +1839,7 @@ impl SessionService for RealSessionService {
                     session_id,
                     SendSessionMessageRequest {
                         text: item.text.clone(),
-                        request_id: Some(format!("queue:{}", item.item_id)),
+                        request_id: Some(item.request_id()),
                     },
                 )
                 .await

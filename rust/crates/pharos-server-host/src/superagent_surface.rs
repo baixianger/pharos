@@ -305,7 +305,7 @@ impl DirectStore for HostDirectStore {
             .filter(|c| c.binding == *binding)
             .is_some_and(|c| c.availability.get() == Availability::Ready);
         if !available {
-            return Err(Error::Io(std::io::Error::other("worker unavailable")));
+            return Err(Error::Conflict);
         }
         self.execute(runtime, actor, binding, |coordinator, owner, business| {
             let consent = DirectConsent {
@@ -1440,6 +1440,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stopped_send.status(), 503);
+        assert_eq!(stopped_send.json::<serde_json::Value>().await.unwrap()["error"]["code"], "notAccepted");
         let recovery = client
             .get(format!("{desk}/requests/http-request"))
             .header("host", "pharos.constpi.com")

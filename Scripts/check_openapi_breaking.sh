@@ -11,6 +11,14 @@ if [[ "${OPENAPI_BREAKING_OK:-}" == "1" ]]; then
 fi
 
 BASE_REF="${OPENAPI_BASE_REF:-origin/main}"
+if [[ "$BASE_REF" == "0000000000000000000000000000000000000000" ]]; then
+  echo "Initial push: no previous contract exists."
+  exit 0
+fi
+if [[ "$(git rev-parse --verify "$BASE_REF")" == "$(git rev-parse HEAD)" ]]; then
+  echo "OpenAPI baseline equals HEAD; refusing an ineffective comparison." >&2
+  exit 1
+fi
 if ! git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
   echo "Base ref $BASE_REF missing; fetch it or set OPENAPI_BASE_REF." >&2
   exit 1

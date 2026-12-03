@@ -28,3 +28,11 @@ describe('SuperAgent wire', () => {
     await expect(client.run('t','c','r',signal)).rejects.toBeInstanceOf(DeskError)
   })
 })
+
+it('distinguishes a definite admission refusal from an ambiguous failure', async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({error:{code:'notAccepted'}},{status:503}))
+    .mockResolvedValueOnce(Response.json({error:{code:'unavailable'}},{status:503}))
+  const client = createSuperAgentClient(fetcher); const signal = new AbortController().signal
+  await expect(client.send('t','c','draft','first',undefined,signal)).rejects.toMatchObject({status:503,uncertain:false})
+  await expect(client.send('t','c','draft','second',undefined,signal)).rejects.toMatchObject({status:503,uncertain:true})
+})

@@ -72,7 +72,7 @@ class OpenAPIContractTests(unittest.TestCase):
             "listHostedChannels", "listHostedThreads", "listHostedTasks", "getHostedTask",
             "listServerSuperAgents", "getServerSuperAgent", "getServerSuperAgentContextStatus",
             "sendServerSuperAgentMessage", "listServerSuperAgentMessages", "getServerSuperAgentRun",
-            "cancelServerSuperAgentRun", "getServerSuperAgentRequest",
+            "cancelServerSuperAgentRun", "getServerSuperAgentRequest", "getServerModelUsage",
         }
         operations = {op["operationId"]: op for item in server["paths"].values()
                       for method, op in item.items() if method in CHECKER.METHODS}

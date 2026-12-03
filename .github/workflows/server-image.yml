@@ -136,15 +136,21 @@ jobs:
       - name: Push verified linux/amd64 image to GHCR
         id: push
         if: steps.meta.outputs.should_push == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: ${{ runner.temp }}/build-context
-          file: ${{ runner.temp }}/build-context/Deploy/pharos-server/Dockerfile
-          platforms: linux/amd64
-          build-args: CARGO_BUILD_JOBS=4
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha
+        env:
+          CANDIDATE_ID: ${{ steps.verify.outputs.candidate_image_id }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            test -n "$tag"
+            docker tag "$CANDIDATE_ID" "$tag"
+            docker push "$tag"
+          done <<< "$TAGS"
+          digest=$(docker image inspect --format '{{json .RepoDigests}}' "$CANDIDATE_ID" | jq -r --arg image "$IMAGE" '.[] | select(startswith($image + "@")) | split("@")[1]' | head -n 1)
+          test -n "$digest"
+          config_id=$(docker buildx imagetools inspect --raw "${IMAGE}@${digest}" | jq -er '.config.digest')
+          test "$config_id" = "$CANDIDATE_ID"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
       - name: Write workflow summary
         env:

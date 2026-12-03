@@ -523,3 +523,38 @@ fn collaboration_template_two_stage(variant: u8) {
 fn collaboration_cli_v1_two_stage_backup_and_unknown_rejection() { collaboration_template_two_stage(1); }
 #[test]
 fn collaboration_cli_v2a_two_stage_backup_and_unknown_rejection() { collaboration_template_two_stage(2); }
+
+#[test]
+fn unsupported_invitation_upgrade_never_opens_or_modifies_the_root() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = dir.path().join("root");
+    let secret = dir.path().join("secret");
+    let password = dir.path().join("password");
+    fs::write(&secret, "synthetic-test-secret-at-least-32-bytes").unwrap();
+    fs::write(&password, "SyntheticPassword123!").unwrap();
+    for path in [&secret, &password] { fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap(); }
+    let bootstrap = Command::new(env!("CARGO_BIN_EXE_pharos-server-host"))
+        .env("PHAROS_PUBLIC_ORIGIN", "http://127.0.0.1:52256")
+        .args(["bootstrap-local", root.to_str().unwrap(), secret.to_str().unwrap(), password.to_str().unwrap(), "upgrade@example.test", "Owner", "Test", "upgrade-test"])
+        .output().unwrap();
+    assert!(bootstrap.status.success(), "{}", String::from_utf8_lossy(&bootstrap.stderr));
+    fn files(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut result = Vec::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { result.extend(files(&path)); } else { result.push((path.clone(), fs::read(&path).unwrap())); }
+        }
+        result.sort_by(|a,b| a.0.cmp(&b.0));
+        result
+    }
+    let before = files(&root);
+    assert!(!before.is_empty());
+    let identity_backup = dir.path().join("identity-backup");
+    let invitation_backup = dir.path().join("invitation-backup");
+    let output = run(&["migrate-local-invitation-v3", root.to_str().unwrap(), identity_backup.to_str().unwrap(), invitation_backup.to_str().unwrap(), "--old-binaries-stopped"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot serve v3"));
+    assert_eq!(files(&root), before);
+    assert!(!identity_backup.exists() && !invitation_backup.exists());
+}

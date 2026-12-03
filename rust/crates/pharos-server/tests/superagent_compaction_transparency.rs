@@ -130,6 +130,7 @@ fn channel_events_are_visible_to_authorized_members_but_direct_events_are_privat
     let owner = DirectOwner { principal:"alice".into(), member_instance:"member".into() };
     let consent = DirectConsent { channel_id:"private".into(), actions:vec![], thread_ids:vec![] };
     let direct = c.enqueue_direct(&scope, &owner, "direct-event", "private request", 3, 0, 60_000, &consent).unwrap();
+    rt.open_database().unwrap().execute("INSERT INTO sa_message(run,kind,body) VALUES(?1,'user',?2)", rusqlite::params![direct.run_id, rig_adapter::user_message("current").unwrap()]).unwrap();
     let direct_lease = c.acquire(&direct.run_id).unwrap();
     assert!(c.compact_automatic(&direct_lease, &mut Summary(false)).is_err());
     assert!(c.compaction_details("private", "alice", "member").unwrap().is_some());
@@ -198,4 +199,21 @@ fn interrupted_automatic_summary_can_restart_only_with_a_new_lease() {
     drop(db);
     drop(c);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn shared_run_without_history_skips_automatic_compaction_without_failure_event() {
+    struct NeverCall;
+    impl Summarizer for NeverCall {
+        fn summarize(&mut self, _: &[String]) -> Result<String, String> { panic!("no prefix to summarize") }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let catalog = TenantCatalog::initialize(root.path().join("catalog")).unwrap();
+    let rt = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut c = Coordinator::initialize(&rt).unwrap();
+    let run = c.enqueue("channel", "agent", "alice", "event", "current request", 3, 0).unwrap();
+    let lease = c.acquire(&run).unwrap();
+    assert!(!c.compact_automatic(&lease, &mut NeverCall).unwrap());
+    assert!(c.compaction_details("channel", "alice", "").unwrap().is_none());
+    assert_eq!(c.status(&run).unwrap(), "running");
 }

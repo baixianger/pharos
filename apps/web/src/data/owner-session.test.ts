@@ -249,6 +249,15 @@ describe('owner session', () => {
     expect(posts).toHaveLength(1)
     expect(JSON.parse(String(posts[0][1]?.body)).requestId).toBeTruthy()
   })
+  it('allows another send after an explicit pre-dispatch refusal', async () => {
+    let attempts = 0
+    const fetcher = fixture(async () => ++attempts === 1 ? Response.json({error:{code:'notDispatched'}}, {status:503}) : Response.json({sessionId:'s',turnId:'t',status:'completed'}))
+    const client = createOwnerSession({...connection,principalId:'not-dispatched'},selection,fetcher)
+    await expect(client.invoke('sendMessage',['s','draft',{}])).rejects.toThrow('503')
+    expect(await client.invoke('recoverSubmission',['s'])).toEqual({state:'none'})
+    await expect(client.invoke('sendMessage',['s','draft',{}])).resolves.toMatchObject({turnId:'t'})
+    expect(attempts).toBe(2)
+  })
   it('only clears an uncertain submission after a matching terminal receipt', async () => {
     let receipt: unknown = { sessionId: 's', requestId: 'req', state: 'not_found', turn: null }
     const baseFetch = fixture(async () => { throw new TypeError('lost') })

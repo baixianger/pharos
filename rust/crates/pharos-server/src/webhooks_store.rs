@@ -477,7 +477,7 @@ pub struct UpdateRoutineRequest<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClaimedRoutine {
+pub struct DueRoutine {
     pub routine: RoutineRecord,
     pub scheduled_slot_ms: i64,
 }
@@ -1710,60 +1710,23 @@ impl WebhooksStore {
         Ok(())
     }
 
-    /// Atomically claim due `cron` routines and advance `next_run_at_ms` so each
-    /// scheduled slot fires at most once.
-    pub fn claim_due_routines(
-        &mut self,
-        now_ms: i64,
-    ) -> std::result::Result<Vec<ClaimedRoutine>, WebhooksError> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let due = {
-            let mut stmt = tx.prepare(
-                "SELECT tenant_id, channel_id, routine_id, name, trigger_kind, trigger_ref,
-                        cron_expr, timezone, instruction, enabled, next_run_at_ms, last_run_at_ms,
-                        created_by, created_at
-                 FROM channel_routines
-                 WHERE tenant_id = ?1
-                   AND trigger_kind = 'cron'
-                   AND enabled = 1
-                   AND next_run_at_ms IS NOT NULL
-                   AND next_run_at_ms <= ?2
-                 ORDER BY next_run_at_ms ASC, routine_id ASC",
-            )?;
-            let rows = stmt
-                .query_map(params![self.tenant_id, now_ms], map_routine)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        let mut claimed = Vec::with_capacity(due.len());
-        for mut routine in due {
-            let Some(slot_ms) = routine.next_run_at_ms else {
-                continue;
-            };
-            let next_ms = routine
-                .cron_expr
-                .as_deref()
-                .and_then(|expr| next_fire_ms_in_tz(expr, &routine.timezone, now_ms).ok());
-            let updated = tx.execute(
-                "UPDATE channel_routines
-                 SET last_run_at_ms = ?1, next_run_at_ms = ?2
-                 WHERE tenant_id = ?3 AND routine_id = ?4 AND next_run_at_ms = ?5",
-                params![now_ms, next_ms, self.tenant_id, routine.routine_id, slot_ms],
-            )?;
-            if updated == 1 {
-                routine.last_run_at_ms = Some(now_ms);
-                routine.next_run_at_ms = next_ms;
-                claimed.push(ClaimedRoutine {
-                    routine,
-                    scheduled_slot_ms: slot_ms,
-                });
-            }
-        }
-        tx.commit()?;
-        Ok(claimed)
+    /// Read one channel's due slots. Admission is durable before acknowledge advances them.
+    pub fn due_routines(&self, channel: &str, now_ms: i64) -> std::result::Result<Vec<DueRoutine>, WebhooksError> {
+        validate_id(channel, "channel_id")?;
+        let mut stmt = self.db.prepare("SELECT tenant_id, channel_id, routine_id, name, trigger_kind, trigger_ref, cron_expr, timezone, instruction, enabled, next_run_at_ms, last_run_at_ms, created_by, created_at FROM channel_routines WHERE tenant_id=?1 AND channel_id=?2 AND trigger_kind='cron' AND enabled=1 AND next_run_at_ms IS NOT NULL AND next_run_at_ms<=?3 ORDER BY next_run_at_ms,routine_id")?;
+        let due = stmt.query_map(params![self.tenant_id,channel,now_ms], map_routine)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(due.into_iter().map(|routine| DueRoutine { scheduled_slot_ms: routine.next_run_at_ms.expect("due slot"), routine }).collect())
     }
+
+    /// CAS makes duplicate admission/recovery harmless; a failed enqueue leaves the slot due.
+    pub fn acknowledge_routine(&mut self, entry: &DueRoutine, now_ms: i64) -> std::result::Result<(), WebhooksError> {
+        if entry.routine.tenant_id != self.tenant_id { return Err(WebhooksError::NotFound); }
+        let next_ms = entry.routine.cron_expr.as_deref()
+            .map(|expr| next_fire_ms_in_tz(expr, &entry.routine.timezone, now_ms)).transpose()?;
+        self.db.execute("UPDATE channel_routines SET last_run_at_ms=?1,next_run_at_ms=?2 WHERE tenant_id=?3 AND channel_id=?4 AND routine_id=?5 AND enabled=1 AND next_run_at_ms=?6", params![now_ms,next_ms,self.tenant_id,entry.routine.channel_id,entry.routine.routine_id,entry.scheduled_slot_ms])?;
+        Ok(())
+    }
+
 }
 
 fn map_webhook_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<WebhookSummary> {
@@ -2341,16 +2304,22 @@ mod tests {
         assert_eq!(r.next_run_at_ms, Some(first_slot));
 
         // Before slot: nothing claimed.
-        assert!(store.claim_due_routines(first_slot - 1).unwrap().is_empty());
+        assert!(store.due_routines("chan-1", first_slot - 1).unwrap().is_empty());
 
-        // At slot: claimed exactly once, next_run_at_ms advances to t0 + 2h.
-        let claimed = store.claim_due_routines(first_slot).unwrap();
+        // Reading the due slot does not consume it; admission acknowledgement advances it.
+        let claimed = store.due_routines("chan-1", first_slot).unwrap();
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].scheduled_slot_ms, first_slot);
-        assert_eq!(claimed[0].routine.next_run_at_ms, Some(first_slot + 3_600_000));
+        assert_eq!(claimed[0].routine.next_run_at_ms, Some(first_slot));
+        // Failed admission does not consume the slot, and other channels cannot take it.
+        assert_eq!(store.due_routines("chan-1", first_slot).unwrap().len(), 1);
+        assert!(store.due_routines("other", first_slot).unwrap().is_empty());
+        store.acknowledge_routine(&claimed[0], first_slot).unwrap();
+        store.acknowledge_routine(&claimed[0], first_slot).unwrap();
+        assert_eq!(store.list_routines("chan-1").unwrap()[0].next_run_at_ms, Some(first_slot + 3_600_000));
 
         // Immediate retry at same timestamp claims nothing!
-        assert!(store.claim_due_routines(first_slot).unwrap().is_empty());
+        assert!(store.due_routines("chan-1", first_slot).unwrap().is_empty());
     }
 
     #[test]
@@ -2546,14 +2515,16 @@ mod tests {
         assert_eq!(patched.timezone, "America/New_York");
         assert_eq!(patched.next_run_at_ms, Some(1772721000000));
         assert_eq!(store.list_routines("chan-tz").unwrap()[0], patched);
-        let thursday = store.claim_due_routines(1772721000000).unwrap();
+        let thursday = store.due_routines("chan-tz", 1772721000000).unwrap();
         assert_eq!(thursday.len(), 1);
-        assert_eq!(thursday[0].routine.next_run_at_ms, Some(1772807400000));
+        store.acknowledge_routine(&thursday[0], 1772721000000).unwrap();
+        assert_eq!(store.list_routines("chan-tz").unwrap()[0].next_run_at_ms, Some(1772807400000));
         // Claim Friday's pre-DST slot; Monday must use the new EDT offset.
-        let claims = store.claim_due_routines(1772807400000).unwrap();
+        let claims = store.due_routines("chan-tz", 1772807400000).unwrap();
         assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].routine.next_run_at_ms, Some(1773063000000));
-        assert!(store.claim_due_routines(1772807400000).unwrap().is_empty());
+        store.acknowledge_routine(&claims[0], 1772807400000).unwrap();
+        assert_eq!(store.list_routines("chan-tz").unwrap()[0].next_run_at_ms, Some(1773063000000));
+        assert!(store.due_routines("chan-tz", 1772807400000).unwrap().is_empty());
         let reset = store
             .update_routine("chan-tz", &r.routine_id, cron_timezone_patch(Some(" "), t0))
             .unwrap();
