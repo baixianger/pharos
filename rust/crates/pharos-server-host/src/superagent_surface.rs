@@ -1141,6 +1141,13 @@ mod tests {
         assert_eq!(saved.status(), 200);
         assert_eq!(saved.headers()["cache-control"], "no-store");
         assert_eq!(saved.json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 40);
+        let human_bearer = alice_body["token"].as_str().unwrap();
+        assert_eq!(client.get(&settings_url).header("host", "pharos.constpi.com").bearer_auth(human_bearer).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 40);
+        assert_eq!(client.patch(&settings_url).header("host", "pharos.constpi.com").bearer_auth(human_bearer).json(&serde_json::json!({"contextCompressionPercent":40})).send().await.unwrap().status(), 200);
+        assert_eq!(client.patch(&settings_url).header("host", "pharos.constpi.com").bearer_auth(human_bearer).header("origin", "https://evil.example").json(&serde_json::json!({"contextCompressionPercent":50})).send().await.unwrap().status(), 403);
+        for token in ["phn1_synthetic", "pha1_synthetic"] {
+            assert_eq!(client.get(&settings_url).header("host", "pharos.constpi.com").bearer_auth(token).send().await.unwrap().status(), 401);
+        }
         assert_eq!(get_settings(&alice).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 40);
         assert_eq!(get_settings(&bob).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 85);
         for invalid in [

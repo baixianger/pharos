@@ -8,7 +8,7 @@ summary: Super Agent 自动压缩读取租户内每用户持久阈值，默认85
 
 当前手动入口返回 `202 {status: "queued"}`，空闲会话或重复排队返回409；它尚不等同于下方目标契约中的 `before/after` 响应。实现见 `rust/crates/pharos-server/src/superagent/compact.rs`、`rust/crates/pharos-server-http/src/superagent_surface.rs`；持久摘要恢复及保留原始账本的回归见 `rust/crates/pharos-server/tests/superagent.rs`。这里记录源码实现状态，不代替部署上的真实模型压缩验收。
 
-**2026-12-03设置决定：** 以已有85%自动行为作为缺省值，增加每用户默认阈值；原提案的“默认关闭、null表示off”被本节替代。`contextCompressionPercent` 是整数1至100，null表示删除偏好并恢复85%，不是关闭，也不是摘要长度比例。该设置通过认证用户自己的 GET/PATCH 接口持久化；PATCH要求允许的Origin。无可传入的用户ID，无Web控制。详见[上下文接口](../api/superagent-context.md)；源码与实测证据见[设置验收](../../internal/reviews/2026-12-03_context-compression-settings.md)。本机真实Server保存/重启/重置和授权已验证；阈值跨越由worker集成测试验证，未声称远端功能已部署或真实provider自动触发已验收。
+**2026-12-03设置决定：** 以已有85%自动行为作为缺省值，增加每用户默认阈值；原提案的“默认关闭、null表示off”被本节替代。`contextCompressionPercent` 是整数1至100，null表示删除偏好并恢复85%，不是关闭，也不是摘要长度比例。该设置通过认证用户自己的 GET/PATCH 接口持久化；Cookie PATCH要求允许的Origin；人类Bearer可省略Origin，但提供时必须允许。无可传入的用户ID，无Web控制。详见[上下文接口](../api/superagent-context.md)；源码与实测证据见[设置验收](../../internal/reviews/2026-12-03_context-compression-settings.md)。本机真实Server保存/重启/重置和授权已验证；阈值跨越由worker集成测试验证，未声称远端功能已部署或真实provider自动触发已验收。
 
 2026-12-02透明性实现让手动/自动压缩均记录元数据，状态接口优先展示最新记录；租约中断单列interrupted。上下文百分比与高水位使用最后请求的实际inputTokens，不用包含输出的totalTokens。实际Rig请求成分统计字节数，分项token仅显式估算；授权GET compact可读取最新成功摘要。
 

@@ -40133,7 +40133,7 @@
     },
     "/api/v1/tenants/{tenantId}/superagents/settings": {
       "get": {
-        "description": "Current tenant membership and human cookie session required. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. PATCH requires an allowed Origin; null resets to 85 percent.",
+        "description": "Current tenant membership and a human cookie session or human Bearer session required; mixed Cookie/Authorization and Node/Agent credentials are rejected. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. Cookie PATCH requires an allowed Origin; Bearer-only clients may omit Origin, but any supplied Origin must be allowed. Null resets to 85 percent.",
         "operationId": "getServerSuperAgentContextSettings",
         "parameters": [
           {
@@ -40347,19 +40347,23 @@
           },
           {
             "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
           }
         ],
         "x-pharos-role": "server",
         "x-pharos-schema-status": "complete"
       },
       "patch": {
-        "description": "Current tenant membership and human cookie session required. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. PATCH requires an allowed Origin; null resets to 85 percent.",
+        "description": "Current tenant membership and a human cookie session or human Bearer session required; mixed Cookie/Authorization and Node/Agent credentials are rejected. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. Cookie PATCH requires an allowed Origin; Bearer-only clients may omit Origin, but any supplied Origin must be allowed. Null resets to 85 percent.",
         "operationId": "updateServerSuperAgentContextSettings",
         "parameters": [
           {
+            "description": "Required for cookie authentication; human Bearer-only clients may omit it. Any supplied Origin must be allowed.",
             "in": "header",
             "name": "Origin",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -40599,6 +40603,9 @@
           },
           {
             "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
           }
         ],
         "x-pharos-role": "server",

@@ -187,9 +187,10 @@ pub(super) fn install(doc: &mut Value) {
             r["headers"] = json!({"Cache-Control":{"required":code!="400","schema":{"const":"no-store"},"description":"Handler responses use no-store; framework extraction rejection may omit it."}});
         }
         if matches!(id, "getServerSuperAgentContextSettings" | "updateServerSuperAgentContextSettings") {
-            op["description"] = json!("Current tenant membership and human cookie session required. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. PATCH requires an allowed Origin; null resets to 85 percent.");
+            op["security"] = json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]},{"ServerUserBearer":[]}]);
+            op["description"] = json!("Current tenant membership and a human cookie session or human Bearer session required; mixed Cookie/Authorization and Node/Agent credentials are rejected. Reads or updates only the authenticated user's default across all server-hosted SuperAgents in this tenant. Direct work uses the private caller; shared/background work uses the binding owner. Native vendor sessions retain their own policies. Read at each worker checkpoint; missing provider input/window never triggers compaction. No user ID can be supplied. Cookie PATCH requires an allowed Origin; Bearer-only clients may omit Origin, but any supplied Origin must be allowed. Null resets to 85 percent.");
             if method == "patch" {
-                op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"schema":{"type":"string"}}]);
+                op["parameters"] = json!([{"name":"Origin","in":"header","required":false,"description":"Required for cookie authentication; human Bearer-only clients may omit it. Any supplied Origin must be allowed.","schema":{"type":"string"}}]);
                 op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["contextCompressionPercent"],"properties":{"contextCompressionPercent":{"type":["integer","null"],"minimum":1,"maximum":100}}}}}});
             }
         } else if id == "cancelServerSuperAgentRun" {
