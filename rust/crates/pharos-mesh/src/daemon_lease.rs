@@ -1,10 +1,14 @@
 //! One production daemon per OS host, regardless of profile, user or port.
 //! Never unlink the lock file: replacing its inode would allow split ownership.
+#[cfg(unix)]
 use std::fs::File;
 use std::io;
 
 pub struct HostDaemonLease {
+    #[cfg(unix)]
     _file: File,
+    #[cfg(windows)]
+    _handle: std::os::windows::io::OwnedHandle,
 }
 
 impl HostDaemonLease {
@@ -56,7 +60,47 @@ impl HostDaemonLease {
                 Err(TryLockError::Error(error)) => Err(error),
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::{hash::{Hash, Hasher}, os::windows::io::FromRawHandle};
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn CreateMutexW(attributes: *const std::ffi::c_void, initial_owner: i32, name: *const u16) -> *mut std::ffi::c_void;
+                fn GetLastError() -> u32;
+                fn SetLastError(code: u32);
+            }
+            // The object's existence is the lease. We never take thread-affine
+            // mutex ownership: async runtimes may move the handle across threads.
+            // Global scope fences all login sessions; default token ACLs and a
+            // non-inheritable handle prevent another user from taking ownership.
+            let name = match std::env::var_os("PHAROS_TEST_DAEMON_LOCK") {
+                Some(path) => {
+                    let mut hash = std::collections::hash_map::DefaultHasher::new();
+                    path.hash(&mut hash);
+                    format!("Global\\me.pai.pharos.daemon.test.{:016x}", hash.finish())
+                }
+                None => "Global\\me.pai.pharos.daemon".to_owned(),
+            };
+            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            // SAFETY: null attributes select the current token's default ACL,
+            // FALSE creates an unowned mutex; wide is a terminated UTF-16 name.
+            let (raw, error) = unsafe {
+                SetLastError(0);
+                let raw = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
+                (raw, GetLastError())
+            };
+            if raw.is_null() {
+                return Err(io::Error::from_raw_os_error(error as i32));
+            }
+            // SAFETY: this successful CreateMutexW returned a new owned handle.
+            let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
+            if error == 183 { // ERROR_ALREADY_EXISTS
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                    "Pharos daemon is already running on this machine; connect to the existing daemon"));
+            }
+            Ok(Self { _handle: handle })
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,

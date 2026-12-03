@@ -60,6 +60,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Verify native host lease ownership and crash recovery
+        shell: pwsh
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'daemon-lease-probe.exe'
+          rustc +1.95.0 --edition 2024 Tests/Platform/daemon_lease_windows.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-lease.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check full daemon-enabled client
         shell: pwsh
         run: |
@@ -75,4 +83,5 @@ jobs:
           path: |
             ${{ runner.temp }}/windows-check.log
             ${{ runner.temp }}/source-commit.txt
+            ${{ runner.temp }}/windows-lease.log
           retention-days: 7
