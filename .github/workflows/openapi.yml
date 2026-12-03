@@ -61,13 +61,17 @@ jobs:
       - name: Install oasdiff
         if: steps.allow.outputs.ok != '1'
         run: |
-          curl -sSfL https://raw.githubusercontent.com/oasdiff/oasdiff/main/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          # Fallback: go install when install.sh is unavailable
-          if ! command -v oasdiff >/dev/null 2>&1; then
-            go install github.com/oasdiff/oasdiff@latest
-            echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          fi
+          # Avoid anonymous releases/latest API rate limits and tool-version drift.
+          archive="$RUNNER_TEMP/oasdiff_1.41.0_linux_amd64.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --retry 2 --retry-all-errors \
+            https://github.com/oasdiff/oasdiff/releases/download/v1.41.0/oasdiff_1.41.0_linux_amd64.tar.gz \
+            -o "$archive"
+          echo "96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/oasdiff-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/oasdiff-bin" oasdiff
+          "$RUNNER_TEMP/oasdiff-bin/oasdiff" --version
+          echo "$RUNNER_TEMP/oasdiff-bin" >> "$GITHUB_PATH"
       - name: Breaking gate
         env:
           OPENAPI_BREAKING_OK: ${{ steps.allow.outputs.ok }}
