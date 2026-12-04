@@ -1,6 +1,7 @@
 //! Durable SQLite bookkeeping for session lifecycle (archive / restore / delete
 //! tombstones & idempotency. Legacy general stores and Node-local v4 use separate schemas.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -621,6 +622,24 @@ impl LifecycleStore {
         )
         .optional()
         .map_err(|error| SessionError::new(format!("lifecycle get: {error}")))
+    }
+
+    /// Read current lifecycle flags together for one inventory construction.
+    /// A missing record remains distinct from an explicitly unarchived one.
+    pub(crate) fn list_inventory_lifecycle(
+        &self,
+    ) -> Result<HashMap<String, (bool, Option<String>, bool)>, SessionError> {
+        let conn = self.conn.lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT session_id, archived, archived_at, deleted FROM {}",
+            tables::SESSION_LIFECYCLE
+        )).map_err(|error| SessionError::new(format!("lifecycle inventory prepare: {error}")))?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
+        }).map_err(|error| SessionError::new(format!("lifecycle inventory query: {error}")))?;
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(|error| SessionError::new(format!("lifecycle inventory collect: {error}")))
     }
 
     pub fn is_deleted(&self, session_id: &str) -> Result<bool, SessionError> {
@@ -2121,6 +2140,15 @@ pub fn read_agy_conversation_summaries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_lifecycle_propagates_database_failure() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        store.conn.lock().unwrap().execute(
+            &format!("DROP TABLE {}", tables::SESSION_LIFECYCLE), [],
+        ).unwrap();
+        assert!(store.list_inventory_lifecycle().is_err());
+    }
 
     #[test]
     fn node_request_receipt_survives_reopen_and_rejects_reuse() {

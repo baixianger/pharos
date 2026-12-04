@@ -1,7 +1,7 @@
 //! Session service consuming `dyn SessionAdapter`.
 
 use parking_lot::FairMutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -1242,19 +1242,26 @@ impl SessionService for AdapterSessionService {
                 .map_err(|_| SessionError::new("sessions lock"))?;
             guard.values().map(|r| r.summary.clone()).collect()
         };
+        let mut known_ids: HashSet<String> = raw_summaries
+            .iter()
+            .map(|summary| summary.session_id.clone())
+            .collect();
         for metadata in self.lifecycle.list_session_metadata()? {
-            if !raw_summaries
-                .iter()
-                .any(|summary| summary.session_id == metadata.session_id)
-            {
+            if known_ids.insert(metadata.session_id.clone()) {
                 raw_summaries.push(summary_from_metadata(metadata));
             }
         }
+        let lifecycle = self.lifecycle.list_inventory_lifecycle()?;
         let mut visible = Vec::with_capacity(raw_summaries.len());
-        for summary in raw_summaries {
-            if let Some(hydrated) = self.hydrate_summary(summary)? {
-                visible.push(hydrated);
+        for mut summary in raw_summaries {
+            if let Some((archived, archived_at, deleted)) = lifecycle.get(&summary.session_id) {
+                if *deleted {
+                    continue;
+                }
+                summary.archived = *archived;
+                summary.archived_at.clone_from(archived_at);
             }
+            visible.push(summary);
         }
         Ok(visible)
     }
@@ -3309,6 +3316,10 @@ mod tests {
             .unwrap();
         assert!(restored.applied);
         assert!(!restored.archived);
+        let restored_list = service.list_sessions_filtered(ArchivedFilter::HideArchived).unwrap();
+        assert_eq!(restored_list.len(), 1);
+        assert_eq!(restored_list[0].session_id, started.session_id);
+        assert_eq!(restored_list[0].archived_at, None);
 
         let restored_again = service
             .restore_session(
