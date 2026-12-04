@@ -17,7 +17,7 @@ summary: Public client 2.0.2 remains macOS-only; the unpublished Rust TUI passes
 
 Super Agent 后续补齐版本 `8759cb16` 的默认 CLI bin 测试 **passed** 156 项、1 项按声明忽略；真实云端只读的对话、最近运行状态、上下文输入/窗口/百分比与 UTC 观测时间均匹配 API，未创建消息或模型运行。[验收回执](../internal/evidence/morning-implementation-20261204/tui-context-superagent-read.json)。Compaction 此次为空值，仅验证缺省展示。该补齐只修改 Super Agent 显示路径，上述本机和 Channel/Thread 结果保留其原始版本边界。
 
-后续 `cf05884a` 补齐登录中途退出的清理等待：终端先恢复，再等待临时会话撤销；已提交的登录保留。默认 CLI bin 测试 158 项通过、2 项按声明忽略，离线迁移集成测试 1 项通过；[日志](../internal/evidence/morning-implementation-20261204/tui-auth-exit-integration-tests.log)。其中退出撤销的子进程测试通过；真实 Server 与 PTY 的设备登录退出验收仍需单独记录。正常默认安装目录下的本机直连也已通过，无额外目录配置、无云请求：[回执](../internal/evidence/morning-implementation-20261204/tui-default-install-local-acceptance.json)。
+后续 `cf05884a` 补齐登录中途退出的清理等待：终端先恢复，再等待临时会话撤销；已提交的登录保留。默认 CLI bin 测试 158 项通过、2 项按声明忽略，离线迁移集成测试 1 项通过；[日志](../internal/evidence/morning-implementation-20261204/tui-auth-exit-integration-tests.log)。真实 Server `aefe23f5` 与固定 CLI `6132a810…` 的设备登录/PTY 验收通过：Server 已签发令牌后取消，终端先恢复、进程等待撤销，随后令牌返回 401；接受并显示实际 Channel 目录后退出，登录仍有效，显式注销后返回 401。临时 Server、注册项和目录均清理，未发送生产消息或启动模型：[回执](../internal/evidence/morning-implementation-20261204/tui-auth-exit-acceptance.json)。正常默认安装目录下的本机直连也已通过，无额外目录配置、无云请求：[回执](../internal/evidence/morning-implementation-20261204/tui-default-install-local-acceptance.json)。
 
 CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检查按声明忽略。整个项目不能据此称为全绿：额外执行的旧 mesh `pairing_live` 四项在当前执行环境的 Iroh 1.4.1 网络监视器创建处被拒绝（`PermissionDenied`），并非已证明协议故障；已加入原生 Mac CI，结果待验。另有一次 chat transport 测试偶发失败尚未定位。PR `5dae43f0` 的 CI 还记录了 macOS 迁移锁冲突和 Linux 服务端登录测试超时；前者已以显式释放离线迁移锁修复并通过 13 项 schema 测试，后者根因未知。原失败日志保留于本轮 evidence，不以重复通过覆盖。
 

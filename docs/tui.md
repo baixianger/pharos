@@ -60,7 +60,7 @@ A send whose result is unknown is kept in private local state. Retry the same me
 
 For Super Agent, the latest available run status and last-request context input/window/percentage are read from the Server. Observed time is shown in UTC; a failed context-status read does not discard the conversation. These are provider observations rather than a live tokenizer measurement.
 
-The local Session view reads the installed Node directly. The Machine view reads its cached local metrics; use Refresh to request new measurements. The Machine selector also lists Server Nodes after sign-in. Remote Sessions are paged; select Load more for the next page. Remote usage is read through the Server, and its freshness and source observations are shown when provided. Session history is requested only on selection; an unsupported or failed history remains an error. Native Windows terminal acceptance, and display of detailed Super Agent tool events remain open.
+The local Session view reads the installed Node directly. The Machine view reads its cached local metrics; use Refresh to request new measurements. The Machine selector also lists Server Nodes after sign-in. Remote Sessions are paged; select Load more for the next page. Remote search filters the loaded pages. Remote usage is read through the Server, and its freshness and source observations are shown when provided. Session history is requested only on selection; an unsupported or failed history remains an error. Native Windows terminal acceptance, and display of detailed Super Agent tool events remain open.
 
 ## Validation boundary
 
@@ -71,3 +71,5 @@ The deployed Server rejects the new remote inventory filter parameters with HTTP
 Windows native compilation, CLI tests and device-session publication checks have passed; an interactive Windows terminal session has not. Detailed Super Agent tool-event presentation and history pagination remain separate follow-up work. Public client `2.0.2` does not contain this TUI.
 
 The subsequent `8759cb16` candidate passed a real cloud read-only check of Super Agent conversation, latest available run, input/window/percentage and UTC observation time. No production message or model run was created. See the [context acceptance receipt](../internal/evidence/morning-implementation-20261204/tui-context-superagent-read.json).
+
+The `cf05884a` CLI also passed actual device sign-in/PTY exit checks against a temporary real Server: cancelling after token issuance revoked the temporary session before process exit; exiting after acceptance preserved the saved login until explicit sign-out. The terminal was restored before waiting for cancellation cleanup. See the [authentication exit receipt](../internal/evidence/morning-implementation-20261204/tui-auth-exit-acceptance.json).
