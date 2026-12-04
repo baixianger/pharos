@@ -46,8 +46,10 @@ check("HostedCancelReport", {"attemptId": "a", "leaseEpoch": 1, "cancelRevision"
 check("HostedCancelReport", {"attemptId": "a", "leaseEpoch": 1, "cancelRevision": 3, "status": "cancelled"}, False)
 check("HostedCancelReport", {"attemptId": "a", "leaseEpoch": 1, "cancelRevision": 3, "status": "unsupported", "extra": True}, False)
 
-task = {"threadId": "t", "objective": "work", "state": "cancel_requested", "revision": 4, "result": None, "resultDigest": None, "reviewPolicy": "required", "cancelStatus": "not_authorized"}
+task = {"threadId": "t", "objective": "work", "state": "cancel_requested", "revision": 4, "result": None, "resultDigest": None, "reviewPolicy": "required", "cancelStatus": "not_authorized", "author": "user:member", "createdAt": 1700000000, "updatedAt": 1700000001, "attempts": [], "reviews": []}
 check("HostedTask", task, True)
+for required in ("author", "createdAt", "updatedAt", "attempts", "reviews"):
+    check("HostedTask", {k: v for k, v in task.items() if k != required}, False)
 check("HostedTask", {**task, "cancelStatus": "done"}, False)
 check("HostedTask", {**task, "result": "answer", "resultDigest": "a" * 64}, True)
 # Empty result has a real digest; schema validates its shape, not its content.
@@ -58,8 +60,9 @@ check("HostedTask", {**task, "result": None, "resultDigest": "a" * 64}, False)
 check("HostedTask", {**task, "result": "answer", "resultDigest": "A" * 64}, False)
 check("HostedTask", {**task, "result": "answer", "resultDigest": "a" * 63}, False)
 check("HostedTask", {**task, "result": "answer", "resultDigest": "a" * 64 + "\n"}, False)
-# Raw existing rows and forward-compatible clients can carry unfamiliar text.
-check("HostedTask", {**task, "state": "future_state", "reviewPolicy": "future_policy"}, True)
+# Unknown policies remain representable; task states follow the published enum.
+check("HostedTask", {**task, "reviewPolicy": "future_policy"}, True)
+check("HostedTask", {**task, "state": "future_state"}, False)
 
 def check_inline(schema, value, valid):
     errors = list(Draft202012Validator({**schema, "components": doc["components"]}, registry=registry).iter_errors(value))
@@ -70,7 +73,8 @@ check_inline(channel_request, {"name": "Channel", "ignored": True}, True)
 check_inline(channel_request, {"name": 3}, False)
 check("HostedReceipt", {"attemptId": "a", "leaseEpoch": 1, "kind": "unknown"}, False)
 check("HostedReceipt", {"attemptId": "a", "leaseEpoch": 9223372036854775808, "kind": "started"}, False)
-claim_response = doc["paths"]["/api/v1/tenants/{tenantId}/nodes/me/commands/claim"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
-check_inline(claim_response, {"command": None}, True)
-check_inline(claim_response, {"command": {}}, False)
+# Legacy HTTP command polling is retired; Node commands use WebSocket.
+claim_response = doc["paths"]["/api/v1/tenants/{tenantId}/nodes/me/commands/claim"]["post"]["responses"]["410"]["content"]["application/json"]["schema"]
+check_inline(claim_response, {"error": {"code": "nodeCommandsWebSocketOnly"}}, True)
+check_inline(claim_response, {"error": {"code": "unavailable"}}, False)
 print("Server invitation/task schema examples passed")
