@@ -1,10 +1,12 @@
 ---
-summary: The planned Pharos TUI ships with the local client package and supports Node management, Session browsing, and Channel/Thread replies; implementation has not started.
+summary: The planned TUI is a coding-agent-style Super Agent console with Channel/Thread operations, shipped in the existing local client package.
 ---
 
 # Terminal client
 
 Status: first-version scope confirmed; implementation pending. Planned entry: `pharos tui`.
+
+The main experience follows the user's Claude Code / Codex / Gemini CLI reference: a Super Agent conversation with execution progress, tools and confirmations, plus selectable Channel/Thread work contexts. Machine administration is a secondary view.
 
 The TUI is a foreground client delivered and upgraded in the same package and version as the CLI and Node. The Node remains a background service. Closing the TUI does not stop that service. The TUI reuses existing Node and Server interfaces and does not create another background runtime or business database.
 
@@ -12,6 +14,7 @@ The TUI is a foreground client delivered and upgraded in the same package and ve
 
 | Area | Interaction |
 | --- | --- |
+| Super Agent | Main conversation and operations console; display available execution progress and confirmations from the Server. |
 | Account and connection | Sign in, select the Server/workspace, inspect pairing and connection state. |
 | Machines | Browse Nodes and their observed state. |
 | Sessions | Browse a selected Machine/Project, select one Session, and display available metadata and history. |
