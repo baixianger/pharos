@@ -1,9 +1,21 @@
 ---
-summary: Public client 2.0.2 is macOS-only; native private-state checks pass on all three platforms, while Windows IPC and cross-platform publishing remain unfinished; historical backend acceptance is version-specific.
+summary: Public client 2.0.2 remains macOS-only; the unpublished Rust TUI passes Mac local/cloud checks and Windows native tests, while remote Session and interactive platform acceptance remain open.
 ---
 
 # CLI / API / Core components
 
+
+## Rust TUI（2026-12-04）
+
+以下是工作分支 `0b9141f8` 的验证结果，不代表公开版本或云端部署。固定程序 SHA `f82a4afc…` 及源码摘要见[构建回执](../internal/evidence/morning-implementation-20261204/tui-final-candidate-confirmed/manifest.json)。下方 12 月 3 日的平台记录保留其当时版本边界。
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+|---|---|---|---|---|
+| 本机 Session / Machine | CLI `tui_local_node`、`tui_local_view`、`tui_machine` | **adopt now** 直连 Node owner API；平铺 Session、按选择读历史；[数据路由](tui.md) | Rust TUI 单测、真实 Node 与 PTY 字段比对、鼠标事件、终端恢复 | **passed** Mac 固定候选的列表/搜索、CPU/GPU/RAM/Disk 与真实数据一致，云请求和消息发送均为零；[回执](../internal/evidence/morning-implementation-20261204/tui-confirmed-local-live-acceptance.json)。所选历史返回 502，正常历史读取 **unverified** |
+| 云端协作与故障隔离 | `tui_cloud_auth`、`tui_remote`、`tui_console` | **adopt now** 按需登录、既有授权/发送收据；Ratatui 0.30.2 / Crossterm 0.29.0；[依赖声明](../THIRD_PARTY_NOTICES.md) | 认证取消/提交边界单测、503 后本机继续操作、真实 Server Channel/Thread 回读 | **passed** [503 隔离](../internal/evidence/morning-implementation-20261204/tui-confirmed-503-acceptance.json)、[云目录与远端 Machine](../internal/evidence/morning-implementation-20261204/tui-confirmed-cloud-read-acceptance.json)、[测试 Server 收发](../internal/evidence/morning-implementation-20261204/tui-confirmed-loopback-reply.json)。远端 Session 新参数在线返回 400，完整链路 **unverified**；测试 Server 为固定旧源码 `aefe23f5` |
+| Windows 原生本地客户端 | 同一 Rust CLI / Node 包，Windows private-state adapter | **keep** 统一核心和版本、平台服务外围适配；不依赖 Node.js | Windows full-bin、device-session 发布/不覆盖、owned-child 回归 | **passed** `0b9141f8` 原生 CLI 100 项、子进程 2 项；[CI](https://github.com/baixianger/pharos/actions/runs/47428691978)、[原始产物](../internal/evidence/morning-implementation-20261204/ci-0b914-windows-artifact.zip)。交互式终端和公开发布 **unverified** |
+
+CLI 精简构建的完整适用测试 177 项通过，1 项桌面权限检查按声明忽略；默认构建的 bin 测试 154 项通过，1 项忽略。整个项目不能据此称为全绿：额外执行的旧 mesh `pairing_live` 四项仍失败，已固定原测试二进制重现；另有一次 chat transport 测试偶发失败尚未定位。原失败日志保留于本轮 evidence，不以重复通过覆盖。
 
 ## 本地端交付（2026-12-03）
 

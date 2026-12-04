@@ -1,12 +1,12 @@
 ---
-summary: The TUI is a coding-agent-style Super Agent console with Channel/Thread operations, shipped in the existing local client package.
+summary: The Rust TUI uses local Node APIs without cloud login, and Server APIs for remote machines and collaboration; it ships with CLI and Node.
 ---
 
 # Terminal client
 
 Status: first version under validation. Start it with `pharos tui`; the default Server is `https://pharos.constpi.com`.
 
-The main experience follows the user's Claude Code / Codex / Gemini CLI reference: a Super Agent conversation with execution progress, tools and confirmations, plus selectable Channel/Thread work contexts. Machine administration is a secondary view.
+Four top tabs provide Super Agent, Channel, Session and Machine views. Session opens on the local machine. Super Agent and Channel provide conversation and operations controls; Machine shows observed quota and resource data.
 
 The TUI is a Rust foreground client delivered and upgraded in the same package and version as the CLI and Node. It does not require Node.js or npm at runtime. The Node remains a background service. Closing the TUI does not stop that service. The TUI reuses existing Node and Server interfaces and does not create another background runtime or business database.
 
@@ -15,7 +15,7 @@ The TUI is a Rust foreground client delivered and upgraded in the same package a
 | Area | Interaction |
 | --- | --- |
 | Super Agent | Main conversation and operations console; display available execution progress and confirmations from the Server. |
-| Account and connection | Sign in, select the Server/workspace, inspect pairing and connection state. |
+| Account and connection | Sign in on demand, select the Server/workspace, and inspect observed connection state. |
 | Machines | Browse Nodes and their observed state. |
 | Sessions | Browse a flat list of the selected Machine’s active Sessions, search by title, project or agent, and load history on selection. |
 | Channels | Browse Channels and read their messages. |
@@ -24,13 +24,25 @@ The TUI is a Rust foreground client delivered and upgraded in the same package a
 
 Human login, Node enrollment, and Node execution authority remain separate. Reuse the current device-login and private credential storage behavior. Product installation must not depend on the developer's credential tooling.
 
+The data route follows the selected machine, independently of screen layout:
+
+| View | Data route | Authentication |
+| --- | --- | --- |
+| Local Session and Machine | Loopback Node owner API | Installed private owner token; no Server sign-in |
+| Remote Session and Machine | Server's owner-scoped Node APIs | User session and current workspace membership |
+| Super Agent, Channel and Thread | Server collaboration APIs | User session and existing action permissions |
+
+Local metrics are cached observations. Refresh is explicit; display missing values as `—` and keep source timestamps and stale state. The Server currently has no forced remote usage refresh endpoint. A cloud timeout or sign-in failure must leave local views usable.
+
+This data routing and the Node/Server contracts also support the future Tauri client. Ratatui widgets remain terminal-specific; Tauri still needs a Web UI, local credential integration and window lifecycle handling. Do not duplicate backend business state inside either shell.
+
 Load data for the active view and use existing message cursors for older/newer pages. Avoid polling every Session row. The [hosted Session contract](api/hosted-node-sessions.md) supports small metadata reads, but source completeness remains independent and Channel/Thread directory pagination still needs assessment. Session history currently has no paging contract; `historyUnsupported` is an unavailable capability, not an empty transcript. Browsing does not implicitly import, resume, or start an Agent.
 
 Ratatui with its Crossterm backend handles rendering and input. Use the existing command and API behavior underneath; no additional application framework is required for the first version. Native terminal, Unicode, resize, keyboard, reconnect, authorization, and message-receipt acceptance remain open on each supported platform.
 
 ## Running the terminal client
 
-Run `pharos tui` in an interactive terminal. The Session view starts with the local Node; it does not require a cloud login. Selecting Super Agent or Channel starts device sign-in if there is no saved user session. The session is private, separate from the Node credential, and scoped to the Server and origin. One accessible workspace is selected automatically; when there are several, choose a number.
+Run `pharos tui` in an interactive terminal. The Session view starts with the local Node; it does not require a cloud login. Selecting Super Agent or Channel starts device sign-in if there is no saved user session. The session is private, separate from the Node credential, and scoped to the Server and origin. One accessible workspace is selected automatically; when there are several, click one or use the arrow keys and Enter.
 
 For another Server, account session file or workspace, use the advanced options:
 
@@ -45,3 +57,11 @@ The Session view opens first. Use the top tabs or Alt-1 through Alt-4 to switch 
 A send whose result is unknown is kept in private local state. Retry the same message using the same login to reuse its request ID; Ctrl-G checks the Super Agent or Channel receipt. Thread sends have no receipt endpoint. If a receipt cannot resolve any pending send, inspect its target conversation and press Ctrl-X twice to clear it only after checking. A different principal cannot recover or retry an earlier pending send; a renewed login for the same principal can. The application allows one TUI writer per saved login.
 
 The local Session view reads the installed Node directly. The Machine view reads its cached local metrics; use Refresh to request new measurements. The Machine selector also lists Server Nodes after sign-in. Remote Sessions are paged; select Load more for the next page. Remote usage is read through the Server, and its freshness and source observations are shown when provided. Session history is requested only on selection; an unsupported or failed history remains an error. Native Windows terminal acceptance, and display of detailed Super Agent tool events remain open.
+
+## Validation boundary
+
+The committed `0b9141f8` candidate passed Mac PTY checks against the installed Node, cloud failure isolation, cloud directory/remote Machine reads, and Channel/Thread replies against a real temporary Server. Evidence is indexed in [components](components.md). The installed Node was not replaced or re-paired. PTY mouse events verify event handling; physical mouse/terminal combinations still need manual platform acceptance.
+
+The deployed Server rejects the new remote inventory filter parameters with HTTP 400. Remote Session paging and selection therefore still require acceptance with the updated Server contract. Do not fall back silently to fetching a complete mirror. The sampled local history request returned HTTP 502 and an explicit error on screen; that does not verify readable history. A generic 502 alone never establishes that history is unsupported.
+
+Windows native compilation, CLI tests and device-session publication checks have passed; an interactive Windows terminal session has not. Detailed Super Agent tool-event presentation and history pagination remain separate follow-up work. Public client `2.0.2` does not contain this TUI.
