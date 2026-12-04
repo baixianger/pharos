@@ -108,6 +108,7 @@ fn final_file_and_directory_symlinks_are_rejected() {
     drop(create_private_file(&target).unwrap());
     std::os::unix::fs::symlink(&target, root.join("linked-token")).unwrap();
     assert!(open_private_file(&root.join("linked-token")).is_err());
+    assert!(open_private_append(&root.join("linked-token")).is_err());
     let alias = scratch.path().join("linked-dir");
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     assert!(verify_private_dir(&alias).is_err());
@@ -209,10 +210,21 @@ fn private_directory_relative_operations_and_name_rejection() {
     create_private_dir(&root).unwrap();
     let dir = PrivateDirectory::open(&root).unwrap();
     for bad in ["direct.", "direct "] {
-        assert_eq!(create_private_file(&root.join(bad)).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(create_private_dir(&root.join(bad)).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            create_private_file(&root.join(bad)).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            create_private_dir(&root.join(bad)).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
     }
-    assert_eq!(create_private_file(std::path::Path::new(r"\\server\share\secret")).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        create_private_file(std::path::Path::new(r"\\server\share\secret"))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
     for name in [
         "../escape",
         "sub\\file",
@@ -256,6 +268,20 @@ fn private_directory_relative_operations_and_name_rejection() {
         .read_to_string(&mut contents)
         .unwrap();
     assert_eq!(contents, "new");
+    let pinned = dir.open_existing_pinned_file("record").unwrap();
+    assert!(std::fs::remove_file(root.join("record")).is_err());
+    drop(pinned);
+    assert!(dir.open_existing_pinned_file("absent").is_err());
+    let held = dir.open_file("record", false).unwrap();
+    let same = dir.open_file("record", false).unwrap();
+    assert!(same_file_identity(&held, &same).unwrap());
+    assert!(!same_file_identity(&held, &foreign).unwrap());
+    let deletable = dir.open_existing_deletable_file("record").unwrap();
+    dir.remove_file(&deletable).unwrap();
+    drop(deletable);
+    drop(held);
+    drop(same);
+    assert!(dir.open_existing_deletable_file("record").is_err());
     let temporary = dir.create_file("delete-me").unwrap();
     dir.remove_file(&temporary).unwrap();
     drop(temporary);
@@ -268,11 +294,16 @@ fn private_directory_relative_operations_and_name_rejection() {
 #[cfg(windows)]
 #[test]
 fn private_directory_lock_child_probe() {
-    let Some(path) = std::env::var_os("PHAROS_TEST_PRIVATE_LOCK_DIR") else { return };
+    let Some(path) = std::env::var_os("PHAROS_TEST_PRIVATE_LOCK_DIR") else {
+        return;
+    };
     let dir = PrivateDirectory::open(std::path::Path::new(&path)).unwrap();
     let lock = dir.lock_file(".lock").unwrap();
     let acquired = lock.try_lock().is_ok();
-    assert_eq!(acquired, std::env::var_os("PHAROS_TEST_LOCK_EXPECT_FREE").is_some());
+    assert_eq!(
+        acquired,
+        std::env::var_os("PHAROS_TEST_LOCK_EXPECT_FREE").is_some()
+    );
 }
 
 #[cfg(windows)]
@@ -286,14 +317,62 @@ fn private_directory_lock_excludes_another_process() {
     lock.lock().unwrap();
     let run = |free: bool| {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "tests::private_directory_lock_child_probe", "--nocapture"])
-            .env("PHAROS_TEST_PRIVATE_LOCK_DIR", &root);
-        if free { cmd.env("PHAROS_TEST_LOCK_EXPECT_FREE", "1"); }
+        cmd.args([
+            "--exact",
+            "tests::private_directory_lock_child_probe",
+            "--nocapture",
+        ])
+        .env("PHAROS_TEST_PRIVATE_LOCK_DIR", &root);
+        if free {
+            cmd.env("PHAROS_TEST_LOCK_EXPECT_FREE", "1");
+        }
         let result = cmd.output().unwrap();
-        assert!(result.status.success(), "child probe failed: {}", String::from_utf8_lossy(&result.stderr));
-        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"), "child probe did not run");
+        assert!(
+            result.status.success(),
+            "child probe failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "child probe did not run"
+        );
     };
     run(false);
     lock.unlock().unwrap();
     run(true);
+}
+
+#[test]
+fn private_append_preserves_data_and_refuses_hardlinks_and_unsafe_access() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("state");
+    create_private_dir(&root).unwrap();
+    let path = root.join("audit.log");
+    let mut first = open_private_append(&path).unwrap();
+    first.write_all(b"first\n").unwrap();
+    drop(first);
+    let mut second = open_private_append(&path).unwrap();
+    second.write_all(b"second\n").unwrap();
+    drop(second);
+    assert_eq!(fs::read(&path).unwrap(), b"first\nsecond\n");
+    let alias = root.join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    assert!(open_private_append(&path).is_err());
+    fs::remove_file(alias).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let result = std::process::Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+    }
+    assert!(open_private_append(&path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"first\nsecond\n");
 }

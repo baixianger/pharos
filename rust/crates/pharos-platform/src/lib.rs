@@ -26,6 +26,11 @@ pub fn open_private_file(path: &Path) -> io::Result<File> {
 pub fn create_private_file(path: &Path) -> io::Result<File> {
     imp::create_private_file(path)
 }
+/// Open or atomically create a private regular file for append-only writes.
+/// The caller must keep the file beneath a trusted private parent directory.
+pub fn open_private_append(path: &Path) -> io::Result<File> {
+    imp::open_private_append(path)
+}
 pub fn verify_private_file(file: &File) -> io::Result<()> {
     imp::verify(file, false)
 }
@@ -34,7 +39,7 @@ pub fn verify_private_dir(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub use windows::{PrivateDirectory, PrivateFile};
+pub use windows::{PrivateDirectory, PrivateFile, same_file_identity};
 
 #[cfg(test)]
 mod tests;

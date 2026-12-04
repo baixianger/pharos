@@ -103,8 +103,12 @@ fn state_path(path: &Path) -> io::Result<PathBuf> {
         }
     }
     let absolute = std::path::absolute(path)?;
-    if !matches!(absolute.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "state requires a local disk path"));
+    if !matches!(absolute.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "state requires a local disk path",
+        ));
     }
     Ok(absolute)
 }
@@ -378,7 +382,7 @@ pub(super) fn create_private_file(path: &Path) -> io::Result<File> {
 #[derive(Debug)]
 pub struct PrivateDirectory(File);
 
-/// A newly created file bound to its creating directory.
+/// A private file bound to its owning directory.
 #[derive(Debug)]
 pub struct PrivateFile<'a> {
     file: File,
@@ -464,6 +468,7 @@ impl PrivateDirectory {
         writable: bool,
         create: bool,
         lock: bool,
+        deletable: bool,
     ) -> io::Result<File> {
         use windows_sys::{
             Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem as nt},
@@ -498,7 +503,7 @@ impl PrivateDirectory {
         let access = GENERIC_READ
             | SYNCHRONIZE
             | if writable { GENERIC_WRITE } else { 0 }
-            | if create && !lock { DELETE } else { 0 };
+            | if deletable { DELETE } else { 0 };
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | if lock { 0 } else { FILE_SHARE_DELETE };
         let status = unsafe {
             nt::NtCreateFile(
@@ -529,19 +534,34 @@ impl PrivateDirectory {
         Ok(file)
     }
     pub fn open_file(&self, name: &str, writable: bool) -> io::Result<File> {
-        self.open_relative(name, writable, false, false)
+        self.open_relative(name, writable, false, false, false)
     }
     pub fn create_file(&self, name: &str) -> io::Result<PrivateFile<'_>> {
         Ok(PrivateFile {
-            file: self.open_relative(name, true, true, false)?,
+            file: self.open_relative(name, true, true, false, true)?,
             directory: self,
         })
     }
+    /// Open an existing private file with deletion authority, bound to this directory.
+    pub fn open_existing_deletable_file(&self, name: &str) -> io::Result<PrivateFile<'_>> {
+        Ok(PrivateFile {
+            file: self.open_relative(name, false, false, false, true)?,
+            directory: self,
+        })
+    }
+    /// Atomically create a private file and pin its identity until closed.
+    pub fn create_pinned_file(&self, name: &str) -> io::Result<File> {
+        self.open_relative(name, true, true, true, false)
+    }
+    /// Open an existing private file without delete sharing, pinning its identity.
+    pub fn open_existing_pinned_file(&self, name: &str) -> io::Result<File> {
+        self.open_relative(name, true, false, true, false)
+    }
     pub fn lock_file(&self, name: &str) -> io::Result<File> {
-        match self.open_relative(name, true, true, true) {
+        match self.open_relative(name, true, true, true, false) {
             Ok(file) => Ok(file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                self.open_relative(name, true, false, true)
+                self.open_relative(name, true, false, true, false)
             }
             Err(e) => Err(e),
         }
@@ -638,4 +658,61 @@ fn component(name: &str) -> io::Result<Vec<u16>> {
     // Reuse the same Windows device, stream and ambiguity checks as state paths.
     state_path(&Path::new("C:\\").join(name))?;
     Ok(units)
+}
+
+pub(super) fn open_private_append(path: &Path) -> io::Result<File> {
+    let path = state_path(path)?;
+    let name = wide(path.as_os_str())?;
+    let descriptor = PrivateDescriptor::new()?;
+    let attributes = descriptor.attributes();
+    loop {
+        let open = |disposition, security| unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | FILE_APPEND_DATA,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                security,
+                disposition,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        };
+        let raw = open(OPEN_EXISTING, ptr::null());
+        let raw = if raw == INVALID_HANDLE_VALUE {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
+            let created = open(CREATE_NEW, &attributes);
+            if created == INVALID_HANDLE_VALUE {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    continue;
+                }
+                return Err(error);
+            }
+            created
+        } else {
+            raw
+        };
+        let file = unsafe { File::from_raw_handle(raw) };
+        verify(&file, false)?;
+        return Ok(file);
+    }
+}
+
+/// Compare stable Windows file identities using volume serial and file index.
+pub fn same_file_identity(a: &File, b: &File) -> io::Result<bool> {
+    fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
+    }
+    Ok(identity(a)? == identity(b)?)
 }

@@ -58,3 +58,33 @@ pub(super) fn create_private_file(path: &Path) -> io::Result<File> {
     verify(&file, false)?;
     Ok(file)
 }
+
+pub(super) fn open_private_append(path: &Path) -> io::Result<File> {
+    loop {
+        let open = || {
+            OpenOptions::new()
+                .append(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+                .open(path)
+        };
+        let file = match open() {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                match OpenOptions::new()
+                    .append(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+                    .open(path)
+                {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        };
+        verify(&file, false)?;
+        return Ok(file);
+    }
+}
