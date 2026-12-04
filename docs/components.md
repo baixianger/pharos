@@ -23,9 +23,9 @@ Super Agent 后续补齐版本 `8759cb16` 的默认 CLI bin 测试 **passed** 15
 
 Web `6b440dd1` 消费了同一有界接口：Machine 摘要 3 条，Project 展开后才按 location 读，选定 Session 独立查 metadata，Machine 手动续页 100 条，旧 Owner 直连分支仍全量。436 项测试、lint 和构建通过，真实页面观察到两页 200 个不同 ID、第二页旧 Session 正确选中、390px 标题不裁切及正确配对目标；未把 501 当成功历史。[冻结与构建产物](../internal/evidence/morning-review-20261204/web-api-phase-freeze.json)、[交接及实测边界](../internal/handoffs/frontend-sessions/20261204-223958_codex-bounded-api.md)。
 
-CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检查按声明忽略。整个项目不能据此称为全绿：额外执行的旧 mesh `pairing_live` 四项在当前执行环境的 Iroh 1.4.1 网络监视器创建处被拒绝（`PermissionDenied`），并非已证明协议故障；已加入原生 Mac CI，结果待验。另有一次 chat transport 测试偶发失败尚未定位。PR `5dae43f0` 的 CI 还记录了 macOS 迁移锁冲突和 Linux 服务端登录测试超时；前者已以显式释放离线迁移锁修复并通过 13 项 schema 测试，后者根因未知。原失败日志保留于本轮 evidence，不以重复通过覆盖。
+CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检查按声明忽略。整个项目不能据此称为全绿：额外执行的旧 mesh `pairing_live` 四项在当前执行环境的 Iroh 1.4.1 网络监视器创建处被拒绝（`PermissionDenied`），并非已证明协议故障。`9f3a1583` 原生 Mac CI 的三项配对/激活测试通过，Bonjour 发现测试五秒内未发现 B，原因尚未确定：[原始日志](../internal/evidence/morning-implementation-20261204/ci-9f-macos-pairing.zip)。另有一次 chat transport 测试偶发失败尚未定位。PR `5dae43f0` 的 CI 还记录了 macOS 迁移锁冲突和 Linux 服务端登录测试超时；前者已以显式释放离线迁移锁修复并通过 13 项 schema 测试，后者根因未知。原失败日志保留于本轮 evidence，不以重复通过覆盖。
 
-`c8a9084a` 原生客户端三平台 CI 通过；主 CI 的 macOS 迁移/storage 步骤也通过，Linux 登录步骤本轮已越过，但这不证明此前超时的根因。macOS typed Node 联动测试仍以 worker 非零退出失败；`56e8939d` 仅补静态阶段/安全分类并让 mesh 门禁独立先执行，已编译和发现测试，尚未把该失败标为已修复。
+`c8a9084a` 和 `9f3a1583` 原生客户端三平台 CI 通过；`c8a9084a` 主 CI 的 macOS 迁移/storage 步骤也通过，Linux 登录步骤本轮已越过，但这不证明此前超时的根因。macOS typed Node 联动测试仍以 worker 非零退出失败；`56e8939d` 仅补静态阶段/安全分类，`9f3a1583` 的该项被前置 Bonjour 失败跳过，尚未把该失败标为已修复。后续工作流让独立门禁在成功初始化后各自执行，保留失败状态；Bonjour 失败时仅输出白名单状态和计数，并额外单独运行作比较，不以比较结果覆盖四项门禁的失败。诊断测试已编译并发现四项，真实新一轮结果待验。
 
 ## 本地端交付（2026-12-03）
 

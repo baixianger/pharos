@@ -769,6 +769,36 @@ async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
     let before = ca.status().await;
     assert_eq!(before.state, "unbound");
     assert!(before.endpoint_id.is_none());
+    // Emit only static labels and aggregate state if actual discovery fails.
+    macro_rules! require_discovered {
+        ($observation:expr, $phase:literal) => {{
+            let rows = $observation["candidates"].as_array().unwrap();
+            let found = rows.iter().find(|c| c["machineId"] == owner);
+            if found.is_none() {
+                let status = cb.status().await;
+                let error = match status.bonjour_error.or_else(|| status.bonjour.as_ref().and_then(|b| b.error)) {
+                    None => "none",
+                    Some("bonjourSetupUnavailable") => "setup_unavailable",
+                    Some("bonjourAdvertisementUnavailable") => "advertisement_unavailable",
+                    Some("bonjourNetworkError") => "network_error",
+                    Some("bonjourNameConflict") => "name_conflict",
+                    Some("bonjourStateUnavailable") => "state_unavailable",
+                    Some("bonjourShutdownUnverified") => "shutdown_unverified",
+                    Some(_) => "other",
+                };
+                let advertised = status.bonjour.as_ref().is_some_and(|b| b.advertisement.is_some());
+                let announced = status.bonjour.as_ref().is_some_and(|b| b.announcement_observed);
+                let family = match status.transport.as_ref().and_then(|t| t.tcp_local_address) {
+                    Some(addr) if addr.is_ipv4() => "ipv4",
+                    Some(_) => "ipv6",
+                    None => "none",
+                };
+                let complete = $observation["windowComplete"].as_bool();
+                panic!("actual B advertisement not discovered: phase={}, error={}, advertised={}, announced={}, window_complete={:?}, candidates={}, listener_family={}", $phase, error, advertised, announced, complete, rows.len(), family);
+            }
+            found.unwrap()
+        }};
+    }
     let unsigned = ok_json(
         &cli(
             &ua,
@@ -778,12 +808,7 @@ async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
         )
         .await,
     );
-    let observed = unsigned["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["machineId"] == owner)
-        .expect("actual B advertisement not discovered");
+    let observed = require_discovered!(unsigned, "unpaired");
     assert_eq!(observed["pairingMatch"], "unpaired");
     assert_eq!(observed["authenticated"], false);
     assert_eq!(observed["reachability"], "unverified");
@@ -890,12 +915,7 @@ async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
         )
         .await,
     );
-    let observed = paired["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["machineId"] == owner)
-        .unwrap();
+    let observed = require_discovered!(paired, "paired");
     assert_eq!(observed["pairingMatch"], "matchesPairedRecord");
     assert_eq!(observed["authenticated"], false);
     assert_eq!(
