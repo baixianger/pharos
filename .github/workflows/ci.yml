@@ -437,6 +437,7 @@ jobs:
         with:
           workspaces: rust
           prefix-key: mac-native-icu79
+          cache-on-failure: true
 
       - name: Toolchain
         run: rustc --version
