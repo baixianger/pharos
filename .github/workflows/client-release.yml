@@ -67,6 +67,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libicu-dev libclang-dev clang cmake libssl-dev
+          icu_version=$(pkg-config --modversion icu-uc)
+          icu_major=${icu_version%%.*}
+          [[ "$icu_major" =~ ^[0-9]+$ ]]
+          test "$(pkg-config --modversion icu-i18n)" = "$icu_version"
+          cat > "$RUNNER_TEMP/icu-link-check.c" <<'EOF'
+          #include <stdio.h>
+          #include <unicode/uversion.h>
+          int main(void) {
+              UVersionInfo version;
+              u_getVersion(version);
+              printf("%d.%d\n", version[0], version[1]);
+              return 0;
+          }
+          EOF
+          cc "$RUNNER_TEMP/icu-link-check.c" $(pkg-config --cflags --libs icu-uc) -o "$RUNNER_TEMP/icu-link-check"
+          runtime_version=$("$RUNNER_TEMP/icu-link-check")
+          test "${runtime_version%%.*}" = "$icu_major"
+          { printf 'pkg-config icu-uc: %s\nlinked ICU runtime: %s\n' "$icu_version" "$runtime_version"; dpkg-query -W libicu-dev; } | tee "$RUNNER_TEMP/linux-icu-version.log"
+          export RUST_ICU_MAJOR_VERSION_NUMBER="$icu_major"
           cargo +1.95.0 build --locked --manifest-path rust/Cargo.toml -p pharos-server-host
           user_id=$(id -u)
           user_name=$(id -un)
@@ -97,6 +118,7 @@ jobs:
             ${{ runner.temp }}/node-daemon.log
             ${{ runner.temp }}/provider-supervision.log
             ${{ runner.temp }}/linux-service-acceptance.json
+            ${{ runner.temp }}/linux-icu-version.log
           retention-days: 7
   windows:
     name: Native Windows CLI and Node
