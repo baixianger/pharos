@@ -1,6 +1,9 @@
 //! Foreground terminal client for the hosted collaboration APIs.
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
+        KeyModifiers,
+    },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -492,6 +495,45 @@ fn reserve_pending(path: &std::path::Path, scope: &Value) -> Result<String, Stri
         Err(_) => Err("Cannot save pending send".into()),
     }
 }
+const MAX_DRAFT_BYTES: usize = 16384;
+fn append_draft(draft: &mut String, text: &str) -> Result<(), &'static str> {
+    let normalized = text.replace("\r\n", "\n");
+    if normalized
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err("Paste contains unsupported control characters");
+    }
+    if draft
+        .len()
+        .checked_add(normalized.len())
+        .is_none_or(|n| n > MAX_DRAFT_BYTES)
+    {
+        return Err("Message exceeds 16384 bytes");
+    }
+    draft.push_str(&normalized);
+    Ok(())
+}
+fn is_newline_key(key: &crossterm::event::KeyEvent) -> bool {
+    key.code == KeyCode::Enter
+        && key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT)
+}
+fn apply_paste(
+    draft: &mut String,
+    text: &str,
+    editable: bool,
+    cancel: &mut bool,
+    forget: &mut bool,
+) -> Result<(), &'static str> {
+    *cancel = false;
+    *forget = false;
+    if editable {
+        append_draft(draft, text)?;
+    }
+    Ok(())
+}
 fn safe_text(value: &str) -> String {
     value
         .chars()
@@ -509,6 +551,13 @@ impl Screen {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         if let Err(e) = execute!(stdout(), EnterAlternateScreen) {
+            let _ = execute!(stdout(), LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+            return Err(e);
+        }
+        if let Err(e) = execute!(stdout(), EnableBracketedPaste) {
+            let _ = execute!(stdout(), DisableBracketedPaste);
+            let _ = execute!(stdout(), LeaveAlternateScreen);
             let _ = disable_raw_mode();
             return Err(e);
         }
@@ -517,8 +566,9 @@ impl Screen {
 }
 impl Drop for Screen {
     fn drop(&mut self) {
-        let _ = disable_raw_mode();
+        let _ = execute!(stdout(), DisableBracketedPaste);
         let _ = execute!(stdout(), LeaveAlternateScreen);
+        let _ = disable_raw_mode();
     }
 }
 
@@ -796,9 +846,14 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                 } else {
                     f.area()
                 };
+                let draft_display=input.replace('\t', "    ");
+                let draft_measure=Paragraph::new(draft_display.as_str()).wrap(Wrap{trim:false}).block(Block::default().borders(Borders::ALL));
+                let draft_lines=draft_measure.line_count(body.width.saturating_sub(2));
+                let max_editor=body.height.saturating_sub(3).min(8).max(3);
+                let editor_height=(draft_lines.min(u16::MAX as usize) as u16).max(3).min(max_editor);
                 let right = Layout::default()
                     .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(3), Constraint::Length(3)])
+                    .constraints([Constraint::Min(3), Constraint::Length(editor_height)])
                     .split(body);
                 let active_title = entries
                     .iter()
@@ -813,7 +868,7 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                 f.render_widget(paragraph.scroll((bottom.saturating_sub(scroll_back),0)),right[0]);
                 let action_label=if actions.iter().any(|v|*v) {format!("Message · {} public action(s) selected · Ctrl-P to review",actions.iter().filter(|v|**v).count())} else {"Message · Enter to send".into()};
                 f.render_widget(
-                    Paragraph::new(input.as_str()).block(
+                    Paragraph::new(draft_display.as_str()).wrap(Wrap{trim:false}).scroll(((draft_lines.saturating_sub(usize::from(right[1].height))).min(u16::MAX as usize) as u16,0)).block(
                         Block::default().borders(Borders::ALL).title(if sending {
                             "Sending…"
                         } else if show_directory {
@@ -827,7 +882,20 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?;
         if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
-            if let Event::Key(k) = event::read().map_err(|e| e.to_string())? {
+            let event = event::read().map_err(|e| e.to_string())?;
+            if let Event::Paste(text) = event {
+                if let Err(error) = apply_paste(
+                    &mut input,
+                    &text,
+                    !sending && !consent_mode && !show_directory,
+                    &mut confirm_cancel,
+                    &mut confirm_forget,
+                ) {
+                    lines.push(error.into());
+                }
+                continue;
+            }
+            if let Event::Key(k) = event {
                 if k.kind != KeyEventKind::Press {
                     continue;
                 }
@@ -979,7 +1047,14 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                             let _ = work_tx.send(Work::Load(generation, target));
                         }
                     }
-                    KeyCode::Enter if !input.trim().is_empty() && !sending => {
+                    KeyCode::Enter if is_newline_key(&k) => {
+                        if let Err(error) = append_draft(&mut input, "\n") {
+                            lines.push(error.into());
+                        }
+                    }
+                    KeyCode::Enter
+                        if k.modifiers.is_empty() && !input.trim().is_empty() && !sending =>
+                    {
                         if let Some(target) = active.clone() {
                             if !matches!(target, Target::Node(_) | Target::Session(_, _)) {
                                 sending = true;
@@ -1019,7 +1094,9 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                             && !c.is_control() =>
                     {
-                        input.push(c)
+                        if let Err(error) = append_draft(&mut input, &c.to_string()) {
+                            lines.push(error.into());
+                        }
                     }
                     _ => {}
                 }
@@ -1590,5 +1667,72 @@ THE-END";
         assert!(choose_tenant(&ids, "3").is_err());
         assert_eq!(choose_tenant(&ids[..1], "").unwrap(), "one");
         assert!(parse_tenants(&json!({"tenants":[{"tenantId":""}]})).is_err());
+    }
+    #[test]
+    fn paste_is_atomic_and_preserves_multiline_text() {
+        let mut draft = String::from("before ");
+        let (mut cancel, mut forget) = (true, true);
+        apply_paste(&mut draft, "中文\r\n\t🌟", true, &mut cancel, &mut forget).unwrap();
+        assert_eq!(draft, "before 中文\n\t🌟");
+        assert!(!cancel && !forget);
+        let saved = draft.clone();
+        assert!(apply_paste(&mut draft, "bad\x1b[2J", true, &mut cancel, &mut forget).is_err());
+        assert_eq!(draft, saved);
+        assert!(
+            apply_paste(
+                &mut draft,
+                &"x".repeat(MAX_DRAFT_BYTES),
+                true,
+                &mut cancel,
+                &mut forget
+            )
+            .is_err()
+        );
+        assert_eq!(draft, saved);
+    }
+    #[test]
+    fn paste_in_other_modes_cannot_change_draft_or_keep_confirmations() {
+        let mut draft = String::from("existing");
+        let (mut cancel, mut forget) = (true, true);
+        apply_paste(&mut draft, "\n\t1", false, &mut cancel, &mut forget).unwrap();
+        assert_eq!(draft, "existing");
+        assert!(!cancel && !forget);
+    }
+    #[test]
+    fn editor_wraps_cjk_paste_and_shows_end() {
+        use ratatui::{backend::TestBackend, layout::Rect};
+        let text = "开始中文🌟\n    more code\nLAST";
+        let p = Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL));
+        let (width, height) = (12u16, 4u16);
+        let count = p.line_count(width - 2);
+        let scroll = count.saturating_sub(height as usize) as u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| f.render_widget(p.scroll((scroll, 0)), Rect::new(0, 0, width, height)))
+            .unwrap();
+        let b = terminal.backend().buffer();
+        let rendered = (0..height)
+            .map(|y| (0..width).map(|x| b[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("LAST"), "{rendered}");
+    }
+    #[test]
+    fn modified_enter_inserts_line_while_plain_enter_does_not() {
+        use crossterm::event::KeyEvent;
+        assert!(is_newline_key(&KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::ALT
+        )));
+        assert!(is_newline_key(&KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::SHIFT
+        )));
+        assert!(!is_newline_key(&KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE
+        )));
     }
 }
