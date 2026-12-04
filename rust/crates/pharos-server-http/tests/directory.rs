@@ -214,7 +214,16 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     assert_eq!(client.get(format!("{base}/nodes")).bearer_auth("fixture-alice").header("cookie", "fixture=alice").send().await.unwrap().status(), 401);
     let messages = format!("{base}/channels/{ch}/messages");
     let send = |key: &str| client.post(&messages).header("idempotency-key", key).json(&serde_json::json!({"body":"hello","replyToMessageId":null}));
-    assert_eq!(send("bearer").bearer_auth("fixture-alice").send().await.unwrap().status(), 200);
+    let sent = send("bearer").bearer_auth("fixture-alice").send().await.unwrap();
+    assert_eq!(sent.status(), 200);
+    let sent: serde_json::Value = sent.json().await.unwrap();
+    let sent_at = sent["createdAtMs"].as_i64().expect("message timestamp");
+    let listed: serde_json::Value = client.get(&messages).bearer_auth("fixture-alice").send().await.unwrap().json().await.unwrap();
+    let same = listed["messages"].as_array().unwrap().iter().find(|m| m["id"] == sent["id"]).unwrap();
+    assert_eq!(same["createdAtMs"], sent_at);
+    let receipt: serde_json::Value = client.get(format!("{messages}/requests/bearer")).bearer_auth("fixture-alice").send().await.unwrap().json().await.unwrap();
+    assert_eq!(receipt["id"], sent["id"]);
+    assert_eq!(receipt["createdAtMs"], sent_at);
     assert_eq!(send("cookie").header("cookie", "fixture=alice").header("origin", "http://localhost").send().await.unwrap().status(), 200);
     assert_eq!(send("no-origin").header("cookie", "fixture=alice").send().await.unwrap().status(), 403);
     assert_eq!(send("bad-origin").bearer_auth("fixture-alice").header("origin", "https://bad.invalid").send().await.unwrap().status(), 403);

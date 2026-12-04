@@ -102,8 +102,10 @@ async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
         rt,
     ))
 }
-fn message(m: pharos_server::collaboration::HostedMessage) -> Value {
-    json!({"id":m.message.id,"channelId":m.message.conversation.channel_id(),"author":{"kind":match m.author.kind {ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"},"actorId":m.author.actor_id,"ownerPrincipalId":m.author.owner_principal_id,"sessionRef":m.author.session_ref,"origin":match &m.author.origin {HostedAuthorOrigin::Local=>"local",HostedAuthorOrigin::Guest{..}=>"guest"},"homeTenantId":match &m.author.origin {HostedAuthorOrigin::Local=>None,HostedAuthorOrigin::Guest{home_tenant_id}=>Some(home_tenant_id)}},"body":m.message.text,"replyToMessageId":m.message.reply_to.map(|r|r.message_id)})
+fn message(m: pharos_server::collaboration::HostedMessage) -> Result<Value, ()> {
+    let timestamp = time::OffsetDateTime::parse(&m.message.timestamp, &time::format_description::well_known::Rfc3339).map_err(|_| ())?;
+    let created_at_ms = i64::try_from(timestamp.unix_timestamp_nanos().div_euclid(1_000_000)).map_err(|_| ())?;
+    Ok(json!({"id":m.message.id,"channelId":m.message.conversation.channel_id(),"author":{"kind":match m.author.kind {ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"},"actorId":m.author.actor_id,"ownerPrincipalId":m.author.owner_principal_id,"sessionRef":m.author.session_ref,"origin":match &m.author.origin {HostedAuthorOrigin::Local=>"local",HostedAuthorOrigin::Guest{..}=>"guest"},"homeTenantId":match &m.author.origin {HostedAuthorOrigin::Local=>None,HostedAuthorOrigin::Guest{home_tenant_id}=>Some(home_tenant_id)}},"body":m.message.text,"replyToMessageId":m.message.reply_to.map(|r|r.message_id),"createdAtMs":created_at_ms}))
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,7 +177,10 @@ async fn list<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
             } else {
                 None
             };
-            let messages: Vec<_> = rows.into_iter().map(message).collect();
+            let messages: Vec<_> = match rows.into_iter().map(message).collect::<Result<_, _>>() {
+                Ok(messages) => messages,
+                Err(()) => return err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+            };
             if latest {
                 response(
                     StatusCode::OK,
@@ -235,7 +240,10 @@ async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
     match result {
         Err(_) => err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         Ok(Err(e)) => failure(e),
-        Ok(Ok(m)) => response(StatusCode::OK, message(m)),
+        Ok(Ok(m)) => match message(m) {
+            Ok(m) => response(StatusCode::OK, m),
+            Err(()) => err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        },
     }
 }
 async fn request<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
@@ -258,6 +266,9 @@ async fn request<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
     match result {
         Err(_) => err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         Ok(Err(e)) => failure(e),
-        Ok(Ok(m)) => response(StatusCode::OK, message(m)),
+        Ok(Ok(m)) => match message(m) {
+            Ok(m) => response(StatusCode::OK, m),
+            Err(()) => err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        },
     }
 }
