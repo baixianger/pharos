@@ -7087,7 +7087,7 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "pattern": "^[A-Za-z0-9_.~-]+$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
           },
@@ -10538,7 +10538,7 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "pattern": "^[A-Za-z0-9_.~-]+$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
           },
@@ -15888,7 +15888,7 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "pattern": "^[A-Za-z0-9_.~-]+$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
           },
@@ -16488,7 +16488,7 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "pattern": "^[A-Za-z0-9_.~-]+$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
           },
