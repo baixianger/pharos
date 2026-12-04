@@ -187,7 +187,6 @@ impl StreamWorker {
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
@@ -199,9 +198,9 @@ mod tests {
         let device = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","credential":"old"});
         let grant = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":tmp.path().join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true});
         for (name, value) in [("device",device.to_string()),("grant",grant.to_string()),("token","owner".into())] {
-            let path=tmp.path().join(name); fs::write(&path,value).unwrap(); fs::set_permissions(path,fs::Permissions::from_mode(0o600)).unwrap();
+            let path=tmp.path().join(name); pharos_platform::create_private_file(&path).unwrap().write_all(value.as_bytes()).unwrap();
         }
-        let dir=tmp.path().join("journal"); fs::create_dir(&dir).unwrap(); fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let dir=tmp.path().join("journal"); pharos_platform::create_private_dir(&dir).unwrap();
         let policy=tmp.path().join("policy"); CapabilityPolicy::new(&[], [Capability::SessionChat]).unwrap().save_to_file(&policy).unwrap();
         let stop=Arc::new(AtomicBool::new(false)); let stopped=stop.clone();
         let server=thread::spawn(move || {
