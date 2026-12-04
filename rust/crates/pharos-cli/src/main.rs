@@ -2,6 +2,7 @@
 
 use std::env;
 use std::process::ExitCode;
+mod agent_onboarding;
 mod chat_commands;
 mod hook;
 mod human_commands;
@@ -120,6 +121,9 @@ fn print_usage() {
         "pharos node enroll|status|reverify|revoke|connect --base-url URL --origin ORIGIN --tenant ID [options]; reverify requires --device-file OLD --node-dir PATH --out NEW"
     );
     eprintln!("    {}", node_connect::HELP);
+    eprintln!(
+        "pharos node agent check|preview [--json]: read-only provider integration observations"
+    );
     eprintln!(
         "pharos node policy show|allow-root|revoke-root|enable|disable [--path ABS] [CAP|--capability CAP] [--policy-file ABS]"
     );

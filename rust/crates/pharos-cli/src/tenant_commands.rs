@@ -657,6 +657,9 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
         );
     }
     let op = args.remove(0);
+    if op == "agent" {
+        return crate::agent_onboarding::execute(&args);
+    }
     if op == "policy" {
         return execute_node_policy(args);
     }

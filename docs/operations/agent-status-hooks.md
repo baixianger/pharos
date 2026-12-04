@@ -1,5 +1,5 @@
 ---
-summary: Zero-touch ADR-0016 status hook examples for Claude Code, Codex, and Cursor; how to install into global configs and verify without enabling project hooks.
+summary: Inspect Claude and Codex integration read-only, and manually install and verify ADR-0016 status hook examples.
 ---
 
 # Agent status hooks (Claude Code / Codex / Cursor)
@@ -7,6 +7,17 @@ summary: Zero-touch ADR-0016 status hook examples for Claude Code, Codex, and Cu
 Display-only status via `pharos hook -- session status` (ADR-0016). stdin supplies `session_id` (or Cursor `conversation_id`) and `hook_event_name`; do **not** hardcode a Pharos or vendor session id in the hook command.
 
 These examples are **not** installed into this repo's `.claude/settings.json`, `.codex/hooks.json`, or `.cursor/hooks.json`. Operators merge them into **global** vendor config when ready.
+
+## Read-only integration check
+
+```sh
+pharos node agent check --json
+pharos node agent preview --json
+```
+
+Both commands return JSON and make no configuration changes. `check` observes Claude and Codex executables, selected user-level hook files, and named Pharos skill paths. It reports file presence, not whether a hook or skill was loaded. Codex also accepts inline hooks and other sources; project, managed, and plugin sources are not covered. `hook_trust` and `other_sources` remain `unknown`, and Windows executable version is currently unobserved. Codex's current user skill location is `$HOME/.agents/skills`; the legacy `$CODEX_HOME/skills` observation does not establish current discoverability. See [Codex research](../research/vendor-integration/codex.md#skill-discovery-paths-checked-2026-12-04).
+
+`preview` adds general suggestions; it is not an exact configuration diff or an installer. Neither command installs a skill, changes hooks, authorizes a Node, or trusts a hook. Non-managed Codex hooks require review and trust in `/hooks` before they run; file presence alone does not establish trust. The commands never print configuration contents.
 
 ## Example files
 
