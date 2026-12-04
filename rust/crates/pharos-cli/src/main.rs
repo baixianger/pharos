@@ -16,6 +16,7 @@ mod owner_api;
 mod pairing_commands;
 mod session_commands;
 mod tenant_commands;
+mod tui_console;
 mod update_commands;
 
 fn main() -> ExitCode {
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "serve" => run_serve(args),
+        "tui" => tui_console::run(args),
         "channel" => chat_commands::run(false, args),
         "thread" => chat_commands::run(true, args),
         "machine" => session_commands::run(true, args),
@@ -124,6 +126,7 @@ fn usage(detail: &str) -> ExitCode {
 }
 
 fn print_usage() {
+    eprintln!("pharos tui --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID");
     eprintln!(
         "pharos human-request list|create|decide --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID --channel ID; create/decide: --body-file ABS or --stdin true and --idempotency-key KEY"
     );
