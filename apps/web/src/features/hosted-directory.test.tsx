@@ -98,3 +98,63 @@ it.each(['pending', 'error', 'partial', 'stale', 'complete'])('reports local %s 
   if (state === 'complete') { expect(await screen.findByText('No sessions.')).toBeTruthy() } else { await screen.findByText(state === 'error' ? 'Local sessions unavailable.' : state === 'pending' ? 'Loading…' : 'Partial inventory'); expect(screen.queryByText('No sessions.')).toBeNull() }
   expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy(); if (state === 'error') expect(screen.getByRole('button', { name: 'Retry local' })).toBeTruthy()
 })
+
+it('bounds each top-level group to three active sessions without polling historical rows', async () => {
+  const nodes = ['a', 'b'].map(nodeId => ({ nodeId, displayName: `Machine ${nodeId}`, ownerPrincipalId: 'u', presence: 'recent', lastSeenAt: 1 }))
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const path = String(input)
+    if (path.endsWith('/nodes')) return Response.json({ nodes })
+    const nodeId = nodes.find(node => path.includes(`/nodes/${node.nodeId}/inventory`))?.nodeId
+    if (nodeId) return Response.json({ machineId: nodeId, inventoryStale: false, staleProviders: [], sessions: [1, 2, 3, 4, 5].map(i => ({ machineId: nodeId, sessionId: `${nodeId}${i}`, title: `${nodeId}${i}`, agentType: 'codex', status: 'idle', archived: i === 5, workspacePath: i % 2 ? '/work/p' : '/work/q', updatedAt: `2026-01-0${i}T00:00:00Z` })) })
+    return Response.json(path.endsWith('/discovered-projects') ? { machineId: nodes.find(n => path.includes(`/nodes/${n.nodeId}/`))?.nodeId, projects: [] } : { sessions: [] })
+  })
+  const more = vi.fn()
+  mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={[{ projectId: 'p', name: 'P', locations: nodes.map(n => ({ nodeId: n.nodeId, path: '/work/p' })) }, { projectId: 'q', name: 'Q', locations: nodes.map(n => ({ nodeId: n.nodeId, path: '/work/q' })) }]} mode="sessions" onMoreSessions={more} selectedSession={{ nodeId: 'a', sessionId: 'a1' }} />)
+  await screen.findByRole('button', { name: 'b4' })
+  for (const id of ['a4', 'a3', 'a2', 'b4', 'b3', 'b2']) expect(screen.getByRole('button', { name: id })).toBeTruthy()
+  for (const id of ['a1', 'b1', 'a5', 'b5']) expect(screen.queryByRole('button', { name: id })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'More sessions on Machine a' }))
+  expect(more).toHaveBeenLastCalledWith(expect.objectContaining({ nodeId: 'a' }), undefined)
+  fireEvent.click(screen.getByRole('radio', { name: 'Project' }))
+  expect(['a1', 'a3', 'b1', 'b3'].filter(id => screen.queryByRole('button', { name: id }))).toHaveLength(3)
+  expect(['a2', 'a4', 'b2', 'b4'].filter(id => screen.queryByRole('button', { name: id }))).toHaveLength(3)
+  fireEvent.click(screen.getByRole('button', { name: 'More sessions on Machine a in P' }))
+  expect(more).toHaveBeenLastCalledWith(expect.objectContaining({ nodeId: 'a' }), ['/work/p'])
+  expect(fetcher.mock.calls.some(([input]) => String(input).endsWith('/status'))).toBe(false)
+})
+
+it('does not duplicate owner sessions or reintroduce an archived inventory row from the shared directory', async () => {
+  const owner = { source: 'node-owner' as const, endpoint: 'https://owner.test', principalId: 'u', nodeId: 'n', authorizationRevision: '1', bearerToken: 'secret' }
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const path = String(input)
+    if (path.includes('/api/v1/machines/n/sessions') || path.endsWith('/inventory')) return Response.json({ machineId: 'n', inventoryStale: false, staleProviders: [], sessions: ['active', 'archived'].map(id => ({ machineId: 'n', sessionId: id, title: id, archived: id === 'archived', agentType: 'codex', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' })) })
+    if (path.endsWith('/nodes')) return Response.json({ nodes: [{ nodeId: 'n', displayName: 'Desk', ownerPrincipalId: 'u', presence: 'recent', lastSeenAt: 1 }] })
+    if (path.endsWith('/discovered-projects')) return Response.json({ machineId: 'n', projects: [] })
+    return Response.json({ sessions: ['active', 'archived'].map(id => ({ nodeId: 'n', sessionRef: id, name: `shared ${id}`, providerType: 'codex', projectRef: null, ownerPrincipalId: 'u', channelIds: [], presence: 'unknown', lastSeenAt: 1 })) })
+  })
+  mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={[]} mode="sessions" owner={owner} />)
+  expect(await screen.findByRole('button', { name: 'active' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'shared active' })).toBeNull()
+  expect(screen.queryByRole('button', { name: /archived/ })).toBeNull()
+  expect(screen.getAllByRole('button', { name: 'Desk' })).toHaveLength(1)
+})
+
+it('keeps a locally archived session hidden when the older cloud mirror still calls it active', async () => {
+  const owner = { source: 'node-owner' as const, endpoint: 'https://owner.test', principalId: 'u', nodeId: 'n', authorizationRevision: '1', bearerToken: 'secret' }
+  const row = (id: string, title: string, archived: boolean) => ({ machineId: 'n', sessionId: id, title, archived, agentType: 'codex', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' })
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const path = String(input)
+    if (path.includes('/api/v1/machines/n/sessions')) return Response.json({ machineId: 'n', inventoryStale: false, staleProviders: [], sessions: [row('active', 'local active', false), row('archived', 'local archived', true)] })
+    if (path.endsWith('/inventory')) return Response.json({ machineId: 'n', inventoryStale: true, staleProviders: [], sessions: [row('active', 'cloud active', false), row('archived', 'cloud archived', false), row('cloud-only', 'cloud only', false)] })
+    if (path.endsWith('/nodes')) return Response.json({ nodes: [{ nodeId: 'n', displayName: 'Desk', ownerPrincipalId: 'u', presence: 'recent', lastSeenAt: 1 }] })
+    if (path.endsWith('/discovered-projects')) return Response.json({ machineId: 'n', projects: [] })
+    return Response.json({ sessions: [] })
+  })
+  mount(<HostedDirectory tenant="t" principal="u" revision={1} projects={[]} mode="sessions" owner={owner} />)
+  await screen.findByRole('button', { name: 'local active' })
+  // Both sources have arrived before checking the merge.
+  await screen.findByRole('button', { name: 'cloud only' })
+  expect(screen.queryByRole('button', { name: 'cloud archived' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'local archived' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'cloud active' })).toBeNull()
+})

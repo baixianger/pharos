@@ -4,6 +4,22 @@ import { createServerSession } from './server-session'
 const scope = { tenant: 'tenant', principal: 'user', authorizationRevision: 1, session: { sessionId: 'session', name: 'Session' } }
 const selection = { nodeId: 'node', sessionId: 'session' }
 afterEach(() => { localStorage.clear(); vi.unstubAllGlobals() })
+it('shares overlapping history reads and permits a fresh read after failure', async () => {
+  let finish!: (value: Response) => void
+  const fetcher = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
+  const client = createServerSession(scope, selection, fetcher)
+  const first = client.invoke('history', ['session'])
+  const second = client.invoke('history', ['session'])
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  const result = Promise.allSettled([first, second])
+  finish(Response.json({ error: { code: 'executionFailed' } }, { status: 502 }))
+  expect((await result).every(item => item.status === 'rejected')).toBe(true)
+  const recovery = client.invoke('history', ['session'])
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  finish(Response.json([]))
+  expect(await recovery).toEqual([])
+  client.close()
+})
 it('keeps an uncertain send across reload and checks the same receipt without resending', async () => {
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === 'POST') throw new TypeError('lost')

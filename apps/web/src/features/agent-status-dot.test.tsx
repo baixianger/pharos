@@ -37,4 +37,13 @@ describe('HostedAgentStatusDot', () => {
     await waitFor(() => expect(screen.getByRole('status').getAttribute('data-agent-status')).toBe('idle'))
     expect(fetcher.mock.calls[0]?.[0]).toContain('/nodes/n/sessions/s/status')
   })
+  it('clears the previous tenant status while the new scope is loading', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => String(input).includes('/tenants/first/')
+      ? Response.json({ displayState: 'working', state: 'working', observedAtMs: 1, sessionId: 's' })
+      : new Promise<Response>(() => {}))
+    const view = render(<HostedAgentStatusDot tenant="first" nodeId="n" sessionId="s" />)
+    await waitFor(() => expect(screen.getByRole('status').getAttribute('data-agent-status')).toBe('working'))
+    view.rerender(<HostedAgentStatusDot tenant="second" nodeId="n" sessionId="s" />)
+    expect(screen.getByRole('status').getAttribute('data-agent-status')).toBe('unknown')
+  })
 })

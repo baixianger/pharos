@@ -240,14 +240,14 @@ export function MachineSessionsTable({
             {columns.includes('project') ? (
               <TableCell className={cn('max-w-36 truncate')}>
                 {row.projectName || row.projectRemote ? (
-                  <button
-                    type="button"
-                    className="hover:underline"
+                  <Button
+                    variant="link"
+                    size="xs"
                     title={row.workspacePath}
                     onClick={() => onSelectProject?.(row.projectRemote ?? row.projectName!)}
                   >
                     {row.projectName ?? row.projectRemote}
-                  </button>
+                  </Button>
                 ) : '—'}
               </TableCell>
             ) : null}

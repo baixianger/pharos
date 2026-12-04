@@ -11,30 +11,29 @@ import {
 } from '@/components/ui/sidebar'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { ProviderIcon } from '@/features/provider-icon'
-import { HostedAgentStatusDot } from '@/features/agent-status-dot'
-import { SessionContextRing } from '@/features/session-context-ring'
+import { AgentStatusDot } from '@/features/agent-status-dot'
+import { toAgentDisplayState } from '@/data/agent-status'
 import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/sonner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   createHostedMachineReader,
   createOwnerMachineReader,
   readAllOwnerSessions,
-  type LocalSession,
   type OwnerConnection,
 } from '@/data/machine-read'
 import { createHostedDirectoryClient, type DirectoryNode, type DirectorySession } from '@/data/hosted-directory'
 import { projectGroupKey, projectGroupLabel, remoteIndex, type DiscoveredByNode } from '@/data/project-discovery'
+import { hostedSessionInventory } from '@/data/hosted-session-navigation'
 
-const SIDEBAR_SESSION_LIMIT = 200
+const SIDEBAR_SESSION_LIMIT = 3
 
-function recentSessions(sessions: LocalSession[], limit = SIDEBAR_SESSION_LIMIT): LocalSession[] {
+function recentSessions(sessions: Row[]): Row[] {
   return [...sessions]
     .sort((a, b) => {
-      const left = Date.parse(a.updatedAt)
-      const right = Date.parse(b.updatedAt)
-      return (Number.isFinite(right) ? right : 0) - (Number.isFinite(left) ? left : 0)
+      return b.updatedAt - a.updatedAt || a.key.localeCompare(b.key)
     })
-    .slice(0, limit)
+    .slice(0, SIDEBAR_SESSION_LIMIT)
 }
 
 const client = createHostedDirectoryClient((input, init) => globalThis.fetch(input, init))
@@ -59,6 +58,8 @@ type Props = {
   onSelectLocal?: (sessionId: string) => void
   onSelectNode?: (node: DirectoryNode) => void
   onSelectSession?: (session: DirectorySession) => void
+  onMoreSessions?: (node: DirectoryNode, projectFilters?: string[]) => void
+  selectedSession?: { nodeId: string; sessionId: string }
 }
 type Row = {
   key: string
@@ -70,6 +71,9 @@ type Row = {
   select: () => void
   nodeId?: string
   sessionId?: string
+  updatedAt: number
+  status?: string
+  workspacePath?: string
 }
 
 /**
@@ -131,6 +135,8 @@ export function HostedDirectory({
   onSelectLocal,
   onSelectNode,
   onSelectSession,
+  onMoreSessions,
+  selectedSession,
 }: Props) {
   const [uncontrolledGroup, setUncontrolledGroup] = useState<DirectoryGroup>('machine')
   const group = groupProp ?? uncontrolledGroup
@@ -149,6 +155,7 @@ export function HostedDirectory({
     queryKey: ['directory-nodes', principal, tenant, revision],
     queryFn: ({ signal }) => client.nodes(tenant, signal),
     retry: false,
+    staleTime: 30_000,
   })
   const sessions = useQuery({
     queryKey: ['directory-sessions', principal, tenant, revision],
@@ -161,11 +168,8 @@ export function HostedDirectory({
   const ownNodes = ns.filter(node => node.ownerPrincipalId === principal)
   const hosted = useQueries({
     queries: ownNodes.map(node => ({
-      queryKey: ['hosted-session-navigation', tenant, node.nodeId, revision],
+      ...hostedSessionInventory(tenant, principal, node.nodeId, revision),
       enabled: mode === 'sessions',
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        readAllOwnerSessions(createHostedMachineReader(tenant, node.nodeId), signal),
-      retry: false as const,
     })),
   })
   const discoveredQueries = useQueries({
@@ -182,7 +186,8 @@ export function HostedDirectory({
   )
   const remotes = remoteIndex(projects, discovered)
   const ss = mode === 'sessions' && !sessions.error ? sessions.data ?? [] : []
-  const localRows = mode === 'sessions' && !local.error ? local.data?.sessions ?? [] : []
+  const localInventory = mode === 'sessions' && !local.error ? local.data?.sessions ?? [] : []
+  const localRows = localInventory.filter(s => !s.archived)
   const hostedRows = mode === 'sessions'
     ? hosted.flatMap(query => (query.isSuccess ? query.data.sessions : []))
     : []
@@ -193,19 +198,25 @@ export function HostedDirectory({
   // Session IDs are only unique per machine.
   const seenSessionIds = new Set<string>()
   const seen = (nodeId: string, sessionId: string) => JSON.stringify([nodeId, sessionId])
+  const metadata = new Map([...hostedRows, ...localInventory].map(row => [seen(row.nodeId, row.sessionId), row]))
+  const localIds = new Set(localInventory.map(row => seen(row.nodeId, row.sessionId)))
   const rows: Row[] = [
-    ...ss.map(s => {
+    ...ss.filter(s => !localIds.has(seen(s.nodeId, s.sessionRef)) && !metadata.get(seen(s.nodeId, s.sessionRef))?.archived).map(s => {
       seenSessionIds.add(seen(s.nodeId, s.sessionRef))
+      const source = metadata.get(seen(s.nodeId, s.sessionRef))
       return {
         key: JSON.stringify(['shared', s.nodeId, s.sessionRef]),
         name: s.name,
         provider: s.providerType,
         machineKey: JSON.stringify(['shared', s.nodeId]),
         machineLabel: machineName(s.nodeId),
-        projectId: assignProject(s.nodeId, undefined, s.projectRef),
+        projectId: assignProject(s.nodeId, source?.workspacePath, s.projectRef),
         select: () => onSelectSession?.(s),
         nodeId: s.nodeId,
         sessionId: s.sessionRef,
+        updatedAt: Date.parse(source?.updatedAt ?? '') || s.lastSeenAt || 0,
+        status: source?.status,
+        workspacePath: source?.workspacePath,
       }
     }),
     ...localRows.map(s => {
@@ -214,15 +225,18 @@ export function HostedDirectory({
         key: JSON.stringify(['local', s.nodeId, s.sessionId]),
         name: s.title || 'Untitled session',
         provider: s.agentType,
-        machineKey: JSON.stringify(['local', s.nodeId]),
+        machineKey: JSON.stringify(['shared', s.nodeId]),
         machineLabel: machineName(s.nodeId) !== 'Unknown machine' ? machineName(s.nodeId) : s.nodeId,
         projectId: assignProject(s.nodeId, s.workspacePath),
         select: () => onSelectLocal?.(s.sessionId),
         nodeId: s.nodeId,
         sessionId: s.sessionId,
+        updatedAt: Date.parse(s.updatedAt) || 0,
+        status: s.status,
+        workspacePath: s.workspacePath,
       }
     }),
-    ...recentSessions(hostedRows.filter(s => !seenSessionIds.has(seen(s.nodeId, s.sessionId)))).map(s => {
+    ...hostedRows.filter(s => !localIds.has(seen(s.nodeId, s.sessionId)) && !s.archived && !seenSessionIds.has(seen(s.nodeId, s.sessionId))).map(s => {
       seenSessionIds.add(seen(s.nodeId, s.sessionId))
       const directorySession: DirectorySession = {
         sessionRef: s.sessionId,
@@ -245,6 +259,9 @@ export function HostedDirectory({
         select: () => onSelectSession?.(directorySession),
         nodeId: s.nodeId,
         sessionId: s.sessionId,
+        updatedAt: Date.parse(s.updatedAt) || 0,
+        status: s.status,
+        workspacePath: s.workspacePath,
       }
     }),
   ]
@@ -266,14 +283,13 @@ export function HostedDirectory({
   function sessionLeaf(row: Row) {
     return (
       <SidebarMenuItem key={row.key}>
-        <SidebarMenuButton size="sm" tooltip={row.name} title={row.name} className="font-normal" onClick={row.select}>
+        <SidebarMenuButton size="sm" tooltip={row.name} title={row.name} className="font-normal" isActive={selectedSession?.nodeId === row.nodeId && selectedSession?.sessionId === row.sessionId} onClick={row.select}>
           <ProviderIcon provider={row.provider} />
           <span className="truncate">{row.name}</span>
         </SidebarMenuButton>
-        {mode === 'sessions' && row.nodeId && row.sessionId ? (
+        {row.status ? (
           <span className="pointer-events-none absolute top-1.5 right-1 flex items-center gap-1 group-data-[collapsible=icon]:hidden">
-            <HostedAgentStatusDot tenant={tenant} nodeId={row.nodeId} sessionId={row.sessionId} />
-            <SessionContextRing tenant={tenant} nodeId={row.nodeId} sessionId={row.sessionId} />
+            <AgentStatusDot state={toAgentDisplayState(row.status)} title={`Last reported: ${toAgentDisplayState(row.status)}`} />
           </span>
         ) : null}
       </SidebarMenuItem>
@@ -303,16 +319,18 @@ export function HostedDirectory({
   }
 
   function machineFirstTree(key: string) {
-    const list = rows.filter(r => r.machineKey === key)
+    const all = rows.filter(r => r.machineKey === key)
+    const list = recentSessions(all)
     const projectsInMachine = [...new Set(list.map(r => r.projectId))]
     return machineFolder(
       key,
-      projectsInMachine.map(project => projectFolder(project, list.filter(r => r.projectId === project))),
+      <>{projectsInMachine.map(project => projectFolder(project, list.filter(r => r.projectId === project)))}{moreSessions(all)}</>,
     )
   }
 
   function projectFirstTree(project: string | null) {
-    const list = rows.filter(r => r.projectId === project)
+    const all = rows.filter(r => r.projectId === project)
+    const list = recentSessions(all)
     const machinesInProject = [...new Set(list.map(r => r.machineKey))]
     return (
       <TreeFolder
@@ -327,21 +345,46 @@ export function HostedDirectory({
             list.filter(r => r.machineKey === key).map(sessionLeaf),
           ),
         )}
+        {moreSessions(all, true)}
       </TreeFolder>
     )
   }
 
+  function moreSessions(list: Row[], project = false) {
+    if (!onMoreSessions) return null
+    const ids = [...new Set(list.flatMap(row => row.nodeId ? [row.nodeId] : []))]
+    return ids.map(nodeId => {
+      const node = ns.find(item => item.nodeId === nodeId)
+      if (!node) return null
+      return (
+      <SidebarMenuItem key={`more:${nodeId}`}>
+        <SidebarMenuButton size="sm" className="font-normal text-muted-foreground" aria-label={`More sessions on ${machineName(nodeId)}${project ? ` in ${projectName(list[0]?.projectId ?? null)}` : ''}`} onClick={() => onMoreSessions(node, project ? [...new Set(list.filter(row => row.nodeId === nodeId).map(row => row.workspacePath ?? projects.find(p => p.projectId === row.projectId)?.name ?? '—'))] : undefined)}>
+          <span className="truncate">{project && ids.length > 1 ? `More · ${machineName(nodeId)}` : 'More'}</span>
+          <ChevronRightIcon />
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+      )
+    })
+  }
+
   const heading = mode === 'sessions' ? 'Sessions' : 'Machines'
-  const refresh = () => {
-    void nodes.refetch()
+  const refreshing = useRef(false)
+  const mounted = useRef(false)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const refresh = async () => {
+    if (refreshing.current) return
+    refreshing.current = true
+    const reads: Promise<{ isError: boolean }>[] = [nodes.refetch()]
     if (mode === 'sessions') {
-      void sessions.refetch()
-      if (reader) void local.refetch()
-      for (const query of hosted) void query.refetch()
+      reads.push(sessions.refetch())
+      if (reader) reads.push(local.refetch())
+      for (const query of hosted) reads.push(query.refetch())
     }
+    try { const results = await Promise.all(reads); if (mounted.current && !results.some(result => result.isError)) toast.success('Refreshed', { id: 'directory-refresh' }) }
+    finally { refreshing.current = false }
   }
   const refreshRef = useRef(refresh)
-  refreshRef.current = refresh
+  useEffect(() => { refreshRef.current = refresh })
   useEffect(() => {
     onRefreshReady?.(() => refreshRef.current())
   }, [onRefreshReady])

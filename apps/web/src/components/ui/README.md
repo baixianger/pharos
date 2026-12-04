@@ -12,6 +12,12 @@ Card crosshair is a square, zero-padding grid cell with corner marks. GridCard c
 
 Props below are TypeScript signatures: React.ComponentProps selects native element props; Base UI *.Props selects the installed primitive contract. All wrappers forward the remaining props. VariantProps refers to the named axes listed per file.
 
+## sonner.tsx
+
+`Toaster` mounts once in App, follows the root light/dark theme, and displays up to three dismissible notifications at bottom-right. `toast` is the shared Sonner API; features import it here. Use a scoped `id` to replace the same action's notification instead of stacking it.
+
+Copy, save and successful refresh results, and nonblocking action failures use Sonner. Initial loading stays in its own region; form errors stay beside the field. Missing usable content, disconnection, permission errors, approvals and unknown write outcomes keep one recoverable local state. Background polling never produces a repeated toast stream. Do not duplicate one event in a toast and inline notice. `CodeBlockCopyButton` uses one toast for copy success/failure, without adding a second copied-state label.
+
 ## alert.tsx
 
 CVA axes: alertVariants variant: default, destructive.

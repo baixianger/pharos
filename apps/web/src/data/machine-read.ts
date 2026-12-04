@@ -220,7 +220,7 @@ export function createHostedMachineReader(tenantId: string, nodeId: string, fetc
   return {
     scopeKey,
     nodeId,
-    usage: async (_refresh = false, signal) => parseMachineUsage(await get(`${base}/usage`, signal), nodeId),
+    usage: async (...args) => parseMachineUsage(await get(`${base}/usage`, args[1]), nodeId),
     sessions: async (signal, query) => {
       const params = query?.cursor ? `?${new URLSearchParams({ cursor: query.cursor })}` : ''
       return parseMachineInventory(await get(`${base}/inventory${params}`, signal), nodeId)

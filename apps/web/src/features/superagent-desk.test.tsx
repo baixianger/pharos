@@ -156,6 +156,8 @@ it('shows a retryable block and cancels the owned run', async () => {
   }
   render(<SuperAgentDesk tenant="blocked" account="owner" principal="u" authRevision={1} channels={[{id:'a',name:'Alpha'}]} onOpenThread={vi.fn()} client={client} />)
   fireEvent.click(await screen.findByText('Alpha'))
+  expect(screen.queryByText('Scheduler progress stale')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'Agent details'}))
   expect(screen.getByText('Scheduler progress stale')).toBeTruthy()
   expect(screen.getByText('Cron tick failed: routine claim unavailable')).toBeTruthy()
   fireEvent.change(screen.getByRole('textbox',{name:'Message'}),{target:{value:'work'}})

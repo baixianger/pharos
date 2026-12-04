@@ -9,15 +9,10 @@
 import type { ThemePreference } from './pharos-types'
 
 declare global {
-  // eslint-disable-next-line no-var
   var __DSH_SHORTCUTS_CONFIG__: unknown
-  // eslint-disable-next-line no-var
   var __DSH_MODELS_ONBOARDING__: unknown
-  // eslint-disable-next-line no-var
   var __DSH_REMOTE_ACCESS__: unknown
-  // eslint-disable-next-line no-var
   var __DSH_CONNECTION_RECOVERY__: unknown
-  // eslint-disable-next-line no-var
   var __DSH_DOCUMENT_PREVIEW_CONFIG__: unknown
 }
 

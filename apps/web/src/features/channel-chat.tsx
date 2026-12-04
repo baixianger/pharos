@@ -113,16 +113,16 @@ export function ChannelChatEntry({
     <Message data-grouped={!showHeader || undefined} className={!showHeader ? 'pt-0.5' : undefined}>
       <MessageAvatar className={!showHeader ? 'invisible' : undefined}>
         {showHeader ? (
-          <button
-            type="button"
-            className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          <Button
+            variant="ghost"
+            size="icon-sm"
             aria-label={`Open ${label}`}
             onClick={() => onAuthorClick?.(message.author)}
           >
             <Avatar size="sm">
               <AvatarFallback>{authorInitials(message.author)}</AvatarFallback>
             </Avatar>
-          </button>
+          </Button>
         ) : (
           <span className="size-6" aria-hidden />
         )}
@@ -130,13 +130,13 @@ export function ChannelChatEntry({
       <MessageContent className="relative min-w-0 gap-1">
         {showHeader && (
           <MessageHeader className="gap-1 px-0 text-xs">
-            <button
-              type="button"
-              className="font-medium text-foreground hover:underline"
+            <Button
+              variant="link"
+              size="xs"
               onClick={() => onAuthorClick?.(message.author)}
             >
               {label}
-            </button>
+            </Button>
           </MessageHeader>
         )}
         <div className="group/row relative rounded-md px-0 py-0.5 hover:bg-muted/40">

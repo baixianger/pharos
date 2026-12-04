@@ -8,6 +8,17 @@ import type { ChannelMember, ExecutionTarget } from '@/data/hosted-collaboration
 afterEach(() => { cleanup() })
 
 describe('ChannelMemberDetail', () => {
+  it('switches between a person and an unbound agent without changing hook order or retaining the old identity', () => {
+    const human: ChannelMember = { kind: 'user', actorId: 'alice', ownerPrincipalId: 'alice', sessionRef: null, role: 'owner' }
+    const agent: ChannelMember = { kind: 'agent', actorId: 'bot', ownerPrincipalId: 'alice', sessionRef: null, role: 'member' }
+    const view = render(<ChannelMemberDetail tenant="t" member={human} onBack={() => {}} />)
+    view.rerender(<ChannelMemberDetail tenant="t" member={agent} onBack={() => {}} />)
+    expect(screen.getByText('Agent · bot')).toBeTruthy()
+    expect(screen.queryByText('User · alice')).toBeNull()
+    view.rerender(<ChannelMemberDetail tenant="t" member={human} onBack={() => {}} />)
+    expect(screen.getByText('User · alice')).toBeTruthy()
+    expect(screen.queryByText('Agent · bot')).toBeNull()
+  })
   it('shows a human profile with role', async () => {
     const onBack = vi.fn()
     const member: ChannelMember = { kind: 'user', actorId: 'alice', ownerPrincipalId: 'alice', sessionRef: null, role: 'owner' }

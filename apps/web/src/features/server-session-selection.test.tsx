@@ -17,3 +17,15 @@ it('does not open a session absent from inventory', async () => {
   render(<QueryClientProvider client={new QueryClient()}><ServerSessionSelection tenant="t" principal="p" revision={1} nodeId="n" sessionId="missing" /></QueryClientProvider>)
   expect(await screen.findByText('Session unavailable')).toBeTruthy()
 })
+
+it('reuses authorized sidebar inventory for an older selection outside the visible three', async () => {
+  const client = new QueryClient()
+  client.setQueryData(['hosted-session-navigation', 't', 'p', 'n', 1], { nodeId: 'n', sessions: [{ nodeId: 'n', sessionId: 'old', title: 'Older archived work', archived: true, agentType: 'codex', status: 'idle', updatedAt: '2025-01-01T00:00:00Z' }] })
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected duplicate inventory read'))
+  const view = render(<QueryClientProvider client={client}><ServerSessionSelection tenant="t" principal="p" revision={1} nodeId="n" sessionId="old" /></QueryClientProvider>)
+  expect(await screen.findByText('n/old')).toBeTruthy()
+  expect(fetcher).not.toHaveBeenCalled()
+  view.rerender(<QueryClientProvider client={client}><ServerSessionSelection tenant="t" principal="p" revision={2} nodeId="n" sessionId="old" /></QueryClientProvider>)
+  expect(await screen.findByText('Session unavailable')).toBeTruthy()
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
