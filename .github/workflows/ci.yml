@@ -448,20 +448,6 @@ jobs:
           test "$(PKG_CONFIG_PATH="$icu_prefix/lib/pkgconfig" pkg-config --modversion icu-i18n | cut -d. -f1)" = 79
           printf 'RUST_ICU_MAJOR_VERSION_NUMBER=79\nRUST_ICU_LINK_SEARCH_DIR=%s/lib\n' "$icu_prefix" >> "$GITHUB_ENV"
 
-      - name: Native typed Node joint gate
-        run: |
-          test -x /usr/bin/sqlite3
-          Scripts/ci_native_typed_gate.sh
-
-      - name: Provider regression runner contracts
-        run: python3 -m unittest discover -s Tests/ProviderRegression -v
-
-      - name: Build maintained CLI
-        run: |
-          cargo build --locked --manifest-path rust/Cargo.toml -p pharos-cli
-          rust/target/debug/pharos --version
-          rust/target/debug/pharos serve --help
-
       - name: Verify native mesh pairing and activation cleanup
         run: |
           set -o pipefail
@@ -478,6 +464,20 @@ jobs:
           name: macos-native-pairing
           path: ${{ runner.temp }}/native-pairing.log
           if-no-files-found: ignore
+
+      - name: Native typed Node joint gate
+        run: |
+          test -x /usr/bin/sqlite3
+          Scripts/ci_native_typed_gate.sh
+
+      - name: Provider regression runner contracts
+        run: python3 -m unittest discover -s Tests/ProviderRegression -v
+
+      - name: Build maintained CLI
+        run: |
+          cargo build --locked --manifest-path rust/Cargo.toml -p pharos-cli
+          rust/target/debug/pharos --version
+          rust/target/debug/pharos serve --help
 
   linux:
     name: Linux release CLI (${{ matrix.arch }})

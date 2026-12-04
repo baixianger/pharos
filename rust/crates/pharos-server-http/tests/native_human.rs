@@ -4251,11 +4251,45 @@ async fn native_structured_durable_typed_node_extended() {
         journal: &Path,
         log: &Path,
     ) {
+        fn category(line: &str) -> &'static str {
+            match line {
+                "node-hitl-worker: request failed or outcome uncertain" => "transport_uncertain",
+                "node-hitl-worker: invalid response" | "node-hitl-worker: response too large" => "response",
+                "node-hitl-worker: start uncertain" | "node-hitl-worker: expired command outcome unresolved" | "node-hitl-worker: start outcome unresolved; no redispatch" => "execution_uncertain",
+                "node-hitl-worker: read card stale" | "node-hitl-worker: read scope rejected" | "node-hitl-worker: command scope rejected" | "node-hitl-worker: read card is not answerable" => "scope_or_card",
+                "node-hitl-worker: worker locked" | "node-hitl-worker: lock unavailable" => "worker_lock",
+                "node-hitl-worker: grant rejected" | "node-hitl-worker: grant changed before start" | "node-hitl-worker: grant changed before answer" => "grant",
+                "node-hitl-worker: journal unavailable" | "node-hitl-worker: insecure journal" | "node-hitl-worker: journal write blocked" | "node-hitl-worker: journal sync" | "node-hitl-worker: journal rename" => "journal",
+                "node-hitl-worker: invalid server" | "node-hitl-worker: invalid origin" | "node-hitl-worker: invalid owner" | "node-hitl-worker: invalid owner token" | "node-hitl-worker: invalid tenant" | "node-hitl-worker: insecure private file" => "configuration",
+                _ => "unknown",
+            }
+        }
+        assert_eq!(category("secret /private/path"), "unknown");
+        let phase = match log.file_name().and_then(|s| s.to_str()) {
+            Some("worker-init.log") => "initial_grant",
+            Some("worker-read-true.log") => "read_true",
+            Some("worker-read-none.log") => "read_none",
+            Some("worker-read-false.log") => "read_false",
+            Some("worker-read-local.log") => "read_local",
+            Some("worker-read-server.log") => "read_server",
+            Some("worker-answer-local.log") => "answer_local",
+            Some("worker-answer-false.log") => "answer_false",
+            Some("worker-answer-true.log") => "answer_true",
+            Some("worker-answer-none.log") => "answer_none",
+            Some("worker-answer-server.log") => "answer_server",
+            Some("worker-repeat-false.log") => "answer_repeat",
+            _ => "unknown",
+        };
         let mut child = spawn_worker(cli, device, grant, owner, token, journal, log);
-        assert!(
-            wait(&mut child, 45).success(),
-            "worker failed; private log retained under fixture root"
-        );
+        let status = wait(&mut child, 45);
+        if !status.success() {
+            let mut raw = String::new();
+            let class = match fs::File::open(log).and_then(|f| f.take(8192).read_to_string(&mut raw)) {
+                Ok(_) => raw.lines().map(category).find(|c| *c != "unknown").unwrap_or("unknown"),
+                Err(_) => "unknown",
+            };
+            panic!("worker failed: phase={phase}, exit={:?}, class={class}", status.code());
+        }
     }
     native_structured_owner_proxy::assert_framing_controls();
     let example = PathBuf::from(
