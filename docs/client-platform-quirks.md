@@ -6,7 +6,7 @@ summary: Pharos shares one CLI/Node core; platform quirks cover install ownershi
 
 **Quirks** means platform-specific behavior that the local client must accommodate: paths, permissions, processes, installation and startup. This file records those constraints; release support still requires native acceptance. One core and version line serves every platform ([ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md#9-三平台发布与非阻断升级提示2026-12-03-已接受待实现)).
 
-Last checked: 2026-12-03. Public local-client release: 2.0.2, Apple Silicon macOS only. Linux and native Windows delivery remain in progress.
+Last checked: 2026-12-04. Public local-client release: 2.0.2, Apple Silicon macOS only. Linux and native Windows delivery remain in progress.
 
 ## Shared installation and upgrade behavior
 
@@ -47,6 +47,7 @@ Last checked: 2026-12-03. Public local-client release: 2.0.2, Apple Silicon macO
 | --- | --- |
 | POSIX uid/mode bits do not express Windows private access | `pharos-platform` owner/DACL, broad-grant rejection and junction/device-path tests passed on native Windows at a35e433d. Node private-root/token integration passed on Mac/Linux; the complete Windows Node remains unfinished. Do not substitute read-only attributes or no-op checks. |
 | Unix sockets and process groups are not a native Windows lifecycle | Keep supervisor control in-process through bounded typed channels on all platforms; no Windows pipe is needed for two threads in the same Node. Owned child cleanup uses Windows Job Objects. Full-client native compilation and service acceptance remain required. |
+| Windows does not provide the existing Unix journal's directory-fsync contract | Worker/HITL journals use a narrow SQLite WAL + FULL adapter; Unix keeps its existing JSON journal. Require SQLite 3.51.3 or later, verify scope/schema/settings, persist started state before external effects, and reconcile unknown results. An existing journal lock with a missing database is an error. Process-crash/reopen tests are not physical-power-loss acceptance. SQLite documents WAL + FULL as ACID, while a Windows VFS directory-entry durability report remains unresolved; losing both lock and database cannot be distinguished from first initialization by this local adapter. See the [synchronous contract](https://www.sqlite.org/pragma.html#pragma_synchronous) and [upstream report](https://sqlite.org/bugs/forumpost/72c5e8631e733aea). |
 | LocalSystem sees a different home and credentials | Default to a current-user login task, with explicit executable, working directory and environment. Actual login/restart acceptance is pending. |
 | Drive letters, backslashes, Unicode and spaces affect paths | Use path APIs and argument arrays; test non-ASCII and spaced user directories. Reject state paths using device names (`NUL.txt`, `COM¹`) or alternate data streams before opening. Do not build commands by shell concatenation. |
 | An executing executable cannot be replaced like a Unix symlink target | Plan staged replacement after Node stops; verify the new executable and preserve rollback files. Native update acceptance is pending. |

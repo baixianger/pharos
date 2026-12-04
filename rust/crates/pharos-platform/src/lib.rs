@@ -41,5 +41,8 @@ pub fn verify_private_dir(path: &Path) -> io::Result<()> {
 #[cfg(windows)]
 pub use windows::{PrivateDirectory, PrivateFile, same_file_identity};
 
+#[cfg(windows)]
+pub mod owned_process;
+
 #[cfg(test)]
 mod tests;

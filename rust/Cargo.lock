@@ -4453,12 +4453,14 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "ed25519-dalek 2.2.0",
+ "getrandom 0.3.4",
  "hex",
  "libc",
  "pharos-api",
  "pharos-chat",
  "pharos-daemon",
  "pharos-http",
+ "pharos-platform",
  "pharos-protocol",
  "pharos-session",
  "reqwest 0.12.28",
@@ -4472,7 +4474,9 @@ dependencies = [
  "tungstenite 0.26.2",
  "ureq",
  "url",
+ "uuid",
  "webpki-roots 1.0.12",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4661,6 +4665,7 @@ dependencies = [
 name = "pharos-platform"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "libc",
  "tempfile",
  "windows-sys 0.61.2",

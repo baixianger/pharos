@@ -1,5 +1,7 @@
 //! Explicit outbound worker. The local journal fences every external send.
 pub(crate) mod hitl;
+#[cfg(windows)]
+mod durable;
 pub(crate) mod stream;
 pub(crate) mod directory;
 use crate::node_audit::{AuditEvent, AuditLog, Decision};
@@ -8,15 +10,13 @@ use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawFd,
-    },
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+#[cfg(unix)]
+use std::os::unix::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawFd};
 use url::Url;
 
 const LIMIT: u64 = 65536;
@@ -36,12 +36,16 @@ fn private(path: &Path) -> Result<Vec<u8>, &'static str> {
     if !path.is_absolute() {
         return Err("private paths must be absolute");
     }
+    #[cfg(unix)]
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| "cannot open private file")?;
+    #[cfg(windows)]
+    let f = pharos_platform::open_private_file(path).map_err(|_| "cannot open private file")?;
     let m = f.metadata().map_err(|_| "cannot inspect private file")?;
+    #[cfg(unix)]
     if !m.is_file()
         || m.uid() != unsafe { libc::geteuid() }
         || m.mode() & 0o077 != 0
@@ -50,6 +54,8 @@ fn private(path: &Path) -> Result<Vec<u8>, &'static str> {
     {
         return Err("insecure private file");
     }
+    #[cfg(windows)]
+    if m.len() > LIMIT { return Err("insecure private file"); }
     let mut data = Vec::new();
     f.take(LIMIT + 1)
         .read_to_end(&mut data)
@@ -189,7 +195,10 @@ struct Worker {
     node: String,
     policy_file: Option<PathBuf>,
     audit: AuditLog,
+    #[cfg(unix)]
     _lock: File,
+    #[cfg(windows)]
+    journal: durable::Journal,
     stream: Option<std::sync::Arc<stream::Link>>,
 }
 impl Worker {
@@ -240,7 +249,9 @@ impl Worker {
         if !dir.is_absolute() {
             return Err("journal path must be absolute");
         }
+        #[cfg(unix)]
         let m = fs::symlink_metadata(dir).map_err(|_| "journal directory missing")?;
+        #[cfg(unix)]
         if !m.is_dir()
             || m.file_type().is_symlink()
             || m.uid() != unsafe { libc::geteuid() }
@@ -260,6 +271,7 @@ impl Worker {
             None => dir.join("audit.jsonl"),
         };
         let audit = AuditLog::open(&audit_path).map_err(|_| "cannot open audit log")?;
+        #[cfg(unix)]
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -268,7 +280,9 @@ impl Worker {
             .custom_flags(libc::O_NOFOLLOW)
             .open(dir.join("worker.lock"))
             .map_err(|_| "cannot open worker lock")?;
+        #[cfg(unix)]
         let lm = lock.metadata().map_err(|_| "cannot inspect worker lock")?;
+        #[cfg(unix)]
         if !lm.is_file()
             || lm.uid() != unsafe { libc::geteuid() }
             || lm.mode() & 0o077 != 0
@@ -277,6 +291,8 @@ impl Worker {
         {
             return Err("worker already running or insecure lock");
         }
+        #[cfg(windows)]
+        let journal = durable::Journal::open(dir, "worker.sqlite3", "worker.lock", None, &format!("worker:{tenant}:{node}"))?;
         let host_header = if split_loopback && base.origin() != origin_url.origin() {
             let public_host = origin_url.host_str().ok_or("invalid origin")?;
             Some(match origin_url.port() {
@@ -298,9 +314,13 @@ impl Worker {
             node,
             policy_file: policy_file.map(Path::to_path_buf),
             audit,
+            #[cfg(unix)]
             _lock: lock,
+            #[cfg(windows)]
+            journal,
             stream: None,
         };
+        #[cfg(unix)]
         w.cleanup_temps()?;
         w.grant()?;
         Ok(w)
@@ -440,6 +460,7 @@ impl Worker {
     }
     // Called only while holding the exclusive worker lock. Temporary files never
     // represent committed state, so recovery always reads the canonical journal.
+    #[cfg(unix)]
     fn cleanup_temps(&self) -> Result<(), &'static str> {
         for entry in fs::read_dir(&self.dir).map_err(|_| "cannot read journal")? {
             let entry = entry.map_err(|_| "cannot read journal")?;
@@ -458,6 +479,7 @@ impl Worker {
         }
         Ok(())
     }
+    #[cfg(unix)]
     fn save(&self, op: &str, value: &Value) -> Result<(), &'static str> {
         if !safe_id(op) && !op.strip_prefix("cancel-").is_some_and(safe_id) {
             return Err("invalid operation ID");
@@ -480,6 +502,28 @@ impl Worker {
         File::open(&self.dir)
             .and_then(|d| d.sync_all())
             .map_err(|_| "journal directory sync failed")
+    }
+    #[cfg(windows)]
+    fn save(&self, op: &str, value: &Value) -> Result<(), &'static str> {
+        if !safe_id(op) && !op.strip_prefix("cancel-").is_some_and(safe_id) { return Err("invalid operation ID"); }
+        self.journal.put_durable(op, value)
+    }
+    fn journal_get(&self, op: &str) -> Result<Option<Value>, &'static str> {
+        #[cfg(windows)] { self.journal.get(op) }
+        #[cfg(unix)] { let path = self.dir.join(format!("{op}.json")); if path.exists() { read_json(&path).map(Some) } else { Ok(None) } }
+    }
+    fn journal_list(&self) -> Result<Vec<(String, Value)>, &'static str> {
+        #[cfg(windows)] { self.journal.list() }
+        #[cfg(unix)] {
+            let mut records = Vec::new();
+            for entry in fs::read_dir(&self.dir).map_err(|_| "cannot read journal")? {
+                let path = entry.map_err(|_| "cannot read journal")?.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
+                let id = path.file_stem().and_then(|s| s.to_str()).ok_or("invalid journal filename")?.to_owned();
+                records.push((id, read_json(&path)?));
+            }
+            Ok(records)
+        }
     }
     fn validate(&self, c: &Value, g: &Value) -> Result<(), &'static str> {
         self.validate_scope(c, g, true)
@@ -516,7 +560,7 @@ impl Worker {
     }
     fn uncertain(&self, c: &Value, reason: &str) -> Result<(), &'static str> {
         let op = text(c, "operationId")?;
-        let existing = read_json(&self.dir.join(format!("{op}.json")))?;
+        let existing = self.journal_get(op)?.ok_or("journal missing")?;
         let scope = existing["executionGrant"].clone();
         self.save(op, &json!({"command":c,"state":"uncertain","reason":reason,"executionGrant":scope}))?;
         self.receipt(c, "uncertain", Value::String(reason.into()))?;
@@ -528,9 +572,7 @@ impl Worker {
         if !safe_id(&op) {
             return Err("invalid operation");
         }
-        let path = self.dir.join(format!("{op}.json"));
-        if path.exists() {
-            let j = read_json(&path)?;
+        if let Some(j) = self.journal_get(&op)? {
             let mut old = j["command"].clone();
             let mut new = c.clone();
             for key in ["attemptId", "leaseEpoch", "leaseExpiresAt"] {
@@ -638,7 +680,7 @@ impl Worker {
                 ("completed", Value::String(completed_result(&c, &turn)))
             }
             Some("cancelled") => {
-                let cancel = read_json(&self.dir.join(format!("cancel-{op}.json")))?;
+                let cancel = self.journal_get(&format!("cancel-{op}"))?.ok_or("journal missing")?;
                 if !matches!(cancel["state"].as_str(),Some("dispatched"|"terminal_cancelled")) || cancel["command"] != c || turn["turnId"].as_str().filter(|v|!v.is_empty()).is_none() || cancel["turnId"].as_str() != turn["turnId"].as_str() { return self.uncertain(&c, "unattributed_cancellation"); }
                 let revision = cancel["cancelRevision"].as_u64().ok_or("invalid cancellation journal")?;
                 self.save(&op, &json!({"command":c,"state":"pending_cancel_receipt","cancelRevision":revision,"executionGrant":cancel_grant_scope(&g)}))?;
@@ -699,7 +741,7 @@ impl Worker {
             Some("completed") => ("completed", Value::String(completed_result(c, turn))),
             Some("failed") => ("failed", Value::String("provider_failed".into())),
             Some("cancelled") => {
-                let cancel = read_json(&self.dir.join(format!("cancel-{op}.json"))).ok();
+                let cancel = self.journal_get(&format!("cancel-{op}")).ok().flatten();
                 let Some(cancel) = cancel.filter(|cancel| matches!(cancel["state"].as_str(), Some("dispatched" | "terminal_cancelled"))
                     && cancel["command"] == *c && cancel["turnId"] == turn["turnId"]) else {
                     if j["state"] != "done_uncertain" { let _ = self.uncertain(c, "outcome_unknown"); }
@@ -752,8 +794,7 @@ impl Worker {
         let Ok(op) = text(c, "operationId") else { return; };
         let journal = format!("cancel-{op}");
         if !safe_id(op) { return; }
-        let journal_path=self.dir.join(format!("{journal}.json"));
-        if journal_path.exists() { if let Ok(saved)=read_json(&journal_path) {let _=self.recover_cancel(&saved);} return; }
+        match self.journal_get(&journal) { Ok(Some(saved)) => { let _=self.recover_cancel(&saved); return; }, Ok(None) => (), Err(_) => return }
         let mut stop_id: Option<String> = None;
         while !done.load(std::sync::atomic::Ordering::Acquire) {
             if let Some(link) = &self.stream {
@@ -784,9 +825,15 @@ impl Worker {
                     let Ok(token) = std::str::from_utf8(&token_bytes) else { return; };
                     if token.trim().is_empty() || token.trim().contains(['\r','\n']) { return; }
                     if stop_id.is_none() {
-                        let mut random=[0u8;16];
-                        if File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut random)).is_err() {return;}
-                        stop_id=Some(format!("interrupt-{}",hex::encode(random)));
+                        #[cfg(unix)]
+                        let id = {
+                            let mut random=[0u8;16];
+                            if File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut random)).is_err() {return;}
+                            hex::encode(random)
+                        };
+                        #[cfg(windows)]
+                        let id = uuid::Uuid::new_v4().simple().to_string();
+                        stop_id=Some(format!("interrupt-{id}"));
                     }
                     let Some(stop_id)=stop_id.as_ref() else { return; };
                     if self.save(&journal, &json!({"command":c,"state":"external_start","cancelRevision":revision,"interruptOperationId":stop_id,"executionGrant":cancel_grant_scope(&g)})).is_err() { return; }
@@ -815,10 +862,24 @@ impl Worker {
             thread::sleep(Duration::from_secs(1));
         }
     }
+    #[cfg(unix)]
     fn has_unresolved_requests(&self) -> bool {
         fs::read_dir(&self.dir).ok().into_iter().flatten().filter_map(Result::ok)
             .filter(|e| e.path().extension().and_then(|v| v.to_str()) == Some("json") && !e.file_name().to_string_lossy().starts_with("cancel-"))
             .filter_map(|e| read_json(&e.path()).ok())
+            .any(|j| {
+                let eligible = j["state"] == "external_start"
+                    || (matches!(j["state"].as_str(), Some("uncertain" | "done_uncertain")) && j["reason"] == "outcome_unknown")
+                    || matches!(j["state"].as_str(), Some("pending_receipt" | "pending_cancel_receipt"));
+                eligible && self.validate_recovery_scope(&j["command"], &j).is_ok()
+            })
+    }
+    #[cfg(windows)]
+    fn has_unresolved_requests(&self) -> bool {
+        let Ok(records) = self.journal_list() else { return true; };
+        records.into_iter()
+            .filter(|(id, _)| !id.starts_with("cancel-"))
+            .map(|(_, j)| j)
             .any(|j| {
                 let eligible = j["state"] == "external_start"
                     || (matches!(j["state"].as_str(), Some("uncertain" | "done_uncertain")) && j["reason"] == "outcome_unknown")
@@ -831,20 +892,14 @@ impl Worker {
         if status["nodeId"] != self.node {
             return Err("node identity mismatch");
         }
-        for entry in fs::read_dir(&self.dir).map_err(|_| "cannot read journal")? {
-            let p = entry.map_err(|_| "cannot read journal")?.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("cancel-")) {
-                let j=read_json(&p)?;
+        for (id, j) in self.journal_list()? {
+            if id.starts_with("cancel-") {
                 if j["interruptOperationId"].as_str().is_some() && matches!(j["state"].as_str(),Some("external_start"|"pending"|"unknown"|"uncertain"|"dispatched")) { let _=self.recover_cancel(&j); continue; }
                 if let (Some(status @ ("unsupported"|"uncertain"|"not_authorized")),Some(revision))=(j["state"].as_str(),j["cancelRevision"].as_u64()) {
                     let _ = self.cancel_report(&j["command"],revision,status);
                 }
                 continue;
             }
-            let j = read_json(&p)?;
             if matches!(j["state"].as_str(), Some("pending_receipt" | "pending_cancel_receipt")) {
                 // Leave unauthorized or legacy records intact; a failed WSS receipt
                 // remains pending and will be retried on a later pass.
@@ -899,7 +954,7 @@ fn completed_result(command: &Value, turn: &Value) -> String {
     format!("[Completed; result truncated from {} bytes]\n{}", answer.len(), &answer[..end])
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod cancellation_tests {
     use super::*;
     use std::net::TcpListener;

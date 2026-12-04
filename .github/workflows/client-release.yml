@@ -137,6 +137,18 @@ jobs:
           git rev-parse HEAD | Set-Content "$env:RUNNER_TEMP/source-commit.txt"
           cargo +1.95.0 check --locked --manifest-path rust/Cargo.toml -p pharos-cli 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-check.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native CLI state recovery
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'client-target'
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-cli --bin pharos 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-cli-tests.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify gated CLI execution and descendant cleanup
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'client-target'
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-cli --test windows_owned_child 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-cli-owned-child.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Preserve native compiler evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -144,6 +156,8 @@ jobs:
           name: windows-client-preflight
           path: |
             ${{ runner.temp }}/windows-check.log
+            ${{ runner.temp }}/windows-cli-tests.log
+            ${{ runner.temp }}/windows-cli-owned-child.log
             ${{ runner.temp }}/source-commit.txt
             ${{ runner.temp }}/windows-lease.log
             ${{ runner.temp }}/windows-process-identity.log

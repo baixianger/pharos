@@ -2,20 +2,42 @@
 use super::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
 const APP_ID: i64 = 0x50484f4a;
 const VERSION: i64 = 1;
 pub(super) enum Begin { Execute, Pending, Receipt(NodeStreamClientFrame), Conflict }
-pub(super) struct Journal { db: Connection, poisoned: bool, lock_path: PathBuf, lock: fs::File }
+pub(super) struct Journal {
+    db: Connection,
+    poisoned: bool,
+    #[cfg(unix)] lock_path: PathBuf,
+    lock: fs::File,
+    // These handles pin the directory and database names while SQLite uses its path.
+    #[cfg(windows)] _directory: pharos_platform::PrivateDirectory,
+    #[cfg(windows)] database_guard: fs::File,
+}
 fn digest(payload: &Value) -> Result<String, String> {
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(payload).map_err(|e| e.to_string())?)))
 }
+#[cfg(unix)]
 fn secure_file(file: &fs::File) -> Result<(), String> {
     let m = file.metadata().map_err(|e| e.to_string())?;
     if !m.is_file() || m.nlink() != 1 || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 { return Err("insecure operation journal file".into()); }
     Ok(())
 }
+#[cfg(windows)]
+fn verify_sidecars(directory: &pharos_platform::PrivateDirectory) -> Result<(), String> {
+    for name in ["operations.sqlite3-wal", "operations.sqlite3-shm"] {
+        match directory.open_file(name, true) {
+            Ok(file) => pharos_platform::verify_private_file(&file).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("insecure operation journal sidecar: {e}")),
+        }
+    }
+    Ok(())
+}
+#[cfg(unix)]
 fn sync_dir(path: &Path) -> Result<(), String> { fs::File::open(path).and_then(|d| d.sync_all()).map_err(|e| e.to_string()) }
 impl Journal {
     pub fn open_scoped(device_file: &Path, scope: String) -> Result<Self, String> {
@@ -24,6 +46,8 @@ impl Journal {
         Self::open(parent.join(name), scope)
     }
     fn open(dir: PathBuf, scope: String) -> Result<Self, String> {
+        #[cfg(unix)]
+        let (created, lock) = {
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => sync_dir(dir.parent().ok_or("invalid journal parent")?)?,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -42,9 +66,64 @@ impl Journal {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => { let f = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW).open(&path).map_err(|e| e.to_string())?; secure_file(&f)?; false },
             Err(e) => return Err(e.to_string())
         };
+        (created, lock)
+        };
+        #[cfg(windows)]
+        let (created, lock, directory, database_guard) = {
+            if rusqlite::version_number() < 3_051_003 { return Err("SQLite version lacks WAL reset fix".into()); }
+            pharos_platform::create_private_dir(&dir).map_err(|e| e.to_string())?;
+            let directory = pharos_platform::PrivateDirectory::open(&dir).map_err(|e| e.to_string())?;
+            let known = match directory.open_file("lock", false) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.to_string()),
+            };
+            let lock = directory.lock_file("lock").map_err(|e| e.to_string())?;
+            lock.try_lock().map_err(|_| "operation journal locked".to_string())?;
+            match directory.open_file("operations.json", false) {
+                Ok(_) => return Err("legacy operation journal requires migration".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.to_string()),
+            }
+            // The held handle prevents replacement from creation/open until SQLite closes.
+            let (created, database_guard) = if known {
+                (false, directory.open_existing_pinned_file("operations.sqlite3").map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound { "known operation journal database missing".to_string() } else { e.to_string() }
+                })?)
+            } else { match directory.create_pinned_file("operations.sqlite3") {
+                Ok(file) => { file.sync_all().map_err(|e| e.to_string())?; (true, file) },
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (
+                    false,
+                    directory.open_existing_pinned_file("operations.sqlite3").map_err(|e| e.to_string())?,
+                ),
+                Err(e) => return Err(e.to_string()),
+            }};
+            verify_sidecars(&directory)?;
+            (created, lock, directory, database_guard)
+        };
+        let path = dir.join("operations.sqlite3");
         let mut db = Connection::open(&path).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            let reopened = directory.open_file("operations.sqlite3", true).map_err(|e| e.to_string())?;
+            if !pharos_platform::same_file_identity(&database_guard, &reopened).map_err(|e| e.to_string())? {
+                return Err("operation journal database replaced".into());
+            }
+        }
+        #[cfg(unix)]
         db.pragma_update(None, "journal_mode", "DELETE").map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+            if !mode.eq_ignore_ascii_case("wal") { return Err("operation journal WAL unavailable".into()); }
+        }
         db.pragma_update(None, "synchronous", "FULL").map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            let sync: i64 = db.pragma_query_value(None, "synchronous", |r| r.get(0)).map_err(|e| e.to_string())?;
+            if sync != 2 { return Err("operation journal FULL synchronization unavailable".into()); }
+            verify_sidecars(&directory)?;
+        }
         if created {
             let tx = db.transaction().map_err(|e| e.to_string())?;
             tx.pragma_update(None, "application_id", APP_ID).map_err(|e| e.to_string())?;
@@ -78,13 +157,31 @@ impl Journal {
             tx.execute("UPDATE operations SET state=1, receipt=?2 WHERE id=?1", params![id, serde_json::to_string(&receipt).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
-        Ok(Self { db, poisoned: false, lock_path: dir.join("lock"), lock })
+        #[cfg(windows)]
+        verify_sidecars(&directory)?;
+        Ok(Self { db, poisoned: false, #[cfg(unix)] lock_path: dir.join("lock"), lock,
+            #[cfg(windows)] _directory: directory, #[cfg(windows)] database_guard })
     }
     fn verify_lock(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        {
         secure_file(&self.lock)?;
         let held = self.lock.metadata().map_err(|e| e.to_string())?;
         let path = fs::symlink_metadata(&self.lock_path).map_err(|e| e.to_string())?;
         if !path.is_file() || path.nlink() != 1 || held.dev() != path.dev() || held.ino() != path.ino() { return Err("operation journal lock replaced".into()); }
+        }
+        #[cfg(windows)]
+        {
+            verify_sidecars(&self._directory)?;
+            pharos_platform::verify_private_file(&self.lock).map_err(|e| e.to_string())?;
+            pharos_platform::verify_private_file(&self.database_guard).map_err(|e| e.to_string())?;
+            for (name, held) in [("lock", &self.lock), ("operations.sqlite3", &self.database_guard)] {
+                let current = self._directory.open_file(name, true).map_err(|e| e.to_string())?;
+                if !pharos_platform::same_file_identity(held, &current).map_err(|e| e.to_string())? {
+                    return Err("operation journal file replaced".into());
+                }
+            }
+        }
         Ok(())
     }
     pub fn begin(&mut self, id: &str, key: &str, kind: NodeOperationKind, payload: &Value) -> Result<Begin, String> {
@@ -100,19 +197,27 @@ impl Journal {
             return match state { 0 => Ok(Begin::Pending), 1 => Ok(Begin::Receipt(serde_json::from_str(receipt.as_deref().ok_or("missing receipt")?).map_err(|e| e.to_string())?)), 2 => Ok(Begin::Receipt(error_receipt(id, NodeStreamErrorCode::OutcomeUnknown, "confirmed operation receipt no longer retained"))), _ => Err("invalid journal state".into()) };
         }
         if let Err(e) = self.db.execute("INSERT INTO operations(id,key,kind,payload_digest,state,receipt) VALUES (?1,?2,?3,?4,0,NULL)", params![id,key,kind,hash]) { self.poisoned = true; return Err(e.to_string()); }
+        #[cfg(windows)]
+        if let Err(e) = self.verify_lock() { self.poisoned = true; return Err(e); }
         Ok(Begin::Execute)
     }
     pub fn complete(&mut self, id: &str, receipt: NodeStreamClientFrame) -> Result<(), String> {
         if self.poisoned { return Err("operation journal persistence failed; restart required".into()); }
         self.verify_lock()?;
         let value = serde_json::to_string(&receipt).map_err(|e| e.to_string())?;
-        match self.db.execute("UPDATE operations SET state=1,receipt=?2 WHERE id=?1", params![id,value]) { Ok(1) => Ok(()), Ok(_) => Err("missing started operation".into()), Err(e) => { self.poisoned = true; Err(e.to_string()) } }
+        match self.db.execute("UPDATE operations SET state=1,receipt=?2 WHERE id=?1", params![id,value]) { Ok(1) => (), Ok(_) => return Err("missing started operation".into()), Err(e) => { self.poisoned = true; return Err(e.to_string()) } }
+        #[cfg(windows)]
+        if let Err(e) = self.verify_lock() { self.poisoned = true; return Err(e); }
+        Ok(())
     }
     pub fn acknowledge(&mut self, id: &str, receipt: &NodeStreamClientFrame) -> Result<(), String> {
         if self.poisoned { return Err("operation journal persistence failed; restart required".into()); }
         self.verify_lock()?;
         let value = serde_json::to_string(receipt).map_err(|e| e.to_string())?;
-        match self.db.execute("UPDATE operations SET state=2,receipt=NULL WHERE id=?1 AND state=1 AND receipt=?2", params![id,value]) { Ok(_) => Ok(()), Err(e) => { self.poisoned = true; Err(e.to_string()) } }
+        match self.db.execute("UPDATE operations SET state=2,receipt=NULL WHERE id=?1 AND state=1 AND receipt=?2", params![id,value]) { Ok(_) => (), Err(e) => { self.poisoned = true; return Err(e.to_string()) } }
+        #[cfg(windows)]
+        if let Err(e) = self.verify_lock() { self.poisoned = true; return Err(e); }
+        Ok(())
     }
     pub fn next_receipt(&self, cursor: &mut usize) -> Result<Option<NodeStreamClientFrame>, String> {
         self.verify_lock()?;
@@ -154,6 +259,52 @@ mod tests {
         assert!(matches!(j.begin("wire1", "key", NodeOperationKind::FsBrowse, &payload).unwrap(), Begin::Receipt(NodeStreamClientFrame::OperationReceipt { error_code: Some(NodeStreamErrorCode::OutcomeUnknown), .. })));
         assert!(matches!(j.begin("wire1", "key", NodeOperationKind::FsBrowse, &json!({})).unwrap(), Begin::Conflict));
     }
+    #[cfg(windows)]
+    #[test]
+    fn known_journal_missing_database_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("journal");
+        drop(Journal::open(dir.clone(), "s".into()).unwrap());
+        fs::remove_file(dir.join("operations.sqlite3")).unwrap();
+        assert!(Journal::open(dir.clone(), "s".into()).is_err());
+        assert!(!dir.join("operations.sqlite3").exists());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn rejects_hardlinked_wal_before_opening_database() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("journal");
+        drop(Journal::open(dir.clone(), "s".into()).unwrap());
+        let outside = root.path().join("outside");
+        fs::write(&outside, b"untrusted").unwrap();
+        fs::hard_link(&outside, dir.join("operations.sqlite3-wal")).unwrap();
+        assert!(Journal::open(dir, "s".into()).is_err());
+        assert_eq!(fs::read(outside).unwrap(), b"untrusted");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn wal_crash_recovers_as_unknown() {
+        const CHILD_DIR: &str = "PHAROS_JOURNAL_CRASH_TEST_DIR";
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let mut j = Journal::open(PathBuf::from(dir), "crash".into()).unwrap();
+            let mode: String = j.db.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
+            let sync: i64 = j.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            assert_eq!(sync, 2);
+            assert!(matches!(j.begin("crash-id", "key", NodeOperationKind::FsBrowse, &json!({})).unwrap(), Begin::Execute));
+            // Skip Rust and SQLite destructors to model abrupt process loss.
+            std::process::exit(73);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("journal");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "node_connect::operation_journal::tests::wal_crash_recovers_as_unknown", "--nocapture"])
+            .env(CHILD_DIR, &dir).status().unwrap();
+        assert_eq!(status.code(), Some(73));
+        let mut j = Journal::open(dir, "crash".into()).unwrap();
+        assert!(matches!(j.begin("crash-id", "key", NodeOperationKind::FsBrowse, &json!({})).unwrap(),
+            Begin::Receipt(NodeStreamClientFrame::OperationReceipt { error_code: Some(NodeStreamErrorCode::OutcomeUnknown), .. })));
+    }
     #[test]
     fn large_tombstones_do_not_exhaust_journal() {
         let root = tempfile::tempdir().unwrap();
@@ -179,10 +330,20 @@ mod tests {
         assert!(Journal::open(dir, "s".into()).is_err());
         let dir = root.path().join("lock-test");
         let mut j = Journal::open(dir.clone(), "s".into()).unwrap();
+        #[cfg(unix)]
+        {
         fs::rename(dir.join("lock"), dir.join("old-lock")).unwrap();
         OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("lock")).unwrap();
         assert!(j.begin("id", "key", NodeOperationKind::FsBrowse, &json!({})).is_err());
         assert!(j.next_receipt(&mut 0).is_err());
+        }
+        #[cfg(windows)]
+        {
+            assert!(fs::rename(dir.join("lock"), dir.join("old-lock")).is_err());
+            assert!(fs::rename(dir.join("operations.sqlite3"), dir.join("old-db")).is_err());
+            assert!(Journal::open(dir.clone(), "s".into()).is_err());
+            assert!(matches!(j.begin("id", "key", NodeOperationKind::FsBrowse, &json!({})).unwrap(), Begin::Execute));
+        }
     }
     #[test]
     fn rejects_old_or_invalid_database_and_hardlinks() {

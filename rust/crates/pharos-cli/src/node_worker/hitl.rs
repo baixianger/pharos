@@ -12,7 +12,10 @@ struct HitlWorker {
     token: String,
     tenant: String,
     node: String,
+    #[cfg(unix)]
     _lock: File,
+    #[cfg(windows)]
+    durable: durable::Journal,
 }
 impl HitlWorker {
     fn open(
@@ -39,7 +42,9 @@ impl HitlWorker {
         if !dir.is_absolute() {
             return Err("journal must be absolute");
         }
+        #[cfg(unix)]
         let m = fs::symlink_metadata(dir).map_err(|_| "journal unavailable")?;
+        #[cfg(unix)]
         if !m.is_dir()
             || m.file_type().is_symlink()
             || m.uid() != unsafe { libc::geteuid() }
@@ -47,6 +52,7 @@ impl HitlWorker {
         {
             return Err("insecure journal");
         }
+        #[cfg(unix)]
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -55,7 +61,9 @@ impl HitlWorker {
             .custom_flags(libc::O_NOFOLLOW)
             .open(dir.join("hitl-worker.lock"))
             .map_err(|_| "lock unavailable")?;
+        #[cfg(unix)]
         let m = lock.metadata().map_err(|_| "lock unavailable")?;
+        #[cfg(unix)]
         if !m.is_file()
             || m.uid() != unsafe { libc::geteuid() }
             || m.mode() & 0o077 != 0
@@ -70,6 +78,8 @@ impl HitlWorker {
         if !safe_id(&tenant) {
             return Err("invalid tenant");
         }
+        #[cfg(windows)]
+        let durable = durable::Journal::open(dir, "hitl.sqlite3", "hitl-worker.lock", Some("hitl-"), &format!("hitl:{tenant}:{node}"))?;
         Ok(Self {
             grant_path: grant_path.into(),
             owner,
@@ -81,7 +91,10 @@ impl HitlWorker {
             token,
             tenant,
             node,
+            #[cfg(unix)]
             _lock: lock,
+            #[cfg(windows)]
+            durable,
         })
     }
     fn server(&self, tail: &[&str], body: Value) -> Result<Value, &'static str> {
@@ -114,6 +127,7 @@ impl HitlWorker {
             60,
         )
     }
+    #[cfg(unix)]
     fn save(&self, op: &str, j: &Value) -> Result<(), &'static str> {
         if !safe_id(op) {
             return Err("invalid operation");
@@ -134,6 +148,22 @@ impl HitlWorker {
         File::open(&self.journal)
             .and_then(|d| d.sync_all())
             .map_err(|_| "journal sync")
+    }
+    #[cfg(windows)]
+    fn save(&self, op: &str, j: &Value) -> Result<(), &'static str> {
+        if !safe_id(op) { return Err("invalid operation"); }
+        self.durable.put_durable(op, j)
+    }
+    fn journal_list(&self) -> Result<Vec<Value>, &'static str> {
+        #[cfg(windows)] { self.durable.list().map(|records| records.into_iter().map(|(_, v)| v).collect()) }
+        #[cfg(unix)] {
+            let mut values = Vec::new();
+            for entry in fs::read_dir(&self.journal).map_err(|_| "journal unavailable")? {
+                let path = entry.map_err(|_| "journal unavailable")?.path();
+                if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("hitl-") && n.ends_with(".json")) { values.push(read_json(&path)?); }
+            }
+            Ok(values)
+        }
     }
     fn binding(&self, c: &Value, g: &Value) -> Result<Value, &'static str> {
         let fields = [
@@ -268,16 +298,7 @@ impl HitlWorker {
         Ok(())
     }
     fn step(&self) -> Result<(), &'static str> {
-        for entry in fs::read_dir(&self.journal).map_err(|_| "journal unavailable")? {
-            let path = entry.map_err(|_| "journal unavailable")?.path();
-            if !path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("hitl-") && n.ends_with(".json"))
-            {
-                continue;
-            }
-            let j = read_json(&path)?;
+        for j in self.journal_list()? {
             if j["state"] == "expired_unknown" {
                 return Err("expired command outcome unresolved");
             }
@@ -478,7 +499,7 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{net::TcpListener, os::unix::fs::PermissionsExt, sync::mpsc};
@@ -875,7 +896,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod split_origin_tests {
     use super::*;
     use std::{net::TcpListener, os::unix::fs::PermissionsExt};

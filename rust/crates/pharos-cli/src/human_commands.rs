@@ -3,13 +3,13 @@ use crate::tenant_commands::{endpoint, read_session, request, validated_url};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs::OpenOptions,
     io::{self, IsTerminal, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     process::ExitCode,
     time::Duration,
 };
+#[cfg(unix)]
+use std::{fs::OpenOptions, os::unix::fs::{MetadataExt, OpenOptionsExt}};
 
 const HELP: &str = "pharos human-request list|create|decide --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID --channel ID [--thread ID] [--request ID] [--body-file ABS | --stdin true] [--idempotency-key KEY]";
 const LIMIT: u64 = 65536;
@@ -100,15 +100,21 @@ fn body(file: Option<&str>) -> Result<Vec<u8>, String> {
         if !p.is_absolute() {
             return Err("body file must be absolute".into());
         }
+        #[cfg(unix)]
         let f = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(p)
             .map_err(|_| "cannot open body file")?;
+        #[cfg(unix)]
         let m = f.metadata().map_err(|_| "cannot inspect body file")?;
+        #[cfg(unix)]
         if !m.is_file() || m.mode() & 0o7777 != 0o600 || m.uid() != unsafe { libc::geteuid() } {
             return Err("body file must be owned by the user and mode 0600".into());
         }
+        #[cfg(windows)]
+        let f = pharos_platform::open_private_file(p)
+            .map_err(|_| "body file must be private".to_string())?;
         f.take(LIMIT + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "cannot read body")?;
@@ -296,6 +302,7 @@ mod tests {
         let v = json!({"channelId":"c","sourceKind":"feedback"});
         assert!(projection(&v, "c").is_err());
     }
+    #[cfg(unix)]
     #[test]
     fn human_cli_rejects_nonprivate_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -303,6 +310,19 @@ mod tests {
         std::fs::write(&p, b"{}").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(body(p.to_str()).is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn human_cli_reads_private_file_and_refuses_hardlinks() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("body.json");
+        let mut f = pharos_platform::create_private_file(&p).unwrap();
+        f.write_all(b"{}").unwrap();
+        assert_eq!(body(p.to_str()).unwrap(), b"{}");
+        let link = dir.path().join("second");
+        std::fs::hard_link(&p, &link).unwrap();
         assert!(body(p.to_str()).is_err());
     }
 }

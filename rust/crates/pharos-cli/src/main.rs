@@ -19,6 +19,10 @@ mod tenant_commands;
 mod update_commands;
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-owned-child")) {
+        run_owned_child();
+    }
     #[cfg(feature = "daemon")]
     match pharos_daemon::daemon::run_guarded_child_if_requested() {
         Ok(true) => return ExitCode::SUCCESS,
@@ -74,6 +78,20 @@ fn main() -> ExitCode {
         }
         other => usage(&format!("unknown command: {other}")),
     }
+}
+
+#[cfg(windows)]
+fn run_owned_child() -> ! {
+    use std::process::{Command, Stdio};
+    let mut args = std::env::args_os().skip(2);
+    let Some(gate) = args.next() else { std::process::exit(1) };
+    let Some(program) = args.next() else { std::process::exit(1) };
+    if pharos_platform::owned_process::wait_for_gate(&gate).is_err() {
+        std::process::exit(1);
+    }
+    let status = Command::new(program).args(args)
+        .stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).status();
+    std::process::exit(status.ok().and_then(|s| s.code()).unwrap_or(1));
 }
 
 #[cfg(feature = "daemon")]

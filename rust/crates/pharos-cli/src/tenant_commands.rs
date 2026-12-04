@@ -4,12 +4,41 @@ use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, IsTerminal, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     process::ExitCode,
     time::Duration,
 };
 use url::Url;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+#[cfg(unix)]
+fn create_private(path: &Path) -> io::Result<std::fs::File> {
+    OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW).open(path)
+}
+#[cfg(windows)]
+fn create_private(path: &Path) -> io::Result<std::fs::File> {
+    pharos_platform::create_private_file(path)
+}
+#[cfg(unix)]
+fn open_cookie(path: &Path) -> Result<std::fs::File, String> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path).map_err(|_| "cannot open cookie file")?;
+    let m = file.metadata().map_err(|_| "cannot inspect cookie file")?;
+    if !m.is_file() || m.mode() & 0o777 != 0o600 || m.uid() != unsafe { libc::geteuid() } || m.nlink() != 1 {
+        return Err("cookie file must be owned by the user and mode 0600".into());
+    }
+    Ok(file)
+}
+#[cfg(windows)]
+fn open_cookie(path: &Path) -> Result<std::fs::File, String> {
+    pharos_platform::open_private_file(path).map_err(|_| "cannot open private cookie file".into())
+}
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> io::Result<()> { std::fs::File::open(path)?.sync_all() }
+#[cfg(windows)]
+fn sync_directory(_path: &Path) -> io::Result<()> { Ok(()) }
 
 pub const HELP: &str = "pharos identity login|status|logout --base-url URL --origin ORIGIN --cookie-file ABS [--method device|password --email EMAIL]; pharos project list|create|attach --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID [--name NAME --host HOST --path ABS --idempotency-key KEY | --project ID --host HOST --path ABS]. Device login is the default; password login requires --method password and piped stdin.";
 
@@ -125,11 +154,7 @@ pub(crate) fn execute(identity: bool, mut args: Vec<String>) -> Result<Value, St
             return Err("empty password".into());
         }
         // Reserve before contacting the server, so an existing session is never overwritten.
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(file)
+        let mut output = create_private(file)
             .map_err(|_| "cannot reserve private cookie file")?;
         let result = (|| -> Result<(), String> {
             let response = request(
@@ -307,11 +332,7 @@ fn device_login(
     origin: &Url,
     file: &Path,
 ) -> Result<Value, String> {
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(file)
+    let mut output = create_private(file)
         .map_err(|_| "cannot reserve private session file")?;
     let result = (|| -> Result<(), String> {
         let code: Value = request(
@@ -387,18 +408,7 @@ fn device_login(
     Ok(json!({"authenticated":true}))
 }
 pub(crate) fn read_session(file: &Path, base: &Url, origin: &Url) -> Result<String, String> {
-    let input = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(file)
-        .map_err(|_| "cannot open cookie file")?;
-    let metadata = input.metadata().map_err(|_| "cannot inspect cookie file")?;
-    if !metadata.file_type().is_file()
-        || metadata.mode() & 0o777 != 0o600
-        || metadata.uid() != unsafe { libc::geteuid() }
-    {
-        return Err("cookie file must be owned by the user and mode 0600".into());
-    }
+    let input = open_cookie(file)?;
     let mut data = Vec::new();
     input
         .take(16385)
@@ -484,6 +494,7 @@ mod tests {
         let url = endpoint(&base, &["api", "a/b"]).unwrap();
         assert_eq!(url.path(), "/api/a%2Fb");
     }
+    #[cfg(unix)]
     #[test]
     fn cookie_is_bound_to_base_origin_and_permissions() {
         use std::os::unix::fs::PermissionsExt;
@@ -534,6 +545,7 @@ mod tests {
         server.join().unwrap();
         assert!(matches!(target.accept(), Err(ref e) if e.kind() == io::ErrorKind::WouldBlock));
     }
+    #[cfg(unix)]
     #[test]
     fn rejects_unknown_and_duplicate_flags_before_transport() {
         let args = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
@@ -563,6 +575,7 @@ mod tests {
                 .contains("duplicate")
         );
     }
+    #[cfg(unix)]
     #[test]
     fn status_returns_only_identity_and_tenants() {
         use std::os::unix::fs::PermissionsExt;
@@ -602,6 +615,7 @@ mod tests {
             json!({"principal":{"id":"person"},"tenants":[{"tenantId":"t1","orgId":"o1"}]})
         );
     }
+    #[cfg(unix)]
     #[test]
     fn user_session_rejects_machine_credentials() {
         use std::os::unix::fs::PermissionsExt;
@@ -618,6 +632,7 @@ mod tests {
         fs::write(&path,json!({"version":1,"authKind":"userBearer","base":base.as_str(),"origin":origin.as_str(),"accessToken":"phn1_not-a-user"}).to_string()).unwrap();
         assert!(read_session(&path, &base, &origin).is_err());
     }
+    #[cfg(unix)]
     #[test]
     fn node_private_file_rejects_symlink_and_insecure_mode() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -753,12 +768,15 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
         {
             return Err("node identity and key mismatch".into());
         }
-        let _out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(device)
-            .map_err(|_| "cannot reserve private device file")?;
+        #[cfg(windows)]
+        let parent_dir = pharos_platform::PrivateDirectory::open(device.parent().ok_or("invalid device path")?)
+            .map_err(|_| "device parent directory must be private")?;
+        #[cfg(windows)]
+        let device_name = device.file_name().and_then(|v| v.to_str()).ok_or("invalid device name")?;
+        #[cfg(windows)]
+        let _out = parent_dir.create_file(device_name).map_err(|_| "cannot reserve private device file")?;
+        #[cfg(unix)]
+        let _out = create_private(device).map_err(|_| "cannot reserve private device file")?;
         let mut receipt_name = device.as_os_str().to_os_string();
         receipt_name.push(".enrollment-pending");
         let receipt_path = std::path::PathBuf::from(receipt_name);
@@ -815,11 +833,11 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
             // Persist the identity before sending: a lost reply may still mean the
             // server committed the binding. Never silently retry that operation.
             let receipt = json!({"state":"enrollment_uncertain","base":base.as_str(),"origin":origin.as_str(),"tenant":tenant,"nodeId":format!("ed25519:{}", proof.public_key)});
-            let mut receipt_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&receipt_path)
+            #[cfg(unix)]
+            let mut receipt_file = create_private(&receipt_path)
+                .map_err(|_| "cannot reserve enrollment recovery receipt")?;
+            #[cfg(windows)]
+            let mut receipt_file = parent_dir.create_file(&format!("{device_name}.enrollment-pending"))
                 .map_err(|_| "cannot reserve enrollment recovery receipt")?;
             receipt_file
                 .write_all(receipt.to_string().as_bytes())
@@ -853,24 +871,38 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
             let data = json!({"bindingVersion":1,"base":base.as_str(),"origin":origin.as_str(),"tenant":tenant,"nodeId":node,"localNodeId":local,"credential":token});
             // The reserved destination and pending receipt fence concurrent or
             // interrupted enrollments. Publish complete credentials atomically.
-            let mut random = [0u8; 16];
-            std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|_| "device save failed; enrollment may exist")?;
-            let parent = device.parent().ok_or("invalid device path")?;
-            let temp = parent.join(format!(".pharos-enrollment-{}.tmp", hex::encode(random)));
-            let save = (|| -> Result<(), String> {
-                let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&temp).map_err(|_| "device save failed")?;
-                file.write_all(data.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "device save failed")?;
-                fs::rename(&temp, device).map_err(|_| "device save failed")?;
-                std::fs::File::open(parent).and_then(|d| d.sync_all()).map_err(|_| "device directory sync failed")?;
-                Ok(())
-            })();
-            if save.is_err() { let _ = fs::remove_file(&temp); return Err("device save failed; binding may exist, inspect and revoke it before retry".into()); }
-            // A stale receipt is safe: it merely requires operator inspection.
-            let _ = fs::remove_file(&receipt_path);
+            #[cfg(unix)]
+            {
+                let mut random = [0u8; 16];
+                std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|_| "device save failed; enrollment may exist")?;
+                let parent = device.parent().ok_or("invalid device path")?;
+                let temp = parent.join(format!(".pharos-enrollment-{}.tmp", hex::encode(random)));
+                let save = (|| -> Result<(), String> {
+                    let mut file = create_private(&temp).map_err(|_| "device save failed")?;
+                    file.write_all(data.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "device save failed")?;
+                    fs::rename(&temp, device).map_err(|_| "device save failed")?;
+                    sync_directory(parent).map_err(|_| "device directory sync failed")?;
+                    Ok(())
+                })();
+                if save.is_err() { let _ = fs::remove_file(&temp); return Err("device save failed; binding may exist, inspect and revoke it before retry".into()); }
+                let _ = fs::remove_file(&receipt_path);
+            }
+            #[cfg(windows)]
+            {
+                // The verified directory handle anchors every publication operation.
+                let temp_name = format!("{device_name}.enrollment-tmp");
+                let mut file = parent_dir.create_file(&temp_name).map_err(|_| "device save failed; binding may exist")?;
+                file.write_all(data.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "device save failed; binding may exist")?;
+                parent_dir.rename_replace(&file, device_name).map_err(|_| "device save failed; binding may exist")?;
+                let _ = parent_dir.remove_file(&receipt_file);
+            }
             Ok(json!({"nodeId":node,"localNodeId":local}))
         })();
         if result.is_err() && !uncertain {
+            #[cfg(unix)]
             let _ = fs::remove_file(device);
+            #[cfg(windows)]
+            let _ = parent_dir.remove_file(&_out);
         }
         return result.map_err(|e| {
             format!(
@@ -970,19 +1002,13 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
             return Err("device file changed during verification".into());
         }
         let rebuilt = json!({"bindingVersion":1,"base":base.as_str(),"origin":origin.as_str(),"tenant":tenant,"nodeId":node,"localNodeId":local,"credential":token});
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(out_path)
+        let mut out = create_private(out_path)
             .map_err(|_| "cannot create new private binding")?;
         out.write_all(rebuilt.to_string().as_bytes())
             .and_then(|_| out.sync_all())
             .map_err(|_| "cannot persist binding")?;
         let parent = out_path.parent().ok_or("invalid binding path")?;
-        std::fs::File::open(parent)
-            .and_then(|f| f.sync_all())
+        sync_directory(parent)
             .map_err(|_| "cannot sync binding directory")?;
         return Ok(json!({"nodeId":node,"localNodeId":local,"bindingFile":out_path}));
     }
@@ -990,7 +1016,12 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
 }
 
 pub(crate) fn default_node_policy_path() -> Result<std::path::PathBuf, String> {
+    #[cfg(unix)]
     let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "HOME is not set".to_string())?;
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE")
         .filter(|v| !v.is_empty())
         .ok_or_else(|| "HOME is not set".to_string())?;
     let home_path = std::path::PathBuf::from(home);
@@ -1115,21 +1146,30 @@ fn execute_node_policy(mut args: Vec<String>) -> Result<Value, String> {
 }
 
 pub(crate) fn private_read(path: &Path, strict: bool) -> Result<Vec<u8>, String> {
-    let input = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| "cannot open private file")?;
-    let m = input
-        .metadata()
-        .map_err(|_| "cannot inspect private file")?;
-    if !m.is_file()
-        || m.uid() != unsafe { libc::geteuid() }
-        || m.nlink() != 1
-        || (strict && m.mode() & 0o077 != 0)
-    {
-        return Err("insecure private file".into());
-    }
+    #[cfg(unix)]
+    let input = {
+        let input = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|_| "cannot open private file")?;
+        let m = input
+            .metadata()
+            .map_err(|_| "cannot inspect private file")?;
+        if !m.is_file()
+            || m.uid() != unsafe { libc::geteuid() }
+            || m.nlink() != 1
+            || (strict && m.mode() & 0o077 != 0)
+        {
+            return Err("insecure private file".into());
+        }
+        input
+    };
+    #[cfg(windows)]
+    let input = {
+        let _ = strict;
+        pharos_platform::open_private_file(path).map_err(|_| "cannot open private file")?
+    };
     let mut data = Vec::new();
     input
         .take(16385)
@@ -1141,7 +1181,7 @@ pub(crate) fn private_read(path: &Path, strict: bool) -> Result<Vec<u8>, String>
     Ok(data)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod recovery_tests {
     use super::*;
     use base64::Engine;
@@ -1506,5 +1546,46 @@ mod recovery_tests {
             "relative.json",
         ]))
         .is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_private_tests {
+    use super::*;
+    #[test]
+    fn enrollment_publication_is_anchored_and_atomic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("private");
+        pharos_platform::create_private_dir(&root).unwrap();
+        let dir = pharos_platform::PrivateDirectory::open(&root).unwrap();
+        let reserved = dir.create_file("device").unwrap();
+        let mut receipt = dir.create_file("device.enrollment-pending").unwrap();
+        receipt.write_all(b"pending").unwrap();
+        receipt.sync_all().unwrap();
+        let mut temp = dir.create_file("device.enrollment-tmp").unwrap();
+        temp.write_all(b"credential").unwrap();
+        temp.sync_all().unwrap();
+        dir.rename_replace(&temp, "device").unwrap();
+        dir.remove_file(&receipt).unwrap();
+        drop(receipt);
+        drop(temp);
+        drop(reserved);
+        assert_eq!(private_read(&root.join("device"), true).unwrap(), b"credential");
+        assert!(!root.join("device.enrollment-pending").exists());
+    }
+    #[test]
+    fn sessions_are_private_and_reject_hard_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("private");
+        pharos_platform::create_private_dir(&root).unwrap();
+        let path = root.join("session");
+        let base = validated_url("http://127.0.0.1:1111", false).unwrap();
+        let mut file = create_private(&path).unwrap();
+        write!(file, "{{\"base\":\"{}\",\"origin\":\"{}\",\"cookie\":\"synthetic\"}}", base, base).unwrap();
+        drop(file);
+        assert!(read_session(&path, &base, &base).is_ok());
+        let link = root.join("hardlink");
+        fs::hard_link(&path, &link).unwrap();
+        assert!(read_session(&path, &base, &base).is_err());
     }
 }
