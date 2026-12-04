@@ -4432,6 +4432,7 @@ name = "pharos-chat"
 version = "0.1.0"
 dependencies = [
  "pharos-api",
+ "pharos-platform",
  "pharos-protocol",
  "pharos-replica",
  "pharos-store-schema",

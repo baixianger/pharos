@@ -9,6 +9,7 @@ description = "Shared Channel and child Thread core, routing and schema-v3 SQLit
 [dependencies]
 pharos-api = { workspace = true }
 pharos-protocol = { workspace = true }
+pharos-platform = { path = "../pharos-platform" }
 pharos-store-schema = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }

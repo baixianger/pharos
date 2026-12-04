@@ -118,6 +118,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-owned-process.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native chat storage and private package export
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-chat --lib 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-chat-storage.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check full daemon-enabled client
         # This remains a mandatory full-client check; primitive probes above do
         # not substitute for a compiling and accepted Windows Node.
@@ -139,6 +144,7 @@ jobs:
             ${{ runner.temp }}/windows-process-identity.log
             ${{ runner.temp }}/windows-owned-process.log
             ${{ runner.temp }}/windows-private-files.log
+            ${{ runner.temp }}/windows-chat-storage.log
             ${{ runner.temp }}/windows-provider-control.log
             ${{ runner.temp }}/windows-snapshot-paths.log
           retention-days: 7

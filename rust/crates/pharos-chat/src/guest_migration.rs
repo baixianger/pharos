@@ -3,9 +3,10 @@ use crate::{ChatError, SqliteChatStore};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::{
     fs::{self, File, OpenOptions},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
 };
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use uuid::Uuid;
 // Immutable historical templates: v1 and both observed v2 variants.
 const HOSTED_V1_SCHEMA: &str = r#"CREATE TABLE hosted_tenant_metadata (tenant_id TEXT PRIMARY KEY NOT NULL) STRICT; CREATE TABLE hosted_actors (member_key TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, actor_id TEXT NOT NULL, owner_principal_id TEXT NOT NULL, membership_instance TEXT NOT NULL, session_ref TEXT) STRICT; CREATE TABLE hosted_message_authors (message_id TEXT PRIMARY KEY NOT NULL REFERENCES chat_messages(id),member_key TEXT NOT NULL REFERENCES hosted_actors(member_key),session_ref TEXT) STRICT; CREATE TABLE hosted_roles (channel_id TEXT NOT NULL REFERENCES channels(id), member_key TEXT NOT NULL REFERENCES hosted_actors(member_key), role TEXT NOT NULL, PRIMARY KEY(channel_id,member_key)) STRICT; CREATE TABLE hosted_channel_owners (channel_id TEXT PRIMARY KEY NOT NULL REFERENCES channels(id), member_id TEXT NOT NULL) STRICT; CREATE TABLE hosted_tasks (thread_id TEXT PRIMARY KEY NOT NULL REFERENCES chat_threads(id),channel_id TEXT NOT NULL REFERENCES channels(id),objective TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,result TEXT,review_policy TEXT NOT NULL) STRICT; CREATE TABLE hosted_grants (id TEXT NOT NULL,node_id TEXT NOT NULL,owner_principal TEXT NOT NULL,member_key TEXT NOT NULL,channel_id TEXT NOT NULL REFERENCES channels(id),session_ref TEXT NOT NULL,project_ref TEXT,expires INTEGER NOT NULL,revision INTEGER NOT NULL,enabled INTEGER NOT NULL,PRIMARY KEY(node_id,id)) STRICT; CREATE TABLE hosted_attempts (operation_id TEXT PRIMARY KEY NOT NULL,thread_id TEXT NOT NULL REFERENCES hosted_tasks(thread_id),channel_id TEXT NOT NULL REFERENCES channels(id),node_id TEXT NOT NULL,grant_id TEXT NOT NULL,grant_revision INTEGER NOT NULL,session_ref TEXT NOT NULL,project_ref TEXT,state TEXT NOT NULL,lease_epoch INTEGER NOT NULL,lease_expires INTEGER NOT NULL,result TEXT) STRICT; CREATE TABLE hosted_operations (actor TEXT NOT NULL,key TEXT NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,result_id TEXT NOT NULL,PRIMARY KEY(actor,key)) STRICT; CREATE TABLE hosted_reviews (id TEXT PRIMARY KEY NOT NULL,thread_id TEXT NOT NULL REFERENCES hosted_tasks(thread_id),revision INTEGER NOT NULL,result_digest TEXT NOT NULL,actor TEXT NOT NULL,approved INTEGER NOT NULL) STRICT; CREATE TABLE hosted_outbox_cursors (channel_id TEXT NOT NULL REFERENCES channels(id), consumer_key TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(channel_id,consumer_key)) STRICT; CREATE TABLE hosted_outbox (sequence INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL, event_kind TEXT NOT NULL, entity_id TEXT NOT NULL, origin_actor TEXT, created_at REAL NOT NULL, UNIQUE(event_kind,entity_id)) STRICT;"#;
@@ -130,6 +131,7 @@ fn equal_tables(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(unix)]
 impl SqliteChatStore {
     /// Explicit offline v1/v2-to-v3 migration. Caller MUST hold the server's exclusive maintenance lease.
     /// Backup is create-new, private, verified, fsynced and retained on all later failures.
@@ -137,6 +139,7 @@ impl SqliteChatStore {
         migrate_inner(path, tenant, backup, || {})
     }
 }
+#[cfg(unix)]
 fn migrate_inner(
     path: &Path,
     tenant: &str,
@@ -228,12 +231,14 @@ fn migrate_inner(
     Ok(())
 }
 
+#[cfg(unix)]
 impl SqliteChatStore {
     /// Explicit offline v3-to-v4 migration; caller holds the exclusive maintenance lease.
     pub fn migrate_tenant_v3_to_v4(path: &Path, tenant: &str, backup: &Path) -> Result<()> {
         migrate_v4_inner(path, tenant, backup, || {})
     }
 }
+#[cfg(unix)]
 fn migrate_v4_inner(
     path: &Path,
     tenant: &str,
@@ -310,12 +315,14 @@ fn migrate_v4_inner(
     Ok(())
 }
 
+#[cfg(unix)]
 impl SqliteChatStore {
     /// Explicit offline v4-to-v5 migration. Caller holds the exclusive maintenance lease.
     pub fn migrate_tenant_v4_to_v5(path: &Path, tenant: &str, backup: &Path) -> Result<()> {
         migrate_v5_inner(path, tenant, backup, || {})
     }
 }
+#[cfg(unix)]
 fn migrate_v5_inner(
     path: &Path,
     tenant: &str,
@@ -392,7 +399,7 @@ fn migrate_v5_inner(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::OpenOptionsExt;
@@ -679,5 +686,43 @@ mod tests {
                 .unwrap()
         );
         drop(opened);
+    }
+}
+
+// Offline tenant migration requires a durably synced backup directory. Windows
+// Node does not host this database, and the equivalent directory durability
+// contract has not been established there. Fail closed rather than report a
+// migration as safely backed up without that guarantee.
+#[cfg(windows)]
+impl SqliteChatStore {
+    pub fn migrate_tenant_to_v3(_: &Path, _: &str, _: &Path) -> Result<()> {
+        Err(fail("offline tenant migration is unsupported on Windows"))
+    }
+    pub fn migrate_tenant_v3_to_v4(_: &Path, _: &str, _: &Path) -> Result<()> {
+        Err(fail("offline tenant migration is unsupported on Windows"))
+    }
+    pub fn migrate_tenant_v4_to_v5(_: &Path, _: &str, _: &Path) -> Result<()> {
+        Err(fail("offline tenant migration is unsupported on Windows"))
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn offline_migrations_fail_before_touching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.sqlite");
+        let backup = dir.path().join("backup.sqlite");
+        for migrate in [
+            SqliteChatStore::migrate_tenant_to_v3,
+            SqliteChatStore::migrate_tenant_v3_to_v4,
+            SqliteChatStore::migrate_tenant_v4_to_v5,
+        ] {
+            assert!(migrate(&source, "tenant", &backup).is_err());
+            assert!(!source.exists());
+            assert!(!backup.exists());
+        }
     }
 }
