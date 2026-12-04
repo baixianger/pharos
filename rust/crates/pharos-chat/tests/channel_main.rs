@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use pharos_chat::{ChatActor, ChatActorKind, ConversationRef, SqliteChatStore};
 use std::os::unix::fs::PermissionsExt;
 

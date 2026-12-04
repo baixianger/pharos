@@ -58,6 +58,9 @@ fn transport_kind(error: &ureq::Transport) -> String {
         let Some(cause) = source else { break };
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             result.push_str(&format!("/{:?}", io.kind()));
+            if let Some(code) = io.raw_os_error() {
+                result.push_str(&format!("/os:{code}"));
+            }
             break;
         }
         source = cause.source();
@@ -67,6 +70,19 @@ fn transport_kind(error: &ureq::Transport) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn socket_limits_allow_cli_deadlines() {
+        use std::{net::{TcpListener, TcpStream}, time::Duration};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        for seconds in [30, 310] {
+            let timeout = Duration::from_secs(seconds) - Duration::from_micros(23);
+            stream.set_read_timeout(Some(timeout)).unwrap_or_else(|e| panic!("read timeout {seconds}: {e:?}"));
+            stream.set_write_timeout(Some(timeout)).unwrap_or_else(|e| panic!("write timeout {seconds}: {e:?}"));
+        }
+    }
+
     #[test]
     fn transport_diagnostics_keep_kind_and_discard_messages() {
         let error = ureq::Error::from(std::io::Error::new(

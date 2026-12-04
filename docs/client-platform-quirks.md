@@ -6,7 +6,7 @@ summary: Pharos shares one CLI/Node core; platform quirks cover install ownershi
 
 **Quirks** means platform-specific behavior that the local client must accommodate: paths, permissions, processes, installation and startup. This file records those constraints; release support still requires native acceptance. One core and version line serves every platform ([ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md#9-三平台发布与非阻断升级提示2026-12-03-已接受待实现)).
 
-Last checked: 2026-12-03. Public local-client release: 2.0.2, Apple Silicon macOS only. Linux and native Windows delivery remain in progress.
+Last checked: 2026-12-04. Public local-client release: 2.0.2, Apple Silicon macOS only. Linux and native Windows delivery remain in progress.
 
 ## Shared installation and upgrade behavior
 
@@ -45,10 +45,11 @@ Last checked: 2026-12-03. Public local-client release: 2.0.2, Apple Silicon macO
 
 | Quirk | Required handling / current boundary |
 | --- | --- |
-| POSIX uid/mode bits do not express Windows private access | Implement and test ownership/DACL checks; reject reparse-point escapes. Do not substitute read-only attributes or no-op checks. |
-| Unix sockets and process groups are not a native Windows lifecycle | Adapt private IPC and owned child cleanup with Windows primitives, including process Job Objects. Current full-client compilation fails on Unix-only APIs. |
+| POSIX uid/mode bits do not express Windows private access | `pharos-platform` owner/DACL, broad-grant rejection and junction/device-path tests passed on native Windows at a35e433d. Node private-root/token integration passed on Mac/Linux; the complete Windows Node remains unfinished. Do not substitute read-only attributes or no-op checks. |
+| Unix sockets and process groups are not a native Windows lifecycle | Keep supervisor control in-process through bounded typed channels on all platforms; no Windows pipe is needed for two threads in the same Node. Owned child cleanup uses Windows Job Objects. Full-client native compilation and service acceptance remain required. |
+| Windows does not provide the existing Unix journal's directory-fsync contract | Worker/HITL journals use a narrow SQLite WAL + FULL adapter; Unix keeps its existing JSON journal. Require SQLite 3.51.3 or later, verify scope/schema/settings, persist started state before external effects, and reconcile unknown results. An existing journal lock with a missing database is an error. Process-crash/reopen tests are not physical-power-loss acceptance. SQLite documents WAL + FULL as ACID, while a Windows VFS directory-entry durability report remains unresolved; losing both lock and database cannot be distinguished from first initialization by this local adapter. See the [synchronous contract](https://www.sqlite.org/pragma.html#pragma_synchronous) and [upstream report](https://sqlite.org/bugs/forumpost/72c5e8631e733aea). |
 | LocalSystem sees a different home and credentials | Default to a current-user login task, with explicit executable, working directory and environment. Actual login/restart acceptance is pending. |
-| Drive letters, backslashes, Unicode and spaces affect paths | Use path APIs and argument arrays; test non-ASCII and spaced user directories. Do not build commands by shell concatenation. |
+| Drive letters, backslashes, Unicode and spaces affect paths | Use path APIs and argument arrays; test non-ASCII and spaced user directories. Reject state paths using device names (`NUL.txt`, `COM¹`) or alternate data streams before opening. Do not build commands by shell concatenation. |
 | An executing executable cannot be replaced like a Unix symlink target | Plan staged replacement after Node stops; verify the new executable and preserve rollback files. Native update acceptance is pending. |
 | PowerShell, WinGet and Scoop are distinct install owners | Provide a native entry, then route upgrades to the owner. Public WinGet index acceptance is separate from GitHub Release publication; Scoop is optional. No Windows channel is published yet. |
 | Apple signing does not sign Windows executables | Windows public release needs its own Authenticode identity. Credentials and CI injection are not yet configured. |
@@ -58,4 +59,5 @@ Last checked: 2026-12-03. Public local-client release: 2.0.2, Apple Silicon macO
 - [Node installation](node-installation.md) and [release runbook](HEADLESS-RELEASE.md): current public entry points and signing procedure.
 - [Homebrew services](https://docs.brew.sh/Formula-Cookbook#service-files), [systemd user lingering](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html#enable-linger%20USER%E2%80%A6), and [Syncthing startup patterns](https://docs.syncthing.net/users/autostart.html): background-manager behavior.
 - [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) and [Windows security descriptors](https://learn.microsoft.com/en-us/windows/win32/secauthz/security-descriptors): native ownership and lifecycle mechanisms; these references are not Pharos implementation proof.
+- [Windows file naming](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file): reserved device names, extensions and superscript digits still affect state paths.
 - Project-private raw acceptance: `internal/evidence/node-installer-20261203/`; native compilation/update behavior: `internal/evidence/client-distribution-20261203/` and CI artifacts. Preserve exact candidate/platform boundaries when updating this file.

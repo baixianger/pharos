@@ -18,7 +18,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -922,7 +924,7 @@ fn desktop_binary() -> Result<PathBuf, String> {
     } else {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .filter(|path| path.is_absolute())
-            .map(|path| path.join("agent-desktop"))
+            .map(|path| path.join(if cfg!(windows) { "agent-desktop.exe" } else { "agent-desktop" }))
             .find(|path| executable_file(path))
             .unwrap_or_else(|| PathBuf::from("/opt/homebrew/bin/agent-desktop"))
     };
@@ -932,8 +934,73 @@ fn desktop_binary() -> Result<PathBuf, String> {
     fs::canonicalize(candidate).map_err(|e| format!("cannot resolve agent-desktop: {e}"))
 }
 
+#[cfg(unix)]
+fn create_desktop_dir(path: &Path) -> std::io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+#[cfg(windows)]
+fn create_desktop_dir(path: &Path) -> std::io::Result<()> {
+    pharos_platform::create_private_dir(path)
+}
+#[cfg(unix)]
+fn desktop_dir_private(_path: &Path, meta: &fs::Metadata) -> bool { meta.permissions().mode() & 0o077 == 0 }
+#[cfg(windows)]
+fn desktop_dir_private(path: &Path, _meta: &fs::Metadata) -> bool { pharos_platform::verify_private_dir(path).is_ok() }
+
 fn executable_file(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    #[cfg(unix)]
+    { fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0) }
+    #[cfg(windows)]
+    { fs::metadata(path).is_ok_and(|meta| meta.is_file()) }
+}
+
+// Own the actual process on Unix, and a gated Job-backed wrapper on Windows.
+struct OperationChild {
+    #[cfg(unix)] child: std::process::Child,
+    #[cfg(windows)] owned: pharos_platform::owned_process::OwnedChild,
+}
+impl OperationChild {
+    fn spawn(command: &mut Command, clear_env: bool) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        { let _ = clear_env; Ok(Self { child: command.spawn()? }) }
+        #[cfg(windows)]
+        {
+            let exe = std::env::current_exe()?;
+            let owned = pharos_platform::owned_process::spawn_owned(|gate| {
+                let mut wrapper = Command::new(exe);
+                wrapper.arg("--internal-owned-child").arg(gate)
+                    .arg(command.get_program()).args(command.get_args());
+                if let Some(cwd) = command.get_current_dir() { wrapper.current_dir(cwd); }
+                if clear_env { wrapper.env_clear(); }
+                for (key, value) in command.get_envs() {
+                    if let Some(value) = value { wrapper.env(key, value); } else { wrapper.env_remove(key); }
+                }
+                wrapper.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                wrapper
+            })?;
+            Ok(Self { owned })
+        }
+    }
+    fn child(&mut self) -> &mut std::process::Child {
+        #[cfg(unix)] { &mut self.child }
+        #[cfg(windows)] { self.owned.child_mut() }
+    }
+    #[cfg(windows)]
+    fn close_tree(&mut self) -> std::io::Result<()> {
+        self.owned.close(Instant::now() + Duration::from_secs(5))
+    }
+}
+
+#[cfg(windows)]
+fn windows_shell() -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = vec![0u16; 32768];
+    let n = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if n == 0 { return Err(std::io::Error::last_os_error()); }
+    if n >= buffer.len() { return Err(std::io::Error::other("system directory too long")); }
+    buffer.truncate(n);
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer)).join("cmd.exe"))
 }
 
 fn handle_desktop_control(
@@ -1071,10 +1138,7 @@ fn handle_desktop_control_with_binary(
         }
     };
     let artifact_path = if request.command == "screenshot" {
-        if let Err(error) = DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(desktop_dir)
+        if let Err(error) = create_desktop_dir(desktop_dir)
         {
             return desktop_denied(
                 audit,
@@ -1089,7 +1153,7 @@ fn handle_desktop_control_with_binary(
                 if fs::symlink_metadata(desktop_dir).is_ok_and(|meta| {
                     meta.is_dir()
                         && !meta.file_type().is_symlink()
-                        && meta.permissions().mode() & 0o077 == 0
+                        && desktop_dir_private(desktop_dir, &meta)
                 }) =>
             {
                 dir
@@ -1138,20 +1202,23 @@ fn handle_desktop_control_with_binary(
     if let Some(path) = &artifact_path {
         command.arg(path);
     }
+    #[cfg(unix)]
     command.process_group(0);
-    command
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    command.env_clear();
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    #[cfg(windows)]
+    for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(key) { command.env(key, value); }
+    }
+    #[cfg(unix)]
     for key in ["HOME", "USER", "TMPDIR"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
-    let mut child = match command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match OperationChild::spawn(&mut command, true)
     {
         Ok(child) => child,
         Err(error) => {
@@ -1166,14 +1233,14 @@ fn handle_desktop_control_with_binary(
     let pipes: [(&str, Option<Box<dyn Read + Send>>); 2] = [
         (
             "stdout",
-            child
+            child.child()
                 .stdout
                 .take()
                 .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
         ),
         (
             "stderr",
-            child
+            child.child()
                 .stderr
                 .take()
                 .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
@@ -1201,17 +1268,19 @@ fn handle_desktop_control_with_binary(
     drop(tx);
     let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(30_000));
     let (exit_code, timed_out) = loop {
-        match child.try_wait() {
+        match child.child().try_wait() {
             Ok(Some(status)) => break (status.code().unwrap_or(-1), false),
             Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(10))
             }
             Ok(None) => {
                 // The operation owns its process group, including child helpers.
+                #[cfg(unix)]
                 unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                    libc::kill(-(child.child().id() as i32), libc::SIGKILL);
                 }
-                let _ = child.wait();
+                #[cfg(unix)]
+                let _ = child.child().wait();
                 break (-1, true);
             }
             Err(error) => {
@@ -1223,6 +1292,10 @@ fn handle_desktop_control_with_binary(
             }
         }
     };
+    #[cfg(windows)]
+    if child.close_tree().is_err() {
+        return error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "cannot stop desktop process tree");
+    }
     let mut stdout = String::new();
     let mut stderr = String::new();
     let mut truncated = false;
@@ -1360,10 +1433,17 @@ fn map_policy_error(err: &PolicyError) -> NodeStreamErrorCode {
 }
 
 fn directory_error_code(error: &std::io::Error) -> NodeStreamErrorCode {
+    #[cfg(unix)]
     match error.raw_os_error() {
         Some(libc::ELOOP) => NodeStreamErrorCode::OutsideAuthorizedRoots,
         Some(libc::ENOTDIR) => NodeStreamErrorCode::InvalidPath,
         _ if error.kind() == std::io::ErrorKind::InvalidInput => NodeStreamErrorCode::InvalidPath,
+        _ => NodeStreamErrorCode::ExecutionFailed,
+    }
+    #[cfg(windows)]
+    match error.kind() {
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotADirectory => NodeStreamErrorCode::InvalidPath,
+        std::io::ErrorKind::PermissionDenied => NodeStreamErrorCode::OutsideAuthorizedRoots,
         _ => NodeStreamErrorCode::ExecutionFailed,
     }
 }
@@ -1716,8 +1796,16 @@ fn handle_shell_exec(
         c.args(args);
         c
     } else {
-        let mut c = Command::new("/bin/sh");
-        c.arg("-c").arg(command);
+        #[cfg(unix)]
+        let c = { let mut c = Command::new("/bin/sh"); c.arg("-c").arg(command); c };
+        #[cfg(windows)]
+        let c = {
+            let shell = match windows_shell() {
+                Ok(shell) => shell,
+                Err(_) => return Ok(error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "cannot locate system shell")),
+            };
+            let mut c = Command::new(shell); c.arg("/D").arg("/S").arg("/C").arg(command); c
+        };
         c
     };
     cmd.current_dir(&canonical_cwd)
@@ -1725,7 +1813,7 @@ fn handle_shell_exec(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = match cmd.spawn() {
+    let mut child = match OperationChild::spawn(&mut cmd, false) {
         Ok(c) => c,
         Err(err) => {
             return Ok(error_receipt(
@@ -1736,8 +1824,8 @@ fn handle_shell_exec(
         }
     };
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let stdout_pipe = child.child().stdout.take();
+    let stderr_pipe = child.child().stderr.take();
     let (tx, rx) = std::sync::mpsc::channel::<(&'static str, Vec<u8>)>();
     let t_out = stdout_pipe.map(|mut p| {
         let tx = tx.clone();
@@ -1806,15 +1894,15 @@ fn handle_shell_exec(
         }
 
         if exit_status.is_none() {
-            match child.try_wait() {
+            match child.child().try_wait() {
                 Ok(Some(status)) => {
                     exit_status = Some(status.code().unwrap_or(-1));
                 }
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         timed_out = true;
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        #[cfg(unix)]
+                        { let _ = child.child().kill(); let _ = child.child().wait(); }
                         exit_status = Some(-1);
                     }
                 }
@@ -1825,6 +1913,10 @@ fn handle_shell_exec(
         }
 
         if exit_status.is_some() {
+            #[cfg(windows)]
+            if child.close_tree().is_err() {
+                return Ok(error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "cannot stop shell process tree"));
+            }
             // Drain remaining pipe data briefly after process exit.
             while let Ok((stream, chunk)) = rx.recv_timeout(Duration::from_millis(50)) {
                 if total_bytes < max_output_bytes {
@@ -2684,12 +2776,7 @@ impl WsClient {
 }
 
 fn fill_random(buf: &mut [u8]) -> Result<(), String> {
-    let mut f = OpenOptions::new()
-        .read(true)
-        .open("/dev/urandom")
-        .map_err(|_| "cannot open /dev/urandom")?;
-    f.read_exact(buf)
-        .map_err(|_| "cannot read random bytes".into())
+    getrandom::fill(buf).map_err(|_| "cannot obtain operating system random bytes".into())
 }
 
 pub(crate) fn websocket_accept(key: &str) -> String {
@@ -2759,6 +2846,7 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::routing::get;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
 
@@ -2783,6 +2871,7 @@ mod tests {
         assert_eq!(result["stdout"].as_str().unwrap().len(), 500_000);
         assert!(result["stderr"].as_str().unwrap().len() < 500_000);
     }
+    #[cfg(unix)]
     #[test]
     fn usage_collection_reports_invalid_owner_snapshot() {
         use std::net::TcpListener;
@@ -2805,6 +2894,7 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn inventory_rejects_source_metadata_changes_between_pages() {
         use std::net::TcpListener;
@@ -2833,6 +2923,7 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn session_create_translates_body_to_owner_contract() {
         use std::net::TcpListener;
@@ -2970,6 +3061,24 @@ mod tests {
     }
 
     #[test]
+    fn websocket_nonce_and_mask_use_system_entropy() {
+        let mut nonce = [0u8; 16];
+        let mut second = [0u8; 16];
+        fill_random(&mut nonce).unwrap();
+        fill_random(&mut second).unwrap();
+        assert_ne!(nonce, second);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_directory_errors_are_not_interpreted_as_unix_errno() {
+        let not_found = std::io::Error::from_raw_os_error(2);
+        assert_eq!(directory_error_code(&not_found), NodeStreamErrorCode::ExecutionFailed);
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "reparse");
+        assert_eq!(directory_error_code(&denied), NodeStreamErrorCode::OutsideAuthorizedRoots);
+    }
+
+    #[test]
     fn rfc6455_websocket_accept_vector() {
         assert_eq!(
             websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="),
@@ -3006,6 +3115,7 @@ mod tests {
         assert!(cache.get("op-1").is_some());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn node_connect_enforces_policy_roots_shell_opt_in_and_audit_log() {
         let dir = tempfile::tempdir().unwrap();
@@ -3304,7 +3414,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod desktop_tests {
     use super::*;
 

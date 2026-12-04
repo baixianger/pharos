@@ -30,6 +30,7 @@ Node与Server应分别运行Cargo构建命令。一次选择两种角色会统�
 
 | module | interface隐藏的implementation | 测试seam与维护理由 |
 |---|---|---|
+| `pharos-platform`（客户端候选） | Node状态文件的UID/mode或SID/DACL、final no-follow、硬链接检查及私有创建 | 当前Node root/token调用共用；只处理私有状态，不代替授权项目目录的描述符遍历。Windows候选状态见[组件表](components.md#本地端交付2026-12-03) |
 | `node_connect/authorized_directories` | 已授权canonical root/target的描述符遍历、创建、枚举和资源关闭 | `browse`/`create`两个实际调用共用；保持打开描述符而非重新按路径解析，增加depth和locality |
 | `node_stream::node_owner_operations` | operation身份、入站frame识别和持久化/确认决策 | HTTP/WSS adapter共用身份规则；WSS保留当前凭据与generation fence，持久化成功才ACK |
 | Server `owner_operation_store` / Node `operation_journal` | 身份范围、幂等、unknown、最终回执及恢复 | 两边各自拥有账本，不能合并为一个内存状态；删除会使复杂度散回调用者 |
@@ -37,6 +38,8 @@ Node与Server应分别运行Cargo构建命令。一次选择两种角色会统�
 | `pharos-session` / provider adapters | Session仲裁、原生身份、历史及供应商差异 | 通过真实Session interface验证；多个真实adapter支持这个seam，不强行统一不支持的能力 |
 
 目录遍历仅需search权限；真正枚举时才申请最终目录的read权限。Linux使用O_PATH，macOS使用O_SEARCH，后续操作以dirfd为锚。打开描述符不会因原路径名称变动自动转向另一个对象；有关语义见 [Linux open/openat手册](https://man7.org/linux/man-pages/man2/open.2.html)。目录列表跳过symlink条目；客户端可另外提交路径，仍须通过原有策略检查和逐段无跟随访问。这是文件操作准入，不是Provider或shell进程沙箱，也不防止同UID进程对它有权访问的数据进行任意改动。
+
+Provider HTTP supervision stays in-process. Its private control uses a bounded Rust channel shared by all three platforms, keyed by instance and removed with its owning listener; credentials never cross an OS control socket or pipe. A shutdown acknowledgment and the retained worker's actual join/child-tree receipt remain separate checks. Unix process groups and Windows Job Objects are the OS adapters for child cleanup.
 
 ## 可检查约束
 

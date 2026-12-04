@@ -1,0 +1,226 @@
+name: Client native platform preflight
+
+on:
+  push:
+    branches: [work/client-release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: CLI update behavior (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          prefix-key: client-native-1.95
+      - name: Verify native private state files
+        working-directory: rust
+        run: cargo +1.95.0 test --locked -p pharos-platform --lib
+      - name: Verify portable snapshot paths
+        working-directory: rust
+        run: cargo +1.95.0 test --locked -p pharos-replica --lib node_store::tests
+      - name: Build full CLI and Node and exercise update behavior
+        working-directory: rust
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +1.95.0 test --locked -p pharos-agent-session --lib http_worker 2>&1 | tee "$RUNNER_TEMP/provider-supervision.log"
+          cargo +1.95.0 build --locked -p pharos-cli
+          cargo +1.95.0 test --locked -p pharos-daemon --lib node_daemon::tests 2>&1 | tee "$RUNNER_TEMP/node-daemon.log"
+          cargo +1.95.0 test --locked -p pharos-cli --bin pharos update_commands::tests 2>&1 | tee "$RUNNER_TEMP/update-unit.log"
+          cargo +1.95.0 test --locked -p pharos-cli --bin pharos owner_api::tests 2>&1 | tee "$RUNNER_TEMP/owner-api.log"
+          cargo +1.95.0 test --locked -p pharos-cli --test update_notice 2>&1 | tee "$RUNNER_TEMP/update-cli.log"
+          cargo +1.95.0 test --locked -p pharos-cli --test node_client 2>&1 | tee "$RUNNER_TEMP/node-client.log"
+      - name: Verify native service helper wiring
+        run: python3 -m unittest discover -s Tests/Deployment -p 'test_node_*service*.py' -v
+      - name: Verify Linux signed installer activation
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s Tests/Deployment -p test_install_linux.py -v
+      - name: Install Node.js for the real Web build
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build Web artifact for local Server
+        if: runner.os == 'Linux'
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run build
+      - name: Verify real Linux user service and reconnect
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libicu-dev libclang-dev clang cmake libssl-dev
+          icu_version=$(pkg-config --modversion icu-uc)
+          icu_major=${icu_version%%.*}
+          [[ "$icu_major" =~ ^[0-9]+$ ]]
+          test "$(pkg-config --modversion icu-i18n)" = "$icu_version"
+          cat > "$RUNNER_TEMP/icu-link-check.c" <<'EOF'
+          #include <stdio.h>
+          #include <unicode/uversion.h>
+          int main(void) {
+              UVersionInfo version;
+              u_getVersion(version);
+              printf("%d.%d\n", version[0], version[1]);
+              return 0;
+          }
+          EOF
+          cc "$RUNNER_TEMP/icu-link-check.c" $(pkg-config --cflags --libs icu-uc) -o "$RUNNER_TEMP/icu-link-check"
+          runtime_version=$("$RUNNER_TEMP/icu-link-check")
+          test "${runtime_version%%.*}" = "$icu_major"
+          { printf 'pkg-config icu-uc: %s\nlinked ICU runtime: %s\n' "$icu_version" "$runtime_version"; dpkg-query -W libicu-dev; } | tee "$RUNNER_TEMP/linux-icu-version.log"
+          export RUST_ICU_MAJOR_VERSION_NUMBER="$icu_major"
+          cargo +1.95.0 build --locked --manifest-path rust/Cargo.toml -p pharos-server-host
+          user_id=$(id -u)
+          user_name=$(id -un)
+          lingering=$(loginctl show-user "$user_name" -p Linger --value)
+          if [[ "$lingering" != yes ]]; then
+            sudo loginctl enable-linger "$user_name"
+            trap 'sudo loginctl disable-linger "$user_name"' EXIT
+          fi
+          sudo systemctl start "user@$user_id.service"
+          export XDG_RUNTIME_DIR="/run/user/$user_id"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          systemctl --user show-environment >/dev/null
+          python3 Tests/Deployment/linux_service_acceptance.py --report "$RUNNER_TEMP/linux-service-acceptance.json"
+      - name: Verify native process creation identity
+        run: |
+          rustc +1.95.0 --edition 2024 --test rust/crates/pharos-agent-session/src/process_identity.rs -o "$RUNNER_TEMP/process-identity"
+          "$RUNNER_TEMP/process-identity"
+      - name: Preserve native update behavior evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-update-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/update-unit.log
+            ${{ runner.temp }}/update-cli.log
+            ${{ runner.temp }}/owner-api.log
+            ${{ runner.temp }}/node-client.log
+            ${{ runner.temp }}/node-daemon.log
+            ${{ runner.temp }}/provider-supervision.log
+            ${{ runner.temp }}/linux-service-acceptance.json
+            ${{ runner.temp }}/linux-icu-version.log
+          retention-days: 7
+  windows:
+    name: Native Windows CLI and Node
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP/client-target" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify native private state files
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-platform --lib 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-private-files.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify private in-process provider control
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-agent-session --lib http_worker::control 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-provider-control.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify portable snapshot paths
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-replica --lib node_store::tests 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-snapshot-paths.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native host lease ownership and crash recovery
+        shell: pwsh
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'daemon-lease-probe.exe'
+          rustc +1.95.0 --edition 2024 Tests/Platform/daemon_lease_windows.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-lease.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native process creation identity
+        shell: pwsh
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'process-identity.exe'
+          rustc +1.95.0 --edition 2024 --test rust/crates/pharos-agent-session/src/process_identity.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-process-identity.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native owned process tree cleanup
+        shell: pwsh
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'owned-process.exe'
+          rustc +1.95.0 --edition 2024 Tests/Platform/owned_process_windows.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-owned-process.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native chat storage and private package export
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-chat --lib 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-chat-storage.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native Session mapping storage
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-http --test node_directory_windows 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-session-mapping.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check full daemon-enabled client
+        # This remains a mandatory full-client check; primitive probes above do
+        # not substitute for a compiling and accepted Windows Node.
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'client-target'
+          git rev-parse HEAD | Set-Content "$env:RUNNER_TEMP/source-commit.txt"
+          cargo +1.95.0 check --locked --manifest-path rust/Cargo.toml -p pharos-cli 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-check.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native CLI state recovery
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'client-target'
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-cli --bin pharos 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-cli-tests.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify gated CLI execution and descendant cleanup
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'client-target'
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-cli --test windows_owned_child 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-cli-owned-child.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve native compiler evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-client-preflight
+          path: |
+            ${{ runner.temp }}/windows-check.log
+            ${{ runner.temp }}/windows-cli-tests.log
+            ${{ runner.temp }}/windows-cli-owned-child.log
+            ${{ runner.temp }}/source-commit.txt
+            ${{ runner.temp }}/windows-lease.log
+            ${{ runner.temp }}/windows-process-identity.log
+            ${{ runner.temp }}/windows-owned-process.log
+            ${{ runner.temp }}/windows-private-files.log
+            ${{ runner.temp }}/windows-chat-storage.log
+            ${{ runner.temp }}/windows-session-mapping.log
+            ${{ runner.temp }}/windows-provider-control.log
+            ${{ runner.temp }}/windows-snapshot-paths.log
+          retention-days: 7

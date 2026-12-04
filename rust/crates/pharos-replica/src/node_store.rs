@@ -129,23 +129,18 @@ impl NodeStore {
     /// fence old writers or activate the copy; caller must arrange offline cutover.
     /// A previously imported target cannot be refreshed or merged implicitly.
     pub fn import_legacy_snapshot(&mut self, legacy: &Path) -> Result<(), ReplicaStoreError> {
-        use std::os::unix::ffi::OsStrExt;
         let source = std::fs::canonicalize(legacy)?;
         if source == std::fs::canonicalize(&self.path)? {
             return Err(ReplicaStoreError::Schema(
                 "source and target are identical".into(),
             ));
         }
-        let mut uri = String::from("file:");
-        for &b in source.as_os_str().as_bytes() {
-            if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-                uri.push(b as char);
-            } else {
-                uri.push_str(&format!("%{b:02X}"));
-            }
-        }
-        uri.push_str("?mode=ro");
-        self.conn.execute("ATTACH DATABASE ?1 AS legacy", [&uri])?;
+        let mut uri = url::Url::from_file_path(&source).map_err(|_| {
+            ReplicaStoreError::Schema("legacy snapshot needs an absolute file path".into())
+        })?;
+        uri.query_pairs_mut().append_pair("mode", "ro");
+        self.conn
+            .execute("ATTACH DATABASE ?1 AS legacy", [uri.as_str()])?;
         let result = (|| -> Result<(), ReplicaStoreError> {
             let tx = self
                 .conn
@@ -478,6 +473,24 @@ mod tests {
                 .unwrap(),
             "channel-1"
         );
+    }
+    #[test]
+    fn snapshot_path_with_unicode_spaces_and_uri_metacharacters_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = fixture(dir.path());
+        let source = dir.path().join("snapshot 测试 #%.sqlite3");
+        std::fs::rename(original, &source).unwrap();
+        let before = std::fs::read(&source).unwrap();
+        let mut node = NodeStore::open(&dir.path().join("node.sqlite3")).unwrap();
+        node.import_legacy_snapshot(&source).unwrap();
+        assert_eq!(
+            node.get_trust_group("group")
+                .unwrap()
+                .unwrap()
+                .membership_epoch,
+            4
+        );
+        assert_eq!(std::fs::read(source).unwrap(), before);
     }
     #[test]
     fn failure_and_conflict_roll_back_every_imported_row() {

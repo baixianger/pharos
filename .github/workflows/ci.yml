@@ -96,6 +96,7 @@ jobs:
           cargo test --locked -p pharos-mesh --test node_configuration_fence
           cargo test --locked -p pharos-mesh --lib configuration_fence_tests
           cargo test --locked -p pharos-cli --test node_client
+          cargo test --locked -p pharos-cli --test update_notice
       - name: Node Session composition
         working-directory: rust
         run: |

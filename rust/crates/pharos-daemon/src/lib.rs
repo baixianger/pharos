@@ -34,7 +34,8 @@ pub use auth::{AuthToken, require_bearer, with_bearer_auth};
 /// 1. explicit `--data-dir`
 /// 2. `PHAROS_DATA_DIR`
 /// 3. platform default: macOS `~/Library/Application Support/Pharos`,
-///    other Unix `$XDG_DATA_HOME/pharos` or `~/.local/share/pharos`.
+///    other Unix `$XDG_DATA_HOME/pharos` or `~/.local/share/pharos`,
+///    Windows `%LOCALAPPDATA%\Pharos`.
 ///
 /// The Thread replica (`mesh/replica.sqlite3`), goals (`mesh/goals.sqlite3`)
 /// and `pending-approvals.json` all live under this one directory.
@@ -71,7 +72,19 @@ fn data_dir_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Pat
             .join("Pharos"))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let base = get("LOCALAPPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .ok_or("LOCALAPPDATA is not set; set --data-dir/PHAROS_DATA_DIR")?;
+        if !base.is_absolute() {
+            return Err("LOCALAPPDATA must be absolute; set --data-dir/PHAROS_DATA_DIR".into());
+        }
+        Ok(base.join("Pharos"))
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(xdg) = get("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
             return Ok(PathBuf::from(xdg).join("pharos"));
@@ -81,6 +94,7 @@ fn data_dir_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Pat
     }
 }
 
+#[cfg(unix)]
 fn require_home(home: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
     home.filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -240,6 +254,12 @@ pub fn api_router_with_token(mut state: AppState, token: Option<AuthToken>) -> R
         None => api,
     };
     api.merge(pharos_http::github_webhook_router(state))
+}
+
+/// Fence offline package replacement against every production Node owner.
+/// Acquiring this never stops a daemon or cancels an active provider task.
+pub fn acquire_client_update_lease() -> Result<impl Send + Sync, std::io::Error> {
+    pharos_mesh::HostDaemonLease::acquire()
 }
 
 /// Refuse non-loopback binds unless a token is configured.
@@ -548,7 +568,7 @@ mod tests {
         assert!(data_dir_from(env_map(&[("PHAROS_DATA_DIR", "")])).is_err());
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn data_dir_uses_xdg_then_home_on_linux() {
         let xdg = data_dir_from(env_map(&[
@@ -573,6 +593,18 @@ mod tests {
             PathBuf::from("/Users/pai/Library/Application Support/Pharos")
         );
         assert!(data_dir_from(env_map(&[])).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn data_dir_uses_local_app_data_on_windows() {
+        let base = PathBuf::from(r"C:\Users\Pai\AppData\Local");
+        let dir = data_dir_from(env_map(&[("LOCALAPPDATA", r"C:\Users\Pai\AppData\Local")]))
+            .expect("local app data");
+        assert_eq!(dir, base.join("Pharos"));
+        assert!(data_dir_from(env_map(&[])).is_err());
+        assert!(data_dir_from(env_map(&[("LOCALAPPDATA", "relative")])).is_err());
+        assert!(data_dir_from(env_map(&[("LOCALAPPDATA", "")])).is_err());
     }
 
     #[test]

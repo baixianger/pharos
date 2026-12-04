@@ -70,15 +70,21 @@ impl SqliteChatStore {
     /// Initialize a fresh hosted tenant database. This is an explicit operator
     /// action; opening an existing tenant never runs a migration.
     pub fn initialize_tenant(path: &Path, tenant: &str) -> Result<Self, ChatError> {
-        use std::os::unix::fs::OpenOptionsExt;
         if !path.is_absolute() || tenant.is_empty() {
             return Err(ChatError::Store("invalid tenant database identity".into()));
         }
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(|e| ChatError::Store(format!("reserve tenant database: {e}")))?;
+        }
+        #[cfg(windows)]
+        pharos_platform::create_private_file(path)
             .map_err(|e| ChatError::Store(format!("reserve tenant database: {e}")))?;
         let mut conn =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -124,27 +130,53 @@ impl SqliteChatStore {
         tenant: &str,
         expected_version: i64,
     ) -> Result<Self, ChatError> {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|e| ChatError::Store(format!("tenant database: {e}")))?;
-        if !path.is_absolute()
-            || !meta.file_type().is_file()
-            || meta.permissions().mode() & 0o077 != 0
+        #[cfg(unix)]
         {
-            return Err(ChatError::Store(
-                "invalid tenant database permissions".into(),
-            ));
-        }
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut n = path.as_os_str().to_os_string();
-            n.push(suffix);
-            match std::fs::symlink_metadata(PathBuf::from(n)) {
-                Ok(m) if !m.file_type().is_file() || m.permissions().mode() & 0o077 != 0 => {
-                    return Err(ChatError::Store("invalid tenant database sidecar".into()));
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::symlink_metadata(path)
+                .map_err(|e| ChatError::Store(format!("tenant database: {e}")))?;
+            if !path.is_absolute()
+                || !meta.file_type().is_file()
+                || meta.permissions().mode() & 0o077 != 0
+            {
+                return Err(ChatError::Store(
+                    "invalid tenant database permissions".into(),
+                ));
+            }
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let mut n = path.as_os_str().to_os_string();
+                n.push(suffix);
+                match std::fs::symlink_metadata(PathBuf::from(n)) {
+                    Ok(m) if !m.file_type().is_file() || m.permissions().mode() & 0o077 != 0 => {
+                        return Err(ChatError::Store("invalid tenant database sidecar".into()));
+                    }
+                    Ok(_) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(ChatError::Store(e.to_string())),
                 }
-                Ok(_) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(ChatError::Store(e.to_string())),
+            }
+        }
+        #[cfg(windows)]
+        {
+            if !path.is_absolute() {
+                return Err(ChatError::Store(
+                    "invalid tenant database permissions".into(),
+                ));
+            }
+            pharos_platform::open_private_file(path)
+                .map_err(|e| ChatError::Store(format!("tenant database: {e}")))?;
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let mut n = path.as_os_str().to_os_string();
+                n.push(suffix);
+                match pharos_platform::open_private_file(Path::new(&n)) {
+                    Ok(_) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => {
+                        return Err(ChatError::Store(format!(
+                            "invalid tenant database sidecar: {e}"
+                        )));
+                    }
+                }
             }
         }
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -456,7 +488,26 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
+mod windows_tenant_tests {
+    use super::*;
+
+    #[test]
+    fn tenant_database_is_private_and_reopens_only_for_its_tenant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("private");
+        pharos_platform::create_private_dir(&root).unwrap();
+        let db = root.join("tenant.sqlite3");
+        let store = SqliteChatStore::initialize_tenant(&db, "tenant-a").unwrap();
+        drop(store);
+        pharos_platform::open_private_file(&db).unwrap();
+        assert!(SqliteChatStore::initialize_tenant(&db, "tenant-a").is_err());
+        assert!(SqliteChatStore::open_tenant(&db, "tenant-b").is_err());
+        assert!(SqliteChatStore::open_tenant(&db, "tenant-a").is_ok());
+    }
+}
+
+#[cfg(all(test, unix))]
 mod hosted_open_tests {
     use super::*;
     #[test]
@@ -1062,7 +1113,7 @@ mod hosted_open_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod human_schema_migration_tests {
     use super::*;
     use crate::{ChatActor, ChatActorKind};

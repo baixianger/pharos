@@ -202,11 +202,23 @@ fn execute(mut args: Vec<String>) -> Result<Value, &'static str> {
         if read_json(Path::new(get("--device-file")?))? != device {
             return Err("device file changed");
         }
-        let mut random = [0u8; 24];
-        File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut random))
-            .map_err(|_| "cannot create opaque reference")?;
-        let reference = hex::encode(random);
+        #[cfg(unix)]
+        let reference = {
+            let mut random = [0u8; 24];
+            File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut random))
+                .map_err(|_| "cannot create opaque reference")?;
+            hex::encode(random)
+        };
+        #[cfg(windows)]
+        let reference = {
+            use sha2::{Digest, Sha256};
+            // Two independently generated UUIDs supply more than 192 random bits.
+            let mut digest = Sha256::new();
+            digest.update(uuid::Uuid::new_v4().as_bytes());
+            digest.update(uuid::Uuid::new_v4().as_bytes());
+            hex::encode(&digest.finalize()[..24])
+        };
         let channels = opts
             .get("--channel-id")
             .map(|s| vec![s.clone()])
@@ -388,10 +400,17 @@ fn verify_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{net::TcpListener, os::unix::fs::PermissionsExt, sync::mpsc};
+    use std::{net::TcpListener, sync::mpsc};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     fn private_write(path: &Path, bytes: &[u8]) {
-        fs::write(path, bytes).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(unix)]
+        {
+            fs::write(path, bytes).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(windows)]
+        pharos_platform::create_private_file(path).unwrap().write_all(bytes).unwrap();
     }
     #[test]
     fn explicit_publication_uses_distinct_ids_and_never_sends_local_session() { publication(false); }
@@ -400,7 +419,10 @@ mod tests {
     fn publication(split: bool) {
         let dir = tempfile::tempdir().unwrap();
         let node_dir = dir.path().join("node");
+        #[cfg(unix)]
         fs::create_dir(&node_dir).unwrap();
+        #[cfg(windows)]
+        pharos_platform::create_private_dir(&node_dir).unwrap();
         let key = SigningKey::from_bytes(&[7; 32]);
         let node = format!("ed25519:{}", hex::encode(key.verifying_key().as_bytes()));
         private_write(&node_dir.join("signing.key"), &[7; 32]);
@@ -465,8 +487,13 @@ mod tests {
         let device = dir.path().join("device");
         let token = dir.path().join("token");
         let mapping = dir.path().join("mappings");
-        std::fs::create_dir(&mapping).unwrap();
-        std::fs::set_permissions(&mapping, std::fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(&mapping).unwrap();
+            std::fs::set_permissions(&mapping, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        pharos_platform::create_private_dir(&mapping).unwrap();
         private_write(&device,json!({"bindingVersion":1,"base":base,"origin":if split {"https://node.example.test/"} else {&base},"tenant":"tenant","nodeId":node,"localNodeId":"local-uuid","credential":"synthetic-node-secret"}).to_string().as_bytes());
         private_write(&token, b"synthetic-owner-secret");
         let common = vec![

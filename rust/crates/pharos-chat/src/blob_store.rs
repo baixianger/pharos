@@ -20,8 +20,11 @@
 //! trait; it is intentionally not part of this change.
 
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -143,6 +146,7 @@ impl LocalDirBlobStore {
         if !root.is_absolute() || max_bytes == 0 {
             return Err(BlobError::BadRoot);
         }
+        #[cfg(unix)]
         match fs::symlink_metadata(root) {
             Ok(meta) => {
                 if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
@@ -158,6 +162,14 @@ impl LocalDirBlobStore {
             }
             Err(error) => return Err(BlobError::Io(error)),
         }
+        #[cfg(windows)]
+        pharos_platform::create_private_dir(root).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                BlobError::BadRoot
+            } else {
+                BlobError::Io(error)
+            }
+        })?;
         Ok(Self {
             root: root.to_owned(),
             max_bytes,
@@ -183,18 +195,29 @@ impl BlobStore for LocalDirBlobStore {
         }
         let id = BlobId::of(bytes);
         let dir = self.dir_for(scope, &id);
+        #[cfg(unix)]
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&dir)
             .map_err(BlobError::Io)?;
+        #[cfg(windows)]
+        pharos_platform::create_private_dir(&dir).map_err(BlobError::Io)?;
         let target = dir.join(id.as_str());
         if let Ok(meta) = fs::symlink_metadata(&target) {
             // Rename is atomic, so an existing target is normally complete. Trust
             // it only if its content really hashes to this id; otherwise fall
             // through and atomically replace it, repairing a tampered object.
             if meta.is_file() && meta.len() == bytes.len() as u64 {
-                if let Ok(existing) = fs::read(&target) {
+                #[cfg(unix)]
+                let existing = fs::read(&target);
+                #[cfg(windows)]
+                let existing = pharos_platform::open_private_file(&target).and_then(|mut file| {
+                    let mut bytes = Vec::new();
+                    file.read_to_end(&mut bytes)?;
+                    Ok(bytes)
+                });
+                if let Ok(existing) = existing {
                     if BlobId::of(&existing) == id {
                         return Ok(BlobRef {
                             id,
@@ -215,14 +238,18 @@ impl BlobStore for LocalDirBlobStore {
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         let result = (|| -> std::io::Result<()> {
+            #[cfg(unix)]
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .open(&temp)?;
+            #[cfg(windows)]
+            let mut file = pharos_platform::create_private_file(&temp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
             fs::rename(&temp, &target)?;
+            #[cfg(unix)]
             File::open(&dir)?.sync_all()?;
             Ok(())
         })();
@@ -245,7 +272,10 @@ impl BlobStore for LocalDirBlobStore {
         if meta.len() > self.max_bytes {
             return Err(BlobError::TooLarge);
         }
+        #[cfg(unix)]
         let file = File::open(&path).map_err(io_error)?;
+        #[cfg(windows)]
+        let file = pharos_platform::open_private_file(&path).map_err(io_error)?;
         let mut buffer = Vec::with_capacity(meta.len() as usize);
         file.take(self.max_bytes + 1)
             .read_to_end(&mut buffer)
@@ -289,7 +319,11 @@ impl BlobStore for LocalDirBlobStore {
             let Some(shard) = shard_name.to_str() else {
                 continue;
             };
-            if shard.len() != 2 || !shard.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            if shard.len() != 2
+                || !shard
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
                 continue;
             }
             let shard_path = shard_entry.path();
@@ -422,17 +456,36 @@ mod tests {
         assert!(path.exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn files_and_directories_use_private_windows_acl() {
+        let (_guard, store) = store();
+        let s = scope("t", "c");
+        let r = store.put(&s, b"private").unwrap();
+        pharos_platform::verify_private_dir(&store.root).unwrap();
+        pharos_platform::verify_private_dir(&store.dir_for(&s, &r.id)).unwrap();
+        pharos_platform::open_private_file(&store.path_for(&s, &r.id)).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn files_and_directories_are_private() {
         let (_guard, store) = store();
         let s = scope("t", "c");
         let r = store.put(&s, b"private").unwrap();
-        let file_mode = fs::metadata(store.path_for(&s, &r.id)).unwrap().permissions().mode();
+        let file_mode = fs::metadata(store.path_for(&s, &r.id))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(file_mode & 0o077, 0);
-        let dir_mode = fs::metadata(store.dir_for(&s, &r.id)).unwrap().permissions().mode();
+        let dir_mode = fs::metadata(store.dir_for(&s, &r.id))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(dir_mode & 0o077, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn root_must_be_absolute_private_and_not_a_symlink() {
         let dir = tempfile::tempdir().unwrap();
@@ -443,14 +496,21 @@ mod tests {
         let real = dir.path().join("real");
         fs::create_dir(&real).unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(matches!(LocalDirBlobStore::open(&real), Err(BlobError::BadRoot)));
+        assert!(matches!(
+            LocalDirBlobStore::open(&real),
+            Err(BlobError::BadRoot)
+        ));
         fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(LocalDirBlobStore::open(&real).is_ok());
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert!(matches!(LocalDirBlobStore::open(&link), Err(BlobError::BadRoot)));
+        assert!(matches!(
+            LocalDirBlobStore::open(&link),
+            Err(BlobError::BadRoot)
+        ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlink_at_blob_path_is_never_followed_and_oversized_on_disk_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
@@ -484,6 +544,7 @@ mod tests {
         assert!(matches!(small.get(&s, &id), Err(BlobError::TooLarge)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn list_scope_handles_missing_populated_and_ignores_symlinks_and_non_blobs() {
         let dir = tempfile::tempdir().unwrap();

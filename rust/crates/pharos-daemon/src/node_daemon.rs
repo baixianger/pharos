@@ -401,17 +401,10 @@ async fn open_control(
 
 /// Create/accept a private dedicated root, refusing legacy and unrelated roots.
 fn prepare_root(path: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if path.as_os_str().is_empty() {
         return Err("Node data root is empty".into());
     }
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(path)?;
-    let metadata = std::fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("Node data root must be a private real directory".into());
-    }
+    pharos_platform::create_private_dir(path)?;
     let root = path.canonicalize()?;
     if let Ok(legacy) =
         crate::default_data_dir().and_then(|p| p.canonicalize().map_err(|e| e.to_string()))
@@ -443,32 +436,11 @@ fn prepare_root(path: &Path) -> Result<(), Error> {
 }
 
 fn read_owner_token(path: &Path) -> Result<crate::AuthToken, Error> {
-    use std::{
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    };
-    // O_NOFOLLOW is platform-specific; refuse unsupported Unix targets.
-    #[cfg(target_os = "macos")]
-    const NOFOLLOW: i32 = 0x100 | 0x4;
-    #[cfg(target_os = "linux")]
-    const NOFOLLOW: i32 = 0x20000 | 0x800;
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    compile_error!("Node owner token open requires an O_NOFOLLOW value for this target");
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(NOFOLLOW)
-        .open(path)
+    use std::io::Read;
+    let file = pharos_platform::open_private_file(path)
         .map_err(|_| "cannot open Node owner token as a private regular file")?;
-    let metadata = file.metadata()?;
-    unsafe extern "C" {
-        fn geteuid() -> std::os::raw::c_uint;
-    }
-    if !metadata.file_type().is_file()
-        || metadata.uid() != unsafe { geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-        || metadata.len() > 8192
-    {
-        return Err("Node owner token must be owned by this user, regular, mode 0600 or narrower and at most 8192 bytes".into());
+    if file.metadata()?.len() > 8192 {
+        return Err("Node owner token exceeds 8192 bytes".into());
     }
     let mut value = String::new();
     file.take(8193).read_to_string(&mut value)?;

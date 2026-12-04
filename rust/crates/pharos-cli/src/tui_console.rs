@@ -1,0 +1,1513 @@
+//! Foreground terminal client for the hosted collaboration APIs.
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    execute,
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+};
+use ratatui::{
+    Terminal,
+    backend::CrosstermBackend,
+    layout::{Constraint, Direction, Layout},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::{
+    io::{self, IsTerminal, stdout},
+    path::PathBuf,
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+use url::Url;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Target {
+    Agent(String),
+    Channel(String),
+    Thread(String, String),
+    Node(String),
+    Session(String, String),
+}
+#[derive(Clone, Debug)]
+struct Entry {
+    title: String,
+    target: Target,
+}
+struct Client {
+    base: Url,
+    origin: Url,
+    cookie: String,
+    principal: String,
+    tenant: String,
+    agent: ureq::Agent,
+    pending: PathBuf,
+}
+impl Client {
+    fn get(&self, segments: &[&str], query: Option<&[(&str, &str)]>) -> Result<Value, String> {
+        let mut parts = vec!["api", "v1", "tenants", self.tenant.as_str()];
+        if self.tenant.is_empty()
+            || self.tenant == "."
+            || self.tenant == ".."
+            || segments
+                .iter()
+                .any(|s| s.is_empty() || *s == "." || *s == "..")
+        {
+            return Err("Invalid resource ID".into());
+        }
+        parts.extend_from_slice(segments);
+        let mut url = crate::tenant_commands::endpoint(&self.base, &parts)?;
+        if let Some(query) = query {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let response = crate::tenant_commands::request(
+            &self.agent,
+            "GET",
+            url,
+            &self.origin,
+            Some(&self.cookie),
+            None,
+            None,
+        )?;
+        response
+            .into_json()
+            .map_err(|_| "Invalid server response".into())
+    }
+    fn load_principal(&mut self) -> Result<(), String> {
+        let url = crate::tenant_commands::endpoint(&self.base, &["api", "v1", "me"])?;
+        let v: Value = crate::tenant_commands::request(
+            &self.agent,
+            "GET",
+            url,
+            &self.origin,
+            Some(&self.cookie),
+            None,
+            None,
+        )?
+        .into_json()
+        .map_err(|_| "Invalid identity response")?;
+        self.principal = field(&v, "id")?.to_owned();
+        Ok(())
+    }
+    fn send(&self, target: &Target, body: &str, consent: Option<Value>) -> Result<(), String> {
+        if body.trim().is_empty() || body.len() > 16384 {
+            return Err("Message must contain 1–16384 bytes".into());
+        }
+        if matches!(target, Target::Node(_) | Target::Session(_, _)) {
+            return Err("This view is read-only".into());
+        }
+        let mut payload = json!({"body":body});
+        if let Some(value) = consent {
+            if !matches!(target, Target::Agent(_)) {
+                return Err("Consent applies only to Super Agent".into());
+            }
+            payload["consent"] = value;
+        }
+        let serialized = serde_json::to_vec(&payload).map_err(|_| "Invalid message")?;
+        if matches!(target, Target::Agent(_)) && serialized.len() > 17000 {
+            return Err("Message and permissions exceed the server limit".into());
+        }
+        let scope = json!({"base":self.base.as_str(),"origin":self.origin.as_str(),"tenant":self.tenant,"principal":self.principal,"target":target,"digest":hex::encode(Sha256::digest(&serialized))});
+        let key = reserve_pending(&self.pending, &scope)?;
+        let mut parts = vec!["api", "v1", "tenants", self.tenant.as_str()];
+        match target {
+            Target::Agent(c) => parts.extend(["channels", c, "superagent", "messages"]),
+            Target::Channel(c) => parts.extend(["channels", c, "messages"]),
+            Target::Thread(_, t) => parts.extend(["threads", t, "messages"]),
+            Target::Node(_) | Target::Session(_, _) => return Err("This view is read-only".into()),
+        }
+        let url = crate::tenant_commands::endpoint(&self.base, &parts)?;
+        let mut request = self
+            .agent
+            .post(url.as_str())
+            .set("Origin", &self.origin.origin().ascii_serialization())
+            .set("Idempotency-Key", &key);
+        request = if self.cookie.starts_with("Bearer ") {
+            request.set("Authorization", &self.cookie)
+        } else {
+            request.set("Cookie", &self.cookie)
+        };
+        let response = match request.send_json(payload) {
+            Ok(response) => response,
+            Err(ureq::Error::Status(code, response)) => {
+                let rejected = response
+                    .into_json::<Value>()
+                    .ok()
+                    .is_some_and(|v| v["error"]["code"] == "notAccepted");
+                if rejected {
+                    clear_pending(&self.pending, &key)?;
+                    return Err(format!("Message not accepted (HTTP {code})"));
+                }
+                return Err(format!(
+                    "Send unconfirmed (HTTP {code}); retry the same message or check receipt"
+                ));
+            }
+            Err(_) => {
+                return Err("Send unconfirmed; retry the same message or check receipt".into());
+            }
+        };
+        let value: Value = response
+            .into_json()
+            .map_err(|_| "Send unconfirmed; retry the same message to check safely")?;
+        let confirmed = match target {
+            Target::Agent(_) => {
+                value["status"] == "accepted"
+                    && value["runId"].as_str().is_some_and(|s| !s.is_empty())
+            }
+            Target::Channel(c) => {
+                value["channelId"] == *c && value["id"].as_str().is_some_and(|s| !s.is_empty())
+            }
+            Target::Node(_) | Target::Session(_, _) => false,
+            Target::Thread(_, t) => {
+                value["threadId"] == *t && value["id"].as_str().is_some_and(|s| !s.is_empty())
+            }
+        };
+        if !confirmed {
+            return Err("Send unconfirmed; retry the same message to check safely".into());
+        }
+        clear_pending(&self.pending, &key)?;
+        Ok(())
+    }
+    fn recover(&self) -> Result<String, String> {
+        let pending = read_pending(&self.pending)?;
+        let scope = &pending["scope"];
+        let key = field(&pending, "key")?;
+        if scope["base"] != self.base.as_str()
+            || scope["origin"] != self.origin.as_str()
+            || scope["tenant"] != self.tenant
+            || scope["principal"] != self.principal
+        {
+            return Err("Pending request belongs to another workspace".into());
+        }
+        let target: Target = serde_json::from_value(scope["target"].clone())
+            .map_err(|_| "Invalid pending request")?;
+        let result = match &target {
+            Target::Agent(c) => self.get(&["channels", c, "superagent", "requests", key], None),
+            Target::Channel(c) => self.get(&["channels", c, "messages", "requests", key], None),
+            Target::Thread(_, _) => {
+                return Err(
+                    "Thread send unconfirmed: inspect its messages before resolving manually"
+                        .into(),
+                );
+            }
+            _ => return Err("Invalid pending request".into()),
+        }?;
+        let confirmed = match &target {
+            Target::Agent(_) => {
+                result["messageId"].as_str().is_some_and(|v| !v.is_empty())
+                    && result["runId"].as_str().is_some_and(|v| !v.is_empty())
+            }
+            Target::Channel(c) => {
+                result["channelId"] == *c && result["id"].as_str().is_some_and(|v| !v.is_empty())
+            }
+            _ => false,
+        };
+        if !confirmed {
+            return Err("Request receipt could not be confirmed".into());
+        }
+        clear_pending(&self.pending, key)?;
+        Ok("Previous message confirmed".into())
+    }
+    fn pending_description(&self) -> Result<String, String> {
+        let pending = read_pending(&self.pending)?;
+        let scope = &pending["scope"];
+        if scope["base"] != self.base.as_str()
+            || scope["origin"] != self.origin.as_str()
+            || scope["tenant"] != self.tenant
+            || scope["principal"] != self.principal
+        {
+            return Err("Pending request belongs to another account or workspace".into());
+        }
+        let target: Target = serde_json::from_value(scope["target"].clone())
+            .map_err(|_| "Invalid pending request")?;
+        Ok(format!(
+            "Account {} · target {:?} · delivery unknown. Inspect the conversation; Ctrl-X again clears the pending record.",
+            self.principal, target
+        ))
+    }
+    fn forget_pending_after_inspection(&self) -> Result<String, String> {
+        let pending = read_pending(&self.pending)?;
+        let scope = &pending["scope"];
+        if scope["base"] != self.base.as_str()
+            || scope["origin"] != self.origin.as_str()
+            || scope["tenant"] != self.tenant
+            || scope["principal"] != self.principal
+        {
+            return Err("Pending request belongs to another workspace".into());
+        }
+        let target: Target = serde_json::from_value(scope["target"].clone())
+            .map_err(|_| "Invalid pending request")?;
+        if matches!(target, Target::Node(_) | Target::Session(_, _)) {
+            return Err("Invalid pending request".into());
+        }
+        clear_pending(&self.pending, field(&pending, "key")?)?;
+        Ok("Pending send cleared after manual inspection".into())
+    }
+    fn cancel_run(&self, channel: &str, run: &str) -> Result<String, String> {
+        let url = crate::tenant_commands::endpoint(
+            &self.base,
+            &[
+                "api",
+                "v1",
+                "tenants",
+                &self.tenant,
+                "channels",
+                channel,
+                "superagent",
+                "runs",
+                run,
+                "cancel",
+            ],
+        )?;
+        let result = crate::tenant_commands::request(
+            &self.agent,
+            "POST",
+            url,
+            &self.origin,
+            Some(&self.cookie),
+            None,
+            None,
+        )
+        .map_err(|_| "Cancel outcome unknown; refresh run status before deciding what to do")?;
+        let v: Value = result
+            .into_json()
+            .map_err(|_| "Cancel outcome unknown; refresh run status")?;
+        if v["runId"] != run {
+            return Err("Cancel outcome unknown; refresh run status".into());
+        }
+        Ok(format!("Run: {}", safe_text(field(&v, "status")?)))
+    }
+    fn directory(&self) -> Result<Vec<Entry>, String> {
+        let mut entries = Vec::new();
+        let agents = self.get(&["superagents"], None)?;
+        for a in agents["superagents"]
+            .as_array()
+            .ok_or("Invalid Super Agent list")?
+        {
+            let c = field(a, "channelId")?;
+            entries.push(Entry {
+                title: format!("Super Agent · {}", c),
+                target: Target::Agent(c.to_owned()),
+            });
+        }
+        let channels = self.get(&["channels"], None)?;
+        for c in channels["channels"]
+            .as_array()
+            .ok_or("Invalid Channel list")?
+        {
+            let id = field(c, "id")?;
+            entries.push(Entry {
+                title: format!("# {}", c["name"].as_str().unwrap_or(id)),
+                target: Target::Channel(id.to_owned()),
+            });
+        }
+        let nodes = self.get(&["nodes"], None)?;
+        for n in nodes["nodes"].as_array().ok_or("Invalid Node list")? {
+            let id = field(n, "nodeId")?;
+            entries.push(Entry {
+                title: format!(
+                    "Node · {} ({})",
+                    n["displayName"].as_str().unwrap_or(id),
+                    n["presence"].as_str().unwrap_or("unknown")
+                ),
+                target: Target::Node(id.to_owned()),
+            });
+        }
+        Ok(entries)
+    }
+    fn inventory(&self, node: &str) -> Result<(Vec<Entry>, Vec<String>), String> {
+        let v = self.get(&["nodes", node, "inventory"], None)?;
+        let mut entries = Vec::new();
+        for session in v["sessions"].as_array().ok_or("Invalid Session list")? {
+            if session["archived"] == true {
+                continue;
+            }
+            let id = field(session, "sessionId")?;
+            entries.push(Entry {
+                title: format!("  ↳ {}", session["title"].as_str().unwrap_or(id)),
+                target: Target::Session(node.to_owned(), id.to_owned()),
+            });
+        }
+        let mut status = vec![format!("Sessions: {}", entries.len())];
+        if v["nextCursor"].is_string() {
+            status.push("More Sessions available on this Node".into());
+        }
+        if v["inventoryStale"] == true {
+            status.push("Inventory is stale".into());
+        }
+        if v["sourceComplete"] != true {
+            status.push("Inventory completeness unknown or incomplete".into());
+        }
+        Ok((entries, status))
+    }
+    fn threads(&self, channel: &str) -> Result<Vec<Entry>, String> {
+        let value = self.get(&["channels", channel, "threads"], None)?;
+        value["threads"]
+            .as_array()
+            .ok_or("Invalid Thread list")?
+            .iter()
+            .map(|t| {
+                let id = field(t, "id")?;
+                if field(t, "channelId")? != channel {
+                    return Err("Thread belongs to another Channel".into());
+                }
+                Ok(Entry {
+                    title: format!("  ↳ {}", t["title"].as_str().unwrap_or(id)),
+                    target: Target::Thread(channel.into(), id.into()),
+                })
+            })
+            .collect()
+    }
+    fn messages(
+        &self,
+        target: &Target,
+        before: Option<&str>,
+    ) -> Result<(Vec<String>, Option<String>), String> {
+        let mut query = vec![("window", "latest")];
+        if let Some(cursor) = before {
+            query.push(("before", cursor));
+        }
+        let value = match target {
+            Target::Agent(c) => {
+                self.get(&["channels", c, "superagent", "messages"], Some(&query))?
+            }
+            Target::Channel(c) => self.get(&["channels", c, "messages"], Some(&query))?,
+            Target::Thread(_, t) => self.get(&["threads", t, "messages"], Some(&query))?,
+            Target::Node(_) => return Err("Select a Session".into()),
+            Target::Session(n, id) => {
+                let value = self.get(&["nodes", n, "sessions", id, "history"], None)?;
+                return Ok((
+                    vec![safe_text(
+                        &serde_json::to_string_pretty(&value)
+                            .map_err(|_| "Invalid Session history")?,
+                    )],
+                    None,
+                ));
+            }
+        };
+        let mut lines = Vec::new();
+        for m in value["messages"].as_array().ok_or("Invalid message list")? {
+            if let Target::Channel(c) = target {
+                if field(m, "channelId")? != c {
+                    return Err("Channel mismatch".into());
+                }
+            }
+            if let Target::Thread(_, t) = target {
+                if field(m, "threadId")? != t {
+                    return Err("Thread mismatch".into());
+                }
+            }
+            let author = m["role"]
+                .as_str()
+                .or_else(|| m["author"]["actorId"].as_str())
+                .unwrap_or("unknown");
+            lines.push(format!(
+                "{}: {}",
+                safe_text(author),
+                safe_text(field(m, "body")?)
+            ));
+        }
+        if let Target::Agent(c) = target {
+            if let Some(run) = value["messages"]
+                .as_array()
+                .and_then(|v| v.last())
+                .and_then(|m| m["runId"].as_str())
+            {
+                if let Ok(status) = self.get(&["channels", c, "superagent", "runs", run], None) {
+                    if let Some(s) = status["status"].as_str() {
+                        lines.push(format!("Run: {}", safe_text(s)));
+                        lines.push(format!("Run ID: {}", safe_text(run)));
+                        if let Some(reason) = status["blockedReason"].as_str() {
+                            lines.push(format!("Blocked: {}", safe_text(reason)));
+                        }
+                    }
+                }
+            }
+        }
+        let previous = match &value["previousCursor"] {
+            Value::Null => None,
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            _ => return Err("Invalid message cursor".into()),
+        };
+        Ok((lines, previous))
+    }
+}
+// Save only an opaque request key and a hash before the first network write. Repeating
+// the same text reuses the original key; different text is fenced until resolved.
+fn read_pending(path: &std::path::Path) -> Result<Value, String> {
+    let mut data = Vec::new();
+    pharos_platform::open_private_file(path)
+        .map_err(|_| "No readable pending send")?
+        .take(16385)
+        .read_to_end(&mut data)
+        .map_err(|_| "Cannot read pending send")?;
+    if data.len() > 16384 {
+        return Err("Invalid pending send".into());
+    }
+    serde_json::from_slice(&data).map_err(|_| "Invalid pending send".into())
+}
+fn clear_pending(path: &std::path::Path, key: &str) -> Result<(), String> {
+    if field(&read_pending(path)?, "key")? != key {
+        return Err("Pending request changed".into());
+    }
+    std::fs::remove_file(path).map_err(|_| "Cannot remove pending receipt")?;
+    #[cfg(unix)]
+    std::fs::File::open(path.parent().ok_or("Invalid pending path")?)
+        .and_then(|d| d.sync_all())
+        .map_err(|_| "Cannot sync pending receipt")?;
+    Ok(())
+}
+fn reserve_pending(path: &std::path::Path, scope: &Value) -> Result<String, String> {
+    let load = || -> Result<String, String> {
+        let pending = read_pending(path)?;
+        if pending["scope"] != *scope {
+            return Err("Previous send is unconfirmed; use Ctrl-G to check it".into());
+        }
+        Ok(field(&pending, "key")?.to_owned())
+    };
+    let key = uuid::Uuid::new_v4().to_string();
+    let bytes = serde_json::to_vec(&json!({"scope":scope,"key":key}))
+        .map_err(|_| "Cannot save pending send")?;
+
+    match pharos_platform::create_private_file(path) {
+        Ok(mut f) => {
+            f.write_all(&bytes)
+                .and_then(|_| f.sync_all())
+                .map_err(|_| "Cannot save pending send")?;
+            #[cfg(unix)]
+            std::fs::File::open(path.parent().ok_or("Invalid pending path")?)
+                .and_then(|d| d.sync_all())
+                .map_err(|_| "Cannot sync pending send")?;
+            Ok(key)
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => load(),
+        Err(_) => Err("Cannot save pending send".into()),
+    }
+}
+fn safe_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect()
+}
+fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str, String> {
+    v[name]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| format!("Invalid {name}"))
+}
+struct Screen;
+impl Screen {
+    fn enter() -> io::Result<Self> {
+        enable_raw_mode()?;
+        if let Err(e) = execute!(stdout(), EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(e);
+        }
+        Ok(Self)
+    }
+}
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(stdout(), LeaveAlternateScreen);
+    }
+}
+
+enum Work {
+    Load(u64, Target),
+    Send(u64, Target, String, Option<Value>),
+    Older(u64, Target, String),
+    Recover(u64),
+    ForgetThread(u64),
+    InspectPending(u64),
+    Cancel(u64, String, String),
+}
+enum Reply {
+    Sent(u64, Result<(), String>),
+    Recovered(u64, Result<String, String>),
+    Cancelled(u64, String, Result<String, String>),
+    PendingDescription(u64, Result<String, String>),
+    Directory(Result<Vec<Entry>, String>),
+    Threads(String, Result<Vec<Entry>, String>),
+    Messages(u64, Result<(Vec<String>, Option<String>), String>),
+    Older(u64, Result<(Vec<String>, Option<String>), String>),
+    Inventory(u64, String, Result<(Vec<Entry>, Vec<String>), String>),
+}
+fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("pharos tui needs an interactive terminal".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    let (work_tx, work_rx) = mpsc::channel::<Work>();
+    thread::spawn(move || {
+        let _lock = lock;
+        let directory = client.load_principal().and_then(|_| client.directory());
+        let _ = tx.send(Reply::Directory(directory));
+        while let Ok(work) = work_rx.recv() {
+            match work {
+                Work::Load(generation, target) => {
+                    if let Target::Node(ref n) = target {
+                        let _ =
+                            tx.send(Reply::Inventory(generation, n.clone(), client.inventory(n)));
+                        continue;
+                    }
+                    if let Target::Channel(ref c) = target {
+                        let _ = tx.send(Reply::Threads(c.clone(), client.threads(c)));
+                    }
+                    let _ = tx.send(Reply::Messages(generation, client.messages(&target, None)));
+                }
+                Work::Cancel(generation, channel, run) => {
+                    let result = client.cancel_run(&channel, &run);
+                    let _ = tx.send(Reply::Cancelled(generation, run, result));
+                }
+                Work::InspectPending(generation) => {
+                    let _ = tx.send(Reply::PendingDescription(
+                        generation,
+                        client.pending_description(),
+                    ));
+                }
+                Work::ForgetThread(generation) => {
+                    let _ = tx.send(Reply::Recovered(
+                        generation,
+                        client.forget_pending_after_inspection(),
+                    ));
+                }
+                Work::Recover(generation) => {
+                    let _ = tx.send(Reply::Recovered(generation, client.recover()));
+                }
+                Work::Older(generation, target, cursor) => {
+                    let _ = tx.send(Reply::Older(
+                        generation,
+                        client.messages(&target, Some(&cursor)),
+                    ));
+                }
+                Work::Send(generation, target, body, consent) => {
+                    let _ = tx.send(Reply::Sent(
+                        generation,
+                        client.send(&target, &body, consent),
+                    ));
+                }
+            }
+        }
+    });
+    let _screen = Screen::enter().map_err(|e| e.to_string())?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut selected = 0usize;
+    let mut generation = 0u64;
+    let mut lines = vec!["Loading…".into()];
+    let mut input = String::new();
+    let mut show_directory = false;
+    let mut last_refresh = std::time::Instant::now();
+    let mut loading = false;
+    let mut confirm_forget = false;
+    let mut consent_mode = false;
+    let mut editing_thread = false;
+    let mut actions = [false; 4];
+    let mut consent_thread = String::new();
+    let mut confirm_cancel = false;
+    let mut last_run: Option<String> = None;
+    let mut cancelled_unknown: Option<String> = None;
+    let mut active: Option<Target> = None;
+    let mut sending = false;
+    let mut older_pending = false;
+    let mut previous: Option<String> = None;
+    let mut history_extended = false;
+    let mut scroll_back: u16 = 0;
+    let mut list_state = ListState::default();
+    loop {
+        while let Ok(reply) = rx.try_recv() {
+            match reply {
+                Reply::PendingDescription(g, result) if g == generation => {
+                    sending = false;
+                    match result {
+                        Ok(message) => {
+                            confirm_forget = true;
+                            lines.push(safe_text(&message));
+                        }
+                        Err(e) => lines.push(e),
+                    }
+                }
+                Reply::Cancelled(g, run, result) if g == generation => {
+                    sending = false;
+                    match result {
+                        Ok(status) => lines.push(status),
+                        Err(e) => {
+                            cancelled_unknown = Some(run);
+                            lines.push(e);
+                        }
+                    }
+                }
+                Reply::Recovered(g, result) if g == generation => {
+                    sending = false;
+                    match result {
+                        Ok(message) => {
+                            lines.push(message);
+                        }
+                        Err(e) => lines.push(e),
+                    }
+                }
+                Reply::Sent(g, result) => {
+                    sending = false;
+                    if g == generation {
+                        match result {
+                            Ok(()) => {
+                                input.clear();
+                                history_extended = false;
+                                scroll_back = 0;
+                                actions = [false; 4];
+                                consent_thread.clear();
+                                lines = vec!["Sent".into()];
+                                if let Some(target) = active.clone() {
+                                    let _ = work_tx.send(Work::Load(generation, target));
+                                }
+                            }
+                            Err(e) => lines.push(e),
+                        }
+                    }
+                }
+                Reply::Directory(Ok(v)) => {
+                    entries = v;
+                    if let Some(e) = entries.first() {
+                        generation += 1;
+                        active = Some(e.target.clone());
+                        let _ = work_tx.send(Work::Load(generation, e.target.clone()));
+                    } else {
+                        lines = vec!["No Super Agents or Channels".into()];
+                    }
+                }
+                Reply::Directory(Err(e)) => lines = vec![e],
+                Reply::Inventory(g, node, Ok((v, status))) if g == generation => {
+                    loading = false;
+                    entries.retain(|e| !matches!(&e.target,Target::Session(n,_) if n==&node));
+                    if let Some(pos) = entries
+                        .iter()
+                        .position(|e| e.target == Target::Node(node.clone()))
+                    {
+                        entries.splice(pos + 1..pos + 1, v);
+                    }
+                    lines = status;
+                }
+                Reply::Inventory(g, _, Err(e)) if g == generation => {
+                    loading = false;
+                    lines = vec![e];
+                }
+                Reply::Threads(channel, Ok(v)) => {
+                    if entries
+                        .get(selected)
+                        .is_some_and(|e| e.target == Target::Channel(channel.clone()))
+                    {
+                        entries.retain(|e| !matches!(&e.target,Target::Thread(c,_) if c==&channel));
+                        let pos = entries
+                            .iter()
+                            .position(|e| e.target == Target::Channel(channel.clone()))
+                            .unwrap();
+                        entries.splice(pos + 1..pos + 1, v);
+                    }
+                }
+                Reply::Threads(_, Err(e)) => lines = vec![e],
+                Reply::Messages(g, Ok((v, cursor))) if g == generation => {
+                    loading = false;
+                    if scroll_back > 0 || history_extended {
+                        continue;
+                    }
+                    last_run = v
+                        .iter()
+                        .find_map(|line| line.strip_prefix("Run ID: ").map(str::to_owned));
+                    lines = v;
+                    previous = cursor;
+                }
+                Reply::Older(g, result) if g == generation => {
+                    older_pending = false;
+                    match result {
+                        Ok((mut v, cursor)) => {
+                            history_extended = true;
+                            v.extend(lines);
+                            lines = v;
+                            previous = cursor;
+                        }
+                        Err(e) => lines.push(e),
+                    }
+                }
+                Reply::Messages(g, Err(e)) if g == generation => {
+                    loading = false;
+                    lines = vec![e];
+                }
+                _ => {}
+            }
+        }
+        if !sending
+            && !loading
+            && scroll_back == 0
+            && !history_extended
+            && last_refresh.elapsed() >= Duration::from_secs(5)
+            && matches!(active, Some(Target::Agent(_)))
+            && lines.iter().any(|line| {
+                matches!(
+                    line.as_str(),
+                    "Run: accepted" | "Run: running" | "Run: waiting" | "Run: blocked"
+                )
+            })
+        {
+            if let Some(target) = active.clone() {
+                loading = true;
+                let _ = work_tx.send(Work::Load(generation, target));
+            }
+            last_refresh = std::time::Instant::now();
+        }
+        terminal
+            .draw(|f| {
+                let body = if show_directory {
+                    let chunks = Layout::default()
+                        .direction(Direction::Horizontal)
+                        .constraints([Constraint::Length(32), Constraint::Min(20)])
+                        .split(f.area());
+                    let items: Vec<_> = entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            ListItem::new(format!(
+                                "{} {}",
+                                if i == selected { "›" } else { " " },
+                                safe_text(&e.title)
+                            ))
+                        })
+                        .collect();
+                    list_state.select(Some(selected));
+                    f.render_stateful_widget(
+                        List::new(items).block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title("Choose context"),
+                        ),
+                        chunks[0],
+                        &mut list_state,
+                    );
+                    chunks[1]
+                } else {
+                    f.area()
+                };
+                let right = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Min(3), Constraint::Length(3)])
+                    .split(body);
+                let active_title = entries
+                    .iter()
+                    .find(|e| Some(&e.target) == active.as_ref())
+                    .map(|e| safe_text(&e.title))
+                    .unwrap_or_else(|| "Conversation".into());
+                let text = if consent_mode {format!("Public actions for this message (default: none)\n\n1 [{}] Create thread\n2 [{}] Create task\n3 [{}] Publish message\n4 [{}] Dispatch task\n\nTarget Thread ID: {}{}\n\nT: edit Thread ID · Enter: confirm · Esc: cancel\nA Thread ID is required for actions 2, 3 and 4.", if actions[0]{"x"}else{" "},if actions[1]{"x"}else{" "},if actions[2]{"x"}else{" "},if actions[3]{"x"}else{" "},safe_text(&consent_thread),if editing_thread {"_"}else{""})} else {lines.join("\n\n")};
+                let paragraph=Paragraph::new(text).wrap(Wrap {trim:false}).block(Block::default().borders(Borders::ALL).title(format!("{} · Tab: switch  Ctrl-P: permissions  Ctrl-C: quit",active_title)));
+                let height=usize::from(right[0].height.saturating_sub(2));
+                let visual_lines=paragraph.line_count(right[0].width.saturating_sub(2)).saturating_sub(2);
+                let bottom=visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
+                f.render_widget(paragraph.scroll((bottom.saturating_sub(scroll_back),0)),right[0]);
+                let action_label=if actions.iter().any(|v|*v) {format!("Message · {} public action(s) selected · Ctrl-P to review",actions.iter().filter(|v|**v).count())} else {"Message · Enter to send".into()};
+                f.render_widget(
+                    Paragraph::new(input.as_str()).block(
+                        Block::default().borders(Borders::ALL).title(if sending {
+                            "Sending…"
+                        } else if show_directory {
+                            "Choose context · Enter"
+                        } else {
+                            action_label.as_str()
+                        }),
+                    ),
+                    right[1],
+                );
+            })
+            .map_err(|e| e.to_string())?;
+        if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
+            if let Event::Key(k) = event::read().map_err(|e| e.to_string())? {
+                if k.kind != KeyEventKind::Press {
+                    continue;
+                }
+                if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                    break;
+                }
+                if !(k.code == KeyCode::Char('d') && k.modifiers.contains(KeyModifiers::CONTROL)) {
+                    confirm_cancel = false;
+                }
+                if !(k.code == KeyCode::Char('x') && k.modifiers.contains(KeyModifiers::CONTROL)) {
+                    confirm_forget = false;
+                }
+                if consent_mode {
+                    match k.code {
+                        KeyCode::Esc => {
+                            consent_mode = false;
+                            editing_thread = false;
+                            actions = [false; 4];
+                            consent_thread.clear();
+                        }
+                        KeyCode::Enter => {
+                            if actions[1..].iter().any(|x| *x) && consent_thread.trim().is_empty() {
+                                lines.push("A target Thread ID is required".into());
+                            } else {
+                                consent_mode = false;
+                                editing_thread = false;
+                            }
+                        }
+                        KeyCode::Backspace if editing_thread => {
+                            consent_thread.pop();
+                        }
+                        KeyCode::Char(c)
+                            if editing_thread
+                                && !c.is_control()
+                                && !k
+                                    .modifiers
+                                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                        {
+                            consent_thread.push(c)
+                        }
+                        KeyCode::Char('t') => editing_thread = true,
+                        KeyCode::Char(c @ '1'..='4') => {
+                            let i = (c as u8 - b'1') as usize;
+                            actions[i] = !actions[i];
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if k.code == KeyCode::Tab {
+                    show_directory = !show_directory;
+                    continue;
+                }
+                if sending {
+                    continue;
+                }
+                if show_directory {
+                    match k.code {
+                        KeyCode::Esc => show_directory = false,
+                        KeyCode::Up if !sending => selected = selected.saturating_sub(1),
+                        KeyCode::Down if !sending => {
+                            selected = (selected + 1).min(entries.len().saturating_sub(1))
+                        }
+                        KeyCode::Enter if !sending => {
+                            if let Some(e) = entries.get(selected) {
+                                if active.as_ref() != Some(&e.target) {
+                                    input.clear();
+                                    actions = [false; 4];
+                                    consent_thread.clear();
+                                    last_run = None;
+                                }
+                                active = Some(e.target.clone());
+                                generation += 1;
+                                previous = None;
+                                history_extended = false;
+                                scroll_back = 0;
+                                older_pending = false;
+                                lines = vec!["Loading…".into()];
+                                loading = true;
+                                show_directory = false;
+                                let _ = work_tx.send(Work::Load(generation, e.target.clone()));
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                match k.code {
+                    KeyCode::Char('d')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) && !sending =>
+                    {
+                        if let (Some(Target::Agent(channel)), Some(run)) =
+                            (active.clone(), last_run.clone())
+                        {
+                            if cancelled_unknown.as_ref() == Some(&run) {
+                                lines.push("Cancel outcome unknown; inspect run status".into());
+                            } else if confirm_cancel {
+                                confirm_cancel = false;
+                                sending = true;
+                                let _ = work_tx.send(Work::Cancel(generation, channel, run));
+                            } else {
+                                confirm_cancel = true;
+                                lines.push("Press Ctrl-D again to cancel the current run".into());
+                            }
+                        }
+                    }
+                    KeyCode::Char('p')
+                        if k.modifiers.contains(KeyModifiers::CONTROL)
+                            && matches!(active, Some(Target::Agent(_))) =>
+                    {
+                        consent_mode = true;
+                        editing_thread = false;
+                    }
+                    KeyCode::Char('x')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) && !sending =>
+                    {
+                        if confirm_forget {
+                            confirm_forget = false;
+                            sending = true;
+                            let _ = work_tx.send(Work::ForgetThread(generation));
+                        } else {
+                            sending = true;
+                            let _ = work_tx.send(Work::InspectPending(generation));
+                        }
+                    }
+                    KeyCode::Char('g')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) && !sending =>
+                    {
+                        sending = true;
+                        let _ = work_tx.send(Work::Recover(generation));
+                    }
+                    KeyCode::PageUp => scroll_back = scroll_back.saturating_add(10),
+                    KeyCode::PageDown => scroll_back = scroll_back.saturating_sub(10),
+                    KeyCode::Char('o')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) && !older_pending =>
+                    {
+                        if let (Some(target), Some(cursor)) = (active.clone(), previous.clone()) {
+                            older_pending = true;
+                            let _ = work_tx.send(Work::Older(generation, target, cursor));
+                        }
+                    }
+                    KeyCode::Char('r')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) && !loading && !sending =>
+                    {
+                        if let Some(target) = active.clone() {
+                            loading = true;
+                            history_extended = false;
+                            scroll_back = 0;
+                            let _ = work_tx.send(Work::Load(generation, target));
+                        }
+                    }
+                    KeyCode::Enter if !input.trim().is_empty() && !sending => {
+                        if let Some(target) = active.clone() {
+                            if !matches!(target, Target::Node(_) | Target::Session(_, _)) {
+                                sending = true;
+                                let names = [
+                                    "create_thread",
+                                    "create_task",
+                                    "publish_message",
+                                    "dispatch_task",
+                                ];
+                                let selected_actions: Vec<_> = names
+                                    .iter()
+                                    .zip(actions)
+                                    .filter_map(|(name, on)| on.then_some(*name))
+                                    .collect();
+                                let consent = if selected_actions.is_empty() {
+                                    None
+                                } else {
+                                    Some(
+                                        json!({"actions":selected_actions,"threadIds": if consent_thread.trim().is_empty(){Vec::<String>::new()}else{vec![consent_thread.trim().to_owned()]}}),
+                                    )
+                                };
+                                let _ = work_tx.send(Work::Send(
+                                    generation,
+                                    target,
+                                    input.clone(),
+                                    consent,
+                                ));
+                            }
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        input.pop();
+                    }
+                    KeyCode::Char(c)
+                        if !k
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                            && !c.is_control() =>
+                    {
+                        input.push(c)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub fn run(args: Vec<String>) -> std::process::ExitCode {
+    match execute(args) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("pharos tui: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+fn config_root() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let root = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .ok_or("APPDATA is not set")?
+        .join("Pharos")
+        .join("tui");
+    #[cfg(target_os = "macos")]
+    let root = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(v) => PathBuf::from(v).join("pharos/tui"),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?)
+            .join("Library/Application Support/Pharos/tui"),
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let root = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(v) => PathBuf::from(v).join("pharos/tui"),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?)
+            .join(".config/pharos/tui"),
+    };
+    if !root.is_absolute() {
+        return Err("User configuration directory must be absolute".into());
+    }
+    Ok(root)
+}
+fn default_session_path(root: &std::path::Path, base: &Url, origin: &Url) -> PathBuf {
+    let scope =
+        serde_json::to_vec(&[base.as_str(), origin.as_str()]).expect("URL strings serialize");
+    root.join(format!(
+        "session-{}.json",
+        hex::encode(Sha256::digest(scope))
+    ))
+}
+fn parse_tenants(value: &Value) -> Result<Vec<String>, String> {
+    let list = value["tenants"]
+        .as_array()
+        .ok_or("Invalid workspace list")?;
+    list.iter()
+        .map(|v| field(v, "tenantId").map(str::to_owned))
+        .collect()
+}
+fn choose_tenant(list: &[String], input: &str) -> Result<String, String> {
+    if list.len() == 1 {
+        return Ok(list[0].clone());
+    }
+    let n: usize = input
+        .trim()
+        .parse()
+        .map_err(|_| "Invalid workspace selection")?;
+    list.get(n.checked_sub(1).ok_or("Invalid workspace selection")?)
+        .cloned()
+        .ok_or_else(|| "Invalid workspace selection".into())
+}
+fn execute(args: Vec<String>) -> Result<(), String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID]");
+        return Ok(());
+    }
+    let mut opts = std::collections::HashMap::new();
+    let mut it = args.into_iter();
+    while let Some(k) = it.next() {
+        if !["--base-url", "--origin", "--cookie-file", "--tenant"].contains(&k.as_str())
+            || opts.contains_key(&k)
+        {
+            return Err("invalid option".into());
+        }
+        let v = it
+            .next()
+            .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
+            .ok_or("missing option value")?;
+        opts.insert(k, v);
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("pharos tui needs an interactive terminal".into());
+    }
+    let base = crate::tenant_commands::validated_url(
+        opts.get("--base-url")
+            .map(String::as_str)
+            .unwrap_or("https://pharos.constpi.com"),
+        false,
+    )?;
+    let origin = crate::tenant_commands::validated_url(
+        opts.get("--origin")
+            .map(String::as_str)
+            .unwrap_or(base.as_str()),
+        true,
+    )?;
+    let file = if let Some(path) = opts.get("--cookie-file") {
+        PathBuf::from(path)
+    } else {
+        let root = config_root()?;
+        pharos_platform::create_private_dir(&root)
+            .map_err(|_| "Cannot create private TUI configuration directory")?;
+        default_session_path(&root, &base, &origin)
+    };
+    if !file.is_absolute() {
+        return Err("cookie file must be absolute".into());
+    }
+    match std::fs::symlink_metadata(&file) {
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("Sign in to Pharos:");
+            crate::tenant_commands::execute(
+                true,
+                vec![
+                    "login".into(),
+                    "--base-url".into(),
+                    base.as_str().into(),
+                    "--origin".into(),
+                    origin.as_str().into(),
+                    "--cookie-file".into(),
+                    file.to_str().ok_or("Invalid session path")?.into(),
+                ],
+            )?;
+        }
+        Err(_) => return Err("Cannot inspect user session".into()),
+    }
+    let cookie = crate::tenant_commands::read_session(&file, &base, &origin)?;
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(Duration::from_secs(8))
+        .build();
+    let tenant = if let Some(t) = opts.get("--tenant") {
+        t.clone()
+    } else {
+        let response = crate::tenant_commands::request(
+            &agent,
+            "GET",
+            crate::tenant_commands::endpoint(&base, &["api", "v1", "tenants"])?,
+            &origin,
+            Some(&cookie),
+            None,
+            None,
+        )?;
+        let value: Value = response.into_json().map_err(|_| "Invalid workspace list")?;
+        let tenants = parse_tenants(&value)?;
+        if tenants.is_empty() {
+            return Err("No accessible workspace".into());
+        }
+        if tenants.len() == 1 {
+            choose_tenant(&tenants, "")?
+        } else {
+            eprintln!("Choose a workspace:");
+            for (i, t) in tenants.iter().enumerate() {
+                eprintln!("{}: {}", i + 1, safe_text(t));
+            }
+            eprint!("Workspace number: ");
+            io::stderr()
+                .flush()
+                .map_err(|_| "Cannot write selection prompt")?;
+            let mut answer = String::new();
+            io::stdin()
+                .read_line(&mut answer)
+                .map_err(|_| "Cannot read workspace selection")?;
+            choose_tenant(&tenants, &answer)?
+        }
+    };
+    let state_dir = file.with_extension("tui-state");
+    pharos_platform::create_private_dir(&state_dir)
+        .map_err(|_| "Cannot create private TUI state directory")?;
+    let lock_path = state_dir.join("lock");
+    let lock = match pharos_platform::create_private_file(&lock_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            pharos_platform::open_private_file(&lock_path).map_err(|_| "Cannot open TUI lock")?
+        }
+        Err(_) => return Err("Cannot create TUI lock".into()),
+    };
+    lock.try_lock()
+        .map_err(|_| "Another Pharos TUI is using this login")?;
+    let pending = state_dir.join("pending.json");
+    run_ui(
+        Client {
+            base,
+            origin,
+            cookie,
+            principal: String::new(),
+            tenant,
+            agent,
+            pending,
+        },
+        lock,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
+        use std::io::Read;
+        let mut data = Vec::new();
+        let mut b = [0; 1024];
+        loop {
+            let n = stream.read(&mut b).unwrap();
+            assert!(n > 0);
+            data.extend_from_slice(&b[..n]);
+            if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                let header = String::from_utf8_lossy(&data[..end]).to_lowercase();
+                let len = header
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if data.len() >= end + 4 + len {
+                    return data;
+                }
+            }
+        }
+    }
+    #[test]
+    fn retry_reuses_request_key_and_rejects_different_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pending");
+        let scope = json!({"tenant":"one","digest":"first"});
+        let first = reserve_pending(&file, &scope).unwrap();
+        assert_eq!(first, reserve_pending(&file, &scope).unwrap());
+        assert!(reserve_pending(&file, &json!({"tenant":"one","digest":"other"})).is_err());
+        let saved = std::fs::read_to_string(file).unwrap();
+        assert!(!saved.contains("message text"));
+    }
+    #[test]
+    fn terminal_control_sequences_are_removed() {
+        assert_eq!(safe_text("hi\x1b[2J\nthere"), "hi[2J\nthere");
+    }
+    #[test]
+    fn uncertain_response_retries_with_same_key() {
+        use std::{io::Write, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut keys = Vec::new();
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let data = read_request(&mut stream);
+                let header = String::from_utf8_lossy(&data).to_lowercase();
+                keys.push(
+                    header
+                        .lines()
+                        .find(|line| line.starts_with("idempotency-key:"))
+                        .unwrap()
+                        .to_string(),
+                );
+                let body = if i == 0 {
+                    "{}"
+                } else {
+                    r#"{"status":"accepted","runId":"run-1"}"#
+                };
+                let code = if i == 0 { "503 Unavailable" } else { "200 OK" };
+                write!(stream,"HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+            keys
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let base = Url::parse(&format!("http://{address}/")).unwrap();
+        let client = Client {
+            base: base.clone(),
+            origin: base,
+            cookie: "synthetic".into(),
+            principal: "test-principal".into(),
+            tenant: "tenant".into(),
+            agent: ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout(Duration::from_secs(3))
+                .build(),
+            pending: dir.path().join("pending"),
+        };
+        let target = Target::Agent("channel".into());
+        assert!(client.send(&target, "hello", None).is_err());
+        assert!(client.pending.exists());
+        assert!(client.send(&target, "different", None).is_err());
+        client.send(&target, "hello", None).unwrap();
+        assert!(!client.pending.exists());
+        let keys = server.join().unwrap();
+        assert_eq!(keys[0], keys[1]);
+    }
+    #[test]
+    fn private_state_lock_prevents_second_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let first = pharos_platform::create_private_file(&path).unwrap();
+        first.try_lock().unwrap();
+        let second = pharos_platform::open_private_file(&path).unwrap();
+        assert!(second.try_lock().is_err());
+        drop(first);
+        assert!(second.try_lock().is_ok());
+    }
+    #[test]
+    fn explicit_rejection_clears_the_pending_request() {
+        use std::{io::Write, net::TcpListener};
+        for (status, body) in [
+            ("403 Forbidden", r#"{"error":{"code":"notAccepted"}}"#),
+            ("503 Unavailable", r#"{"error":{"code":"notAccepted"}}"#),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_request(&mut stream);
+                write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let base = Url::parse(&format!("http://{address}/")).unwrap();
+            let client = Client {
+                base: base.clone(),
+                origin: base,
+                cookie: "synthetic".into(),
+                principal: "test-principal".into(),
+                tenant: "tenant".into(),
+                agent: ureq::AgentBuilder::new()
+                    .redirects(0)
+                    .timeout(Duration::from_secs(3))
+                    .build(),
+                pending: dir.path().join("pending"),
+            };
+            assert!(
+                client
+                    .send(&Target::Agent("channel".into()), "hello", None)
+                    .unwrap_err()
+                    .contains("not accepted")
+            );
+            assert!(!client.pending.exists());
+            server.join().unwrap();
+        }
+    }
+    #[test]
+    fn recovery_rejects_another_principal_before_any_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join("pending");
+        let base = Url::parse("http://127.0.0.1:12345/").unwrap();
+        let scope = json!({"base":base.as_str(),"origin":base.as_str(),"tenant":"tenant","principal":"first","target":Target::Thread("c".into(),"t".into()),"digest":"x"});
+        reserve_pending(&pending, &scope).unwrap();
+        let client = Client {
+            base: base.clone(),
+            origin: base,
+            cookie: "synthetic".into(),
+            principal: "second".into(),
+            tenant: "tenant".into(),
+            agent: ureq::AgentBuilder::new().build(),
+            pending,
+        };
+        assert!(client.recover().is_err());
+        assert!(client.forget_pending_after_inspection().is_err());
+        assert!(client.pending.exists());
+    }
+    #[test]
+    fn pending_scope_rejects_changed_public_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending");
+        let a = json!({"body":"same","consent":{"actions":["create_thread"],"threadIds":[]}});
+        let b =
+            json!({"body":"same","consent":{"actions":["publish_message"],"threadIds":["thread"]}});
+        let scope = |v: &Value| json!({"digest":hex::encode(Sha256::digest(serde_json::to_vec(v).unwrap()))});
+        reserve_pending(&path, &scope(&a)).unwrap();
+        assert!(reserve_pending(&path, &scope(&b)).is_err());
+    }
+    #[test]
+    fn ambiguous_client_error_keeps_pending_key() {
+        use std::{io::Write, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_request(&mut stream);
+            let body = r#"{"error":{"code":"timeout"}}"#;
+            write!(stream,"HTTP/1.1 408 Timeout\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let base = Url::parse(&format!("http://{address}/")).unwrap();
+        let client = Client {
+            base: base.clone(),
+            origin: base,
+            cookie: "synthetic".into(),
+            principal: "person".into(),
+            tenant: "tenant".into(),
+            agent: ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout(Duration::from_secs(3))
+                .build(),
+            pending: dir.path().join("pending"),
+        };
+        assert!(
+            client
+                .send(&Target::Agent("channel".into()), "hello", None)
+                .unwrap_err()
+                .contains("unconfirmed")
+        );
+        assert!(client.pending.exists());
+        server.join().unwrap();
+    }
+    #[test]
+    fn cjk_and_emoji_bottom_visible_in_narrow_terminal() {
+        use ratatui::{backend::TestBackend, layout::Rect};
+        let text = "开始中文文字和🌟 emoji 自动换行测试
+还有更多内容
+THE-END";
+        let paragraph = Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL));
+        let width = 12;
+        let height = 5;
+        let count = paragraph.line_count(width - 2).saturating_sub(2);
+        let scroll = count.saturating_sub((height - 2) as usize) as u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(
+                    paragraph.scroll((scroll, 0)),
+                    Rect::new(0, 0, width, height),
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rendered = (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("THE-END"), "{rendered}");
+    }
+    #[test]
+    fn inspecting_pending_never_clears_and_explicit_forget_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join("pending");
+        let base = Url::parse("http://127.0.0.1:12345/").unwrap();
+        let scope = json!({"base":base.as_str(),"origin":base.as_str(),"tenant":"tenant","principal":"first","target":Target::Channel("channel-id".into()),"digest":"x"});
+        reserve_pending(&pending, &scope).unwrap();
+        let client = Client {
+            base: base.clone(),
+            origin: base,
+            cookie: "synthetic".into(),
+            principal: "first".into(),
+            tenant: "tenant".into(),
+            agent: ureq::AgentBuilder::new().build(),
+            pending,
+        };
+        let description = client.pending_description().unwrap();
+        assert!(
+            description.contains("channel-id")
+                && description.contains("first")
+                && description.contains("delivery unknown")
+        );
+        assert!(client.pending.exists());
+        client.forget_pending_after_inspection().unwrap();
+        assert!(!client.pending.exists());
+    }
+    #[test]
+    fn sessions_are_scoped_by_server_and_origin() {
+        let root = std::path::Path::new("/config");
+        let a = Url::parse("https://one.example/").unwrap();
+        let b = Url::parse("https://two.example/").unwrap();
+        assert_eq!(
+            default_session_path(root, &a, &a),
+            default_session_path(root, &a, &a)
+        );
+        assert_ne!(
+            default_session_path(root, &a, &a),
+            default_session_path(root, &b, &a)
+        );
+        assert_ne!(
+            default_session_path(root, &a, &a),
+            default_session_path(root, &a, &b)
+        );
+    }
+    #[test]
+    fn selects_only_accessible_workspace_and_validates_number() {
+        let ids =
+            parse_tenants(&json!({"tenants":[{"tenantId":"one"},{"tenantId":"two"}]})).unwrap();
+        assert_eq!(choose_tenant(&ids, "2").unwrap(), "two");
+        assert!(choose_tenant(&ids, "0").is_err());
+        assert!(choose_tenant(&ids, "3").is_err());
+        assert_eq!(choose_tenant(&ids[..1], "").unwrap(), "one");
+        assert!(parse_tenants(&json!({"tenants":[{"tenantId":""}]})).is_err());
+    }
+}

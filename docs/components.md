@@ -1,13 +1,26 @@
 ---
-summary: Current test-server acceptance covers Node stream v2, durable owner operations and bounded core flows; historical mesh and database slices remain version-specific, while cloud MCP OAuth is reserved.
+summary: Public client 2.0.2 is macOS-only; native private-state checks pass on all three platforms, while Windows IPC and cross-platform publishing remain unfinished; historical backend acceptance is version-specific.
 ---
 
 # CLI / API / Core components
 
 
-## 当前测试部署（2026-12-02）
+## 本地端交付（2026-12-03）
 
-当前实际栈为远端测试 Server `https://pharos.constpi.com`（Linux image `d00e9e124ce2…`，功能源码 `b32a551d`）与真实 Mac Node。本轮通过上下文统计和压缩透明化的本机/远端实际验收，见[专项报告](../internal/reviews/2026-12-02_superagent-context-transparency.md)。目标是 test-ready；各行只覆盖注明的版本与场景，Web/移动皮肤、完整客户端代码生成及 product-ready 不在本轮。
+公开本地端仍为2.0.2（Apple Silicon macOS）；工作分支中的跨平台适配不代表已发布。平台差异见 [quirks](client-platform-quirks.md)，统一版本与交付单位见 [ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md)。12月3日云端切换与验收另见[生产部署报告](../internal/reviews/2026-12-03_production-review-fixes.md)，下方12月2日记录不代表当前云端镜像。
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+|---|---|---|---|---|
+| macOS 本地端安装 | `Scripts/install.sh`、`pharos-node`、个人 Homebrew tap | **keep** 同一签名包、用户服务；不静默登录 | 真实安装、登记、服务存活、强制断线恢复、撤销及卸载 | **passed** 2.0.2真实验收，[安装回执](../internal/evidence/node-installer-20261203/homebrew-acceptance.json)、[服务回执](../internal/evidence/node-installer-20261203/homebrew-service-proof.json)；物理退出/重新登录 **unverified**。新旧Brew服务标签拒绝重复安装的修正，before/after回归 **passed**，尚未发布 |
+| 私有 Node 状态文件 | `pharos-platform`，Node root/token调用方 | **experimental** Unix UID/mode/no-follow与Windows SID/DACL/reparse适配；SDK绑定`windows-sys`0.61.2（既有锁定版本），不用read-only属性冒充权限 | `cargo test -p pharos-platform --lib`；原生Node daemon回归 | **passed** a35e433d的[原生CI](https://github.com/baixianger/pharos/actions/runs/47198174227)：Windows、Mac26、Ubuntu各4项，内容/硬链接/覆盖拒绝、宽权限拒绝、符号链接或junction/设备路径拒绝、旧reader与原子替换；Mac/Linux各8项Node接线通过。[结果](../internal/evidence/client-distribution-20261203/native-platform-acceptance.json)。完整Windows Node仍 **failed**，卡在IPC等Unix接口 |
+| Windows进程与主机租约 | `daemon_lease`、`process_identity`、`http_worker/windows_process` | **adopt now** Windows全局对象、创建时间身份与私有Job Object；不按名字/PID强杀陌生进程 | `Tests/Platform/*windows.rs`、原生creation identity测试 | **passed** [Windows原生job](https://github.com/baixianger/pharos/actions/runs/47192754527)：独占、跨线程/崩溃释放、子树清理、无关进程保留；完整Windows客户端构建 **failed**，仍有Unix接口待适配 |
+| 进程内供应商监督控制 | `http_worker/control`、同一Node内的监督线程 | **adopt now** 有界Rust通道与typed reply，替代线程间Unix socket；不增加Windows管道协议/外部凭据入口 | control独占/队列超时/丢回执/代际隔离；实际进程树、退出确认与同一join保留 | **passed** Mac本地23项监督回归，[日志](../internal/evidence/client-distribution-20261203/control-refactor-macos.log)；新版本Windows/Linux原生运行 **unverified**，待CI。旧socket专用的SIGPIPE/字节解析检查随协议删除，退出/超时/丢确认行为继续覆盖 |
+| Linux用户服务 | `Scripts/pharos-node`、Linux包内helper | **adopt next** `systemd --user`、显式setup、保留身份；不自动开启linger | `test_node_linux_service.py`、systemd原生unit解析 | **passed** Linux Docker上6项helper接线/拒绝与unit解析；[日志](../internal/evidence/client-distribution-20261203/linux-service-wiring-after.log)。CLI/systemctl接线使用替身，真实服务/账号配对 **unverified**；公开SH入口仍仅macOS |
+| 安装渠道升级与提醒 | CLI `update_commands`、安装来源receipt | **experimental** 固定非阻断提示、明确同意、Node运行时延后，渠道归属不猜测 | `update_notice`真实CLI测试、update模块单测、升级后可执行文件checksum验证 | **passed** a35e433d的[Mac/Linux原生完整CLI](https://github.com/baixianger/pharos/actions/runs/47198174227)：各5项升级单测、2项实际CLI提醒/运行中延后集成；含升级后实际可执行文件checksum验证。[结果](../internal/evidence/client-distribution-20261203/native-platform-acceptance.json)。真实渠道升级与公开发布 **unverified** |
+
+## 历史测试部署（2026-12-02）
+
+当次验收栈为远端测试 Server `https://pharos.constpi.com`（Linux image `d00e9e124ce2…`，功能源码 `b32a551d`）与真实 Mac Node。本轮通过上下文统计和压缩透明化的本机/远端实际验收，见[专项报告](../internal/reviews/2026-12-02_superagent-context-transparency.md)。目标是 test-ready；各行只覆盖注明的版本与场景，Web/移动皮肤、完整客户端代码生成及 product-ready 不在本轮。
 
 | 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
 |---|---|---|---|---|
