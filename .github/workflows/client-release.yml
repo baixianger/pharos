@@ -51,6 +51,35 @@ jobs:
       - name: Verify Linux signed installer activation
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s Tests/Deployment -p test_install_linux.py -v
+      - name: Install Node.js for the real Web build
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build Web artifact for local Server
+        if: runner.os == 'Linux'
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run build
+      - name: Verify real Linux user service and reconnect
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.95.0 build --locked --manifest-path rust/Cargo.toml -p pharos-server-host
+          user_id=$(id -u)
+          user_name=$(id -un)
+          lingering=$(loginctl show-user "$user_name" -p Linger --value)
+          if [[ "$lingering" != yes ]]; then
+            sudo loginctl enable-linger "$user_name"
+            trap 'sudo loginctl disable-linger "$user_name"' EXIT
+          fi
+          sudo systemctl start "user@$user_id.service"
+          export XDG_RUNTIME_DIR="/run/user/$user_id"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          systemctl --user show-environment >/dev/null
+          python3 Tests/Deployment/linux_service_acceptance.py --report "$RUNNER_TEMP/linux-service-acceptance.json"
       - name: Verify native process creation identity
         run: |
           rustc +1.95.0 --edition 2024 --test rust/crates/pharos-agent-session/src/process_identity.rs -o "$RUNNER_TEMP/process-identity"
@@ -67,6 +96,7 @@ jobs:
             ${{ runner.temp }}/node-client.log
             ${{ runner.temp }}/node-daemon.log
             ${{ runner.temp }}/provider-supervision.log
+            ${{ runner.temp }}/linux-service-acceptance.json
           retention-days: 7
   windows:
     name: Native Windows CLI and Node
@@ -78,7 +108,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP/client-target" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Verify native private state files
         shell: pwsh
         run: |
