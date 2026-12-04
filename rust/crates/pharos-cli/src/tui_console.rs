@@ -431,12 +431,14 @@ impl Client {
                 safe_text(field(m, "body")?)
             ));
         }
-        if let Target::Agent(c) = target {
-            if let Some(run) = value["messages"]
-                .as_array()
-                .and_then(|v| v.last())
-                .and_then(|m| m["runId"].as_str())
-            {
+        if let Target::Agent(c) = target
+            && before.is_none()
+        {
+            if let Some(run) = value["messages"].as_array().and_then(|v| {
+                v.iter()
+                    .rev()
+                    .find_map(|m| m["runId"].as_str().filter(|id| !id.is_empty()))
+            }) {
                 if let Ok(status) = self.get(&["channels", c, "superagent", "runs", run], None) {
                     if let Some(s) = status["status"].as_str() {
                         lines.push(format!("Run: {}", safe_text(s)));
@@ -447,6 +449,10 @@ impl Client {
                     }
                 }
             }
+            match self.get(&["channels", c, "superagent", "status"], None) {
+                Ok(status) => lines.extend(format_context_status(&status)),
+                Err(_) => lines.push("Context: unavailable".into()),
+            }
         }
         let previous = match &value["previousCursor"] {
             Value::Null => None,
@@ -455,6 +461,45 @@ impl Client {
         };
         Ok((lines, previous))
     }
+}
+fn format_context_status(status: &Value) -> Vec<String> {
+    fn count(value: &Value) -> String {
+        value
+            .as_u64()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "—".into())
+    }
+    let input = count(&status["lastUsage"]["usage"]["inputTokens"]);
+    let window = status["contextWindow"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "—".into());
+    let percent = status["contextPercent"]
+        .as_u64()
+        .filter(|n| *n <= 100)
+        .map(|n| format!("{n}%"))
+        .unwrap_or_else(|| "—".into());
+    let observed = status["lastUsage"]["observedAtMs"]
+        .as_i64()
+        .and_then(|ms| {
+            time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+        })
+        .and_then(|dt| {
+            dt.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_else(|| "—".into());
+    let compaction = status["compactionState"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(safe_text)
+        .unwrap_or_else(|| "—".into());
+    vec![
+        format!("Context: {input} / {window} tokens · {percent}"),
+        format!("Observed: {observed}"),
+        format!("Compaction: {compaction}"),
+    ]
 }
 // Save only an opaque request key and a hash before the first network write. Repeating
 // the same text reuses the original key; different text is fenced until resolved.
@@ -881,7 +926,11 @@ fn run_ui(
                     Ok(event) => event,
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        if !cloud_ready && !auth_failed {auth_lines=vec!["Sign in stopped · select a cloud tab to retry".into()];auth_failed=true;}
+                        if !cloud_ready && !auth_failed {
+                            auth_lines =
+                                vec!["Sign in stopped · select a cloud tab to retry".into()];
+                            auth_failed = true;
+                        }
                         break;
                     }
                 };
@@ -1351,8 +1400,22 @@ fn run_ui(
                         show_directory = false;
                         continue;
                     }
-                    crossterm::event::MouseEventKind::ScrollUp if show_directory && cloud_list_rect.contains(pos) && !consent_mode => {event=Event::Key(crossterm::event::KeyEvent::new(KeyCode::Up,KeyModifiers::NONE));}
-                    crossterm::event::MouseEventKind::ScrollDown if show_directory && cloud_list_rect.contains(pos) && !consent_mode => {event=Event::Key(crossterm::event::KeyEvent::new(KeyCode::Down,KeyModifiers::NONE));}
+                    crossterm::event::MouseEventKind::ScrollUp
+                        if show_directory && cloud_list_rect.contains(pos) && !consent_mode =>
+                    {
+                        event = Event::Key(crossterm::event::KeyEvent::new(
+                            KeyCode::Up,
+                            KeyModifiers::NONE,
+                        ));
+                    }
+                    crossterm::event::MouseEventKind::ScrollDown
+                        if show_directory && cloud_list_rect.contains(pos) && !consent_mode =>
+                    {
+                        event = Event::Key(crossterm::event::KeyEvent::new(
+                            KeyCode::Down,
+                            KeyModifiers::NONE,
+                        ));
+                    }
                     crossterm::event::MouseEventKind::ScrollUp
                         if cloud_history_rect.contains(pos) =>
                     {
@@ -1786,6 +1849,84 @@ mod tests {
         .directory();
         server.join().unwrap();
         result
+    }
+    #[test]
+    fn agent_uses_latest_available_run_and_keeps_messages_when_status_fails() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for (path, status, body) in [
+                (
+                    "/superagent/messages?",
+                    "200 OK",
+                    r#"{"messages":[{"role":"assistant","body":"answer","runId":"run-1"},{"role":"user","body":"next","runId":null}],"previousCursor":null}"#,
+                ),
+                (
+                    "/superagent/runs/run-1",
+                    "200 OK",
+                    r#"{"status":"running"}"#,
+                ),
+                ("/superagent/status", "503 Service Unavailable", "{}"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                assert!(
+                    String::from_utf8_lossy(&request)
+                        .lines()
+                        .next()
+                        .unwrap()
+                        .contains(path)
+                );
+                write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let base = Url::parse(&format!("http://{address}/")).unwrap();
+        let client = Client {
+            base: base.clone(),
+            origin: base,
+            cookie: "synthetic".into(),
+            principal: "person".into(),
+            tenant: "tenant".into(),
+            agent: ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout(Duration::from_secs(3))
+                .build(),
+            pending: dir.path().join("pending"),
+        };
+        let (lines, _) = client
+            .messages(&Target::Agent("channel".into()), None)
+            .unwrap();
+        server.join().unwrap();
+        assert!(lines.iter().any(|v| v == "assistant: answer"));
+        assert!(lines.iter().any(|v| v == "user: next"));
+        assert!(lines.iter().any(|v| v == "Run ID: run-1"));
+        assert!(lines.iter().any(|v| v == "Run: running"));
+        assert!(lines.iter().any(|v| v == "Context: unavailable"));
+    }
+    #[test]
+    fn context_status_uses_input_and_preserves_unknowns() {
+        let lines = format_context_status(
+            &json!({"lastUsage":{"observedAtMs":123,"usage":{"inputTokens":400,"totalTokens":900}},"contextWindow":1000,"contextPercent":40,"compactionState":"complete"}),
+        );
+        assert_eq!(
+            lines,
+            [
+                "Context: 400 / 1000 tokens · 40%",
+                "Observed: 1970-01-01T00:00:00.123Z",
+                "Compaction: complete"
+            ]
+        );
+        let invalid = format_context_status(
+            &json!({"contextWindow":0,"contextPercent":101,"lastUsage":{"observedAtMs":i64::MAX}}),
+        );
+        assert_eq!(invalid[0], "Context: — / — tokens · —");
+        assert_eq!(invalid[1], "Observed: —");
+        let unknown = format_context_status(&json!({"lastUsage":{"usage":{"totalTokens":900}}}));
+        assert_eq!(
+            unknown,
+            ["Context: — / — tokens · —", "Observed: —", "Compaction: —"]
+        );
     }
     #[test]
     fn stale_thread_reply_does_not_replace_another_conversation() {
