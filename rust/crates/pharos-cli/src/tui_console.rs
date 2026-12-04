@@ -1030,9 +1030,61 @@ pub fn run(args: Vec<String>) -> std::process::ExitCode {
         }
     }
 }
+fn config_root() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let root = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .ok_or("APPDATA is not set")?
+        .join("Pharos")
+        .join("tui");
+    #[cfg(target_os = "macos")]
+    let root = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(v) => PathBuf::from(v).join("pharos/tui"),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?)
+            .join("Library/Application Support/Pharos/tui"),
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let root = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(v) => PathBuf::from(v).join("pharos/tui"),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?)
+            .join(".config/pharos/tui"),
+    };
+    if !root.is_absolute() {
+        return Err("User configuration directory must be absolute".into());
+    }
+    Ok(root)
+}
+fn default_session_path(root: &std::path::Path, base: &Url, origin: &Url) -> PathBuf {
+    let scope =
+        serde_json::to_vec(&[base.as_str(), origin.as_str()]).expect("URL strings serialize");
+    root.join(format!(
+        "session-{}.json",
+        hex::encode(Sha256::digest(scope))
+    ))
+}
+fn parse_tenants(value: &Value) -> Result<Vec<String>, String> {
+    let list = value["tenants"]
+        .as_array()
+        .ok_or("Invalid workspace list")?;
+    list.iter()
+        .map(|v| field(v, "tenantId").map(str::to_owned))
+        .collect()
+}
+fn choose_tenant(list: &[String], input: &str) -> Result<String, String> {
+    if list.len() == 1 {
+        return Ok(list[0].clone());
+    }
+    let n: usize = input
+        .trim()
+        .parse()
+        .map_err(|_| "Invalid workspace selection")?;
+    list.get(n.checked_sub(1).ok_or("Invalid workspace selection")?)
+        .cloned()
+        .ok_or_else(|| "Invalid workspace selection".into())
+}
 fn execute(args: Vec<String>) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("pharos tui --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID");
+        println!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID]");
         return Ok(());
     }
     let mut opts = std::collections::HashMap::new();
@@ -1043,25 +1095,97 @@ fn execute(args: Vec<String>) -> Result<(), String> {
         {
             return Err("invalid option".into());
         }
-        let v = it.next().ok_or("missing option value")?;
+        let v = it
+            .next()
+            .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
+            .ok_or("missing option value")?;
         opts.insert(k, v);
     }
-    let get = |k: &str| {
-        opts.get(k)
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("pharos tui needs an interactive terminal".into());
+    }
+    let base = crate::tenant_commands::validated_url(
+        opts.get("--base-url")
             .map(String::as_str)
-            .ok_or_else(|| format!("missing {k}"))
+            .unwrap_or("https://pharos.constpi.com"),
+        false,
+    )?;
+    let origin = crate::tenant_commands::validated_url(
+        opts.get("--origin")
+            .map(String::as_str)
+            .unwrap_or(base.as_str()),
+        true,
+    )?;
+    let file = if let Some(path) = opts.get("--cookie-file") {
+        PathBuf::from(path)
+    } else {
+        let root = config_root()?;
+        pharos_platform::create_private_dir(&root)
+            .map_err(|_| "Cannot create private TUI configuration directory")?;
+        default_session_path(&root, &base, &origin)
     };
-    let base = crate::tenant_commands::validated_url(get("--base-url")?, false)?;
-    let origin = crate::tenant_commands::validated_url(get("--origin")?, true)?;
-    let file = PathBuf::from(get("--cookie-file")?);
     if !file.is_absolute() {
         return Err("cookie file must be absolute".into());
+    }
+    match std::fs::symlink_metadata(&file) {
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("Sign in to Pharos:");
+            crate::tenant_commands::execute(
+                true,
+                vec![
+                    "login".into(),
+                    "--base-url".into(),
+                    base.as_str().into(),
+                    "--origin".into(),
+                    origin.as_str().into(),
+                    "--cookie-file".into(),
+                    file.to_str().ok_or("Invalid session path")?.into(),
+                ],
+            )?;
+        }
+        Err(_) => return Err("Cannot inspect user session".into()),
     }
     let cookie = crate::tenant_commands::read_session(&file, &base, &origin)?;
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(8))
         .build();
+    let tenant = if let Some(t) = opts.get("--tenant") {
+        t.clone()
+    } else {
+        let response = crate::tenant_commands::request(
+            &agent,
+            "GET",
+            crate::tenant_commands::endpoint(&base, &["api", "v1", "tenants"])?,
+            &origin,
+            Some(&cookie),
+            None,
+            None,
+        )?;
+        let value: Value = response.into_json().map_err(|_| "Invalid workspace list")?;
+        let tenants = parse_tenants(&value)?;
+        if tenants.is_empty() {
+            return Err("No accessible workspace".into());
+        }
+        if tenants.len() == 1 {
+            choose_tenant(&tenants, "")?
+        } else {
+            eprintln!("Choose a workspace:");
+            for (i, t) in tenants.iter().enumerate() {
+                eprintln!("{}: {}", i + 1, safe_text(t));
+            }
+            eprint!("Workspace number: ");
+            io::stderr()
+                .flush()
+                .map_err(|_| "Cannot write selection prompt")?;
+            let mut answer = String::new();
+            io::stdin()
+                .read_line(&mut answer)
+                .map_err(|_| "Cannot read workspace selection")?;
+            choose_tenant(&tenants, &answer)?
+        }
+    };
     let state_dir = file.with_extension("tui-state");
     pharos_platform::create_private_dir(&state_dir)
         .map_err(|_| "Cannot create private TUI state directory")?;
@@ -1082,7 +1206,7 @@ fn execute(args: Vec<String>) -> Result<(), String> {
             origin,
             cookie,
             principal: String::new(),
-            tenant: get("--tenant")?.to_owned(),
+            tenant,
             agent,
             pending,
         },
@@ -1357,5 +1481,33 @@ THE-END";
         assert!(client.pending.exists());
         client.forget_pending_after_inspection().unwrap();
         assert!(!client.pending.exists());
+    }
+    #[test]
+    fn sessions_are_scoped_by_server_and_origin() {
+        let root = std::path::Path::new("/config");
+        let a = Url::parse("https://one.example/").unwrap();
+        let b = Url::parse("https://two.example/").unwrap();
+        assert_eq!(
+            default_session_path(root, &a, &a),
+            default_session_path(root, &a, &a)
+        );
+        assert_ne!(
+            default_session_path(root, &a, &a),
+            default_session_path(root, &b, &a)
+        );
+        assert_ne!(
+            default_session_path(root, &a, &a),
+            default_session_path(root, &a, &b)
+        );
+    }
+    #[test]
+    fn selects_only_accessible_workspace_and_validates_number() {
+        let ids =
+            parse_tenants(&json!({"tenants":[{"tenantId":"one"},{"tenantId":"two"}]})).unwrap();
+        assert_eq!(choose_tenant(&ids, "2").unwrap(), "two");
+        assert!(choose_tenant(&ids, "0").is_err());
+        assert!(choose_tenant(&ids, "3").is_err());
+        assert_eq!(choose_tenant(&ids[..1], "").unwrap(), "one");
+        assert!(parse_tenants(&json!({"tenants":[{"tenantId":""}]})).is_err());
     }
 }

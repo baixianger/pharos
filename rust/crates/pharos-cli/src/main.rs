@@ -126,7 +126,7 @@ fn usage(detail: &str) -> ExitCode {
 }
 
 fn print_usage() {
-    eprintln!("pharos tui --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID");
+    eprintln!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID]");
     eprintln!(
         "pharos human-request list|create|decide --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID --channel ID; create/decide: --body-file ABS or --stdin true and --idempotency-key KEY"
     );

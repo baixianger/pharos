@@ -4,7 +4,7 @@ summary: The planned TUI is a coding-agent-style Super Agent console with Channe
 
 # Terminal client
 
-Status: first version under validation. Entry: `pharos tui`; it currently requires an existing user login and explicit Server, origin, cookie file, and tenant arguments.
+Status: first version under validation. Start it with `pharos tui`; the default Server is `https://pharos.constpi.com`.
 
 The main experience follows the user's Claude Code / Codex / Gemini CLI reference: a Super Agent conversation with execution progress, tools and confirmations, plus selectable Channel/Thread work contexts. Machine administration is a secondary view.
 
@@ -30,11 +30,15 @@ Ratatui with its Crossterm backend is the proposed rendering/input choice. Use t
 
 ## Running the terminal client
 
-Sign in using the existing `pharos identity login --base-url URL --origin ORIGIN --cookie-file ABS` device flow, then use the same Server, origin and private session file:
+Run `pharos tui` in an interactive terminal. If there is no saved user session, the CLI opens the existing device sign-in flow. The session is private, separate from the Node credential, and scoped to the Server and origin. One accessible workspace is selected automatically; when there are several, choose a number.
+
+For another Server, account session file or workspace, use the advanced options:
 
 ```sh
 pharos tui --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID
 ```
+
+The origin defaults to the Server URL when omitted. `pharos tui --help` does not connect or start sign-in.
 
 The Super Agent conversation opens first when available. Type a message and press Enter; Tab opens the context list, and Enter selects a Channel, Thread, Node or Session. Page Up/Down scrolls, Ctrl-O loads earlier Channel/Thread/Super Agent messages when available, Ctrl-R refreshes, and Ctrl-C exits. Ctrl-P opens per-message public-action permissions, which default to none; actions other than creating a Thread require a target Thread ID. Press Enter to confirm the selection, then Enter in the message field to send. Ctrl-D twice requests cancellation of the current Super Agent run; an unknown cancellation is not automatically repeated. The Node service continues running.
 
