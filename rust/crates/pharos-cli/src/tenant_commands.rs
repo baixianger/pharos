@@ -36,9 +36,9 @@ fn open_cookie(path: &Path) -> Result<std::fs::File, String> {
     pharos_platform::open_private_file(path).map_err(|_| "cannot open private cookie file".into())
 }
 #[cfg(unix)]
-fn sync_directory(path: &Path) -> io::Result<()> { std::fs::File::open(path)?.sync_all() }
+pub(crate) fn sync_directory(path: &Path) -> io::Result<()> { std::fs::File::open(path)?.sync_all() }
 #[cfg(windows)]
-fn sync_directory(_path: &Path) -> io::Result<()> { Ok(()) }
+pub(crate) fn sync_directory(_path: &Path) -> io::Result<()> { Ok(()) }
 
 pub const HELP: &str = "pharos identity login|status|logout --base-url URL --origin ORIGIN --cookie-file ABS [--method device|password --email EMAIL]; pharos project list|create|attach --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID [--name NAME --host HOST --path ABS --idempotency-key KEY | --project ID --host HOST --path ABS]. Device login is the default; password login requires --method password and piped stdin.";
 
@@ -332,8 +332,20 @@ fn device_login(
     origin: &Url,
     file: &Path,
 ) -> Result<Value, String> {
-    let mut output = create_private(file)
-        .map_err(|_| "cannot reserve private session file")?;
+    device_login_controlled(agent, base, origin, file,
+        |uri, user| { eprintln!("Open {uri} and enter code {user}"); crate::node_onboarding::open_browser(uri); },
+        &std::sync::Mutex::new(false))
+}
+
+pub(crate) fn device_login_controlled(
+    agent: &ureq::Agent, base: &Url, origin: &Url, file: &Path,
+    notice: impl FnOnce(&str, &str), cancelled: &std::sync::Mutex<bool>,
+) -> Result<Value, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = file.parent().ok_or("invalid session path")?;
+    let stage = parent.join(format!(".pharos-auth-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut output = create_private(&stage).map_err(|_| "cannot reserve private session file")?;
     let result = (|| -> Result<(), String> {
         let code: Value = request(
             agent,
@@ -361,6 +373,7 @@ fn device_login(
             || verify.password().is_some()
             || verify.query().is_some()
             || verify.fragment().is_some()
+            || user.is_empty()
             || user.len() > 64
             || !user.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
         {
@@ -374,14 +387,16 @@ fn device_login(
             .as_u64()
             .filter(|x| *x > 0 && *x <= 60)
             .ok_or("invalid device interval")?;
-        eprintln!("Open {uri} and enter code {user}");
-        crate::node_onboarding::open_browser(uri);
+        notice(uri, user);
         let deadline = std::time::Instant::now() + Duration::from_secs(expires);
         loop {
             if std::time::Instant::now() + Duration::from_secs(interval) >= deadline {
                 return Err("device authorization expired".into());
             }
-            std::thread::sleep(Duration::from_secs(interval));
+            for _ in 0..interval * 10 {
+                if *cancelled.lock().map_err(|_| "device authorization cancelled")? { return Err("device authorization cancelled".into()); }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let req = agent
                 .post(endpoint(base, &["auth", "device", "token"])?.as_str())
                 .set("Origin", &origin.origin().ascii_serialization());
@@ -390,10 +405,22 @@ fn device_login(
                     let result:Value=response.into_json().map_err(|_|"invalid device token response")?;
                     let token=result["access_token"].as_str().filter(|s|!s.is_empty() && !s.starts_with("phn1_") && !s.contains(['\r','\n'])).ok_or("invalid user session")?;
                     let data=json!({"version":1,"authKind":"userBearer","base":base.as_str(),"origin":origin.as_str(),"accessToken":token});
-                    if output.write_all(data.to_string().as_bytes()).and_then(|_|output.sync_all()).is_err() {
+                    let saved = (|| -> Result<(), String> {
+                        output.write_all(data.to_string().as_bytes()).and_then(|_|output.sync_all()).map_err(|_| "cannot save user session")?;
+                        let guard = cancelled.lock().map_err(|_| "device authorization cancelled")?;
+                        if *guard { return Err("device authorization cancelled".into()); }
+                        // Same-directory hard link is atomic and never replaces an existing session.
+                        fs::hard_link(&stage, file).map_err(|_| "cannot publish user session")?;
+                        if fs::remove_file(&stage).and_then(|_| sync_directory(parent)).is_err() {
+                            let _ = fs::remove_file(file);
+                            return Err("cannot finish user session publication".into());
+                        }
+                        Ok(())
+                    })();
+                    if saved.is_err() {
                         let session=format!("Bearer {token}"); let _=request(agent,"POST",endpoint(base,&["auth","sign-out"])?,origin,Some(&session),Some(json!({})),None);
-                        return Err("cannot save user session; revocation attempted".into());
                     }
+                    saved?;
                     return Ok(());
                 },
                 Err(ureq::Error::Status(_,response)) => { let value:Value=response.into_json().unwrap_or(Value::Null); match value["error"].as_str().unwrap_or("") { "authorization_pending" => (), "slow_down" => interval=(interval+5).min(60), "access_denied" => return Err("device authorization denied".into()), "expired_token" => return Err("device authorization expired".into()), _ => return Err("device authorization rejected".into()) } },
@@ -401,9 +428,7 @@ fn device_login(
             }
         }
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(file);
-    }
+    let _ = fs::remove_file(&stage);
     result?;
     Ok(json!({"authenticated":true}))
 }
@@ -1254,6 +1279,49 @@ mod recovery_tests {
     }
 
     #[test]
+    fn cancelled_during_token_request_never_publishes_late_approval() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap()); let server_base=base.clone();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel(); let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for i in 0..3 {
+                let (mut stream,_) = listener.accept().unwrap(); stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut raw=Vec::new(); let mut b=[0u8;2048];
+                loop { let n=stream.read(&mut b).unwrap(); if n==0 {break} raw.extend_from_slice(&b[..n]); if let Some(pos)=raw.windows(4).position(|w|w==b"\r\n\r\n") { let h=String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase(); let len=h.lines().find_map(|l|l.strip_prefix("content-length: ").and_then(|v|v.parse::<usize>().ok())).unwrap_or(0); if raw.len()>=pos+4+len {break} } }
+                if i==1 {entered_tx.send(()).unwrap(); go_rx.recv().unwrap();}
+                let body = if i==0 {json!({"device_code":"private", "user_code":"ABCD", "verification_uri":format!("{server_base}device"), "expires_in":60, "interval":1})} else if i==1 {json!({"access_token":"synthetic-user-token"})} else {json!({"ok":true})}.to_string();
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap(); let path=tmp.path().join("session"); let test_path=path.clone(); let parsed=Url::parse(&base).unwrap(); let flag=std::sync::Arc::new(std::sync::Mutex::new(false)); let f=flag.clone();
+        let worker=std::thread::spawn(move || { let agent=ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(3)).build(); device_login_controlled(&agent,&parsed,&parsed,&test_path,|_,_| {},&f) });
+        entered_rx.recv_timeout(Duration::from_secs(4)).unwrap(); *flag.lock().unwrap()=true; go_tx.send(()).unwrap();
+        assert!(worker.join().unwrap().unwrap_err().contains("cancelled")); server.join().unwrap(); assert!(!path.exists()); assert_eq!(fs::read_dir(tmp.path()).unwrap().count(),0);
+    }
+
+    #[test]
+    fn cancelled_device_notice_never_publishes_session() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let server_base = base.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new(); let mut b = [0u8; 2048];
+            loop { let n = stream.read(&mut b).unwrap(); if n == 0 { break; } raw.extend_from_slice(&b[..n]); if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") { let h = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase(); let len = h.lines().find_map(|l| l.strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap_or(0); if raw.len() >= pos + 4 + len { break; } } }
+            let body = json!({"device_code":"private", "user_code":"ABCD", "verification_uri":format!("{server_base}device"), "expires_in":60, "interval":1}).to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        });
+        let tmp = tempfile::tempdir().unwrap(); let path = tmp.path().join("session");
+        let parsed = Url::parse(&base).unwrap(); let flag = std::sync::Mutex::new(false);
+        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(3)).build();
+        let result = device_login_controlled(&agent, &parsed, &parsed, &path, |_, _| { *flag.lock().unwrap() = true; }, &flag);
+        server.join().unwrap();
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn device_authorization_mock_accepts_and_denies_without_writing_secret_on_denial() {
         use std::os::unix::fs::PermissionsExt;
         for approved in [true, false] {
@@ -1558,6 +1626,75 @@ mod recovery_tests {
 #[cfg(all(test, windows))]
 mod windows_private_tests {
     use super::*;
+
+    #[test]
+    fn device_login_publishes_and_preserves_existing_session() {
+        for existing in [false, true] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://{}/", listener.local_addr().unwrap());
+            let server_base = base.clone();
+            let server = std::thread::spawn(move || {
+                let mut requests = Vec::new();
+                for index in 0..if existing { 3 } else { 2 } {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                            Err(e) => panic!("mock server accept failed: {e}"),
+                        }
+                    };
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut raw = Vec::new();
+                    let mut buffer = [0u8; 2048];
+                    loop {
+                        let n = stream.read(&mut buffer).unwrap();
+                        if n == 0 { break; }
+                        raw.extend_from_slice(&buffer[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();
+                            let len = headers.lines().find_map(|line| line.strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
+                            if raw.len() >= pos + 4 + len { break; }
+                        }
+                    }
+                    requests.push(String::from_utf8(raw).unwrap());
+                    let body = match index {
+                        0 => json!({"device_code":"private-code", "user_code":"ABCD-EFGH", "verification_uri":format!("{server_base}device"), "expires_in":60, "interval":1}),
+                        1 => json!({"access_token":"new-synthetic-token"}),
+                        _ => json!({"ok":true}),
+                    }.to_string();
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+                }
+                requests
+            });
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("private");
+            pharos_platform::create_private_dir(&root).unwrap();
+            let path = root.join("session");
+            let parsed = Url::parse(&base).unwrap();
+            if existing {
+                let mut old = create_private(&path).unwrap();
+                write!(old, "{}", json!({"version":1,"authKind":"userBearer","base":base,"origin":base,"accessToken":"old-synthetic-token"})).unwrap();
+            }
+            let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(3)).build();
+            let result = device_login_controlled(&agent, &parsed, &parsed, &path, |_, _| {}, &std::sync::Mutex::new(false));
+            let requests = server.join().unwrap();
+            assert!(requests[0].starts_with("POST /auth/device/code "));
+            assert!(requests[1].starts_with("POST /auth/device/token "));
+            if existing {
+                assert!(result.unwrap_err().contains("cannot publish user session"));
+                assert!(requests[2].starts_with("POST /auth/sign-out "));
+                assert!(requests[2].to_ascii_lowercase().contains("authorization: bearer new-synthetic-token"));
+                assert_eq!(read_session(&path, &parsed, &parsed).unwrap(), "Bearer old-synthetic-token");
+            } else {
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(read_session(&path, &parsed, &parsed).unwrap(), "Bearer new-synthetic-token");
+            }
+            let names: Vec<_> = fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(names, [std::ffi::OsString::from("session")]);
+        }
+    }
     #[test]
     fn enrollment_publication_is_anchored_and_atomic() {
         let tmp = tempfile::tempdir().unwrap();

@@ -1,8 +1,8 @@
 //! Foreground terminal client for the hosted collaboration APIs.
 use crossterm::{
     event::{
-        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
-        KeyModifiers,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEventKind, KeyModifiers,
     },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -37,6 +37,19 @@ enum Target {
 struct Entry {
     title: String,
     target: Target,
+}
+fn thread_reply_matches(g: u64, current: u64, channel: &str, active: Option<&Target>) -> bool {
+    g == current && matches!(active,Some(Target::Channel(id)) if id==channel)
+}
+fn draft_allows_switch(input: &str, actions: &[bool; 4]) -> bool {
+    input.is_empty() && !actions.iter().any(|v| *v)
+}
+fn target_in_tab(target: &Target, tab: usize) -> bool {
+    match tab {
+        0 => matches!(target, Target::Agent(_)),
+        1 => matches!(target, Target::Channel(_) | Target::Thread(_, _)),
+        _ => false,
+    }
 }
 struct Client {
     base: Url,
@@ -546,9 +559,11 @@ fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str, String> {
         .filter(|v| !v.is_empty())
         .ok_or_else(|| format!("Invalid {name}"))
 }
-struct Screen;
+pub(crate) struct Screen {
+    mouse_enabled: bool,
+}
 impl Screen {
-    fn enter() -> io::Result<Self> {
+    pub(crate) fn enter(mouse: bool) -> io::Result<Self> {
         enable_raw_mode()?;
         if let Err(e) = execute!(stdout(), EnterAlternateScreen) {
             let _ = execute!(stdout(), LeaveAlternateScreen);
@@ -561,11 +576,33 @@ impl Screen {
             let _ = disable_raw_mode();
             return Err(e);
         }
-        Ok(Self)
+        if mouse && let Err(e) = execute!(stdout(), EnableMouseCapture) {
+            let _ = execute!(stdout(), DisableMouseCapture);
+            let _ = execute!(stdout(), DisableBracketedPaste);
+            let _ = execute!(stdout(), LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+            return Err(e);
+        }
+        Ok(Self {
+            mouse_enabled: mouse,
+        })
+    }
+    pub(crate) fn toggle_mouse(&mut self) -> io::Result<()> {
+        if self.mouse_enabled {
+            execute!(stdout(), DisableMouseCapture)?;
+        } else {
+            execute!(stdout(), EnableMouseCapture)?;
+        }
+        self.mouse_enabled = !self.mouse_enabled;
+        Ok(())
+    }
+    pub(crate) fn mouse_enabled(&self) -> bool {
+        self.mouse_enabled
     }
 }
 impl Drop for Screen {
     fn drop(&mut self) {
+        let _ = execute!(stdout(), DisableMouseCapture);
         let _ = execute!(stdout(), DisableBracketedPaste);
         let _ = execute!(stdout(), LeaveAlternateScreen);
         let _ = disable_raw_mode();
@@ -573,6 +610,7 @@ impl Drop for Screen {
 }
 
 enum Work {
+    Initialize(String, std::sync::Arc<std::fs::File>),
     Load(u64, Target),
     Send(u64, Target, String, Option<Value>),
     Older(u64, Target, String),
@@ -587,23 +625,121 @@ enum Reply {
     Cancelled(u64, String, Result<String, String>),
     PendingDescription(u64, Result<String, String>),
     Directory(Result<Vec<Entry>, String>),
-    Threads(String, Result<Vec<Entry>, String>),
+    Threads(u64, String, Result<Vec<Entry>, String>),
     Messages(u64, Result<(Vec<String>, Option<String>), String>),
     Older(u64, Result<(Vec<String>, Option<String>), String>),
     Inventory(u64, String, Result<(Vec<Entry>, Vec<String>), String>),
 }
-fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
+enum RemoteWork {
+    Initialize(String),
+    Inventory(String, Option<String>, u64),
+    History(String, String, u64),
+    Usage(String, bool, u64),
+}
+enum RemoteReply {
+    Nodes(Result<Vec<(String, String)>, String>),
+    Inventory(String, u64, bool, Result<Value, String>),
+    History(String, u64, Result<Value, String>),
+    Usage(String, u64, Result<Value, String>),
+}
+fn run_ui(
+    base: Url,
+    origin: Url,
+    file: PathBuf,
+    preferred: Option<String>,
+    create_config: bool,
+) -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("pharos tui needs an interactive terminal".into());
     }
     let (tx, rx) = mpsc::channel();
     let (work_tx, work_rx) = mpsc::channel::<Work>();
+    let (remote_tx, remote_rx) = mpsc::channel::<RemoteWork>();
+    let (remote_reply_tx, remote_replies) = mpsc::channel::<RemoteReply>();
+    let remote_base = base.clone();
+    let remote_origin = origin.clone();
+    let remote_file = file.clone();
     thread::spawn(move || {
-        let _lock = lock;
+        let tenant = loop {
+            match remote_rx.recv() {
+                Ok(RemoteWork::Initialize(t)) => break t,
+                Ok(_) => continue,
+                Err(_) => return,
+            }
+        };
+        let client = match crate::tui_remote::RemoteClient::new(
+            remote_base,
+            remote_origin,
+            remote_file,
+            tenant,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = remote_reply_tx.send(RemoteReply::Nodes(Err(e)));
+                return;
+            }
+        };
+        let _ = remote_reply_tx.send(RemoteReply::Nodes(client.list_nodes()));
+        while let Ok(work) = remote_rx.recv() {
+            match work {
+                RemoteWork::Initialize(_) => {}
+                RemoteWork::Inventory(node, cursor, g) => {
+                    let append = cursor.is_some();
+                    let result = client.inventory_page(&node, cursor.as_deref());
+                    let _ = remote_reply_tx.send(RemoteReply::Inventory(node, g, append, result));
+                }
+                RemoteWork::History(node, id, g) => {
+                    let result = client.history(&node, &id);
+                    let _ = remote_reply_tx.send(RemoteReply::History(node, g, result));
+                }
+                RemoteWork::Usage(node, refresh, g) => {
+                    let result = client.usage(&node, refresh);
+                    let _ = remote_reply_tx.send(RemoteReply::Usage(node, g, result));
+                }
+            }
+        }
+    });
+    let state_dir = file.with_extension("tui-state");
+    let worker_base = base.clone();
+    let worker_origin = origin.clone();
+    let worker_file = file.clone();
+    let worker_state = state_dir.clone();
+    thread::spawn(move || {
+        let (tenant, _lock) = loop {
+            match work_rx.recv() {
+                Ok(Work::Initialize(tenant, lock)) => break (tenant, lock),
+                Ok(_) => continue,
+                Err(_) => return,
+            }
+        };
+        let cookie = match crate::tenant_commands::read_session(
+            &worker_file,
+            &worker_base,
+            &worker_origin,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = tx.send(Reply::Directory(Err(e)));
+                return;
+            }
+        };
+        let mut client = Client {
+            base: worker_base,
+            origin: worker_origin,
+            cookie,
+            principal: String::new(),
+            tenant,
+            agent: ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout(Duration::from_secs(8))
+                .build(),
+            pending: worker_state.join("pending.json"),
+        };
         let directory = client.load_principal().and_then(|_| client.directory());
         let _ = tx.send(Reply::Directory(directory));
         while let Ok(work) = work_rx.recv() {
             match work {
+                Work::Initialize(_, _) => {}
                 Work::Load(generation, target) => {
                     if let Target::Node(ref n) = target {
                         let _ =
@@ -611,7 +747,7 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                         continue;
                     }
                     if let Target::Channel(ref c) = target {
-                        let _ = tx.send(Reply::Threads(c.clone(), client.threads(c)));
+                        let _ = tx.send(Reply::Threads(generation, c.clone(), client.threads(c)));
                     }
                     let _ = tx.send(Reply::Messages(generation, client.messages(&target, None)));
                 }
@@ -649,7 +785,21 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
             }
         }
     });
-    let _screen = Screen::enter().map_err(|e| e.to_string())?;
+    let mut screen = Screen::enter(true).map_err(|e| e.to_string())?;
+    let mut local = crate::tui_local_view::LocalView::new();
+    let mut tab = 2usize;
+    let mut cloud_tab = 0usize;
+    let mut tabs = [ratatui::layout::Rect::default(); 4];
+    let mut cloud_list_rect = ratatui::layout::Rect::default();
+    let mut cloud_history_rect = ratatui::layout::Rect::default();
+    let mut cloud_input_rect = ratatui::layout::Rect::default();
+    let mut auth: Option<crate::tui_cloud_auth::AuthHandle> = None;
+    let mut cloud_ready = false;
+    let mut auth_lines = vec!["Connecting…".to_string()];
+    let mut workspaces: Vec<String> = Vec::new();
+    let mut workspace_selection = 0usize;
+    let mut workspace_rect = ratatui::layout::Rect::default();
+    let mut workspace_state = ListState::default();
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
     let mut entries: Vec<Entry> = Vec::new();
     let mut selected = 0usize;
@@ -675,6 +825,103 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
     let mut scroll_back: u16 = 0;
     let mut list_state = ListState::default();
     loop {
+        local.update();
+        if let Some(action) = local.take_action() {
+            match action {
+                crate::tui_local_view::LocalAction::NeedCloud => {
+                    tab = 1;
+                    cloud_tab = 1;
+                    if !cloud_ready && auth.is_none() {
+                        if create_config && let Some(parent) = file.parent() {
+                            if pharos_platform::create_private_dir(parent).is_err() {
+                                auth_lines = vec![
+                                    "Cannot create private TUI configuration directory".into(),
+                                ];
+                                continue;
+                            }
+                        }
+                        match crate::tui_cloud_auth::start(
+                            base.clone(),
+                            origin.clone(),
+                            file.clone(),
+                            state_dir.clone(),
+                            preferred.clone(),
+                        ) {
+                            Ok(h) => auth = Some(h),
+                            Err(e) => auth_lines = vec![e],
+                        }
+                    }
+                }
+                crate::tui_local_view::LocalAction::Inventory(node, cursor, g) => {
+                    let _ = remote_tx.send(RemoteWork::Inventory(node, cursor, g));
+                }
+                crate::tui_local_view::LocalAction::History(node, id, g) => {
+                    let _ = remote_tx.send(RemoteWork::History(node, id, g));
+                }
+                crate::tui_local_view::LocalAction::Usage(node, refresh, g) => {
+                    let _ = remote_tx.send(RemoteWork::Usage(node, refresh, g));
+                }
+            }
+        }
+        while let Ok(reply) = remote_replies.try_recv() {
+            match reply {
+                RemoteReply::Nodes(Ok(nodes)) => local.set_nodes(nodes),
+                RemoteReply::Nodes(Err(e)) => auth_lines = vec![safe_text(&e)],
+                RemoteReply::Inventory(node, g, append, result) => {
+                    local.remote_inventory(&node, g, result, append)
+                }
+                RemoteReply::History(node, g, result) => local.remote_history(&node, g, result),
+                RemoteReply::Usage(node, g, result) => local.remote_usage(&node, g, result),
+            }
+        }
+        let mut auth_failed = false;
+        if let Some(handle) = &auth {
+            loop {
+                let event = match handle.events.try_recv() {
+                    Ok(event) => event,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if !cloud_ready && !auth_failed {auth_lines=vec!["Sign in stopped · select a cloud tab to retry".into()];auth_failed=true;}
+                        break;
+                    }
+                };
+                match event {
+                    crate::tui_cloud_auth::AuthEvent::Notice { uri, user_code } => {
+                        auth_lines = vec![
+                            format!("Open {}", safe_text(&uri)),
+                            format!("Code: {}", safe_text(&user_code)),
+                        ]
+                    }
+                    crate::tui_cloud_auth::AuthEvent::Workspaces(items) => {
+                        workspaces = items;
+                        workspace_selection = 0;
+                        auth_lines = vec!["Choose a workspace".into()];
+                    }
+                    crate::tui_cloud_auth::AuthEvent::Ready { tenant: _ } => {
+                        if let Err(_) = handle
+                            .commands
+                            .try_send(crate::tui_cloud_auth::AuthCommand::AcceptReady)
+                        {
+                            handle.cancel();
+                            auth_lines = vec!["Cannot complete sign in".into()];
+                        }
+                    }
+                    crate::tui_cloud_auth::AuthEvent::Accepted { tenant, lock } => {
+                        cloud_ready = true;
+                        workspaces.clear();
+                        let _ = remote_tx.send(RemoteWork::Initialize(tenant.clone()));
+                        let _ = work_tx.send(Work::Initialize(tenant, lock));
+                    }
+                    crate::tui_cloud_auth::AuthEvent::Failed(error) => {
+                        auth_lines = vec![safe_text(&error)];
+                        auth_failed = true;
+                    }
+                }
+            }
+        }
+        if auth_failed {
+            auth = None;
+        }
         while let Ok(reply) = rx.try_recv() {
             match reply {
                 Reply::PendingDescription(g, result) if g == generation => {
@@ -727,12 +974,25 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                 }
                 Reply::Directory(Ok(v)) => {
                     entries = v;
-                    if let Some(e) = entries.first() {
+                    if let Some(i) = entries
+                        .iter()
+                        .position(|e| target_in_tab(&e.target, cloud_tab))
+                    {
+                        selected = i;
+                        let target = entries[i].target.clone();
                         generation += 1;
-                        active = Some(e.target.clone());
-                        let _ = work_tx.send(Work::Load(generation, e.target.clone()));
+                        active = Some(target.clone());
+                        let _ = work_tx.send(Work::Load(generation, target));
                     } else {
-                        lines = vec!["No Super Agents or Channels".into()];
+                        active = None;
+                        lines = vec![
+                            if cloud_tab == 0 {
+                                "No Super Agents"
+                            } else {
+                                "No Channels"
+                            }
+                            .into(),
+                        ];
                     }
                 }
                 Reply::Directory(Err(e)) => lines = vec![e],
@@ -751,20 +1011,21 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                     loading = false;
                     lines = vec![e];
                 }
-                Reply::Threads(channel, Ok(v)) => {
-                    if entries
-                        .get(selected)
-                        .is_some_and(|e| e.target == Target::Channel(channel.clone()))
-                    {
-                        entries.retain(|e| !matches!(&e.target,Target::Thread(c,_) if c==&channel));
-                        let pos = entries
-                            .iter()
-                            .position(|e| e.target == Target::Channel(channel.clone()))
-                            .unwrap();
-                        entries.splice(pos + 1..pos + 1, v);
-                    }
+                Reply::Threads(g, channel, Ok(v))
+                    if thread_reply_matches(g, generation, &channel, active.as_ref()) =>
+                {
+                    entries.retain(|e| !matches!(&e.target,Target::Thread(c,_) if c==&channel));
+                    let pos = entries
+                        .iter()
+                        .position(|e| e.target == Target::Channel(channel.clone()))
+                        .unwrap();
+                    entries.splice(pos + 1..pos + 1, v);
                 }
-                Reply::Threads(_, Err(e)) => lines = vec![e],
+                Reply::Threads(g, channel, Err(e))
+                    if thread_reply_matches(g, generation, &channel, active.as_ref()) =>
+                {
+                    lines = vec![e]
+                }
                 Reply::Messages(g, Ok((v, cursor))) if g == generation => {
                     loading = false;
                     if scroll_back > 0 || history_extended {
@@ -816,14 +1077,30 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
         }
         terminal
             .draw(|f| {
+                let outer = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(f.area());
+                let top = Layout::horizontal([Constraint::Length(16),Constraint::Length(12),Constraint::Length(12),Constraint::Length(12),Constraint::Min(0)]).split(outer[0]);
+                tabs.copy_from_slice(&top[..4]);
+                for (rect,label) in top.iter().zip(["Super Agent","Channel","Session","Machine",if screen.mouse_enabled() {"F2 Mouse on"} else {"F2 Mouse off"}]) {f.render_widget(Paragraph::new(label),*rect);}
+                if tab >= 2 { local.draw(f,outer[1]); return; }
+                if !cloud_ready {
+                    let parts=Layout::vertical([Constraint::Length(5),Constraint::Min(1)]).split(outer[1]);
+                    workspace_rect=parts[1];
+                    f.render_widget(Paragraph::new(auth_lines.join("\n")).wrap(Wrap{trim:false}).block(Block::default().borders(Borders::ALL).title("Sign in")),parts[0]);
+                    workspace_state.select(Some(workspace_selection));
+                    let items=workspaces.iter().map(|w|ListItem::new(safe_text(w))).collect::<Vec<_>>();
+                    f.render_stateful_widget(List::new(items).block(Block::default().borders(Borders::ALL).title("Workspaces")),parts[1],&mut workspace_state);
+                    return;
+                }
                 let body = if show_directory {
                     let chunks = Layout::default()
                         .direction(Direction::Horizontal)
                         .constraints([Constraint::Length(32), Constraint::Min(20)])
-                        .split(f.area());
+                        .split(outer[1]);
+                    cloud_list_rect=chunks[0];
                     let items: Vec<_> = entries
                         .iter()
                         .enumerate()
+                        .filter(|(_,e)|target_in_tab(&e.target,cloud_tab))
                         .map(|(i, e)| {
                             ListItem::new(format!(
                                 "{} {}",
@@ -832,7 +1109,7 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                             ))
                         })
                         .collect();
-                    list_state.select(Some(selected));
+                    list_state.select(entries.iter().enumerate().filter(|(_,e)|target_in_tab(&e.target,cloud_tab)).position(|(i,_)|i==selected));
                     f.render_stateful_widget(
                         List::new(items).block(
                             Block::default()
@@ -844,7 +1121,7 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                     );
                     chunks[1]
                 } else {
-                    f.area()
+                    outer[1]
                 };
                 let draft_display=input.replace('\t', "    ");
                 let draft_measure=Paragraph::new(draft_display.as_str()).wrap(Wrap{trim:false}).block(Block::default().borders(Borders::ALL));
@@ -855,6 +1132,7 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                     .direction(Direction::Vertical)
                     .constraints([Constraint::Min(3), Constraint::Length(editor_height)])
                     .split(body);
+                cloud_history_rect=right[0]; cloud_input_rect=right[1];
                 let active_title = entries
                     .iter()
                     .find(|e| Some(&e.target) == active.as_ref())
@@ -882,7 +1160,216 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?;
         if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
-            let event = event::read().map_err(|e| e.to_string())?;
+            let mut event = event::read().map_err(|e| e.to_string())?;
+            if matches!(event, Event::Mouse(_)) {
+                confirm_cancel = false;
+                confirm_forget = false;
+            }
+            let clicked = if let Event::Mouse(mouse) = &event {
+                if matches!(
+                    mouse.kind,
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                ) {
+                    tabs.iter().position(|r| {
+                        r.contains(ratatui::layout::Position::new(mouse.column, mouse.row))
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let shortcut = if let Event::Key(k) = &event {
+                if k.kind == KeyEventKind::Press && k.modifiers.contains(KeyModifiers::ALT) {
+                    match k.code {
+                        KeyCode::Char('1') => Some(0),
+                        KeyCode::Char('2') => Some(1),
+                        KeyCode::Char('3') => Some(2),
+                        KeyCode::Char('4') => Some(3),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(next) = clicked.or(shortcut) {
+                if tab < 2 && (sending || consent_mode) {
+                    continue;
+                }
+                if next < 2 && next != cloud_tab && !draft_allows_switch(&input, &actions) {
+                    lines.push(
+                        "Finish or clear the current draft before switching conversations".into(),
+                    );
+                    continue;
+                }
+                let change_cloud_target = next < 2 && (next != cloud_tab || active.is_none());
+                tab = next;
+                if tab < 2 {
+                    cloud_tab = tab;
+                    if cloud_ready && change_cloud_target {
+                        if let Some(i) = entries.iter().position(|e| target_in_tab(&e.target, tab))
+                        {
+                            selected = i;
+                            generation += 1;
+                            let target = entries[i].target.clone();
+                            active = Some(target.clone());
+                            let _ = work_tx.send(Work::Load(generation, target));
+                        } else {
+                            active = None;
+                            lines = vec![
+                                if tab == 0 {
+                                    "No Super Agents"
+                                } else {
+                                    "No Channels"
+                                }
+                                .into(),
+                            ];
+                        }
+                    }
+                }
+                if tab == 2 {
+                    local.select_sessions();
+                } else if tab == 3 {
+                    local.select_machine();
+                } else if !cloud_ready && auth.is_none() {
+                    if create_config && let Some(parent) = file.parent() {
+                        if let Err(_) = pharos_platform::create_private_dir(parent) {
+                            auth_lines =
+                                vec!["Cannot create private TUI configuration directory".into()];
+                            continue;
+                        }
+                    }
+                    match crate::tui_cloud_auth::start(
+                        base.clone(),
+                        origin.clone(),
+                        file.clone(),
+                        state_dir.clone(),
+                        preferred.clone(),
+                    ) {
+                        Ok(handle) => auth = Some(handle),
+                        Err(error) => auth_lines = vec![error],
+                    }
+                }
+                continue;
+            }
+            if let Event::Key(k) = &event {
+                if k.kind == KeyEventKind::Press && k.code == KeyCode::F(2) {
+                    screen.toggle_mouse().map_err(|e| e.to_string())?;
+                    continue;
+                }
+                if k.kind == KeyEventKind::Press
+                    && k.code == KeyCode::Char('c')
+                    && k.modifiers.contains(KeyModifiers::CONTROL)
+                {
+                    break;
+                }
+            }
+            if tab >= 2 {
+                local.handle(&event);
+                continue;
+            }
+            if !cloud_ready {
+                if let Event::Mouse(mouse) = &event {
+                    if matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                    ) {
+                        let area = workspace_rect.inner(ratatui::layout::Margin::new(1, 1));
+                        let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
+                        if area.contains(pos) {
+                            let i = workspace_state.offset() + usize::from(mouse.row - area.y);
+                            if let (Some(handle), Some(id)) = (&auth, workspaces.get(i)) {
+                                workspace_selection = i;
+                                let _ = handle.commands.try_send(
+                                    crate::tui_cloud_auth::AuthCommand::SelectWorkspace(id.clone()),
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Event::Key(k) = &event {
+                    if k.kind == KeyEventKind::Press {
+                        match k.code {
+                            KeyCode::Up => {
+                                workspace_selection = workspace_selection.saturating_sub(1)
+                            }
+                            KeyCode::Down => {
+                                workspace_selection = workspace_selection
+                                    .saturating_add(1)
+                                    .min(workspaces.len().saturating_sub(1))
+                            }
+                            KeyCode::Enter => {
+                                if let (Some(handle), Some(id)) =
+                                    (&auth, workspaces.get(workspace_selection))
+                                {
+                                    let _ = handle.commands.try_send(
+                                        crate::tui_cloud_auth::AuthCommand::SelectWorkspace(
+                                            id.clone(),
+                                        ),
+                                    );
+                                }
+                            }
+                            KeyCode::Esc => {
+                                if let Some(handle) = &auth {
+                                    handle.cancel();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Event::Mouse(mouse) = &event {
+                let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
+                match mouse.kind {
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if show_directory && !sending && !consent_mode =>
+                    {
+                        let area = cloud_list_rect.inner(ratatui::layout::Margin::new(1, 1));
+                        if area.contains(pos) {
+                            let i = list_state.offset() + usize::from(mouse.row - area.y);
+                            if let Some((index, _)) = entries
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, e)| target_in_tab(&e.target, cloud_tab))
+                                .nth(i)
+                            {
+                                selected = index;
+                                event = Event::Key(crossterm::event::KeyEvent::new(
+                                    KeyCode::Enter,
+                                    KeyModifiers::NONE,
+                                ));
+                            }
+                        }
+                    }
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if cloud_input_rect.contains(pos) && !consent_mode =>
+                    {
+                        show_directory = false;
+                        continue;
+                    }
+                    crossterm::event::MouseEventKind::ScrollUp if show_directory && cloud_list_rect.contains(pos) && !consent_mode => {event=Event::Key(crossterm::event::KeyEvent::new(KeyCode::Up,KeyModifiers::NONE));}
+                    crossterm::event::MouseEventKind::ScrollDown if show_directory && cloud_list_rect.contains(pos) && !consent_mode => {event=Event::Key(crossterm::event::KeyEvent::new(KeyCode::Down,KeyModifiers::NONE));}
+                    crossterm::event::MouseEventKind::ScrollUp
+                        if cloud_history_rect.contains(pos) =>
+                    {
+                        scroll_back = scroll_back.saturating_add(3);
+                        continue;
+                    }
+                    crossterm::event::MouseEventKind::ScrollDown
+                        if cloud_history_rect.contains(pos) =>
+                    {
+                        scroll_back = scroll_back.saturating_sub(3);
+                        continue;
+                    }
+                    _ => {
+                        continue;
+                    }
+                }
+            }
             if let Event::Paste(text) = event {
                 if let Err(error) = apply_paste(
                     &mut input,
@@ -955,14 +1442,34 @@ fn run_ui(mut client: Client, lock: std::fs::File) -> Result<(), String> {
                 if show_directory {
                     match k.code {
                         KeyCode::Esc => show_directory = false,
-                        KeyCode::Up if !sending => selected = selected.saturating_sub(1),
+                        KeyCode::Up if !sending => {
+                            if let Some((i, _)) = entries
+                                .iter()
+                                .enumerate()
+                                .take(selected)
+                                .rev()
+                                .find(|(_, e)| target_in_tab(&e.target, cloud_tab))
+                            {
+                                selected = i;
+                            }
+                        }
                         KeyCode::Down if !sending => {
-                            selected = (selected + 1).min(entries.len().saturating_sub(1))
+                            if let Some((i, _)) = entries
+                                .iter()
+                                .enumerate()
+                                .skip(selected.saturating_add(1))
+                                .find(|(_, e)| target_in_tab(&e.target, cloud_tab))
+                            {
+                                selected = i;
+                            }
                         }
                         KeyCode::Enter if !sending => {
                             if let Some(e) = entries.get(selected) {
                                 if active.as_ref() != Some(&e.target) {
-                                    input.clear();
+                                    if !draft_allows_switch(&input, &actions) {
+                                        lines.push("Finish or clear the current draft before switching conversations".into());
+                                        continue;
+                                    }
                                     actions = [false; 4];
                                     consent_thread.clear();
                                     last_run = None;
@@ -1146,6 +1653,7 @@ fn default_session_path(root: &std::path::Path, base: &Url, origin: &Url) -> Pat
         hex::encode(Sha256::digest(scope))
     ))
 }
+#[cfg(test)]
 fn parse_tenants(value: &Value) -> Result<Vec<String>, String> {
     let list = value["tenants"]
         .as_array()
@@ -1154,6 +1662,7 @@ fn parse_tenants(value: &Value) -> Result<Vec<String>, String> {
         .map(|v| field(v, "tenantId").map(str::to_owned))
         .collect()
 }
+#[cfg(test)]
 fn choose_tenant(list: &[String], input: &str) -> Result<String, String> {
     if list.len() == 1 {
         return Ok(list[0].clone());
@@ -1204,97 +1713,17 @@ fn execute(args: Vec<String>) -> Result<(), String> {
         PathBuf::from(path)
     } else {
         let root = config_root()?;
-        pharos_platform::create_private_dir(&root)
-            .map_err(|_| "Cannot create private TUI configuration directory")?;
         default_session_path(&root, &base, &origin)
     };
     if !file.is_absolute() {
         return Err("cookie file must be absolute".into());
     }
-    match std::fs::symlink_metadata(&file) {
-        Ok(_) => (),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            eprintln!("Sign in to Pharos:");
-            crate::tenant_commands::execute(
-                true,
-                vec![
-                    "login".into(),
-                    "--base-url".into(),
-                    base.as_str().into(),
-                    "--origin".into(),
-                    origin.as_str().into(),
-                    "--cookie-file".into(),
-                    file.to_str().ok_or("Invalid session path")?.into(),
-                ],
-            )?;
-        }
-        Err(_) => return Err("Cannot inspect user session".into()),
-    }
-    let cookie = crate::tenant_commands::read_session(&file, &base, &origin)?;
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(8))
-        .build();
-    let tenant = if let Some(t) = opts.get("--tenant") {
-        t.clone()
-    } else {
-        let response = crate::tenant_commands::request(
-            &agent,
-            "GET",
-            crate::tenant_commands::endpoint(&base, &["api", "v1", "tenants"])?,
-            &origin,
-            Some(&cookie),
-            None,
-            None,
-        )?;
-        let value: Value = response.into_json().map_err(|_| "Invalid workspace list")?;
-        let tenants = parse_tenants(&value)?;
-        if tenants.is_empty() {
-            return Err("No accessible workspace".into());
-        }
-        if tenants.len() == 1 {
-            choose_tenant(&tenants, "")?
-        } else {
-            eprintln!("Choose a workspace:");
-            for (i, t) in tenants.iter().enumerate() {
-                eprintln!("{}: {}", i + 1, safe_text(t));
-            }
-            eprint!("Workspace number: ");
-            io::stderr()
-                .flush()
-                .map_err(|_| "Cannot write selection prompt")?;
-            let mut answer = String::new();
-            io::stdin()
-                .read_line(&mut answer)
-                .map_err(|_| "Cannot read workspace selection")?;
-            choose_tenant(&tenants, &answer)?
-        }
-    };
-    let state_dir = file.with_extension("tui-state");
-    pharos_platform::create_private_dir(&state_dir)
-        .map_err(|_| "Cannot create private TUI state directory")?;
-    let lock_path = state_dir.join("lock");
-    let lock = match pharos_platform::create_private_file(&lock_path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            pharos_platform::open_private_file(&lock_path).map_err(|_| "Cannot open TUI lock")?
-        }
-        Err(_) => return Err("Cannot create TUI lock".into()),
-    };
-    lock.try_lock()
-        .map_err(|_| "Another Pharos TUI is using this login")?;
-    let pending = state_dir.join("pending.json");
     run_ui(
-        Client {
-            base,
-            origin,
-            cookie,
-            principal: String::new(),
-            tenant,
-            agent,
-            pending,
-        },
-        lock,
+        base,
+        origin,
+        file,
+        opts.get("--tenant").cloned(),
+        !opts.contains_key("--cookie-file"),
     )
 }
 
@@ -1357,6 +1786,19 @@ mod tests {
         .directory();
         server.join().unwrap();
         result
+    }
+    #[test]
+    fn stale_thread_reply_does_not_replace_another_conversation() {
+        let active = Target::Channel("b".into());
+        assert!(!thread_reply_matches(4, 5, "b", Some(&active)));
+        assert!(!thread_reply_matches(5, 5, "a", Some(&active)));
+        assert!(thread_reply_matches(5, 5, "b", Some(&active)));
+    }
+    #[test]
+    fn switching_context_requires_finishing_draft_and_permissions() {
+        assert!(draft_allows_switch("", &[false; 4]));
+        assert!(!draft_allows_switch("draft", &[false; 4]));
+        assert!(!draft_allows_switch("", &[false, true, false, false]));
     }
     #[test]
     fn directory_without_superagent_still_lists_channels_and_nodes() {

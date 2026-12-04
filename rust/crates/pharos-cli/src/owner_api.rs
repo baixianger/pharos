@@ -7,6 +7,16 @@ pub(crate) fn request(
     body: Value,
     options: &HashMap<String, String>,
 ) -> Result<Value, (u8, String)> {
+    request_with_query(method, path, body, options, &[])
+}
+
+pub(crate) fn request_with_query(
+    method: &str,
+    path: &[String],
+    body: Value,
+    options: &HashMap<String, String>,
+    query: &[(&str, &str)],
+) -> Result<Value, (u8, String)> {
     let mut url = crate::chat_commands::base_url(
         options.get("--data-dir").map(String::as_str),
         options.get("--base-url").map(String::as_str),
@@ -17,6 +27,7 @@ pub(crate) fn request(
         .pop_if_empty()
         .extend(["api", "v1"])
         .extend(path);
+    if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
     let token =
         crate::chat_commands::token_file(&options["--owner-token-file"]).map_err(|e| (1, e))?;
     let timeout = if method == "GET" { 30 } else { 310 };

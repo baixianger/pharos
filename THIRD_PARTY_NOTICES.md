@@ -152,3 +152,7 @@ The Windows-only private-state adapter uses `windows-sys` **0.61.2**, [microsoft
     SOFTWARE
 
 ```
+
+## Rust terminal client
+
+The foreground TUI uses Ratatui **0.30.2** ([ratatui/ratatui](https://github.com/ratatui/ratatui), MIT) and Crossterm **0.29.0** ([crossterm-rs/crossterm](https://github.com/crossterm-rs/crossterm), MIT). They provide rendering and terminal input/mouse control. The `time` **0.3.55** crate ([time-rs/time](https://github.com/time-rs/time), MIT OR Apache-2.0) parses Session timestamps using the existing workspace dependency. Exact versions and checksums remain in `rust/Cargo.lock`; dependency license files accompany their crate distributions. Pharos owns the UI, data routing, authorization and durable-send behavior. Codex and Mistral Vibe were design references only; no source was copied from them. See [the TUI contract](docs/tui.md).
