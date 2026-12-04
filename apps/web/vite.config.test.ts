@@ -5,7 +5,7 @@ import type { ProxyOptions, UserConfig } from 'vite'
 
 const proxy = (config as UserConfig).server!.proxy!
 const owner = proxy['^/owner(?:/|\\?|$)'] as ProxyOptions
-const project = proxy['^/api/v1/tenants/[^/?]+/projects(?:/[^/?]+/locations)?(?:\\?.*)?$'] as ProxyOptions
+const api = proxy['^/api(?:/|\\?|$)'] as ProxyOptions
 const bypass = (entry: ProxyOptions, method: string, url: string) => entry.bypass!({ method, url } as never, {} as never, {} as never)
 describe('development proxy boundaries', () => {
   it('only sends allowed owner reads, removes cookies and strips response cookies', () => {
@@ -17,13 +17,32 @@ describe('development proxy boundaries', () => {
     const response = { headers: { 'set-cookie': ['opaque'], 'content-type': 'application/json' } }; events.emit('proxyRes', response)
     expect(response.headers).not.toHaveProperty('set-cookie')
   })
-  it('permits only Project list/create and location attach methods', () => {
-    const base = '/api/v1/tenants/t/projects'
-    expect(bypass(project, 'GET', base)).toBeUndefined()
-    expect(bypass(project, 'POST', base)).toBeUndefined()
-    expect(bypass(project, 'PUT', `${base}/p/locations`)).toBeUndefined()
-    expect(bypass(project, 'DELETE', base)).toBe(false)
-    expect(bypass(project, 'GET', `${base}/p/locations`)).toBe(false)
-    expect(bypass(project, 'POST', `${base}/p/locations`)).toBe(false)
+  it('routes the full hosted API to the deployed Server, including streams and writes', () => {
+    expect(api.target).toBe('https://pharos.constpi.com')
+    expect(api.changeOrigin).toBe(true)
+    expect(api.headers).toEqual({ host: 'pharos.constpi.com' })
+    expect(api.ws).toBe(true)
+    expect(api.bypass).toBeUndefined()
+    const pattern = new RegExp('^/api(?:/|\\?|$)')
+    for (const path of ['/api/v1/me', '/api/v1/tenants/t/nodes', '/api/v1/tenants/t/channels/c/stream']) expect(pattern.test(path)).toBe(true)
+    expect(pattern.test('/api-example')).toBe(false)
+  })
+  it('translates local browser headers for HTTP and WebSocket without trusting foreign origins', () => {
+    const events = new EventEmitter(); api.configure!(events as never, {} as never)
+    for (const event of ['proxyReq', 'proxyReqWs']) {
+      for (const origin of ['http://127.0.0.1:5173', 'http://localhost:5173', undefined]) {
+        const headers = new Map<string, unknown>([['origin', origin], ['referer', 'http://127.0.0.1:5173/machines?tab=usage'], ['cookie', 'session=opaque']])
+        events.emit(event, { getHeader: (name: string) => headers.get(name), setHeader: (name: string, value: string) => headers.set(name, value) })
+        expect(headers.get('origin')).toBe('https://pharos.constpi.com')
+        expect(headers.get('referer')).toBe('https://pharos.constpi.com/machines?tab=usage')
+        expect(headers.get('cookie')).toBe('session=opaque')
+      }
+      for (const origin of ['https://foreign.test', 'null', 'http://127.0.0.1:9999', undefined]) {
+        const headers = new Map<string, unknown>([['origin', origin], ['referer', 'https://foreign.test/page']])
+        events.emit(event, { getHeader: (name: string) => headers.get(name), setHeader: (name: string, value: string) => headers.set(name, value) })
+        expect(headers.get('origin')).toBe(origin)
+        expect(headers.get('referer')).toBe('https://foreign.test/page')
+      }
+    }
   })
 })
