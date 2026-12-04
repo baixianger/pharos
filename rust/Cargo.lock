@@ -4591,6 +4591,7 @@ dependencies = [
  "pharos-goals",
  "pharos-hitl",
  "pharos-mesh",
+ "pharos-platform",
  "pharos-protocol",
  "pharos-server",
  "pharos-server-http",

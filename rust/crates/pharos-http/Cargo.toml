@@ -50,6 +50,9 @@ time = { workspace = true }
 tracing = { workspace = true }
 sha2 = "0.10"
 
+[target.'cfg(windows)'.dependencies]
+pharos-platform.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.7"
 
