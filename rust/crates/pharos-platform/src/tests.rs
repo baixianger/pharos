@@ -208,6 +208,11 @@ fn private_directory_relative_operations_and_name_rejection() {
     let root = tmp.path().join("private");
     create_private_dir(&root).unwrap();
     let dir = PrivateDirectory::open(&root).unwrap();
+    for bad in ["direct.", "direct "] {
+        assert_eq!(create_private_file(&root.join(bad)).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(create_private_dir(&root.join(bad)).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    }
+    assert_eq!(create_private_file(std::path::Path::new(r"\\server\share\secret")).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
     for name in [
         "../escape",
         "sub\\file",
@@ -216,6 +221,7 @@ fn private_directory_relative_operations_and_name_rejection() {
         "NUL",
         "item:stream",
         "name.",
+        "name ",
     ] {
         assert_eq!(
             dir.create_file(name).unwrap_err().kind(),

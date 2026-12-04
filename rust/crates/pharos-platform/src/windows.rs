@@ -39,7 +39,8 @@ fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
     Ok(result)
 }
 fn state_path(path: &Path) -> io::Result<PathBuf> {
-    let path = std::path::absolute(path)?;
+    // Validate the supplied spelling before Windows absolute-path conversion
+    // can normalize trailing dots or spaces into a different filename.
     for component in path.components() {
         match component {
             Component::Prefix(prefix) => match prefix.kind() {
@@ -101,7 +102,11 @@ fn state_path(path: &Path) -> io::Result<PathBuf> {
             }
         }
     }
-    Ok(path)
+    let absolute = std::path::absolute(path)?;
+    if !matches!(absolute.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "state requires a local disk path"));
+    }
+    Ok(absolute)
 }
 struct Local(*mut std::ffi::c_void);
 impl Drop for Local {
@@ -603,6 +608,19 @@ fn nt_error(status: i32) -> io::Error {
     } as i32)
 }
 fn component(name: &str) -> io::Result<Vec<u16>> {
+    // Check the original spelling before absolute-path normalization can
+    // discard a trailing dot or space and make two names indistinguishable.
+    let units: Vec<u16> = OsStr::new(name).encode_wide().collect();
+    if units.is_empty()
+        || units.len() > 255
+        || units.contains(&0)
+        || matches!(units.last(), Some(32 | 46))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid file name",
+        ));
+    }
     let path = Path::new(name);
     let mut parts = path.components();
     if !matches!(parts.next(), Some(Component::Normal(_)))
@@ -616,12 +634,5 @@ fn component(name: &str) -> io::Result<Vec<u16>> {
     }
     // Reuse the same Windows device, stream and ambiguity checks as state paths.
     state_path(&Path::new("C:\\").join(name))?;
-    let units: Vec<u16> = OsStr::new(name).encode_wide().collect();
-    if units.is_empty() || units.len() > 255 || units.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid file name",
-        ));
-    }
     Ok(units)
 }
