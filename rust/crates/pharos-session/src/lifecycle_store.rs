@@ -187,7 +187,7 @@ impl LifecycleStore {
     pub fn interrupt_claim_conflicted(&self, operation: &str) -> Result<bool, SessionError> {
         if !interrupt_id_valid(operation) {return Err(interrupt_conflict());}
         let db=self.conn.lock().map_err(|_|interrupt_storage())?;
-        let row:Option<(Option<bool>,bool)>=db.query_row("SELECT (SELECT r.fingerprint FROM session_request_receipts r WHERE r.session_id=own.session_id AND r.request_id=own.request_id)=own.request_fingerprint, EXISTS(SELECT 1 FROM session_interrupt_operations winner WHERE winner.session_id=own.session_id AND winner.request_id=own.request_id AND winner.request_fingerprint=own.request_fingerprint AND winner.operation_id<>own.operation_id AND winner.turn_id IS NOT NULL) FROM session_interrupt_operations own WHERE own.operation_id=?1 AND own.state='pending'",[operation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|interrupt_storage())?;
+        let row:Option<(Option<bool>,bool)>=db.query_row("SELECT (SELECT r.fingerprint FROM session_request_receipts r WHERE r.session_id=own.session_id AND r.request_id=own.request_id)=own.request_fingerprint, CASE WHEN own.state='pending' THEN EXISTS(SELECT 1 FROM session_interrupt_operations winner WHERE winner.session_id=own.session_id AND winner.request_id=own.request_id AND winner.request_fingerprint=own.request_fingerprint AND winner.operation_id<>own.operation_id AND winner.turn_id IS NOT NULL) ELSE 0 END FROM session_interrupt_operations own WHERE own.operation_id=?1",[operation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|interrupt_storage())?;
         match row {Some((Some(true),claimed))=>Ok(claimed),_=>Err(interrupt_conflict())}
     }
     pub fn interrupt_receipt(
@@ -2984,6 +2984,20 @@ mod durable_interrupt_tests {
         assert!(db.claim_interrupt("unknown","s","r3","t3").is_err());
         {let raw=db.conn.lock().unwrap();raw.execute("UPDATE session_request_receipts SET fingerprint='tampered',state='terminal',turn_json=?1 WHERE session_id='s' AND request_id='r3'",[serde_json::to_string(&completed("s","t3")).unwrap()]).unwrap();}
         assert!(db.reconcile_interrupt_terminal("unknown").is_err());
+    }
+
+    #[test]
+    fn conflict_check_accepts_same_operation_after_it_advances() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        store.admit_session_request("s", "r", "f").unwrap();
+        let snapshot = store.admit_interrupt("op", "s", "r").unwrap();
+        assert_eq!(snapshot.state, InterruptState::Pending);
+        let permit = store.claim_interrupt("op", "s", "r", "t").unwrap();
+        assert!(!store.interrupt_claim_conflicted("op").unwrap());
+        permit.dispatched().unwrap();
+        assert!(!store.interrupt_claim_conflicted("op").unwrap());
+        { let db = store.conn.lock().unwrap(); db.execute("UPDATE session_request_receipts SET fingerprint='changed' WHERE session_id='s' AND request_id='r'", []).unwrap(); }
+        assert!(store.interrupt_claim_conflicted("op").is_err());
     }
 
     #[test]
