@@ -1,5 +1,5 @@
 ---
-summary: Public client 2.0.2 remains macOS-only; the unpublished Rust TUI passes Mac local/cloud checks and Windows native tests, while remote Session and interactive platform acceptance remain open.
+summary: Public client 2.0.2 remains macOS-only; unpublished TUI and bounded Web reads pass real Mac data-route checks, while cloud rollout, physical cross-machine and interactive platform acceptance remain open.
 ---
 
 # CLI / API / Core components
@@ -19,7 +19,13 @@ Super Agent 后续补齐版本 `8759cb16` 的默认 CLI bin 测试 **passed** 15
 
 后续 `cf05884a` 补齐登录中途退出的清理等待：终端先恢复，再等待临时会话撤销；已提交的登录保留。默认 CLI bin 测试 158 项通过、2 项按声明忽略，离线迁移集成测试 1 项通过；[日志](../internal/evidence/morning-implementation-20261204/tui-auth-exit-integration-tests.log)。真实 Server `aefe23f5` 与固定 CLI `6132a810…` 的设备登录/PTY 验收通过：Server 已签发令牌后取消，终端先恢复、进程等待撤销，随后令牌返回 401；接受并显示实际 Channel 目录后退出，登录仍有效，显式注销后返回 401。临时 Server、注册项和目录均清理，未发送生产消息或启动模型：[回执](../internal/evidence/morning-implementation-20261204/tui-auth-exit-acceptance.json)。正常默认安装目录下的本机直连也已通过，无额外目录配置、无云请求：[回执](../internal/evidence/morning-implementation-20261204/tui-default-install-local-acceptance.json)。
 
+后续 `ac6bed38` 固定 CLI `bc78f2bf…` 经真实临时 Server `c8a9084a`、新连接器和已安装 Node 通过 Server 路径验收：两页各 100 条且不重复，第二页独有标题可找到，来源标签与按已载入页搜索正确，CPU/GPU/RAM/Disk 与**同一硬件采样时间**的 API 值一致；历史返回明确的 501 `historyUnsupported`，终端恢复及独立登录注销通过。[TUI 回执](../internal/evidence/morning-implementation-20261204/tui-remote-live-acceptance.json)。这是同一台物理 Mac 中转，库存仍标记 stale/incomplete；未以此声称双机、全新 Node 优化或历史恢复已完成。临时 Node 注册已撤销、自有 Server/连接器及凭据根已清理，已安装 Node PID、身份和原 device 保持：[清理回执](../internal/evidence/morning-implementation-20261204/local-session-acceptance-tui-live.json)。
+
+Web `6b440dd1` 消费了同一有界接口：Machine 摘要 3 条，Project 展开后才按 location 读，选定 Session 独立查 metadata，Machine 手动续页 100 条，旧 Owner 直连分支仍全量。436 项测试、lint 和构建通过，真实页面观察到两页 200 个不同 ID、第二页旧 Session 正确选中、390px 标题不裁切及正确配对目标；未把 501 当成功历史。[冻结与构建产物](../internal/evidence/morning-review-20261204/web-api-phase-freeze.json)、[交接及实测边界](../internal/handoffs/frontend-sessions/20261204-223958_codex-bounded-api.md)。
+
 CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检查按声明忽略。整个项目不能据此称为全绿：额外执行的旧 mesh `pairing_live` 四项在当前执行环境的 Iroh 1.4.1 网络监视器创建处被拒绝（`PermissionDenied`），并非已证明协议故障；已加入原生 Mac CI，结果待验。另有一次 chat transport 测试偶发失败尚未定位。PR `5dae43f0` 的 CI 还记录了 macOS 迁移锁冲突和 Linux 服务端登录测试超时；前者已以显式释放离线迁移锁修复并通过 13 项 schema 测试，后者根因未知。原失败日志保留于本轮 evidence，不以重复通过覆盖。
+
+`c8a9084a` 原生客户端三平台 CI 通过；主 CI 的 macOS 迁移/storage 步骤也通过，Linux 登录步骤本轮已越过，但这不证明此前超时的根因。macOS typed Node 联动测试仍以 worker 非零退出失败；`56e8939d` 仅补静态阶段/安全分类并让 mesh 门禁独立先执行，已编译和发现测试，尚未把该失败标为已修复。
 
 ## 本地端交付（2026-12-03）
 
