@@ -28,10 +28,20 @@ pub(crate) struct AuthHandle {
     pub events: Receiver<AuthEvent>,
     pub commands: SyncSender<AuthCommand>,
     cancelled: Arc<Mutex<bool>>,
+    worker: Option<thread::JoinHandle<Result<(), String>>>,
     #[cfg(test)]
     ready_queued: Arc<std::sync::atomic::AtomicBool>,
 }
 impl AuthHandle {
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        self.cancel();
+        match self.worker.take() {
+            Some(worker) => worker
+                .join()
+                .map_err(|_| "Authentication worker stopped unexpectedly".to_string())?,
+            None => Ok(()),
+        }
+    }
     pub fn cancel(&self) {
         if let Ok(mut c) = self.cancelled.lock() {
             *c = true;
@@ -41,7 +51,9 @@ impl AuthHandle {
 }
 impl Drop for AuthHandle {
     fn drop(&mut self) {
-        self.cancel();
+        if let Err(error) = self.shutdown() {
+            eprintln!("pharos tui: {error}");
+        }
     }
 }
 fn emit(tx: &SyncSender<AuthEvent>, event: AuthEvent) -> Result<(), String> {
@@ -107,7 +119,7 @@ pub(crate) fn start(
     let ready_queued = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(test)]
     let ready_marker = Arc::clone(&ready_queued);
-    thread::spawn(move || {
+    let worker = thread::spawn(move || {
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
             .timeout(Duration::from_secs(8))
@@ -173,6 +185,9 @@ pub(crate) fn start(
             )?
             .into_json()
             .map_err(|_| "Invalid identity response")?;
+            if is_cancelled(&flag) {
+                return Err("Authentication cancelled".into());
+            }
             if me["id"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
@@ -191,6 +206,9 @@ pub(crate) fn start(
             )?
             .into_json()
             .map_err(|_| "Invalid workspace list")?;
+            if is_cancelled(&flag) {
+                return Err("Authentication cancelled".into());
+            }
             let list: Vec<String> = value["tenants"]
                 .as_array()
                 .ok_or("Invalid workspace list")?
@@ -270,10 +288,20 @@ pub(crate) fn start(
             );
             Ok(())
         })();
+        let mut cleanup_failed = false;
+        let mut finalization_failed = false;
         if let Err(error) = result {
+            if committed {
+                finalization_failed = true;
+            }
             if created && !committed {
+                if let Err(e) = fs::remove_file(&stage) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        cleanup_failed = true;
+                    }
+                }
                 if let Some(session) = owned_session.as_deref() {
-                    let _ = crate::tenant_commands::request(
+                    if crate::tenant_commands::request(
                         &agent,
                         "POST",
                         crate::tenant_commands::endpoint(&base, &["auth", "sign-out"]).unwrap(),
@@ -281,17 +309,40 @@ pub(crate) fn start(
                         Some(session),
                         Some(serde_json::json!({})),
                         None,
-                    );
+                    )
+                    .is_err()
+                    {
+                        cleanup_failed = true;
+                    }
+                } else {
+                    cleanup_failed = true;
                 }
-                let _ = fs::remove_file(&stage);
             }
-            let _ = emit(&events_tx, AuthEvent::Failed(error));
+            if error == crate::tenant_commands::AUTH_CLEANUP_FAILED {
+                cleanup_failed = true;
+            }
+            let message = if cleanup_failed {
+                crate::tenant_commands::AUTH_CLEANUP_FAILED.to_string()
+            } else if finalization_failed {
+                "Login saved; local finalization failed".to_string()
+            } else {
+                error
+            };
+            let _ = emit(&events_tx, AuthEvent::Failed(message));
+        }
+        if cleanup_failed {
+            Err(crate::tenant_commands::AUTH_CLEANUP_FAILED.into())
+        } else if finalization_failed {
+            Err("Login saved; local finalization failed".into())
+        } else {
+            Ok(())
         }
     });
     Ok(AuthHandle {
         events,
         commands,
         cancelled,
+        worker: Some(worker),
         #[cfg(test)]
         ready_queued,
     })
@@ -303,27 +354,63 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unaccepted_ready_drop_revokes_only_new_session() {
-        exercise(false, false, true);
+        exercise(false, false, true, false, false);
     }
     #[cfg(unix)]
     #[test]
     fn accept_commits_login_even_if_ui_closes() {
-        exercise(false, true, true);
+        exercise(false, true, true, false, false);
     }
     #[cfg(unix)]
     #[test]
     fn unaccepted_ready_drop_preserves_existing_session() {
-        exercise(true, false, true);
+        exercise(true, false, true, false, false);
     }
 
     #[cfg(unix)]
     #[test]
     fn ready_queued_but_never_read_drop_revokes_new_session() {
-        exercise(false, false, false);
+        exercise(false, false, false, false, false);
     }
 
     #[cfg(unix)]
-    fn exercise(existing: bool, accept: bool, consume_ready: bool) {
+    #[test]
+    fn real_process_exit_waits_for_revocation() {
+        exercise(false, false, true, true, false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revocation_failure_is_reported() {
+        exercise(false, false, true, false, true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn subprocess_exit_fixture() {
+        let base = Url::parse(&std::env::var("PHAROS_TEST_BASE").unwrap()).unwrap();
+        let root = PathBuf::from(std::env::var_os("PHAROS_TEST_ROOT").unwrap());
+        let handle = start(
+            base.clone(),
+            base,
+            root.join("session"),
+            root.join("state"),
+            None,
+        )
+        .unwrap();
+        loop {
+            match handle.events.recv_timeout(Duration::from_secs(8)).unwrap() {
+                AuthEvent::Ready { .. } => break,
+                AuthEvent::Notice { .. } => (),
+                _ => panic!("unexpected auth event"),
+            }
+        }
+        // Returning drops the handle, then this test process exits.
+    }
+
+    #[cfg(unix)]
+    fn exercise(existing: bool, accept: bool, consume_ready: bool, subprocess: bool, revoke_failure: bool) {
         use std::{
             io::{Read, Write},
             os::unix::fs::PermissionsExt,
@@ -338,6 +425,8 @@ mod tests {
         let flag = stop.clone();
         let revoked = Arc::new(AtomicBool::new(false));
         let rev = revoked.clone();
+        let release = Arc::new(AtomicBool::new(!subprocess));
+        let server_release = release.clone();
         let peer = thread::spawn(move || {
             while !flag.load(Ordering::SeqCst) {
                 let (mut stream, _) = match listener.accept() {
@@ -376,8 +465,9 @@ mod tests {
                 }
                 let request = String::from_utf8_lossy(&raw);
                 let first = request.lines().next().unwrap();
-                let body = if first.contains("/auth/device/code") {serde_json::json!({"device_code":"private", "user_code":"ABCD", "verification_uri":format!("{server_base}device"), "expires_in":60, "interval":1})} else if first.contains("/auth/device/token") {serde_json::json!({"access_token":"synthetic-user-token"})} else if first.contains("/api/v1/me") {serde_json::json!({"id":"person"})} else if first.contains("/api/v1/tenants") {serde_json::json!({"tenants":[{"tenantId":"one"}]})} else if first.contains("/auth/sign-out") {rev.store(true,Ordering::SeqCst);serde_json::json!({"ok":true})} else {panic!("unexpected path")}.to_string();
-                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+                let body = if first.contains("/auth/device/code") {serde_json::json!({"device_code":"private", "user_code":"ABCD", "verification_uri":format!("{server_base}device"), "expires_in":60, "interval":1})} else if first.contains("/auth/device/token") {serde_json::json!({"access_token":"synthetic-user-token"})} else if first.contains("/api/v1/me") {serde_json::json!({"id":"person"})} else if first.contains("/api/v1/tenants") {serde_json::json!({"tenants":[{"tenantId":"one"}]})} else if first.contains("/auth/sign-out") {rev.store(true,Ordering::SeqCst); while !server_release.load(Ordering::SeqCst) { thread::sleep(Duration::from_millis(5)); } serde_json::json!({"ok":true})} else {panic!("unexpected path")}.to_string();
+                let status = if revoke_failure && first.contains("/auth/sign-out") { "500 Internal Server Error" } else { "200 OK" };
+                write!(stream,"HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",status,body.len(),body).unwrap();
             }
         });
         let tmp = tempfile::tempdir().unwrap();
@@ -388,7 +478,43 @@ mod tests {
             fs::write(&file,serde_json::json!({"version":1,"authKind":"userBearer","base":url.as_str(),"origin":url.as_str(),"accessToken":"existing-synthetic"}).to_string()).unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let handle = start(url.clone(), url.clone(), file.clone(), state.clone(), None).unwrap();
+        if subprocess {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tui_cloud_auth::tests::subprocess_exit_fixture",
+                    "--ignored",
+                ])
+                .env("PHAROS_TEST_BASE", &base)
+                .env("PHAROS_TEST_ROOT", tmp.path())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !revoked.load(Ordering::SeqCst) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let reached = revoked.load(Ordering::SeqCst);
+            let still_running = child.try_wait().unwrap().is_none();
+            release.store(true, Ordering::SeqCst);
+            let status = child.wait().unwrap();
+            stop.store(true, Ordering::SeqCst);
+            peer.join().unwrap();
+            assert!(reached, "child did not attempt revocation");
+            assert!(still_running, "child exited before revocation completed");
+            assert!(status.success(), "child failed");
+            assert!(!file.exists());
+            assert!(!fs::read_dir(tmp.path()).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".pharos-pending-")
+            }));
+            return;
+        }
+        let mut handle = start(url.clone(), url.clone(), file.clone(), state.clone(), None).unwrap();
         if consume_ready {
             loop {
                 match handle.events.recv_timeout(Duration::from_secs(4)).unwrap() {
@@ -424,6 +550,8 @@ mod tests {
                 _ => panic!("missing acceptance"),
             };
         }
+        let shutdown = handle.shutdown();
+        if revoke_failure { assert_eq!(shutdown.unwrap_err(), crate::tenant_commands::AUTH_CLEANUP_FAILED); } else { shutdown.unwrap(); }
         drop(handle);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

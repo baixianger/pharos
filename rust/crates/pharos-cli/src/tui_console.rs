@@ -830,6 +830,8 @@ fn run_ui(
             }
         }
     });
+    // Declare auth first so error unwinding restores the terminal before joining the worker.
+    let mut auth: Option<crate::tui_cloud_auth::AuthHandle> = None;
     let mut screen = Screen::enter(true).map_err(|e| e.to_string())?;
     let mut local = crate::tui_local_view::LocalView::new();
     let mut tab = 2usize;
@@ -838,7 +840,6 @@ fn run_ui(
     let mut cloud_list_rect = ratatui::layout::Rect::default();
     let mut cloud_history_rect = ratatui::layout::Rect::default();
     let mut cloud_input_rect = ratatui::layout::Rect::default();
-    let mut auth: Option<crate::tui_cloud_auth::AuthHandle> = None;
     let mut cloud_ready = false;
     let mut auth_lines = vec!["Connecting…".to_string()];
     let mut workspaces: Vec<String> = Vec::new();
@@ -969,7 +970,11 @@ fn run_ui(
             }
         }
         if auth_failed {
-            auth = None;
+            if let Some(mut handle) = auth.take() {
+                if let Err(error) = handle.shutdown() {
+                    auth_lines = vec![error];
+                }
+            }
         }
         while let Ok(reply) = rx.try_recv() {
             match reply {
@@ -1672,6 +1677,11 @@ fn run_ui(
                 }
             }
         }
+    }
+    drop(terminal);
+    drop(screen);
+    if let Some(mut handle) = auth.take() {
+        handle.shutdown()?;
     }
     Ok(())
 }

@@ -337,6 +337,8 @@ fn device_login(
         &std::sync::Mutex::new(false))
 }
 
+pub(crate) const AUTH_CLEANUP_FAILED: &str = "Temporary login cleanup or revocation failed";
+
 pub(crate) fn device_login_controlled(
     agent: &ureq::Agent, base: &Url, origin: &Url, file: &Path,
     notice: impl FnOnce(&str, &str), cancelled: &std::sync::Mutex<bool>,
@@ -418,7 +420,10 @@ pub(crate) fn device_login_controlled(
                         Ok(())
                     })();
                     if saved.is_err() {
-                        let session=format!("Bearer {token}"); let _=request(agent,"POST",endpoint(base,&["auth","sign-out"])?,origin,Some(&session),Some(json!({})),None);
+                        let removed = match fs::remove_file(&stage) { Ok(()) => true, Err(e) => e.kind() == std::io::ErrorKind::NotFound };
+                        let session=format!("Bearer {token}");
+                        let revoked=request(agent,"POST",endpoint(base,&["auth","sign-out"])?,origin,Some(&session),Some(json!({})),None).is_ok();
+                        if !removed || !revoked { return Err(AUTH_CLEANUP_FAILED.into()); }
                     }
                     saved?;
                     return Ok(());
@@ -428,7 +433,9 @@ pub(crate) fn device_login_controlled(
             }
         }
     })();
-    let _ = fs::remove_file(&stage);
+    if let Err(e) = fs::remove_file(&stage) {
+        if e.kind() != std::io::ErrorKind::NotFound { return Err(AUTH_CLEANUP_FAILED.into()); }
+    }
     result?;
     Ok(json!({"authenticated":true}))
 }
