@@ -2,7 +2,8 @@ name: Client native platform preflight
 
 on:
   push:
-    branches: [work/client-release]
+    branches: [main, work/client-release]
+  pull_request:
   workflow_dispatch:
 
 permissions:
